@@ -3,16 +3,31 @@
 /// One generation: what the provider says of it, if it says anything. One that a later try replaced was billed, and is no step.
 type Generation = { provider: String, model: String, calls: Int = 0, usage: Json?, is_step: Bool = true }
 type Ledger = { spent: Generation[] = [], errors: Int = 0 }
-/// The counters of a model, a conversation or all of them. A counter is missing when no generation has it, or more than one lacks it: a sum without them would say too little.
-export type Usage = {
-  provider: String?, model: String?,
-  session_id: String?, parent_session_id: String?, depth: Int?,
-  sessions: Int?,
-  turns: Int, function_calls: Int, function_call_errors: Int?,
+export type ModelUsage = {
+  provider: String, model: String,
+  turns: Int, function_calls: Int,
+  /// A counter is missing when no generation has it, or more than one lacks it: a sum without them would say too little.
   input_tokens: Int?, output_tokens: Int?, cache_read_tokens: Int?, cache_write_tokens: Int?, reasoning_tokens: Int?, cost_usd: Float?,
   /// Generations of which the provider said nothing. With any, every counter is a lower bound.
   unreported_generations: Int?,
-  by_model: Usage[]?,
+}
+export type UsageTotals = {
+  sessions: Int, function_call_errors: Int,
+  turns: Int, function_calls: Int,
+  /// A counter is missing when no generation has it, or more than one lacks it: a sum without them would say too little.
+  input_tokens: Int?, output_tokens: Int?, cache_read_tokens: Int?, cache_write_tokens: Int?, reasoning_tokens: Int?, cost_usd: Float?,
+  /// Generations of which the provider said nothing. With any, every counter is a lower bound.
+  unreported_generations: Int?,
+  by_model: ModelUsage[]?,
+}
+export type SessionUsage = {
+  session_id: String, parent_session_id: String?, depth: Int, function_call_errors: Int,
+  turns: Int, function_calls: Int,
+  /// A counter is missing when no generation has it, or more than one lacks it: a sum without them would say too little.
+  input_tokens: Int?, output_tokens: Int?, cache_read_tokens: Int?, cache_write_tokens: Int?, reasoning_tokens: Int?, cost_usd: Float?,
+  /// Generations of which the provider said nothing. With any, every counter is a lower bound.
+  unreported_generations: Int?,
+  by_model: ModelUsage[]?,
   /// How full the context was at the last reply.
   context: Snapshot?,
   /// What a copy of another conversation took over from it. That one counts it, so it is in no other number here.
@@ -25,18 +40,17 @@ fn counter(all: Generation[], key: String): Float? {
   return if there.is_empty() || told.len() - there.len() > 1 { None } else { Some(there.fold(0.0, (a, b) => a + b)) }
 }
 fn tokens(l: Ledger, key: String): Int? = counter(l.spent, key).map(n => int(n.round()))
-fn usage_in(l: Ledger): Usage {
+fn usage_in(l: Ledger, provider: String = "", model: String = ""): ModelUsage {
   const unreported = l.spent.filter(s => s.usage == None).len()
   return {
-    turns: l.spent.filter(s => s.is_step).len(), function_calls: l.spent.map(s => s.calls).sum(), function_call_errors: l.errors,
+    turns: l.spent.filter(s => s.is_step).len(), function_calls: l.spent.map(s => s.calls).sum(), provider, model,
     input_tokens: tokens(l, "input"), output_tokens: tokens(l, "output"), cache_read_tokens: tokens(l, "cache_read"), cache_write_tokens: tokens(l, "cache_write"), reasoning_tokens: tokens(l, "reasoning"),
     cost_usd: counter(l.spent, "cost_usd"), unreported_generations: if unreported > 0 { Some(unreported) } else { None },
   }
 }
-fn with_models(l: Ledger): Usage {
-  const keys = l.spent.map(s => "${s.provider}\n${s.model}").unique().sorted()
-  const each = keys.map(k => l.spent.filter(s => "${s.provider}\n${s.model}" == k)).map(of_it => { ..usage_in({ spent: of_it }), provider: of_it[0].provider, model: of_it[0].model, function_call_errors: None })
-  return { ..usage_in(l), by_model: if each.is_empty() { None } else { Some(each) } }
+fn by_model(l: Ledger): ModelUsage[]? {
+  const each = l.spent.map(s => "${s.provider}\n${s.model}").unique().sorted().map(k => l.spent.filter(s => "${s.provider}\n${s.model}" == k)).map(of_it => usage_in({ spent: of_it }, of_it[0].provider, of_it[0].model))
+  return if each.is_empty() { None } else { Some(each) }
 }
 
 const REPLACED = "superseded_generation"
@@ -69,7 +83,7 @@ fn read_usage(session_id: String): SessionRead? {
 }
 
 export type TraceUsage = { session_id: String?, parent_session_id: String?, depth: Int?, trace_count: Int, span_count: Int, error_span_count: Int, duration_ms: Int, by_session: TraceUsage[] = [] }
-export type Metrics = { root_session_id: String, complete: Bool, totals: Usage, by_session: Usage[], traces: TraceUsage? }
+export type Metrics = { root_session_id: String, complete: Bool, totals: UsageTotals, by_session: SessionUsage[], traces: TraceUsage? }
 /// Aggregate durable model usage, function outcomes and traces over a session and its sub-agents. `complete: false` says that some of them still work.
 export fn metrics(
   /// Any session in the tree: the answer is for the whole tree, unless `subtree` is set.
@@ -85,16 +99,18 @@ export fn metrics(
   const tree = session_tree(root)
   const nodes = tree.sessions.map(n => if n.depth == 0 { { ..n, parent_session_id: metadata_of(root).text_at("parent_session_id") } } else { n })
   const read = nodes.at_once(n => read_usage(n.session_id))
-  let by_session: Usage[] = []
+  let by_session: SessionUsage[] = []
   let all = Ledger {}
   for i in 0..nodes.len() {
     const n = nodes[i]
     const r = read[i] ?> { Some(r) => r, None => { continue } }
     all = { spent: all.spent.concat(r.own.spent), errors: all.errors + r.own.errors }
-    by_session.push({ ..with_models(r.own), session_id: n.session_id, parent_session_id: n.parent_session_id, depth: n.depth, context: if omit_context { None } else { r.context }, forked: r.copied.map(l => taken_over(l)) })
+    const u = usage_in(r.own)
+    by_session.push({ turns: u.turns, function_calls: u.function_calls, input_tokens: u.input_tokens, output_tokens: u.output_tokens, cache_read_tokens: u.cache_read_tokens, cache_write_tokens: u.cache_write_tokens, reasoning_tokens: u.reasoning_tokens, cost_usd: u.cost_usd, unreported_generations: u.unreported_generations, by_model: by_model(r.own), function_call_errors: r.own.errors, session_id: n.session_id, parent_session_id: n.parent_session_id, depth: n.depth, context: if omit_context { None } else { r.context }, forked: r.copied.map(l => taken_over(l)) })
   }
   const complete = tree.complete && read.all(r => r.map(r => r.is_over).or(false))
-  return { root_session_id: root, complete, totals: { ..with_models(all), sessions: nodes.len() }, by_session, traces: if complete && !omit_traces { traces_of(nodes) } else { None } }
+  const u = usage_in(all)
+  return { root_session_id: root, complete, totals: { turns: u.turns, function_calls: u.function_calls, input_tokens: u.input_tokens, output_tokens: u.output_tokens, cache_read_tokens: u.cache_read_tokens, cache_write_tokens: u.cache_write_tokens, reasoning_tokens: u.reasoning_tokens, cost_usd: u.cost_usd, unreported_generations: u.unreported_generations, by_model: by_model(all), function_call_errors: all.errors, sessions: nodes.len() }, by_session, traces: if complete && !omit_traces { traces_of(nodes) } else { None } }
 }
 fn taken_over(l: Ledger): CopiedUsage {
   const u = usage_in(l)

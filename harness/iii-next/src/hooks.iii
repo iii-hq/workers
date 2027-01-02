@@ -158,16 +158,16 @@ fn hooked_reply(t: Talk): Reply {
   note_model(context)
   return { ..reply, context, no_inline: gives_up_inline(r.fit) }
 }
-const MOST_SENT_BACK = 3
-/// A hook that denies the end of a turn sends the model back to work. None when the turn may end.
+/// A hook that denies the end of a turn sends the model back to work, and so does a result of the wrong shape. None when the turn may end.
 fn sent_back(t: Talk, s: Status): Talk? throws Lost {
-  if s != Completed || t.asked != None || hooks_at("post_turn").is_empty() { return None }
+  if s != Completed || t.asked != None { return None }
+  value_due(t)? ?> { Some(t) => { return Some(t) }, None => {} }
+  if hooks_at("post_turn").is_empty() { return None }
   const heard = hear("post_turn", t, { result: t.result })
   const why = heard.denied ?> { Some(why) => why, None => { return None } }
-  if t.sent_back >= MOST_SENT_BACK { return Some(now_as(t, n => Some({ ..n, failure: Some({ code: "hook_denied", message: why }) }))?) }
-  const text = heard.prompt.or("The result was not accepted: ${why}\nCorrect it and answer again.")
-  add_custom(t.session_id, "e_${t.turn_id}_${t.step}_sent_back", "model_notice", { kind: "sent_back", text, at: now() })
-  return Some(now_as(t, n => Some({ ..n, answered: false, settled: false, sent_back: n.sent_back + 1 }))?)
+  const next_ = now_as(t, n => Some({ ..turned_down(n, why), delivered: false }))?
+  if next_.failure == None { say_again(t, heard.prompt.or("The result was not accepted: ${why}\nCorrect it and answer again.")) }
+  return Some(next_)
 }
 
 export type HookObserver = { target: String, priority: Int, on_error: OnError, functions: String[]?, sessions: String[]?, static_prompt: Bool }

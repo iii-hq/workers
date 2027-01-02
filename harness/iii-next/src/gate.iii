@@ -12,6 +12,7 @@ fn failed_with(text: String, details: Json): Came = { content: said(text), is_er
 
 /// Runs a call and leaves what came of it where the step waits.
 fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
+  if c.function_id == SUBMIT && c.broken == None && t.delivery == Some(Submitted) { to.put(Answered { id: c.id, came: submitted(c, t) }); return }
   const p = t.options.functions
   const source = consults_of(t).filter(_ => is_source(c.function_id)).map(x => looked_up(c, x, t.side.map(s => s.of).or("")))
   source ?> { Some(came) => { to.put(Answered { id: c.id, came }); return }, None => {} }

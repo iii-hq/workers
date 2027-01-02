@@ -98,7 +98,7 @@ fn begin(t: Talk, preview: String?): Talk throws Lost {
   show_status(t.session_id, "working", t.runner.map(r => "waiting for ${r.name}"))
   const { account, failure } = account_of(t)
   account ?> { Some(a) if t.depth == 0 => keep_ran(t.session_id, a.family.or(CLAUDE), a.id), _ => {} }
-  on_turn_started(t.session_id, t.turn_id, now(), t.depth, preview, account, t.runner.then(r => r.entry_id))
+  on_turn_started(t.session_id, t.turn_id, now(), t.depth, preview, account, t.runner.then(r => r.entry_id), t.parent, t.parent.map(p => p.session_id))
   return now_as(t, n => Some({ ..n, started: true, account, failure }))
 }
 /// What arrived goes into the conversation in its order, and the model is asked again. It is marked first: from then on nobody takes it back.
@@ -108,12 +108,12 @@ fn take(t: Talk): Talk throws Lost {
   // The language is that of the first words of a person that tell it.
   const words = marked.inbox.filter(a => a.written_at != None && a.origin == None).map(a => words_of(a.message.get("content").or([])))
   const prompt = marked.prompt.map(p => { ..p, language: p.language ?> { Some(l) => Some(l), None => words.map(w => language_of(w).map(l => l.name)).compact().first() } })
-  return now_as(t, n => Some({ ..n, prompt, inbox: n.inbox.filter(a => a.written_at == None), answered: false, settled: false, result: None, asked: None, runner: n.runner.map(r => { ..r, entry_id: marked.inbox.first().map(a => a.entry_id), message: marked.inbox.first().map(a => a.message), person: marked.inbox.first().then(a => a.by_person).or(false) }) }))
+  return now_as(t, n => Some({ ..n, prompt, inbox: n.inbox.filter(a => a.written_at == None), answered: false, settled: false, result: None, asked: None, delivered: false, runner: n.runner.map(r => { ..r, entry_id: marked.inbox.first().map(a => a.entry_id), message: marked.inbox.first().map(a => a.message), person: marked.inbox.first().then(a => a.by_person).or(false) }) }))
 }
 fn think(t: Talk): Talk throws Lost {
   if t.step >= at_most_turns(t) { return out_of_steps(t)? }
   files_told(t)
-  const ready = with_setting(source_told(told(t)?)?)?
+  const ready = with_delivery(with_setting(source_told(told(t)?)?)?)?
   const reply = vetoed(ready) ?> {
     Some(why) => Reply { calls: [], text: "", failure: Some(why) }
     None => hooked_reply(ready) ?> {
@@ -121,6 +121,8 @@ fn think(t: Talk): Talk throws Lost {
       Err(e) => Reply { calls: [], text: "", failure: Some({ code: e.code, message: e.message, class: if kind_of(e.code) == "context_overflow" { Some("llm.context_overflow") } else { None } }) }
     }
   }
+  // It did not take the schema, and said nothing yet: the model hands the value over with a tool instead.
+  if ready.delivery == Some(InReply) && reply.text == "" && reply.failure.then(f => f.class) == Some("llm.permanent") { return now_as(ready, n => Some({ ..n, delivery: Some(Submitted) })) }
   const calls = planned(reply.calls, t.options.functions)
   const cut = reply.failure != None && reply.text != ""
   if t.resumes > 0 && reply.failure == None && !reply.halted { tell_recovered(t) }
@@ -212,7 +214,7 @@ fn fresh(t: Talk, options: Options, inbox: Arrival[]): Talk = {
   ..t,
   turn_id: new_turn_id(), status: Running, step: 0, tries: 0, turn_count: t.turn_count + 1, options, calls: [],
   inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, account: None, runner: t.runner.map(r => runner_again(r)), side: t.side.map(s => { ..s, sums: None }), owed: false, started: false, result: None, observed: false, parked: false, quiet: false,
-  resumes: 0, resumes_in_all: 0, cut: false, partial: false, wakes_at: None, failing: [], asked: None, sent_back: 0, ended_by: None,
+  resumes: 0, resumes_in_all: 0, cut: false, partial: false, wakes_at: None, failing: [], asked: None, sent_back: 0, delivery: None, delivered: false, ended_by: None,
   setting: None, compacting: None, compaction_stopped: false, settled: false, no_inline: false,
 }
 fn new_turn_id(): String = "t_${uuid().replace("-", "")}"

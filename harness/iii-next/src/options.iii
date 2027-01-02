@@ -44,7 +44,9 @@ export type SendOptions = {
   consult: ConsultOptions?,
   voice: VoiceOptions?,
   /// The turn's deliverable; default `{ type: "text" }`. It holds for the turn that it starts.
-  output: Json?,
+  output: Deliverable?,
+  /// How often the model may correct a result that was not accepted.
+  max_validation_retries: Int?,
   ..
 }
 /// How a caller-supplied system prompt combines with the built-in identity prompt.
@@ -65,7 +67,7 @@ fn over(new: SendOptions?, old: Options?, route: Route, began: Agent?): Options 
     model: route.model, provider: route.provider, profile, picks: old.then(o => o.picks),
     functions: held_to(policy_after(o.functions, if began == None { n.functions } else { either(n.functions, config.default_functions) }), profile),
     skills: n.skills ?> { Some(s) => Some(s), None => o.skills },
-    metadata: merged(o.metadata, n.metadata), output: n.output,
+    metadata: merged(o.metadata, n.metadata), output: n.output, max_validation_retries: either(n.max_validation_retries, o.max_validation_retries),
     max_output_tokens: n.max_output_tokens ?> { Some(x) => Some(x), None => o.max_output_tokens },
     max_turns: n.max_turns ?> { Some(x) => Some(x), None => o.max_turns },
     max_total_tokens: either(o.max_total_tokens, n.max_total_tokens), max_cost_usd: either(o.max_cost_usd, n.max_cost_usd),
@@ -76,7 +78,7 @@ fn over(new: SendOptions?, old: Options?, route: Route, began: Agent?): Options 
 }
 fn read_options(o: Options): SendOptions = SendOptions {
   functions: o.functions, metadata: o.metadata, max_output_tokens: o.max_output_tokens, max_turns: o.max_turns, max_total_tokens: o.max_total_tokens, max_cost_usd: o.max_cost_usd,
-  provider_options: o.provider_options, thinking_level: o.thinking_level, skills: o.skills,
+  provider_options: o.provider_options, thinking_level: o.thinking_level, skills: o.skills, max_validation_retries: o.max_validation_retries,
 }
 fn held_to(p: FunctionPolicy?, a: Agent?): FunctionPolicy? = a.then(a => a.functions_policy) ?> { Some(most) => p.map(p => narrowed(p, most)), None => p }
 fn merged(old: Json?, new: Json?): Json? = new ?> {

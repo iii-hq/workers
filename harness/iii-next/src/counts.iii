@@ -52,13 +52,12 @@ fn count_part(s: Snapshot, part: Json): Bool {
 fn with_counts(s: Snapshot, prompt: Int, tools: Int, estimator: String): Snapshot {
   const total = billed(s.usage)
   const c = s.categories
-  const roles = ["user", "assistant", "function_result", "custom"]
-  const said_ = roles.map(r => number_at(c, "messages.${r}"))
+  const m = c.messages.or({})
   const rest = max(total - prompt - tools, 0)
-  const summary = share(prompt, number_at(c, "summary"), number_at(c, "summary") + number_at(c, "system_prompt"))
-  const parts = spread_over(rest, said_)
-  const messages = roles.indexed().fold(no_fields(), (m, r) => m.and(r.value, parts[r.index]))
-  return { ..s, total, free: max(s.usable - total, 0), estimator: Some(estimator), categories: { system_prompt: prompt - summary, summary, skills: 0, tools, messages, overhead: 0, hook_guidance: 0 } }
+  const summary = share(prompt, c.summary, c.summary + c.system_prompt)
+  const parts = spread_over(rest, [m.user, m.assistant, m.function_result, m.custom])
+  const messages = ByRole { user: parts[0], assistant: parts[1], function_result: parts[2], custom: parts[3] }
+  return { ..s, total, free: max(s.usable - total, 0), estimator: Some(estimator), categories: { system_prompt: prompt - summary, summary, skills: 0, tools, messages: Some(messages), overhead: 0, hook_guidance: 0 } }
 }
 fn share(n: Int, part: Int, of: Int): Int = if of == 0 { 0 } else { n * part / of }
 /// In the proportions of `by`, and together exactly `n`: the largest takes what the division leaves.
@@ -76,11 +75,11 @@ test "what is spread stays whole" {
 test "exact numbers take the place of the estimates" {
   const s = Snapshot {
     session_id: "s", turn_id: "t", step: 0, timestamp: 1, model: "m", usable: 20000, effective_max_output_tokens: 1000, total: 7000, free: 13000,
-    categories: { system_prompt: 3000, summary: 1000, skills: 0, tools: 500, messages: { user: 1500, assistant: 1000, function_result: 0, custom: 0 }, overhead: 0, hook_guidance: 0 },
+    categories: { system_prompt: 3000, summary: 1000, skills: 0, tools: 500, messages: Some({ user: 1500, assistant: 1000 }), overhead: 0, hook_guidance: 0 },
     compacted: true, usage: Some({ input: 1000, cache_read: 9000, output: 50 }), autocompact: threshold_of(None, 20000),
   }
   const e = with_counts(s, 6000, 1500, "counter")
   expect e.total == 10000 && e.free == 10000 && e.estimator == Some("counter")
-  expect e.categories == { system_prompt: 4500, summary: 1500, skills: 0, tools: 1500, messages: { user: 1500, assistant: 1000, function_result: 0, custom: 0 }, overhead: 0, hook_guidance: 0 }
-  expect with_counts(s, 9000, 1500, "counter").categories.int_at("messages.user") == Some(0)
+  expect e.categories == { system_prompt: 4500, summary: 1500, skills: 0, tools: 1500, messages: Some({ user: 1500, assistant: 1000 }), overhead: 0, hook_guidance: 0 }
+  expect with_counts(s, 9000, 1500, "counter").categories.messages.map(m => m.user) == Some(0)
 }

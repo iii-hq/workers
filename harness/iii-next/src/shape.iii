@@ -1,0 +1,68 @@
+// Does a value have the shape that a JSON schema describes?
+
+/// Only what is surely wrong. A part of a schema that is not known here says nothing.
+fn breaches(schema: Json, v: Json, at: String = "", root: Json? = None, deep: Int = 0): String[] throws Never {
+  if deep > 64 { return [] }
+  const top = root.or(schema)
+  const here = if at == "" { "the value" } else { "`${at}`" }
+  schema.text_at("$ref") ?> { Some(r) => { return named_shape(top, r).map(s => breaches(s, v, at, Some(top), deep + 1)).or([]) }, None => {} }
+  const kinds = one_or_more(schema.get("type")).map(t => t.string()).compact()
+  if !kinds.is_empty() && !kinds.any(k => is_a(k, v)) { return ["${here}: ${v.text().take(80)} is no ${kinds.join(" or ")}"] }
+  const one_of = either(schema.get("enum").map(e => e.items()), schema.get("const").map(c => [c]))
+  if one_of.map(all => !all.contains(v)).or(false) { return ["${here} is none of ${one_of.or([]).map(o => o.text()).join(", ").take(300)}"] }
+  const choices = schema.items_at("anyOf").concat(schema.items_at("oneOf"))
+  const tried = choices.map(s => breaches(s, v, at, Some(top), deep + 1))
+  if !tried.is_empty() && tried.all(b => !b.is_empty()) { return if tried.len() == 1 { tried[0] } else { ["${here}: ${v.text().take(80)} has none of the shapes that it may have"] } }
+  const size = [
+    too_far(here, "characters", v.string().map(s => float(s.chars().len())), limit_in(schema, "minLength"), limit_in(schema, "maxLength")),
+    too_far(here, "entries", if is_a("array", v) { Some(float(v.items().len())) } else { None }, limit_in(schema, "minItems"), limit_in(schema, "maxItems")),
+    too_far(here, "", v.float(), limit_in(schema, "minimum"), limit_in(schema, "maximum")),
+  ].compact()
+  return size.concat(schema.items_at("allOf").flat_map(s => breaches(s, v, at, Some(top), deep + 1))).concat(wrong_fields(schema, v, at, top, deep)).concat(schema.get("items").filter(s => s.is_object()).map(s => v.items().indexed().flat_map(x => breaches(s, x.value, "${at}[${x.index}]", Some(top), deep + 1))).or([]))
+}
+fn wrong_fields(schema: Json, v: Json, at: String, top: Json, deep: Int): String[] throws Never {
+  if !v.is_object() { return [] }
+  const before = if at == "" { "" } else { "${at}." }
+  const fields = schema.get("properties").or({})
+  const names = v ?> { Object(all) => all.keys(), _ => [] }
+  const lacks = schema.items_at("required").map(r => r.string()).compact().filter(r => v.get(r) == None).map(r => "`${before}${r}` is missing")
+  const more = schema.get("additionalProperties")
+  return lacks.concat(names.flat_map(k => either(fields.get(k), more.filter(m => m.is_object())) ?> {
+    Some(s) => breaches(s, v.get(k).or(null), "${before}${k}", Some(top), deep + 1)
+    None => if more == Some(false) { ["`${before}${k}` is not known"] } else { [] }
+  }))
+}
+fn limit_in(schema: Json, key: String): Float? = schema.get(key).then(n => n.float())
+fn too_far(here: String, of: String, n: Float?, least: Float?, most: Float?): String? {
+  const have = n?
+  const what = if of == "" { "" } else { " ${of}" }
+  if least.map(l => have < l).or(false) { return Some("${here} is less than ${least.or(0.0)}${what}") }
+  return if most.map(m => have > m).or(false) { Some("${here} is more than ${most.or(0.0)}${what}") } else { None }
+}
+fn named_shape(top: Json, ref_: String): Json? {
+  if !ref_.starts_with("#") { return None }
+  return ref_.split("/").skip(1).fold(Some(top), (j, k) => j.then(j => j.get(k.replace("~1", "/").replace("~0", "~"))))
+}
+fn one_or_more(j: Json?): Json[] = j ?> { Some(List(all)) => all, Some(one) => [one], None => [] }
+fn is_a(want: String, v: Json): Bool = want ?> {
+  "string" => v.string() != None
+  "integer" => v.int() != None
+  "number" => v.float() != None
+  "boolean" => v.bool() != None
+  "null" => v == null
+  "array" => v ?> { List(_) => true, _ => false }
+  "object" => v.is_object()
+  _ => true
+}
+
+test "arguments are held against the schema" {
+  const s: Json = { "type": "object", additionalProperties: false, properties: { query: { "type": "string" }, limit: { "type": "integer" } }, required: ["query"] }
+  expect breaches(s, { query: "a", limit: 2 }) == []
+  expect breaches(s, { limit: "many", odd: 1 }) == ["`query` is missing", "`limit`: \"many\" is no integer", "`odd` is not known"]
+}
+test "a value is held against all of its schema" {
+  const s: Json = { "type": "object", properties: { tags: { "type": "array", items: { "$ref": "#/$defs/tag" }, minItems: 1 }, at: { "type": ["string", "null"] }, n: { anyOf: [{ "type": "integer" }, { "const": "all" }] } }, "$defs": { tag: { "enum": ["a", "b"] } } }
+  expect breaches(s, { tags: ["a", "b"], at: null, n: "all" }) == []
+  expect breaches(s, { tags: ["a", "c"], at: 1, n: 2 }) == ["`at`: 1 is no string or null", "`tags[1]` is none of \"a\", \"b\""]
+  expect breaches(s, { tags: [], n: "some" }) == ["`n`: \"some\" has none of the shapes that it may have", "`tags` is less than 1 entries"]
+}

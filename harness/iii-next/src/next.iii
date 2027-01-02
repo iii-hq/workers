@@ -48,7 +48,7 @@ fn next(t: Talk): Do {
   if t.failure != None { return if can_resume(t) { Resume } else { End(Failed) } }
   if !t.inbox.is_empty() { return Take }
   // A question ends the turn. When another call was held meanwhile, the model hears first what came of it.
-  if t.answered || t.replied && t.asked != None && !t.calls.any(c => c.hold != None) { return if is_due(t) { Compact } else { End(Completed) } }
+  if t.answered || t.replied && (t.asked != None || t.delivered) && !t.calls.any(c => c.hold != None) { return if is_due(t) { Compact } else { End(Completed) } }
   return if t.replied { Advance } else { Generate }
 }
 /// Another harness gets one message for each turn, once, and its worker reports how the turn ended.

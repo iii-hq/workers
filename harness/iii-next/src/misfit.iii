@@ -24,7 +24,7 @@ fn mended(c: Call): Mended {
 /// None when the arguments fit, so the function had another reason.
 fn misfit(c: Call, t: Talk): String? {
   const schema = schema_of(c)?
-  const wrong = breaches(schema, c.arguments, "")
+  const wrong = breaches(schema, c.arguments)
   if wrong.is_empty() { return None }
   const text = schema.without("$schema").without("title").text()
   const why = "[harness] These arguments do not match ${c.function_id}'s request schema: ${wrong.take(5).join("; ")}."
@@ -36,30 +36,3 @@ fn misfit(c: Call, t: Talk): String? {
 fn was_shown(id: String, session_id: String): Bool = window_of(session_id).rows.any(r => r.message.map(m =>
     m.text_at("function_id") == Some("engine::functions::info") && m.bool_at("is_error") != Some(true) && m.text().contains("\"${id}\"")
 ).or(false))
-/// Only what is surely wrong. A part of a schema that is not known here says nothing.
-fn breaches(schema: Json, v: Json, at: String): String[] throws Never {
-  const want = schema.text_at("type")
-  if want.map(w => !is_a(w, v)).or(false) { return ["`${at}`: ${v.text().take(80)} is no ${want.or("")}"] }
-  const fields = schema.get("properties").or({})
-  const lacks = if v.is_object() { schema.items_at("required").map(r => r.string()).compact().filter(r => v.get(r) == None).map(r => "`${at}${r}` is missing") } else { [] }
-  const names = v ?> { Object(all) => all.keys(), _ => [] }
-  const inside = names.flat_map(k => fields.get(k) ?> {
-    Some(s) => breaches(s, v.get(k).or({}), "${at}${k}")
-    None => if schema.bool_at("additionalProperties") == Some(false) { ["`${at}${k}` is not known"] } else { [] }
-  })
-  return lacks.concat(inside)
-}
-fn is_a(want: String, v: Json): Bool = want ?> {
-  "string" => v.string() != None
-  "integer" => v.int() != None
-  "number" => v.float() != None
-  "boolean" => v.bool() != None
-  "array" => v ?> { List(_) => true, _ => false }
-  "object" => v.is_object()
-  _ => true
-}
-test "arguments are held against the schema" {
-  const s: Json = { "type": "object", additionalProperties: false, properties: { query: { "type": "string" }, limit: { "type": "integer" } }, required: ["query"] }
-  expect breaches(s, { query: "a", limit: 2 }, "") == []
-  expect breaches(s, { limit: "many", odd: 1 }, "") == ["`query` is missing", "`limit`: \"many\" is no integer", "`odd` is not known"]
-}

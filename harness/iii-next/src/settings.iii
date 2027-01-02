@@ -14,6 +14,8 @@ config {
   function_timeout_ms: Int = 1800000,
   /// How often a provider that fails is asked again in a row, before the turn fails.
   max_transient_resumes: Int = 3,
+  /// How often the model may correct a result that was not accepted.
+  max_validation_retries: Int = 2,
   /// A result larger than this is left out, and the model hears what it was. 0 leaves out none.
   max_result_bytes: Int = 262144,
   /// When conversations compact by themselves. Off when nothing is said.

@@ -10,7 +10,7 @@ fn tools_of(p: FunctionPolicy?): Json[] {
   const tools = known_contracts(ids).map(f => tool(f.text_at("function_id").or(""), f.text_at("description").or(""), f.get("request_schema").or({ "type": "object" })))
   return tools.filter(t => is_own(t)).concat(own).concat(tools.filter(t => !is_own(t)).sorted_by(t => t.text_at("name").or("")))
 }
-fn tools_for(t: Talk): Json[] = tools_of(t.options.functions).concat(if consults_of(t) == None { [] } else { source_tools() })
+fn tools_for(t: Talk): Json[] = tools_of(t.options.functions).concat(if consults_of(t) == None { [] } else { source_tools() }).concat(submit_tool(t))
 fn is_own(t: Json): Bool = t.text_at("name").or("").starts_with("harness::")
 fn tool(name: String, description: String, parameters: Json): Json = { name, description, parameters, execution_mode: "sequential" }
 

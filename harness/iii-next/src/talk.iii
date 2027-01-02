@@ -117,7 +117,9 @@ type Talk = {
   asked: String?,
   /// What the person always allows here.
   always: Allowed[] = [],
-  /// How often a hook sent the turn back to work.
+  /// How the turn hands over the JSON value that was asked for, and whether it did.
+  delivery: Delivery?, delivered: Bool = false,
+  /// How often the turn was sent back to work, by a hook or for a value that did not fit.
   sent_back: Int = 0,
   /// How full the context is.
   context: Snapshot?,

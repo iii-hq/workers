@@ -1,0 +1,73 @@
+// A turn that ends with a JSON value instead of words. The provider holds the model to the schema where it can. Otherwise the model
+// hands the value over with a tool of its own.
+
+export enum Deliverable by "type" {
+  Words_ "text",
+  /// A JSON value, which has the shape of `schema`.
+  Value "json" { schema: Json? },
+}
+enum Delivery { InReply "reply", Submitted "submit_result" }
+const SUBMIT = "submit_result"
+
+fn value_wanted(t: Talk): { schema: Json? }? = t.options.output ?> { Some(Value { schema }) => Some({ schema }), _ => None }
+/// How this turn hands its value over. It is looked up once.
+fn with_delivery(t: Talk): Talk throws Lost {
+  const w = value_wanted(t).filter(_ => t.delivery == None) ?> { Some(w) => w, None => { return t } }
+  const how = if w.schema.map(s => closes(s)).or(false) && has_structured_output(t) { InReply } else { Submitted }
+  return now_as(t, n => Some({ ..n, delivery: Some(how) }))?
+}
+fn has_structured_output(t: Talk): Bool {
+  const provider = t.options.provider ?> { Some(p) => p, None => { return false } }
+  return call("router::models::supports", { provider, id: t.options.model, capability: "structured_output" }) with { timeout: 10000 } ?> { Ok(a) => a.bool_at("supported") == Some(true), Err(_) => false }
+}
+/// A provider closes every object of the schema, so one that names no fields could only be empty there.
+fn closes(s: Json): Bool throws Never = s ?> {
+  List(all) => all.all(x => closes(x))
+  Object(_) => {
+    const of_object = if s.get("type") == None { s.get("properties") != None } else { one_or_more(s.get("type")).contains("object") }
+    const named = s.get("properties").map(p => p != {}).or(false)
+    const named_shapes = ["properties", "$defs", "definitions", "patternProperties"].map(k => s.get(k)).compact().flat_map(p => p ?> { Object(all) => all.values(), _ => [] })
+    const shapes = ["items", "prefixItems", "additionalItems", "anyOf", "allOf", "oneOf", "not", "if", "then", "else", "contains"].map(k => s.get(k)).compact()
+    (!of_object || named || s.get("additionalProperties") == Some(false)) && named_shapes.concat(shapes).all(x => closes(x))
+  }
+  _ => true
+}
+fn submit_tool(t: Talk): Json[] = if t.delivery != Some(Submitted) { [] } else {
+  [tool(SUBMIT, "Submit the final result for this turn. Call this exactly once when the job is done; its arguments are the turn's deliverable.", value_wanted(t).then(w => w.schema).or({ "type": "object" }))]
+}
+fn response_format(t: Talk): Json? = if t.delivery != Some(InReply) { None } else { value_wanted(t).map(w => { "type": "json", schema: w.schema }) }
+
+/// What is wrong with the value, if anything is.
+fn wrong_value(t: Talk, v: Json): String? {
+  const wrong = value_wanted(t).then(w => w.schema).map(s => breaches(s, v)).or([])
+  return if wrong.is_empty() { None } else { Some("result failed schema validation: ${wrong.take(10).join("; ")}") }
+}
+fn submitted(c: Call, t: Talk): Came {
+  const why = wrong_value(t, c.arguments)
+  change(t.session_id, n => if n.turn_id != t.turn_id { None } else { Some(why ?> { None => { ..n, result: Some(c.arguments), delivered: true }, Some(why) => turned_down({ ..n, result: Some(c.arguments) }, why) }) })
+  return why ?> { None => { content: said("result recorded"), is_error: false, details: null }, Some(why) => failed(why, "invalid_result") }
+}
+/// The model tries again, a few times.
+fn turned_down(t: Talk, why: String): Talk = if t.sent_back >= t.options.max_validation_retries.or(config.max_validation_retries) { { ..t, failure: Some({ code: UNFIT, message: why }) } } else { { ..t, answered: false, settled: false, sent_back: t.sent_back + 1 } }
+const UNFIT = "harness.output_contract_invalid"
+
+/// The turn may end when its value is there. None when it is, or when none is wanted.
+fn value_due(t: Talk): Talk? throws Lost {
+  if value_wanted(t) == None || t.delivered || t.ended_by != None { return None }
+  const text = t.result.then(r => r.string()).or("")
+  const value = if t.delivery == Some(InReply) { text.trim().json() } else { None }
+  const wrong = value ?> {
+    Some(v) => wrong_value(t, v)
+    None => Some(if t.delivery == Some(InReply) { "result is not valid JSON" } else { "this turn must produce its result by calling ${SUBMIT}; no ${SUBMIT} call was made" })
+  }
+  const why = wrong ?> { Some(why) => why, None => { return Some(now_as(t, n => Some({ ..n, result: value, delivered: true }))?) } }
+  const next_ = now_as(t, n => Some(turned_down(n, why)))?
+  if next_.failure == None { say_again(t, "Your previous result was not accepted: ${why}. Please provide a corrected result that satisfies the required output contract.") }
+  return Some(next_)
+}
+fn say_again(t: Talk, text: String) { add_custom(t.session_id, "e_${t.turn_id}_${t.step}_sent_back", "model_notice", { kind: "sent_back", text, at: now() }) }
+
+test "a provider is given only a schema that says all of its fields" {
+  expect closes({ "type": "object", properties: { a: { "type": "string" } } }) && closes({ "type": "object", additionalProperties: false })
+  expect !closes({ "type": "object" }) && !closes({ "type": "object", properties: { a: { "type": "array", items: { "type": "object" } } } })
+}

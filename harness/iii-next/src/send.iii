@@ -1,7 +1,7 @@
 // How words come in, and how a person sees and stops what runs.
 
 type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
-export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool?, reasoning: Effort?, compaction: CompactionStarted? }
+export type Sent = { session_id: String, turn_id: String, accepted: Bool, merged: Bool?, queued: Bool?, deduplicated: Bool?, reasoning: Effort?, compaction: CompactionStarted? }
 /// `/compact` was sent: no turn runs, and the compaction goes on by itself.
 export type CompactionStarted = { compaction_id: String, entry_id: String }
 enum SendError {
@@ -53,7 +53,7 @@ export fn send(
     Some(command) => {
       const t = load(id) ?> { Some(t) => t, None => throw InvalidRequest { why: "there is nothing to compact: no turn ran in this session yet" } }
       const compaction_id = new_compaction_id()
-      const sent = Sent { session_id: id, turn_id: t.turn_id, compaction: CompactionStarted { compaction_id, entry_id } }
+      const sent = Sent { session_id: id, turn_id: t.turn_id, accepted: true, compaction: CompactionStarted { compaction_id, entry_id } }
       idempotency_key ?> { Some(k) => { put(SENT, k, sent) }, None => {} }
       compact_later(t, command, compaction_id, entry_id) with { wait: false }
       return sent
@@ -81,7 +81,7 @@ fn sent_before(key: String, id: String): Sent? {
     if now() - there.int_at("claimed").or(0) > CLAIM && swap(SENT, key, there, claim).swapped { return None }
     sleep(250)
   }
-  return Some({ session_id: id, turn_id: "" })
+  return Some({ session_id: id, turn_id: "", accepted: true })
 }
 fn text_sent(message: Json): Json throws SendError = message ?> {
   Object(_) if !["user", "custom"].contains(message.text_at("role").or("user")) => throw WrongRole { role: message.text_at("role").or("") }
@@ -127,7 +127,7 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   // The first limits wait for a turn that has them.
   if before.filter(t => asks(t.options.functions) || !asks(limits)).map(t => steered({ ..t, options: { ..t.options, functions: limits } }, a)).or(false) {
     if asks(wants.functions) { change(id, t => Some({ ..t, options: { ..t.options, functions: policy_after(t.options.functions, wants.functions) } })) }
-    return { session_id: id, turn_id: before.map(t => t.turn_id).or(""), merged: true }
+    return { session_id: id, turn_id: before.map(t => t.turn_id).or(""), accepted: true, merged: true }
   }
   before.filter(t => t.side != None && t.turn_count == 0) ?> { Some(t) => name_side_chat(t, preview), None => {} }
   let waits = false
@@ -157,9 +157,9 @@ fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: 
   const turn_id = t.map(t => t.turn_id).or("")
   const effort = pick.map(p => p.effort)
   if t.map(t => t.cards.any(c => is_over(c))).or(false) { file_cards(id) with { wait: false } }
-  if !waits { return { session_id: id, turn_id, reasoning: effort } }
+  if !waits { return { session_id: id, turn_id, accepted: true, reasoning: effort } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
-  return { session_id: id, turn_id, queued: true, merged: true, reasoning: effort }
+  return { session_id: id, turn_id, accepted: true, queued: true, merged: true, reasoning: effort }
 }
 
 /// A message joins the turn that runs. When none does, it begins the next one.

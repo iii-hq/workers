@@ -88,7 +88,7 @@ export fn ask_person as "ask"(
 
 /// The harness answers `harness::ask` itself: the card is the answer, and the turn ends on it.
 fn keep_ask(c: Call, t: Talk): Came {
-  if t.depth > 0 || t.options.output.then(o => o.text_at("type")) == Some("json") { return unasked("harness::ask needs a human to answer and none is attached to this turn (sub-agent or structured-output turn); report blocked with your question instead") }
+  if t.depth > 0 || value_wanted(t) != None { return unasked("harness::ask needs a human to answer and none is attached to this turn (sub-agent or structured-output turn); report blocked with your question instead") }
   const r = c.arguments.read<AskRequest>() ?> { Some(r) => r, None => { return unasked("invalid harness::ask arguments: ${c.arguments.misread<AskRequest>().or("not what it takes")}") } }
   fault_of(r, 2, 4) ?> { Some(why) => { return unasked(why) }, None => {} }
   const at = now()
