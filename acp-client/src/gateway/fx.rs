@@ -33,7 +33,8 @@ pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
     temporary_probe: false,
     check_efforts: false,
     mode_env: None,
-    suffix: " (Manual only)",
+    access: super::profile::Access::Manual,
+    per_chat: false,
 };
 
 fn launch(env: &mut Env, path: String, model: &Model, _: &str) {
@@ -47,12 +48,7 @@ fn provider(speaks: Speaks) -> &'static str {
     settings::name(speaks)
 }
 
-fn prepare(
-    home: &Path,
-    env: &Env,
-    url: &str,
-    models: &[Model],
-) -> Result<Vec<Model>, String> {
+fn prepare(home: &Path, env: &Env, url: &str, models: &[Model]) -> Result<Vec<Model>, String> {
     let list = settings::build(env, url, models)?;
     profile::write(home, env, &list.text).map_err(|e| e.to_string())?;
     Ok(list.models)

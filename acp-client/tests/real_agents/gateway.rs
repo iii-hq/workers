@@ -1,4 +1,6 @@
 //! The real fx, Goose and Kilo with the worker's relay and a gateway on a free loopback port.
+#[path = "profiles.rs"]
+mod profiles;
 #[path = "streams.rs"]
 mod streams;
 
@@ -32,9 +34,16 @@ struct Gateway {
 type Shared = Arc<Mutex<Gateway>>;
 
 fn models(query: &str) -> Value {
-    let rows: Vec<_> = MODELS.iter().map(|(id, owner)| {
+    let mut models = MODELS.to_vec();
+    if std::env::var("REAL_AGENT").is_ok_and(|agent| profiles::entry(&agent).is_some()) {
+        models.push(("pictures/one", "other"));
+    }
+    let rows: Vec<_> = models.iter().map(|(id, owner)| {
+        let picture = *id=="pictures/one";
+        let reads = if picture {json!(["text","image"])} else {json!(["text"])};
+        let window = if picture {96000} else {128000};
         if query.starts_with("client_version=") {
-            json!({"slug":id,"context_window":128000,"max_tokens":8192,"visibility":"list","input_modalities":["text"],"default_reasoning_level":"low"})
+            json!({"slug":id,"context_window":window,"max_tokens":8192,"visibility":"list","input_modalities":reads,"default_reasoning_level":"low"})
         } else if query == "limit=1000" {
             json!({"id":id,"owned_by":owner,"display_name":id})
         } else {
@@ -61,7 +70,8 @@ async fn reply(state: Shared, req: Request<Incoming>) -> Result<Response<Body>, 
     let key = std::env::var("TOLD_GATEWAY_KEY").unwrap();
     if head.method == Method::POST
         && path.starts_with("/v1/messages")
-        && matches!(std::env::var("REAL_AGENT").as_deref(), Ok("kilo" | "goose"))
+        && (matches!(std::env::var("REAL_AGENT").as_deref(), Ok("kilo" | "goose"))
+            || head.headers.contains_key("x-api-key"))
     {
         assert_eq!(head.headers["x-api-key"].to_str().unwrap(), key);
         assert!(!head.headers.contains_key("authorization"));
@@ -115,7 +125,9 @@ async fn serve(listener: TcpListener, state: Shared) {
 
 async fn boot(agent: &str, url: String, idle: Option<Duration>) -> Real {
     let folders = tempfile::tempdir().unwrap();
-    let entry = if agent == "kilo" {
+    let entry = if let Some(profile) = profiles::entry(agent) {
+        profile
+    } else if agent == "kilo" {
         kilo_entry()
     } else if agent == "goose" {
         goose::gateway_entry(folders.path())

@@ -90,7 +90,10 @@ pub(super) async fn check_settings(real: &Real) {
     for mode in ["manual", "auto", "full"] {
         real.on(mode);
         let mut outcomes = Vec::new();
-        for (profile, model) in [("own", None), ("profiles/goose/fake", Some("iii-gateway/chat"))] {
+        for (profile, model) in [
+            ("own", None),
+            ("profiles/goose/fake", Some("iii-gateway/chat")),
+        ] {
             let path = root.join(profile).join("config/config.yaml");
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "{}\n").unwrap();
@@ -121,7 +124,10 @@ pub(super) async fn shared_profile(real: &Real) {
     use std::fs;
     use std::os::unix::fs::MetadataExt;
 
-    let config = real.folders.path().join("profiles/goose/fake/config/config.yaml");
+    let config = real
+        .folders
+        .path()
+        .join("profiles/goose/fake/config/config.yaml");
     let session = || {
         real.s
             .host

@@ -378,3 +378,38 @@ fn kilo_needs_a_longest_answer_and_an_unused_provider_name() {
         assert!(kilo::with_models(Some(bad), RELAY, &models).is_err());
     }
 }
+
+#[test]
+fn cline_has_a_catalog_beside_its_settings_and_the_word_only_at_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut env = BTreeMap::from([
+        (WORD.to_owned(), "process-only".to_owned()),
+        ("CLINE_DATA_DIR".to_owned(), "elsewhere".to_owned()),
+    ]);
+    let models = (cline::PROFILE.prepare)(dir.path(), &env, RELAY, &all()).unwrap();
+    assert_eq!(models.len(), 4);
+    assert!(models.iter().all(|m| !m.sees && m.efforts.is_empty()));
+    let read = |name: &str| {
+        let text = std::fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(!text.contains("process-only"));
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let registry = read("models.json");
+    assert_eq!(
+        registry["providers"]["iii-chat"]["models"]["made/up"]["maxInputTokens"],
+        56000
+    );
+    assert_eq!(
+        read("providers.json")["providers"]["iii-messages"]["settings"]["protocol"],
+        "anthropic"
+    );
+    (cline::PROFILE.launch)(
+        &mut env,
+        dir.path().to_str().unwrap().into(),
+        &models[0],
+        RELAY,
+    );
+    assert_eq!(env["CLINE_API_KEY"], "process-only");
+    assert_eq!(env["CLINE_PROVIDER"], "iii-responses");
+    assert!(!env.contains_key("CLINE_DATA_DIR"));
+}

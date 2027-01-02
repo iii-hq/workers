@@ -22,6 +22,7 @@ use tempfile::TempDir;
 
 use crate::cache::AgentCache;
 
+mod cline;
 mod files;
 pub(crate) mod fx;
 mod goose;
@@ -125,7 +126,7 @@ pub(crate) struct Handed {
     /// By the names the agent lists the models under.
     windows: Vec<(String, u64)>,
     /// The connections this profile read at startup, by bare model id.
-    pub(crate) profile_providers: BTreeMap<String, Option<&'static str>>,
+    pub(crate) profile_providers: BTreeMap<String, profile::Selection>,
 }
 
 impl Handed {
