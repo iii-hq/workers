@@ -196,7 +196,8 @@ mod tests {
         // `locks` has a line for each time the lock is asked for.
         let programs = r#"
             dumpsys() { case "$1 $2" in
-                "window policy") echo "  showing=$(head -n1 "$D/locks")"; sed -i 1d "$D/locks" ;;
+                "window policy") echo "  showing=$(head -n1 "$D/locks")"
+                    tail -n +2 "$D/locks" > "$D/rest"; mv "$D/rest" "$D/locks" ;;
                 "window displays") echo "mCurrentRotation=ROTATION_0" ;;
                 "trust ") echo " (current): deviceLocked=0" ;;
                 "input ") cat "$D/windows" ;;
