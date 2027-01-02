@@ -14,7 +14,7 @@ The functions, settings and texts of `../`. **Of the twelve formats only CSV is 
 - A ZIP package is told by its part `mimetype` or by the usual names of its parts. What the original reads besides, the
   content types and the manifest of a package without `mimetype`, is XML. Then the ending of the name decides.
   ZIP64 is not read.
-- The command line: `--config` with a first configuration in YAML, `--url` and `--manifest`.
+- The command line: `--url` and `--manifest`.
 
 ## What is there
 

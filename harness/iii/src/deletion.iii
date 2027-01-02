@@ -233,9 +233,9 @@ fn stop_members(d: Deletion) throws HarnessError execution { in_order } {
   for id in d.members {
     const r = get_turn_unhydrated(id)
     r ?> { Some(r) if !is_over(r.status) => {
-        fire(r.turn_id)
-        running.push(r)
-      }, _ => {} }
+      fire(r.turn_id)
+      running.push(r)
+    }, _ => {} }
   }
   let unsure: String[] = []
   for r in running {

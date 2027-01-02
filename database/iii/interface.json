@@ -15,7 +15,7 @@
     "src/connections.iii": "sha256:6d19ef4cae2fa139efeba9acae2bd61ad45671f28ae28010d6e69c16429091f0",
     "src/diagram.iii": "sha256:bc2bbd274da5ddbb7f975e8e8e9b449470a0f56a3e0f78ba3b434aaed9d5a5f7",
     "src/errors.iii": "sha256:320ef5ddb89fcfa80264294ec6f9d313462b71393b191fdd01f243cc0baf0e0b",
-    "src/explain.iii": "sha256:a03ba64d1209ef93f72a2b0de6f42a309ca2adb4da1cd04886a3624e6be77830",
+    "src/explain.iii": "sha256:9dcf5ceda9ae1f06deafce5e5647f6947e71ec95fcee80947f4dedc7d262c798",
     "src/filters.iii": "sha256:6dbf59e6b7f23dcc524632da31546a654f23d9827d44eebf511f0e4e445563c8",
     "src/format.iii": "sha256:380455478417a41a2a1170b7fcb64c76aecabea41d92ef3c255074d350d079b7",
     "src/health.iii": "sha256:cbcf65fc94bf7f2d86ee4ea564cb5927564870bb7538f263eff366ff987d31eb",
@@ -1039,9 +1039,12 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
+          "nobody says what `*` does",
           "nobody says what `configuration::get` does",
           "nobody says what `configuration::set` does",
-          "nobody says what `secrets::resolve` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does",
           "`Servers` is every machine"
         ],
         "varies": true
@@ -1153,6 +1156,337 @@
           "kind": "call",
           "function": "secrets::resolve",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_SECRETS_KEY",
+          "place": {
+            "variable": "III_SECRETS_KEY"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.XDG_CONFIG_HOME",
+          "place": {
+            "variable": "XDG_CONFIG_HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_COMPOSE_DIR",
+          "place": {
+            "variable": "III_COMPOSE_DIR"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
         },
         {
           "kind": "delete",
@@ -1330,6 +1664,14 @@
         },
         {
           "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
           "function": "configuration::get",
           "from": {
             "function": "configuration::get",
@@ -1346,9 +1688,25 @@
         },
         {
           "kind": "unknown",
-          "function": "secrets::resolve",
+          "function": "engine::functions::info",
           "from": {
-            "function": "secrets::resolve",
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
             "grade": "unknown"
           }
         }
@@ -5067,8 +5425,11 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
+          "nobody says what `*` does",
           "nobody says what `configuration::get` does",
-          "nobody says what `secrets::resolve` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does",
           "`Servers` is every machine"
         ],
         "varies": true
@@ -5168,6 +5529,337 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_SECRETS_KEY",
+          "place": {
+            "variable": "III_SECRETS_KEY"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.XDG_CONFIG_HOME",
+          "place": {
+            "variable": "XDG_CONFIG_HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_COMPOSE_DIR",
+          "place": {
+            "variable": "III_COMPOSE_DIR"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "delete",
           "name": "database:Secrets",
           "place": {
@@ -5343,6 +6035,14 @@
         },
         {
           "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
           "function": "configuration::get",
           "from": {
             "function": "configuration::get",
@@ -5351,9 +6051,25 @@
         },
         {
           "kind": "unknown",
-          "function": "secrets::resolve",
+          "function": "engine::functions::info",
           "from": {
-            "function": "secrets::resolve",
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
             "grade": "unknown"
           }
         }
@@ -5371,7 +6087,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `secrets::resolve` does",
+          "nobody says what `*` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does",
           "`Servers` is every machine"
         ],
         "varies": true
@@ -5465,6 +6184,337 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_SECRETS_KEY",
+          "place": {
+            "variable": "III_SECRETS_KEY"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.XDG_CONFIG_HOME",
+          "place": {
+            "variable": "XDG_CONFIG_HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_COMPOSE_DIR",
+          "place": {
+            "variable": "III_COMPOSE_DIR"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "write",
           "name": "database:Secrets",
           "place": {
@@ -5624,9 +6674,33 @@
         },
         {
           "kind": "unknown",
-          "function": "secrets::resolve",
+          "function": "*",
           "from": {
-            "function": "secrets::resolve",
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
             "grade": "unknown"
           }
         }
@@ -6695,9 +7769,12 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
+          "nobody says what `*` does",
           "nobody says what `configuration::get` does",
           "nobody says what `configuration::set` does",
-          "nobody says what `secrets::resolve` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does",
           "`Servers` is every machine"
         ],
         "varies": true
@@ -6801,6 +7878,337 @@
           "kind": "call",
           "function": "secrets::resolve",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_SECRETS_KEY",
+          "place": {
+            "variable": "III_SECRETS_KEY"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.XDG_CONFIG_HOME",
+          "place": {
+            "variable": "XDG_CONFIG_HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_COMPOSE_DIR",
+          "place": {
+            "variable": "III_COMPOSE_DIR"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
@@ -6986,6 +8394,14 @@
         },
         {
           "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
           "function": "configuration::get",
           "from": {
             "function": "configuration::get",
@@ -7002,9 +8418,25 @@
         },
         {
           "kind": "unknown",
-          "function": "secrets::resolve",
+          "function": "engine::functions::info",
           "from": {
-            "function": "secrets::resolve",
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
             "grade": "unknown"
           }
         }
@@ -8004,8 +9436,11 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
+          "nobody says what `*` does",
           "nobody says what `configuration::get` does",
-          "nobody says what `secrets::resolve` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does",
           "`Servers` is every machine"
         ],
         "varies": true
@@ -8055,6 +9490,337 @@
           "kind": "call",
           "function": "secrets::resolve",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_SECRETS_KEY",
+          "place": {
+            "variable": "III_SECRETS_KEY"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.XDG_CONFIG_HOME",
+          "place": {
+            "variable": "XDG_CONFIG_HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_COMPOSE_DIR",
+          "place": {
+            "variable": "III_COMPOSE_DIR"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -8115,6 +9881,14 @@
         },
         {
           "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
           "function": "configuration::get",
           "from": {
             "function": "configuration::get",
@@ -8123,9 +9897,25 @@
         },
         {
           "kind": "unknown",
-          "function": "secrets::resolve",
+          "function": "engine::functions::info",
           "from": {
-            "function": "secrets::resolve",
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
             "grade": "unknown"
           }
         }
@@ -8827,6 +10617,337 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Workers",
+          "place": {
+            "memory": "Workers"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_SECRETS_KEY",
+          "place": {
+            "variable": "III_SECRETS_KEY"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.XDG_CONFIG_HOME",
+          "place": {
+            "variable": "XDG_CONFIG_HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_COMPOSE_DIR",
+          "place": {
+            "variable": "III_COMPOSE_DIR"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "delete",
           "name": "database:Secrets",
           "place": {
@@ -9050,9 +11171,33 @@
         },
         {
           "kind": "unknown",
-          "function": "secrets::resolve",
+          "function": "*",
           "from": {
-            "function": "secrets::resolve",
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
             "grade": "unknown"
           }
         }
@@ -9063,7 +11208,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `secrets::resolve` does",
+          "nobody says what `*` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does",
           "`Servers` is every machine"
         ],
         "varies": true

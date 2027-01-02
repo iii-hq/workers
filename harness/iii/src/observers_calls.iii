@@ -59,7 +59,7 @@ fn agent_send_refusal(arguments: Json, caller_id: String): String? {
   }
 }
 fn foreign_send_refusal(harness: String?): String? = harness.filter(h => h != "" && h != "iii").map(h =>
-  "An agent cannot send to a conversation that runs in another harness (${h}). To give an agent there a task, call harness::spawn with \"harness\":\"${h}\" (and the session_id of a child you started there to give it another).")
+    "An agent cannot send to a conversation that runs in another harness (${h}). To give an agent there a task, call harness::spawn with \"harness\":\"${h}\" (and the session_id of a child you started there to give it another).")
 fn send_called(by: AgentCaller, arguments: Json): ResultData = send_from_call(arguments, by.session_id, true) ?> {
   Ok(answer) => result_of(answer)
   Err(e) => error_result(Some(e.code), "${SEND_ID}: ${e.message}")

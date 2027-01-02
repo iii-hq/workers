@@ -59,7 +59,7 @@ fn is_sign_in_error_line(line: String): Bool {
 }
 fn opens_with_sign_in_error(text: String): Bool =
   SIGN_IN_ERROR_LINES.any(w => text.starts_with(w)) ||
-    text.starts_with("api error: 401") && ["authentication_error", "invalid bearer token", "oauth token"].any(w => text.contains(w))
+  text.starts_with("api error: 401") && ["authentication_error", "invalid bearer token", "oauth token"].any(w => text.contains(w))
 /// An error or a reason of a Claude Code turn, as an agent may read it.
 fn without_claude_code_sign_in(text: String, failed: Bool): String =
   if failed && text.lines().any(l => is_sign_in_error_line(l)) { CLAUDE_CODE_SIGN_IN } else { without_sign_in_lines(text) }

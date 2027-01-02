@@ -17,7 +17,6 @@ fn argument(name: String): String? {
   return if all[i] == name { all.get(i + 1) } else { Some(all[i].after("=")) }
 }
 fn start() {
-  if argument("--config") != None { throw NotHere { why: "this worker reads no --config file: set the entry `${entry_id()}`" } }
   const port = argument("--http-port").then(p => p.int()).or(PORT)
   register_entry(port, DATA_DIR) ?> {
     Ok(_) => register_dates() ?> { Ok(_) => {}, Err(e) => log.warn("date and time preferences unavailable; using view defaults", { error: e.message }) }

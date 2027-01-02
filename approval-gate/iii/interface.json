@@ -15,7 +15,7 @@
     "src/resolve.iii": "sha256:a359367860d88e855d30eb6dc348abc0fc8c5e69671648d73908db2cdefe5936",
     "src/rules.iii": "sha256:012b4bf619c07194ed256ccc13d55d636cb16e110caab2488e5b20e19b27cc7f",
     "src/sessions.iii": "sha256:c4088ff7917186be3dea7d1e3305f6244527c3ccc26616a217aee1e5a7c8947e",
-    "src/settings.iii": "sha256:8bc1f9eabd2829577c26895bdfbd80118b4234c2a03e329d79b4ca9196d1d738"
+    "src/settings.iii": "sha256:079f99a7761137c3609326e0076171e32e44cdb6402acdafa066610f8d3074e2"
   },
   "functions": [
     {
@@ -156,13 +156,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -171,9 +168,105 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -190,22 +283,6 @@
             "memory": "Iii_config"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
-            "grade": "unknown"
-          }
         }
       ],
       "error_codes": [
@@ -391,13 +468,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -406,9 +480,105 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -425,22 +595,6 @@
             "memory": "Iii_config"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
-            "grade": "unknown"
-          }
         }
       ],
       "error_codes": [
@@ -521,12 +675,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::delete` does"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -535,11 +687,99 @@
           "evidence": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "state::delete",
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
           "from": {
             "function": "state::delete",
-            "grade": "unknown"
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
           }
         }
       ],
@@ -660,8 +900,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `engine::functions::info` does",
-          "nobody says what `engine::fx::check` does",
-          "nobody says what `state::get` does"
+          "nobody says what `engine::fx::check` does"
         ],
         "varies": true
       },
@@ -688,6 +927,28 @@
           "kind": "call",
           "function": "state::get",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -725,14 +986,6 @@
           "function": "engine::fx::check",
           "from": {
             "function": "engine::fx::check",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
             "grade": "unknown"
           }
         }
@@ -965,11 +1218,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `harness::filesystem::grants` does",
-          "nobody says what `session::get` does",
-          "nobody says what `state::delete` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
+          "nobody says what `*` does"
         ],
         "varies": true
       },
@@ -983,8 +1232,49 @@
         },
         {
           "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "harness::filesystem::grants",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "harness::filesystem::grants",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
           "function": "state::get",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -992,9 +1282,94 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::delete",
           "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -1018,47 +1393,72 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "approval::on-pending-created",
           "evidence": "in code"
         },
         {
           "kind": "unknown",
-          "function": "harness::filesystem::grants",
+          "function": "*",
           "from": {
-            "function": "harness::filesystem::grants",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::delete",
-          "from": {
-            "function": "state::delete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
+            "function": "*",
             "grade": "unknown"
           }
         }
@@ -1249,11 +1649,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `engine::functions::info` does",
-          "nobody says what `engine::fx::check` does",
-          "nobody says what `session::get` does",
-          "nobody says what `state::delete` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
+          "nobody says what `engine::fx::check` does"
         ],
         "varies": true
       },
@@ -1282,14 +1678,121 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::delete",
           "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -1305,6 +1808,63 @@
           "kind": "call",
           "function": "session::get",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -1342,38 +1902,6 @@
           "function": "engine::fx::check",
           "from": {
             "function": "engine::fx::check",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::delete",
-          "from": {
-            "function": "state::delete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -1581,12 +2109,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does"
-        ],
-        "varies": true
+        "gaps": [],
+        "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -1595,11 +2121,25 @@
           "evidence": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "state::get",
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
           "from": {
             "function": "state::get",
-            "grade": "unknown"
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
           }
         }
       ],
@@ -1785,18 +2325,38 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does"
-        ],
-        "varies": true
+        "gaps": [],
+        "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
           "kind": "call",
           "function": "state::get",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -1813,14 +2373,6 @@
             "memory": "Iii_config"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
         }
       ],
       "error_codes": [
@@ -2002,19 +2554,112 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -2036,22 +2681,6 @@
             "memory": "Iii_config"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
-            "grade": "unknown"
-          }
         }
       ],
       "error_codes": [
@@ -2315,12 +2944,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::list` does"
-        ],
-        "varies": true
+        "gaps": [],
+        "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -2329,11 +2956,25 @@
           "evidence": "in code"
         },
         {
-          "kind": "unknown",
-          "function": "state::list",
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
           "from": {
             "function": "state::list",
-            "grade": "unknown"
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::list",
+            "grade": "confirmed"
           }
         }
       ],
@@ -3039,14 +3680,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::delete` does",
-          "nobody says what `state::list` does",
-          "nobody says what `state::set` does"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -3055,6 +3692,102 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::list",
           "evidence": "in code"
@@ -3063,35 +3796,22 @@
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
           "function": "approval::on-pending-resolved",
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::delete",
-          "from": {
-            "function": "state::delete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::list",
-          "from": {
-            "function": "state::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -3135,14 +3855,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::delete` does",
-          "nobody says what `state::list` does",
-          "nobody says what `state::set` does"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -3151,43 +3867,126 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::list",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::list",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::delete",
           "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
           "function": "approval::on-pending-resolved",
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::delete",
-          "from": {
-            "function": "state::delete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::list",
-          "from": {
-            "function": "state::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -3329,13 +4128,10 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -3344,9 +4140,105 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -3363,22 +4255,6 @@
             "memory": "Iii_config"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
-            "grade": "unknown"
-          }
         }
       ],
       "error_codes": [
@@ -3502,15 +4378,21 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `Json::from` does",
+          "nobody says what `coder::read-file` does",
           "nobody says what `configuration::get` does",
           "nobody says what `configuration::set` does",
-          "nobody says what `harness::filesystem::grant` does",
-          "nobody says what `harness::function::resolve` does",
+          "nobody says what `engine::channels::create` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::functions::list` does",
+          "nobody says what `engine::fx::check` does",
+          "nobody says what `engine::observers::dispose` does",
+          "nobody says what `engine::observers::list` does",
+          "nobody says what `engine::workers::list` does",
           "nobody says what `ide::configuration-id` does",
-          "nobody says what `state::compare-and-set` does",
-          "nobody says what `state::delete` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
+          "nobody says what `secrets::resolve` does",
+          "nobody says what `state::get` does"
         ],
         "varies": true
       },
@@ -3523,9 +4405,105 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "function": "state::compare-and-set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::compare-and-set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -3534,11 +4512,828 @@
         },
         {
           "kind": "read",
+          "name": "harness:AliveNow",
+          "place": {
+            "memory": "AliveNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:TombstoneEpoch",
+          "place": {
+            "memory": "TombstoneEpoch"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:AliveNow",
+          "place": {
+            "memory": "AliveNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:AliveNow",
+          "place": {
+            "memory": "AliveNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Bodies",
+          "place": {
+            "memory": "Bodies"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Bodies",
+          "place": {
+            "memory": "Bodies"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Bodies",
+          "place": {
+            "memory": "Bodies"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:BodiesWritten",
+          "place": {
+            "memory": "BodiesWritten"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:BodiesWritten",
+          "place": {
+            "memory": "BodiesWritten"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:BodiesWritten",
+          "place": {
+            "memory": "BodiesWritten"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:ChangedTurns",
+          "place": {
+            "memory": "ChangedTurns"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:BookRead",
+          "place": {
+            "memory": "BookRead"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:BookTouched",
+          "place": {
+            "memory": "BookTouched"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:BookDoubted",
+          "place": {
+            "memory": "BookDoubted"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:BookTurns",
+          "place": {
+            "memory": "BookTurns"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:BookDoubted",
+          "place": {
+            "memory": "BookDoubted"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:BookMoment",
+          "place": {
+            "memory": "BookMoment"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:BookMoment",
+          "place": {
+            "memory": "BookMoment"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Cancels",
+          "place": {
+            "memory": "Cancels"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-turn-completed",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Cancels",
+          "place": {
+            "memory": "Cancels"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:WaitingDeletions",
+          "place": {
+            "memory": "WaitingDeletions"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:env.III_COMPOSE_NAMESPACE",
+          "place": {
+            "variable": "III_COMPOSE_NAMESPACE"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:HookBindings",
+          "place": {
+            "memory": "HookBindings"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:ConsultsKnown",
+          "place": {
+            "memory": "ConsultsKnown"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:ConsultsKnown",
+          "place": {
+            "memory": "ConsultsKnown"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Timers",
+          "place": {
+            "memory": "Timers"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-observers-changed",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Handles",
+          "place": {
+            "memory": "Handles"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::observers::dispose",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::child-report",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:SandboxAdapters",
+          "place": {
+            "memory": "SandboxAdapters"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:AnswersOnTheWay",
+          "place": {
+            "memory": "AnswersOnTheWay"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Cancels",
+          "place": {
+            "memory": "Cancels"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:AnswersOnTheWay",
+          "place": {
+            "memory": "AnswersOnTheWay"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-ask-settled",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:DailyPruned",
+          "place": {
+            "memory": "DailyPruned"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:DailyPruned",
+          "place": {
+            "memory": "DailyPruned"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "queue:harness-turn",
+          "place": {
+            "engine": "queue:harness-turn"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::turn",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::get",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-ask",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:CatalogNow",
+          "place": {
+            "memory": "CatalogNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Handles",
+          "place": {
+            "memory": "Handles"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:AnswersOnTheWay",
+          "place": {
+            "memory": "AnswersOnTheWay"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:LedgerCounts",
+          "place": {
+            "memory": "LedgerCounts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:LedgerCounts",
+          "place": {
+            "memory": "LedgerCounts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:AskTimers",
+          "place": {
+            "memory": "AskTimers"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:ItemTrees",
+          "place": {
+            "memory": "ItemTrees"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:ItemTrees",
+          "place": {
+            "memory": "ItemTrees"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:NoteRetries",
+          "place": {
+            "memory": "NoteRetries"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:NoteRetries",
+          "place": {
+            "memory": "NoteRetries"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:NoteRetries",
+          "place": {
+            "memory": "NoteRetries"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:AskTimers",
+          "place": {
+            "memory": "AskTimers"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:AskTimers",
+          "place": {
+            "memory": "AskTimers"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:RoutesNow",
+          "place": {
+            "memory": "RoutesNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Validators",
+          "place": {
+            "memory": "Validators"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "*",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Timers",
+          "place": {
+            "memory": "Timers"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Timers",
+          "place": {
+            "memory": "Timers"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Handles",
+          "place": {
+            "memory": "Handles"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Recoveries",
+          "place": {
+            "memory": "Recoveries"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Recoveries",
+          "place": {
+            "memory": "Recoveries"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "approval::evaluate",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
           "name": "approval-gate:InUse",
           "place": {
             "memory": "InUse"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -3546,7 +5341,2132 @@
           "place": {
             "memory": "Iii_config"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::fx::check",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Validators",
+          "place": {
+            "memory": "Validators"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:env.III_COMPOSE_FILE",
+          "place": {
+            "variable": "III_COMPOSE_FILE"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:OnTheWay",
+          "place": {
+            "memory": "OnTheWay"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:OnTheWay",
+          "place": {
+            "memory": "OnTheWay"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-needs-you",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Items",
+          "place": {
+            "memory": "Items"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:IndexCounts",
+          "place": {
+            "memory": "IndexCounts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:IndexCounts",
+          "place": {
+            "memory": "IndexCounts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Items",
+          "place": {
+            "memory": "Items"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:ItemTrees",
+          "place": {
+            "memory": "ItemTrees"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Items",
+          "place": {
+            "memory": "Items"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:StopsAsked",
+          "place": {
+            "memory": "StopsAsked"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Suspects",
+          "place": {
+            "memory": "Suspects"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Suspects",
+          "place": {
+            "memory": "Suspects"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:StepsHere",
+          "place": {
+            "memory": "StepsHere"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:StepsHere",
+          "place": {
+            "memory": "StepsHere"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:StepsHere",
+          "place": {
+            "memory": "StepsHere"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::channels::create",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::read-pipe",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:RouterAnswers",
+          "place": {
+            "memory": "RouterAnswers"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:RouterAnswers",
+          "place": {
+            "memory": "RouterAnswers"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::chat",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Flights",
+          "place": {
+            "memory": "Flights"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Flights",
+          "place": {
+            "memory": "Flights"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Flights",
+          "place": {
+            "memory": "Flights"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Calls_out",
+          "place": {
+            "memory": "Calls_out"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Calls_out",
+          "place": {
+            "memory": "Calls_out"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::read_pipe",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::abort",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:RouterAnswers",
+          "place": {
+            "memory": "RouterAnswers"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:LedgerPruned",
+          "place": {
+            "memory": "LedgerPruned"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:LedgerPruned",
+          "place": {
+            "memory": "LedgerPruned"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::update-message",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Written",
+          "place": {
+            "memory": "Written"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Written",
+          "place": {
+            "memory": "Written"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Use",
+          "place": {
+            "memory": "Use"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Use",
+          "place": {
+            "memory": "Use"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Places",
+          "place": {
+            "memory": "Places"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Places",
+          "place": {
+            "memory": "Places"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Done",
+          "place": {
+            "memory": "Done"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Done",
+          "place": {
+            "memory": "Done"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Places",
+          "place": {
+            "memory": "Places"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Done",
+          "place": {
+            "memory": "Done"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-message-updated",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::store::on-events",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "session-manager:Use",
+          "place": {
+            "memory": "Use"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-ask-relay",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:RoutesNow",
+          "place": {
+            "memory": "RoutesNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:SkillsNow",
+          "place": {
+            "memory": "SkillsNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-message-queued",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Validators",
+          "place": {
+            "memory": "Validators"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:RecoveriesRunning",
+          "place": {
+            "memory": "RecoveriesRunning"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:RecoveriesRunning",
+          "place": {
+            "memory": "RecoveriesRunning"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Recoveries",
+          "place": {
+            "memory": "Recoveries"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:OnTheWay",
+          "place": {
+            "memory": "OnTheWay"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-message-returned",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-turn-started",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:TokenCounts",
+          "place": {
+            "memory": "TokenCounts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:NotedModels",
+          "place": {
+            "memory": "NotedModels"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:NotedModels",
+          "place": {
+            "memory": "NotedModels"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:NotedModels",
+          "place": {
+            "memory": "NotedModels"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:env.III_COMPOSE_DIR",
+          "place": {
+            "variable": "III_COMPOSE_DIR"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:LastTick",
+          "place": {
+            "memory": "LastTick"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:LastTick",
+          "place": {
+            "memory": "LastTick"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "observe",
+          "function": "harness::hook::on-post-turn",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Deliveries",
+          "place": {
+            "memory": "Deliveries"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::supports",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:BookUnanswered",
+          "place": {
+            "memory": "BookUnanswered"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:BookRemoving",
+          "place": {
+            "memory": "BookRemoving"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:BookRemoved",
+          "place": {
+            "memory": "BookRemoved"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:LiveReservations",
+          "place": {
+            "memory": "LiveReservations"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:LiveReservations",
+          "place": {
+            "memory": "LiveReservations"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "Json::from",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:RootOf",
+          "place": {
+            "memory": "RootOf"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:RootOf",
+          "place": {
+            "memory": "RootOf"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:RootOf",
+          "place": {
+            "memory": "RootOf"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:TokenCounts",
+          "place": {
+            "memory": "TokenCounts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:RoutesNow",
+          "place": {
+            "memory": "RoutesNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:BookTurns",
+          "place": {
+            "memory": "BookTurns"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:LivenessCounts",
+          "place": {
+            "memory": "LivenessCounts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:LivenessCounts",
+          "place": {
+            "memory": "LivenessCounts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "directory::agents::get",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:Asking",
+          "place": {
+            "memory": "Asking"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:Installed",
+          "place": {
+            "memory": "Installed"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:Skills",
+          "place": {
+            "folder": null,
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:LocalSkills",
+          "place": {
+            "folder": null,
+            "config": "local_skills_folder",
+            "default": "skills/iii"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:Agents",
+          "place": {
+            "folder": null,
+            "config": "agents_folder",
+            "default": "agents"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:GlobalAgents",
+          "place": {
+            "folder": null,
+            "config": "global_agents_folder",
+            "default": ".iii/agents"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:AgentsSkills",
+          "place": {
+            "folder": null,
+            "config": "agents_skills_folder",
+            "default": ".agents/skills"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:GlobalAgentsSkills",
+          "place": {
+            "folder": null,
+            "config": "global_agents_skills_folder",
+            "default": ".agents/skills"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "data/iii-directory/nowhere"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:CompactingNow",
+          "place": {
+            "memory": "CompactingNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:CompactingNow",
+          "place": {
+            "memory": "CompactingNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:CompactingNow",
+          "place": {
+            "memory": "CompactingNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::patch-meta",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::on-meta-updated",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::on-compaction",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::get",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:SentRows",
+          "place": {
+            "memory": "SentRows"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:SentRows",
+          "place": {
+            "memory": "SentRows"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:SentRows",
+          "place": {
+            "memory": "SentRows"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::count_tokens",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:ChatNow",
+          "place": {
+            "memory": "ChatNow"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:LivenessNext",
+          "place": {
+            "memory": "LivenessNext"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "directory::skills::get",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Deliveries",
+          "place": {
+            "memory": "Deliveries"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Deliveries",
+          "place": {
+            "memory": "Deliveries"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "coder::read-file",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:NoBudgetTold",
+          "place": {
+            "memory": "NoBudgetTold"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:NoBudgetTold",
+          "place": {
+            "memory": "NoBudgetTold"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:MemoryOwners",
+          "place": {
+            "memory": "MemoryOwners"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:MemoryOwners",
+          "place": {
+            "memory": "MemoryOwners"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:MemoryOwners",
+          "place": {
+            "memory": "MemoryOwners"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:BudgetBoot",
+          "place": {
+            "memory": "BudgetBoot"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:BudgetBoot",
+          "place": {
+            "memory": "BudgetBoot"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:LiveReservations",
+          "place": {
+            "memory": "LiveReservations"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:ForeignStops",
+          "place": {
+            "memory": "ForeignStops"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:ForeignStops",
+          "place": {
+            "memory": "ForeignStops"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:ForeignStops",
+          "place": {
+            "memory": "ForeignStops"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:LivenessNext",
+          "place": {
+            "memory": "LivenessNext"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Passes",
+          "place": {
+            "memory": "Passes"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:Passes",
+          "place": {
+            "memory": "Passes"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:SummariesOnTheWay",
+          "place": {
+            "memory": "SummariesOnTheWay"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:SummariesOnTheWay",
+          "place": {
+            "memory": "SummariesOnTheWay"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::list",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:OwnerDoubts",
+          "place": {
+            "memory": "OwnerDoubts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:OwnerDoubts",
+          "place": {
+            "memory": "OwnerDoubts"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:OwnersSeen",
+          "place": {
+            "memory": "OwnersSeen"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:OwnersSeen",
+          "place": {
+            "memory": "OwnersSeen"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:BookTurns",
+          "place": {
+            "memory": "BookTurns"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:BookTouched",
+          "place": {
+            "memory": "BookTouched"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:BookTouched",
+          "place": {
+            "memory": "BookTouched"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:BookRead",
+          "place": {
+            "memory": "BookRead"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:WorkersAbsent",
+          "place": {
+            "memory": "WorkersAbsent"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:WorkersAbsent",
+          "place": {
+            "memory": "WorkersAbsent"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:Passes",
+          "place": {
+            "memory": "Passes"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:SummariesOnTheWay",
+          "place": {
+            "memory": "SummariesOnTheWay"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:JudgePauses",
+          "place": {
+            "memory": "JudgePauses"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "judge::evaluate",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "judge:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "judge:env.JUDGE_PROVIDER",
+          "place": {
+            "variable": "JUDGE_PROVIDER"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:JudgePauses",
+          "place": {
+            "memory": "JudgePauses"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:FamiliesSeen",
+          "place": {
+            "memory": "FamiliesSeen"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:FamiliesSeen",
+          "place": {
+            "memory": "FamiliesSeen"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:WorkersAbsent",
+          "place": {
+            "memory": "WorkersAbsent"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::observers::list",
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:ObservingAgain",
+          "place": {
+            "memory": "ObservingAgain"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:ObservingAgain",
+          "place": {
+            "memory": "ObservingAgain"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:SettledWords",
+          "place": {
+            "memory": "SettledWords"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:OwnersIgnored",
+          "place": {
+            "memory": "OwnersIgnored"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "harness:OwnersIgnored",
+          "place": {
+            "memory": "OwnersIgnored"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "harness:ObservingAgain",
+          "place": {
+            "memory": "ObservingAgain"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "harness:Disk",
+          "place": {
+            "folder": "/"
+          },
+          "from": {
+            "function": "harness::function::resolve",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
@@ -3562,6 +7482,17 @@
           "kind": "call",
           "function": "state::delete",
           "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::delete",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -3600,6 +7531,30 @@
           "kind": "call",
           "function": "configuration::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "Json::from",
+          "from": {
+            "function": "Json::from",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "coder::read-file",
+          "from": {
+            "function": "coder::read-file",
+            "grade": "unknown"
+          }
         },
         {
           "kind": "unknown",
@@ -3619,17 +7574,57 @@
         },
         {
           "kind": "unknown",
-          "function": "harness::filesystem::grant",
+          "function": "engine::channels::create",
           "from": {
-            "function": "harness::filesystem::grant",
+            "function": "engine::channels::create",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "harness::function::resolve",
+          "function": "engine::functions::info",
           "from": {
-            "function": "harness::function::resolve",
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::list",
+          "from": {
+            "function": "engine::functions::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::fx::check",
+          "from": {
+            "function": "engine::fx::check",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::observers::dispose",
+          "from": {
+            "function": "engine::observers::dispose",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::observers::list",
+          "from": {
+            "function": "engine::observers::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
             "grade": "unknown"
           }
         },
@@ -3643,17 +7638,9 @@
         },
         {
           "kind": "unknown",
-          "function": "state::compare-and-set",
+          "function": "secrets::resolve",
           "from": {
-            "function": "state::compare-and-set",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::delete",
-          "from": {
-            "function": "state::delete",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         },
@@ -3662,14 +7649,6 @@
           "function": "state::get",
           "from": {
             "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
             "grade": "unknown"
           }
         }
@@ -3858,19 +7837,112 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does"
-        ],
+        "gaps": [],
         "varies": true
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::on-changed",
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -3892,22 +7964,6 @@
             "memory": "Iii_config"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::set",
-          "from": {
-            "function": "state::set",
-            "grade": "unknown"
-          }
         }
       ],
       "error_codes": [

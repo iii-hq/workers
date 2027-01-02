@@ -22,7 +22,7 @@ What differs:
 - When the `shell` worker is gone, the turn ends with an error after a minute of silence. After its last answer a program has
   11 minutes to end.
 - The nested settings (`defaults`, `terminal`) say their defaults in their descriptions.
-- There is no `config.yaml` and no `--config`: the settings are in the entry `claude-code` of the configuration worker. The
+- There is no `config.yaml`: the settings are in the entry `claude-code` of the configuration worker. The
   address of the engine is `III_URL`.
 - Five observers of `session-manager` are always there. The original has them only while a status waits to be written.
 

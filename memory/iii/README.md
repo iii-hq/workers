@@ -14,7 +14,7 @@ tests/run.sh    # whole passes, with a state, sessions and a router that only pl
 
 What is not there:
 
-- `--config`, `--manifest` and `III_MEMORY_UI_WATCH`.
+- `--manifest` and `III_MEMORY_UI_WATCH`.
 
 What differs:
 

@@ -7,7 +7,7 @@
     "src/cloud.iii": "sha256:f94fbaa56d192f755350cbb660dd237d8a298b1b7fba398142338ae55734ebc0",
     "src/compose.iii": "sha256:c16d826609fcb9cdcc98fb3572bf4ff65d11b1ec1d39a2114c34e2f349190ef8",
     "src/conversations.iii": "sha256:261dd24292fc4656f597302499b52c440f617d3995137d495b9d378fd9371625",
-    "src/door.iii": "sha256:979dc90512ff41fadb83438119132f07cc06ed923c6ac6620fe1f0b64a23560b",
+    "src/door.iii": "sha256:5707bd7ca74cf63705c17fe800d2b19cce04c6abd553ec2a3a13fc1d01b7fa18",
     "src/fetch.iii": "sha256:a310d316f5076570cd72ee902f5fafa004d8231b24919023ae10353c1506f5ed",
     "src/folders.iii": "sha256:2256b61571e529da267fe4ffe733e1119efab021e09c9c4b7a6e49bed3c45769",
     "src/history.iii": "sha256:6fcf44b913b8d8a212bd7d69b6e1c78a9ae0810b39305da83c213f5c4d530bf6",
@@ -18,7 +18,7 @@
     "src/origin.iii": "sha256:09f00bff03fe1405eed0c93d6bcc8f76ceb316d25d836504eb82c98ef71444b3",
     "src/pages.iii": "sha256:3baa75c12d35e3730b5903357369af08f98f7166b44aa3696b76ac245bf987cb",
     "src/relay.iii": "sha256:bc87e8361fe879200ebc4a562b7aea8570c488756842b4f9f47bc6f4c8b1fbe4",
-    "src/schema.iii": "sha256:5dd182d2116f367466a10746ca9607350064e6df7948231371e3ba3774679988",
+    "src/schema.iii": "sha256:9ebf9bddf1b58cc342df29e3ba314b58160f8b6e7f73066bb33855a435b1b14f",
     "src/screens.iii": "sha256:412b75c411e82bbe05b2f78adbdd255d24cea3a9b92c42da3c94f7a07e3dc1c5",
     "src/serve.iii": "sha256:9604bf7ee5096406976597e776c5733da2cb208b13e88d3085e00a642579ea13",
     "src/settings.iii": "sha256:23e4d05a81651593c3adfdd72c399f06973182b7e54b38657903ef0dfe2d45db",
@@ -1371,7 +1371,6 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `session::get` does",
           "nobody says what `shell::workspace::validate` does"
         ],
         "varies": true
@@ -1383,6 +1382,63 @@
           "kind": "call",
           "function": "session::get",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -1398,14 +1454,6 @@
             "default": "data/ade"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "unknown",
@@ -1542,7 +1590,6 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `session::get` does",
           "nobody says what `shell::workspace::validate` does"
         ],
         "varies": true
@@ -1554,6 +1601,63 @@
           "kind": "call",
           "function": "session::get",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -1569,14 +1673,6 @@
             "default": "data/ade"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "unknown",
@@ -1643,7 +1739,6 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `session::get` does",
           "nobody says what `shell::workspace::validate` does"
         ],
         "varies": true
@@ -1655,6 +1750,63 @@
           "kind": "call",
           "function": "session::get",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -1680,14 +1832,6 @@
             "default": "data/ade"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "unknown",
@@ -1882,7 +2026,6 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `session::get` does",
           "nobody says what `shell::workspace::validate` does"
         ],
         "varies": true
@@ -1894,6 +2037,63 @@
           "kind": "call",
           "function": "session::get",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Heads",
+          "place": {
+            "memory": "Heads"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "session-manager:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Data",
+          "place": {
+            "folder": null,
+            "config": "adapter.config.data_dir",
+            "default": "data/session-manager"
+          },
+          "from": {
+            "function": "session::get",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "call",
@@ -1919,14 +2119,6 @@
             "default": "data/ade"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "session::get",
-          "from": {
-            "function": "session::get",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "unknown",
@@ -5657,14 +5849,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "ade:env.III_CONFIG_NAME",
-          "place": {
-            "variable": "III_CONFIG_NAME"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "name": "namespace:default",
           "function": "*",
@@ -5676,6 +5860,14 @@
         {
           "kind": "call",
           "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
           "evidence": "in code"
         },
         {
@@ -5973,6 +6165,17 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "http:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "http::configuration-id",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "call",
           "name": "namespace:default",
           "function": "configuration::get",
@@ -6023,6 +6226,261 @@
           "kind": "call",
           "function": "secrets::status",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_SECRETS_MANAGER_TOKEN",
+          "place": {
+            "variable": "III_SECRETS_MANAGER_TOKEN"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.XDG_CONFIG_HOME",
+          "place": {
+            "variable": "XDG_CONFIG_HOME"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_SECRETS_KEY",
+          "place": {
+            "variable": "III_SECRETS_KEY"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Key",
+          "place": {
+            "memory": "Key"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:env.III_COMPOSE_DIR",
+          "place": {
+            "variable": "III_COMPOSE_DIR"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Elsewhere",
+          "place": {
+            "folder": null,
+            "config": "env_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Settings",
+          "place": {
+            "folder": null,
+            "env": "XDG_CONFIG_HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:KeyFile",
+          "place": {
+            "folder": null,
+            "config": "key_file",
+            "default": "/dev/null"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Project",
+          "place": {
+            "folder": null,
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "secrets:Data",
+          "place": {
+            "folder": null,
+            "config": "data_dir",
+            "default": "data/secrets"
+          },
+          "from": {
+            "function": "secrets::status",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "read",
@@ -6323,25 +6781,9 @@
         },
         {
           "kind": "unknown",
-          "function": "http::configuration-id",
-          "from": {
-            "function": "http::configuration-id",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
           "function": "iii-telemetry::settings",
           "from": {
             "function": "iii-telemetry::settings",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "secrets::status",
-          "from": {
-            "function": "secrets::status",
             "grade": "unknown"
           }
         }
@@ -6354,9 +6796,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `configuration::get` does",
-          "nobody says what `http::configuration-id` does",
           "nobody says what `iii-telemetry::settings` does",
-          "nobody says what `secrets::status` does",
           "only the run says which namespace the call of `http::configuration-id` goes to",
           "only the run says which namespace the call of `secrets::status` goes to"
         ],

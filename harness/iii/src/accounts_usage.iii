@@ -223,7 +223,7 @@ fn segments_of(percent: Float, projects: ProjectCost[], no_project: Float, outsi
   const total = projects.fold(0.0, (sum, p) => sum + p.cost) + no_project + outside.or(0.0)
   if total <= 0.0 { return if outside != None { [Outside { percent }] } else { [] } }
   let out = projects.filter(p => p.cost > 0.0).sorted_by(p => p.project.name).sorted_by(p => 0.0 - p.cost).map(p =>
-    SplitSegment::InProject { project_id: p.project.id, name: p.project.name, color: p.project.color, percent: percent * p.cost / total })
+      SplitSegment::InProject { project_id: p.project.id, name: p.project.name, color: p.project.color, percent: percent * p.cost / total })
   if no_project > 0.0 { out.push(InNoProject { percent: percent * no_project / total }) }
   if outside.or(0.0) > 0.0 { out.push(Outside { percent: percent * outside.or(0.0) / total }) }
   return out

@@ -36,4 +36,4 @@ What is NOT there yet:
 - HTTP/2.
 - `http::on-config-change` is the function that the language makes for every worker with settings: it answers `null` and
   not `{ ok: true }`.
-- `--config` and `--manifest`.
+- `--manifest`.

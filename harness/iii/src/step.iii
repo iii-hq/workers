@@ -189,7 +189,7 @@ fn request_that_fits(turn_: TurnRecord, q: FitAsk, decision: AgentFunction[], ge
   while true {
     const f = fitted(r, { ..q, overhead: q.overhead + reserve }) ?> {
       Ok(f) => f
-      Err(e) => { 
+      Err(e) => {
         const why = overflow_in(e.message) ?> { Some(w) => w, None => throw e }
         return FitsNot { record: r, why, trouble: overflow_of(r.options) }
       }

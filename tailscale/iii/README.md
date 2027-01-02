@@ -21,4 +21,4 @@ The `tailscale` worker written in iii: 49 functions of this node and of the tail
 
 ## What is not there
 
-- `--config <file>`, which seeds the settings, and `--manifest`.
+- `--manifest`.

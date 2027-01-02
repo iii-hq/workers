@@ -63,7 +63,7 @@ fn codex_from_tmux(named: Bool): AccountFamily? throws HarnessError {
     if named { throw tmux_failed(TMUX_USAGE, c) }
     return None
   }
-  const failed = c ?> { Answered { value } => if value.get("codex").or(null).read<CodexUsage?>() == None { Some(unreadable(TMUX_USAGE)) } else { None }, _ => Some(tmux_failed(TMUX_USAGE, c)) }
+  const failed = c ?> { Answered { value } => if value.get("codex").or(null).read<CodexUsage ?> () == None { Some(unreadable(TMUX_USAGE)) } else { None }, _ => Some(tmux_failed(TMUX_USAGE, c)) }
   const usage = c ?> { Answered { value } => value.get("codex").then(v => v.read<CodexUsage>()), _ => None }
   if failed == None && usage == None { return None }
   const runs = runs_on("codex")

@@ -14,7 +14,7 @@ What is not there yet:
   for it. The other side of a bridge is there: all 29 `session::store::*` functions and `session::store::on-events`.
 - A change of `adapter` while the worker runs. It takes effect at the next start, and until then `session::config-status`
   says `rejected`. So nothing is told to observers again after such a change. All other settings apply at once.
-- `~/` in `data_dir`, and the options `--config` and `--manifest`.
+- `~/` in `data_dir`, and the option `--manifest`.
 
 What differs:
 

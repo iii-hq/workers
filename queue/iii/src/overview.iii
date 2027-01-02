@@ -127,9 +127,10 @@ fn left_of(topic: String, all: LeftBehind[]): Left {
 
 fn overview_of(name: String, left: LeftCounts?): OverviewQueue {
   const rules = rules_of(name)
-  const ids = Subscribers.list().filter(s => s.topic == name).map(s => s.id)
+  const here = Subscribers.list().filter(s => s.topic == name)
+  const ids = here.map(s => s.id)
   const internal = when_so(rules == None && !ids.is_empty() && ids.all(id => id.starts_with(ENGINE_OBSERVERS)))
-  const internal_to = keeper_of(name, AskedFor.get(name).or([]))
+  const internal_to = keeper_of(name, here.map(s => s.to).concat(AskedFor.get(name).or([])).unique())
   const missed = missed_of(name)
   const nobody_runs = if missed.functions.is_empty() { None } else { Some(missed.functions) }
   const bare = OverviewQueue { name, internal, internal_to, left_behind: left, depth: Some(None), running: Some(None), dlq_depth: Some(None), delivered: Some(None), failed: Some(None), config: rules, nobody_runs, nobody_runs_since: missed.since }

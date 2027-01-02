@@ -4,7 +4,7 @@
   "source": {
     "iii.worker.yaml": "sha256:6517021fc7c9ebbcc4ebb50a064776b7aaf8ab8dc6444b18946a2aa23e9d4b56",
     "src/agents.iii": "sha256:67d5f9be94a464d2cef68012fc9d64842dcf5701c7c245a3629e5d54a5ffe358",
-    "src/beside.iii": "sha256:8a73a035d7dc87b0077ca3403f34b18ad516088547bb94623caedbe5470161b1",
+    "src/beside.iii": "sha256:fee8b8e4d855f520fca1e6e347f3c2ebbef974491afc40bb12ae7fb7d7bd8f98",
     "src/catalog.iii": "sha256:7a7db0f9b92167450b30ddb07131e788d47116400be1d2899078766ec8bbfa57",
     "src/changes.iii": "sha256:fb1b2dce4f8b9e8939ba3f0ce140be89728f80f7538767ac4c968062a1e15448",
     "src/download.iii": "sha256:530ae2ea0b91a4d90398e47206259a891c7e4038c770db51d45fe190ea8d86d2",
@@ -36,7 +36,7 @@
     "src/semver.iii": "sha256:8ed1ad63acf110a958da460729963adeb8c6a5ce7933f4c967487668390d111d",
     "src/settings.iii": "sha256:81d398a3d2b7db6a2ebaf90b82316b4bade9255a209352ec10502caecc1866b4",
     "src/skills.iii": "sha256:ac765ae52fccdeb80848b38414107bb2651744ffdb22ec63f7b8cc26b7f06aa1",
-    "src/start.iii": "sha256:ab341bccfa38b4632de918423757b2a42fedca2e1bb718cc93484afed829f23a",
+    "src/start.iii": "sha256:8882b41b6a20b0f521f30451ad7345622f81388c465f3c266df8d51573287db9",
     "src/visible.iii": "sha256:4531ebc22016d1f8fb1ca5241483294f873517525a6c9a077a10ef71f3569165",
     "src/watch.iii": "sha256:580fecdaf0fe45c2f3a5024dd4cd722f83a6a7bbaca693d797f35904789d0bbc",
     "src/yaml.iii": "sha256:46cc7f42917cff3fbf14d5c32eae914f39babfa7fc972535b756132913f5123a",
@@ -15366,7 +15366,8 @@
         "type": "object",
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "Name of the system prompt whose file was removed."
           }
         },
         "required": [

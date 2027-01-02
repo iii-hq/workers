@@ -19,7 +19,7 @@ or Cloudflare, and never with a real service account. Moving a local object by a
 ## What is not there yet
 
 - Of the places where AWS looks for keys, these are missing: SSO, assumed roles, web identity and `credential_process`.
-- The options `--config`, `--manifest`, `--relay-max-sessions` and `--relay-memory-mib`. The last two are the environment
+- The options `--manifest`, `--relay-max-sessions` and `--relay-memory-mib`. The last two are the environment
   variables `STORAGE_RELAY_MAX_SESSIONS` and `STORAGE_RELAY_MEMORY_MIB`.
 
 ## What is different

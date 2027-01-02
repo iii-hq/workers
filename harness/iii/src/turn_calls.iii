@@ -244,7 +244,7 @@ fn spawn_in_step(r: TurnRecord, h: CallInHand, call_: PreCall, annotations: Map<
 // ── a call that a stop can cut off
 
 /// A target that never answers would keep the turn of the session, which the stop waits for. So the call runs aside, and a stop leaves it there.
-resource AnswersOnTheWay = memory<ResultData?>() aside
+resource AnswersOnTheWay = memory<ResultData ?> () aside
 fn invoke_unless_stopped(r: TurnRecord, c: PreCall, namespace: String?): ResultData? execution { in_order } {
   const by = AgentCaller { session_id: r.session_id, policy: r.options.functions, holds_lock: true }
   // These write by themselves, and are quick: they must not be cut off halfway.

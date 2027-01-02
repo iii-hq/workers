@@ -79,7 +79,7 @@ fn error_text(code: String, message: String): String = code ?> {
 fn run_message(queue: String, j: Job): Unit throws FileError {
   const since = now()
   const s = Serving.get(queue) ?> { Some(s) => s, None => { give_back(queue, j); return } }
-  deliver_through(s.id, j.payload) ?> {
+  deliver_through(s, j.payload) ?> {
     Ok(_) => done(queue, j.id)
     Err(NotDelivered { given, why }) => failed(queue, with_tries(j, [failure(since, error_text(given, why))]), int(s.rules.max_retries.or(3)), int(s.rules.backoff_delay_ms.or(1000)))
   }
@@ -193,7 +193,9 @@ fn when_there(queue: String, j: Job, e: Envelope): Int {
   }
 }
 enum Presence { There, Missing, Unknown }
-fn find_function(function_id: String, namespace: String): Presence = call("engine::functions::info", { function_id, namespace }) with { timeout: 5000 } ?> {
+/// A look of the queue for itself is in nobody's trace: this one is not recorded.
+const IN_NO_TRACE = "00-00000000000000000000000000000001-0000000000000001-00"
+fn find_function(function_id: String, namespace: String): Presence = call("engine::functions::info", { function_id, namespace }) with { timeout: 5000, trace: IN_NO_TRACE } ?> {
   Ok(found) => if found == null || found.get("error") != None { Missing } else { There }
   Err(e) => if "${e.code} ${e.message}".upper().contains("NOT_FOUND") { Missing } else { Unknown }
 }

@@ -4,18 +4,18 @@
   "source": {
     "iii.worker.yaml": "sha256:bf77e7779cdb8933b984e27c25e332df6f85c0cb34ea3d550d808caefa3b6365",
     "src/cut.iii": "sha256:cc38d066c5bead75e8823a38cec3af81652b31d932fcfbe9bbb39eb4780a8cd6",
-    "src/dispatch.iii": "sha256:e6a2d4f298772fe8358773d8b9bb8734ac0caf58d5bdfdfcaed85c690ca04c60",
+    "src/dispatch.iii": "sha256:f287c2c66c937faf101ff3728c8ce4f0e579aca1f4ace1a2c44f35c513c14817",
     "src/envelope.iii": "sha256:c47f601f1c6872d772fdc661218e0c99ad73778660860c4924583a7fbf59c9a1",
     "src/functions.iii": "sha256:e46049b8033f7372a2f4818648e743fad9179687167e2fadc429e57c806d6059",
     "src/insiders.iii": "sha256:26552a682583df555ec663ca1ca707ae368e6c5a03f361d17ea28bdcc5958027",
-    "src/life.iii": "sha256:28ed356b4bac835fc0cc3ad385939f86d24a70be6cddb9356e8795618435336c",
-    "src/overview.iii": "sha256:4042b2504153085ba6baaea217f09b8c0cd26a9d80c8970223fcd55e86399bcf",
-    "src/redis.iii": "sha256:9668efbb016355d1759539c88064075b7e9a80c27cefb61c7669205bfed7c49b",
+    "src/life.iii": "sha256:52f32751401c599b0df77326f7857d2a4aa7e3d823b4907e860d2b4016d2952c",
+    "src/overview.iii": "sha256:3b15da7f8eed84acd72c602b35159725d7686396753241d1df11e2ca582207f8",
+    "src/redis.iii": "sha256:7239a7bc8d9138c7b5a8ba052f89c8a0e41fb0659c49f13004708332f38d89bd",
     "src/screens.iii": "sha256:5f685dcecb6de98d914e1780a3d0ee9f8eb76fcfeb35fbc89d16018755fb8c6c",
     "src/settings.iii": "sha256:b01433216993fbdfc32903dd3c4aff1c167c8fd17f1717a0f9f6d326e0a21bb0",
     "src/steps.iii": "sha256:ec257da317c9bd095f1b83ee5a5bdcddadd462dca6bbfb275586577eb1f70282",
-    "src/store.iii": "sha256:2403d4c6de39aa5013a68bd7add723e0f65074b099ee8dd21838d98eab32c2e7",
-    "src/topics.iii": "sha256:b35d179b8bf067940d58050ccb6a2b47c437ee007808dbc68ed3d3fd70021b40",
+    "src/store.iii": "sha256:79306b8af2d6109b888edd8f0fc01cb54915bd41184d73ec817e5f9077e9e98e",
+    "src/topics.iii": "sha256:4e435fb9c534e02f8f86125aa99e4970352d2f9a261beb8082c19f220e595d35",
     "dist/native.js": "sha256:c5dc556efaa7a6fa1dc0848c504b0d848950e672242e7ae840e558b6f3b05b7e",
     "dist/native.widgets.json": "sha256:5f9eb2d6beec8ffa83a5f6725859713f2c7ccf6ee93b796db007b8972d7d86a8"
   },
@@ -1594,6 +1594,172 @@
       ]
     },
     {
+      "id": "queue::observer-2",
+      "description": "Runs after engine::on-workers-changed",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "queue:Changes",
+          "place": {
+            "memory": "Changes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Signals",
+          "place": {
+            "memory": "Signals"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Signals",
+          "place": {
+            "memory": "Signals"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Changes",
+          "place": {
+            "memory": "Changes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Callers",
+          "place": {
+            "memory": "Callers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Callers",
+          "place": {
+            "memory": "Callers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Lookups",
+          "place": {
+            "memory": "Lookups"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Callers",
+          "place": {
+            "memory": "Callers"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::observer-3",
+      "description": "Runs after engine::on-workers-changed",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "queue:Changes",
+          "place": {
+            "memory": "Changes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Signals",
+          "place": {
+            "memory": "Signals"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Signals",
+          "place": {
+            "memory": "Signals"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Changes",
+          "place": {
+            "memory": "Changes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Callers",
+          "place": {
+            "memory": "Callers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Callers",
+          "place": {
+            "memory": "Callers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Lookups",
+          "place": {
+            "memory": "Lookups"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Callers",
+          "place": {
+            "memory": "Callers"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
       "id": "queue::on-config-change",
       "description": "Runs after configuration::on-updated",
       "request": null,
@@ -1664,10 +1830,7 @@
           }
         },
         "required": [],
-        "title": "on_engine_change input",
-        "x-iii-args": [
-          "output"
-        ]
+        "title": "EngineCall"
       },
       "response": {
         "type": "object",
@@ -6223,6 +6386,8 @@
     }
   },
   "observes": [
-    "configuration::on-updated"
+    "configuration::on-updated",
+    "engine::on-functions-changed",
+    "engine::on-workers-changed"
   ]
 }

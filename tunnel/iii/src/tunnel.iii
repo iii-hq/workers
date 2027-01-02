@@ -1,7 +1,7 @@
 // What others call, and what runs by itself.
 
 fn start() {
-  if args().any(a => a == "--config" || a.starts_with("--config=") || a == "--local-config") { throw Unfit { why: "this worker reads no file with settings: set the entry `tunnel` of the configuration worker" } }
+  if args().any(a => a == "--local-config") { throw Unfit { why: "this worker reads no file with its own settings beside the entry: set the entry `tunnel` of the configuration worker" } }
   const c = stored()
   adopt_legacy(c.state_path)
   InForce.set("", c)

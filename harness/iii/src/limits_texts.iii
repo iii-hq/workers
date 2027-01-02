@@ -4,13 +4,13 @@
 
 /// Those of a shell are here too: they run nothing either.
 const ONLY_TEXT = (": [ [[ base64 basename break case cat cd chmod chown cksum cmp column comm continue cp cut date df diff dirname du " +
-  "echo egrep exit expand false fgrep file find fmt fold for grep head hexdump hostname id join jq kill ln ls mapfile md5sum mkdir " +
-  "mktemp mv nl nproc od paste popd printenv printf pushd pwd read readarray readlink realpath return rev rg rm rmdir select seq " +
-  "sha256sum shasum shift sleep sort stat strings tac tail tee test touch tr tree true type uname unexpand uniq unset wait wc which whoami").split(" ")
+    "echo egrep exit expand false fgrep file find fmt fold for grep head hexdump hostname id join jq kill ln ls mapfile md5sum mkdir " +
+    "mktemp mv nl nproc od paste popd printenv printf pushd pwd read readarray readlink realpath return rev rg rm rmdir select seq " +
+    "sha256sum shasum shift sleep sort stat strings tac tail tee test touch tr tree true type uname unexpand uniq unset wait wc which whoami").split(" ")
 /// Of git's subcommands. What a repository's own hooks and settings run is not on the line.
 const GIT_TEXT = ("add apply blame branch cat-file checkout cherry-pick commit describe diff fetch for-each-ref grep log ls-files " +
-  "ls-remote ls-tree merge merge-base mv notes pull push reflog reset restore rev-list rev-parse rm shortlog show show-ref stash " +
-  "status switch tag worktree").split(" ")
+    "ls-remote ls-tree merge merge-base mv notes pull push reflog reset restore rev-list rev-parse rm shortlog show show-ref stash " +
+    "status switch tag worktree").split(" ")
 const GH_TEXT = "api auth gist issue label pr project release run search status workflow".split(" ")
 /// Where they are found by a path. A `./grep` is a script of somebody's.
 const TEXT_FOLDERS = ["", "/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]

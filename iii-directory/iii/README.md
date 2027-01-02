@@ -13,7 +13,7 @@ into the program.
 - **The cross-encoder** that orders the first results of a search again. `hybrid` keeps the order that words and meaning give.
 - `provider::minilm::embed` belongs to a worker of its own. `function_search_model_path` and the download of the model do nothing
   here, and without that worker a search goes by words and by the judge.
-- `--config` ends the worker with an error that says so. `--url` and `--manifest` are not there.
+- `--url` and `--manifest`.
 
 ## What differs
 

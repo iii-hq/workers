@@ -5,7 +5,7 @@ The original is in `../src`. `sh build.sh` builds it.
 
 ## Not there yet
 
-- `--config` (the worker refuses to start with it), `--manifest`, and `injectable_ui: false`.
+- `--manifest`, and `injectable_ui: false`.
 - It has not run against an engine or a browser yet. What is checked is the types and the tests in `src`.
 
 ## What differs

@@ -28,7 +28,7 @@ These work in part:
 - A chosen country (`tts.accents`) picks a voice of Piper and goes along as the language. It does not pick a voice of the system, and a service is not told it as an accent.
 - `models::list` never has `faster_bytes`, and a download brings no program for the graphics card.
 - What an interrupted download left behind (`.tmp*.part`) is not swept away.
-- The `--config` file to start with, and the hot reload of the page.
+- The hot reload of the page.
 
 ## What differs
 

@@ -78,7 +78,7 @@ fn codex_usage(u: CodexUsage): AccountUsage =
   { as_of_ms: u.as_of_ms, windows: headline_windows(u.five_hour, u.week), plan: u.plan, credits: u.credits.map(c => { balance: c.balance, unlimited: c.unlimited }) }
 /// A headline window is full, and its reset is still ahead.
 fn is_at_limit(u: AccountUsage?, at: Int): Bool = u.map(u => u.windows.any(w =>
-  w.model == None && w.group == None && w.used_percent >= 100.0 && w.reset_since_read != Some(true) && w.resets_at_ms.or(None).map(r => r > at).or(false))).or(false)
+    w.model == None && w.group == None && w.used_percent >= 100.0 && w.reset_since_read != Some(true) && w.resets_at_ms.or(None).map(r => r > at).or(false))).or(false)
 fn account_state(signed_in: Bool, refused_: Bool, usage: AccountUsage?, at: Int): AccountState =
   if !signed_in { SignedOut } else if refused_ { NeedsSignIn } else if is_at_limit(usage, at) { AccountAtLimit } else { AccountOk }
 

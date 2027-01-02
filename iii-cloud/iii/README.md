@@ -45,4 +45,4 @@ Not there, and not registered:
 - Calls go over HTTP only, and not first through `/_iii/ws`. A redirect is answered as it is, and not followed.
 - A record leaves out a field that has no value. The original writes `null`.
 - `state.json` is readable by its owner only.
-- `--config`, `--url` and `--manifest` are not read: the settings are the entry `iii-cloud` of `configuration`.
+- `--url` and `--manifest` are not read.

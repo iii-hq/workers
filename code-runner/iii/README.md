@@ -27,4 +27,4 @@ teardown, the caps on `result`, `stdout` and `stderr`, what code of others may n
 - A call with a queue answers `null` to the code, and not the receipt of the queue.
 - A published function gets only the field `input` of what its caller sends, so **its callers have to say `{ input: .. }`**.
 - `request_format` and `response_format` are checked, but `engine::functions::info` would not show them.
-- `--config <file>`, `--manifest`, and `III_CODE_RUNNER_UI_WATCH`.
+- `--manifest`, and `III_CODE_RUNNER_UI_WATCH`.

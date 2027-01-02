@@ -147,7 +147,7 @@ fn heard(s: Subscriber, body: Reply) {
 /// The data of a message of this worker, or all of what somebody else published.
 fn unwrapped(m: Json): Json = m.get("__trace") ?> { Some(Object(_)) => m.get("data").or(m), _ => m }
 fn pass_on(s: Subscriber, data: Json) {
-  deliver_through(s.id, data) ?> { Ok(_) => {}, Err(e) => log.error("Failed to deliver queue message", { subscriber: s.id, topic: s.topic, error: e.message }) }
+  deliver_through(s, data) ?> { Ok(_) => {}, Err(e) => log.error("Failed to deliver queue message", { subscriber: s.id, topic: s.topic, error: e.message }) }
 }
 fn stop_listening_over_redis(queue: String) {
   Wires.get(queue) ?> { Some(c) => { c.close(); Wires.delete(queue) }, None => {} }

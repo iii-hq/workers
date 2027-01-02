@@ -30,5 +30,4 @@ What is NOT there yet:
 
 - The marks on traces (`iii.session.id`, `iii.tag.kind` ..): see `/home/user/gaps/pi.md`. The console does not group the spans of a
   turn by them.
-- `--config` with a seed file. The settings come from the `configuration` worker and have the defaults of the shipped `config.yaml`.
 - The whole was never run against a real `pi`: `shell::program::*` was not there when it was written.

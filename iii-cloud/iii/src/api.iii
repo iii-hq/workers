@@ -184,9 +184,7 @@ export fn dismiss_reset as "state::reset::dismiss"(): { dismissed: Int } throws 
   return { dismissed: if had { 1 } else { 0 } }
 }
 
-enum StartError { NoSeed says "--config is not read any more: change the entry iii-cloud of the configuration worker" }
 fn start() {
-  if args().any(a => a == "--config" || a.starts_with("--config=")) { throw NoSeed }
   load_records()
   resume()
   log.info("iii-cloud ready")

@@ -12,7 +12,7 @@ tests/run.sh    # whole passes, with a memory, a state and a router that only pl
 
 What is not there yet:
 
-- `--config` for the first settings, and `--manifest`.
+- `--manifest`.
 - The log line that says whether the cron heartbeat is active. The look at each half hour is there, as in the other one.
 
 What differs:

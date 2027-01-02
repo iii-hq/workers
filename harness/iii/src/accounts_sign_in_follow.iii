@@ -147,8 +147,8 @@ fn complete_sign_in(login_id: String, landed: ClaudeAccount?, deadline: Int) {
   if id != account { ended_without_account(account) }
   const is_default = s.map(s => s.global).or(t.before.default) == id
   const switched = if !t.make_default || is_default { DefaultMade { now: is_default } }
-    else if t.before.default == account && s != None { DefaultRefused { why: "another one was made the default meanwhile." } }
-    else { switch_by(id, deadline) }
+  else if t.before.default == account && s != None { DefaultRefused { why: "another one was made the default meanwhile." } }
+  else { switch_by(id, deadline) }
   const problem = switched ?> {
     DefaultRefused { why } => Some(SignInProblem { code: "default_unchanged", message: "Signed in, but it isn't the default account: ${why}", retry: NoRetry })
     _ => None

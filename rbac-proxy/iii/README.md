@@ -33,6 +33,6 @@ What is NOT there yet:
 - `rbac-proxy::on-config-change` is the function that the language makes: it answers `null`, without `applied_config`,
   `bound_host`, `bound_port` and `registration_namespace: true`. Who pins sessions to a namespace and asks for that last one
   refuses this proxy, though it does pin them.
-- `--config` and `--manifest`. With `--config` the worker does not start.
+- `--manifest`.
 - Loading again at once when its observer of the configuration becomes active: a change in the moment of the start waits for
   the next one.

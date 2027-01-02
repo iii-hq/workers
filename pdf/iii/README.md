@@ -14,6 +14,6 @@ answer`. All calls to it go through `reader` in `src/engine.iii`. Its functions 
 - A path that is not absolute starts at the folder that the worker runs in (`PWD`).
 - A file that is changed for another one after the check is refused. The original would read the other one.
 - A box that has not four numbers is refused with a text of its own.
-- `config.yaml` of `--config`, `--url` and `--manifest` are not there.
+- `--url` and `--manifest` are not there.
 
 `sh build.sh` builds it, with the page of `../ui`.

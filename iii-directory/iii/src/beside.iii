@@ -33,7 +33,7 @@ fn workers_found(query: String): Worker[] = registry_workers(search: Some(query)
 fn contracts_of(w: Worker): Owned[] {
   const card = whole_card(w.name)
   return card.map(c => c.api_reference.functions.filter(f => f.metadata.then(m => m.get("internal")).then(b => b.bool()) != Some(true) && !is_hidden_from_search(f.name))
-    .map(f => Owned { worker: w, entry: entry(f.name, f.description.or(""), field_names(f.request_schema)) })).or([])
+      .map(f => Owned { worker: w, entry: entry(f.name, f.description.or(""), field_names(f.request_schema)) })).or([])
 }
 fn whole_card(name: String): WorkerCard? = whole_worker({ name, by: "tag", value: "latest" }) ?> { Ok(c) => Some(c), Err(e) => { log.warn("registry search: info failed; skipping candidate", { error: e.message }); None } }
 fn installable_of(best: Owned[]): InstallableWorker[] = best.group_by(o => o.worker.name).values().take(MOST_INSTALLABLE).map(all => {

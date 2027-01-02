@@ -226,7 +226,7 @@ fn handed(args: ShellWord[]): String? {
 fn moves(args: ShellWord[], rest: Int): Bool {
   const named = args.map(w => w.hidden && may_become_iii(w.text) || is_iii(w.text))
   return args.take(args.len() - rest).indexed().any(w =>
-    w.value.hidden && (w.value.splits || may_be_an_option(w.value) && named.skip(w.index + 1).take(FEW).any(n => n)))
+      w.value.hidden && (w.value.splits || may_be_an_option(w.value) && named.skip(w.index + 1).take(FEW).any(n => n)))
 }
 /// Whether the shell may make `iii` of a hidden word: not of `*.rs`.
 fn may_become_iii(text: String): Bool = text.matches(r"[${=]") || "iii".ends_with(text.split_match(r"[*?\])]").last().or(text))

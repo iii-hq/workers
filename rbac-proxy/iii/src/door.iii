@@ -27,7 +27,6 @@ resource Live = memory<Relay>() aside
 resource Ending = memory<Bool>() aside
 
 fn start() {
-  if args().any(a => a == "--config" || a.starts_with("--config=")) { throw Unfit { why: "this worker reads no --config file: set the entry `${entry_id()}`" } }
   if env("RBAC_PROXY_INSTANCE").or("").trim() != "" || args().any(a => a.starts_with("--instance")) { throw Unfit { why: "this worker can not take an instance name yet, so it can not stand beside another proxy on one engine" } }
   const p = policy_of(stored())
   if p.named && p.engine_url != start_url() { log.warn("the stored engine_url differs from the URL this worker was started with and wins; if you did not set engine_url yourself, remove it from the configuration to follow the start URL") }

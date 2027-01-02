@@ -287,8 +287,8 @@ export fn entries(
 
   const start = prefix.or("")
   const there = if keys != None { named.unique().filter(k => State.get(scope, k) != None) }
-    else if start == "" { State.keys(scope) }
-    else { State.keys(scope).filter(k => k.starts_with(start)) }
+  else if start == "" { State.keys(scope) }
+  else { State.keys(scope).filter(k => k.starts_with(start)) }
   const total = if keys == None { there.len() } else { State.len(scope) }
   const left = cursor ?> {
     Some(c) => there.filter(k => if reverse { k < c } else { k > c })

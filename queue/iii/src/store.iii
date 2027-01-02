@@ -17,7 +17,7 @@ resource Totals = memory<Total>()
 /// `now`: the last change. `kept`: the one that the snapshot has.
 resource Revision = memory<Int>() aside
 /// Since when each one that was handed out runs. None for one that waits all the same.
-resource Running = groups<Int?>() aside
+resource Running = groups<Int ?> () aside
 
 type LineEnds = { first: Int, last: Int }
 type Total = { delivered: Int, failed: Int }
@@ -369,7 +369,7 @@ fn is_cut_short(text: String): Bool {
   const close = open.reverse().join("")
   // A `\u12` needs its other figures, and a word its other letters.
   const ends = if quoted { ["\"", "\":0", "\\\"", "0\"", "00\"", "000\"", "0000\"", "0\":0", "00\":0", "000\":0", "0000\":0"] }
-    else { ["", "0", ":0", "\"a\":0", "rue", "ue", "e", "alse", "lse", "se", "ull", "ll", "l"] }
+  else { ["", "0", ":0", "\"a\":0", "rue", "ue", "e", "alse", "lse", "se", "ull", "ll", "l"] }
   return (!open.is_empty() || quoted) && ends.any(e => "${text}${e}${close}".json() != None)
 }
 type Segment = { revision: Int, file: File }

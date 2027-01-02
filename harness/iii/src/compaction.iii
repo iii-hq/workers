@@ -126,7 +126,7 @@ type Summary = {
   read_up_to: String?,
   files: FileName[],
 }
-resource SummariesOnTheWay = memory<Summarised_?>() aside
+resource SummariesOnTheWay = memory<Summarised_ ?> () aside
 const STOP_POLL = 2000
 /// A stop can come from another process: the record is looked at too, now and then.
 fn summary_or_stop(a: CompactAsk, live: String?): Summarised_ {
@@ -194,7 +194,7 @@ fn settled_count(candidate: Shown[], live: String?): Int {
 }
 /// Whether something stands before the person's last message.
 fn has_earlier_exchange(settled: Shown[], notices: Int[]): Bool = settled.indexed().skip(1).any(s =>
-  s.value.message.role == User && !notices.contains(s.index) && !s.value.message.content.any(b => is_result_block(b)))
+    s.value.message.role == User && !notices.contains(s.index) && !s.value.message.content.any(b => is_result_block(b)))
 fn is_result_block(b: ContentBlock): Bool = b ?> { FunctionResult => true, _ => false }
 
 fn is_limit_failure(f: CompactFailure): Bool = f.kind == "usage_limit" || is_usage_limit(f.error_details)

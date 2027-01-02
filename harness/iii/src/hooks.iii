@@ -25,18 +25,8 @@ const HOOK_TIMEOUT = 5000
 /// For all the hooks of one point.
 const CHAIN_WITHIN = 600000
 
-/// Who starts to observe. The engine is asked for the target and the filters, which an observer's own arguments don't have; a hook that
-/// nobody can name must not join: it would guard nothing.
-type ObserverTarget = { function_id: String, .. }
-type ObserverInfo = { target: ObserverTarget, filters: Json?, .. }
-fn observer_info(id: String): ObserverInfo? = call("engine::observers::get", { id }) with { timeout: HOOK_TIMEOUT, namespace: "default" } ?> {
-  Ok(v) => v.read<ObserverInfo>()
-  Err(e) => {
-    log.warn("the engine does not know an observer", { observer: id, error: e.message })
-    None
-  }
-}
-fn hook_joins(point: HookPoint, id: String, asked_: Json): Unit throws HookRefused {
+/// Who starts to observe. `when` is its condition.
+fn hook_joins(point: HookPoint, id: String, asked_: Json, target: String, when: Json): Unit throws HookRefused {
   const args = asked_.read<HookArgs>() ?> { Some(a) => a, None => throw ConfigError { why: "invalid hook args: ${asked_.misread<HookArgs>().or("they do not fit")}" } }
   const closed = args.on_error ?> {
     None => closes_on_failure(point)
@@ -44,8 +34,7 @@ fn hook_joins(point: HookPoint, id: String, asked_: Json): Unit throws HookRefus
     Some("fail_open") => false
     Some(other) => throw ConfigError { why: "invalid on_error `${other}`" }
   }
-  const info = observer_info(id) ?> { Some(i) => i, None => throw ConfigError { why: "the engine did not say what this observer runs" } }
-  HookBindings.set(id, { observer_id: id, point, target: info.target.function_id, filters: info.filters.or({}), args, fail_closed: closed })
+  HookBindings.set(id, { observer_id: id, point, target, filters: when, args, fail_closed: closed })
 }
 /// Why the arguments of a validator can't be used.
 fn hook_args_misread(args: Json): String? {

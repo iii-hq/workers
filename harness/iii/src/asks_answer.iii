@@ -3,17 +3,17 @@
 /// Answer a durable ask; only human console/operator calls may answer.
 export fn answer_ask as "ask::answer"(session_id: String, question_id: String, answers: AskAnswer[]?, dismissed: Bool = false, by: AnswerBy, ..): AskEntry
   throws HarnessError metadata { internal: true } {
-  while true {
-    const before = get_ask(session_id, question_id)
-    refuse_message_channel(by)
-    const next = reserved(before, answers, dismissed, by)
-    if swap_ask(Some(before), next) {
-      cancel_ask_timer("ask-expiry:${ask_key(next)}")
-      note_ask(session_id, question_id)
-      return deliver_ask(next)
+    while true {
+      const before = get_ask(session_id, question_id)
+      refuse_message_channel(by)
+      const next = reserved(before, answers, dismissed, by)
+      if swap_ask(Some(before), next) {
+        cancel_ask_timer("ask-expiry:${ask_key(next)}")
+        note_ask(session_id, question_id)
+        return deliver_ask(next)
+      }
     }
   }
-}
 
 /// Dismiss a stale ask without telling the agent; only human console/operator calls may dismiss.
 export fn ask_dismiss as "ask::dismiss"(session_id: String, question_id: String, by: AnswerBy, ..): AskEntry throws HarnessError metadata { internal: true } {

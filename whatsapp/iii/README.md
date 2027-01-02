@@ -28,7 +28,7 @@ among the dependencies in `iii.worker.yaml`, since the registry does not have it
 - Meta's deliveries when `III_CONFIG_NAME` is not `whatsapp`. The path of that route cannot come from the settings yet. The
   worker logs an error at the start and answers 503.
 - Waiting for the database at the start.
-- `--manifest`, `--catalog`, `--collect-interface`, `--config`, `--local-config`, and `III_DISABLE_TRACE_PAYLOADS`.
+- `--manifest`, `--catalog`, `--collect-interface`, `--local-config`, and `III_DISABLE_TRACE_PAYLOADS`.
 - `whatsapp::on-config-change`. The language takes changes of the settings itself.
 
 ## What differs

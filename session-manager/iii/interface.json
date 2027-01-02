@@ -17,7 +17,7 @@
     "src/reading.iii": "sha256:681c674b34308017cdda568155cfe2b754432605fd7befe8bc3ec0f92e865ee8",
     "src/reads.iii": "sha256:a4616e77838abc39310851060783d05a02f5303a2c24a6f2c69ec35db696a5e1",
     "src/runs.iii": "sha256:253f547c2d204bd4d1842396cdf3ba31aa65984daa5628866deec6de45128e67",
-    "src/search.iii": "sha256:97aaec0ed66f5a94741c4b748ea3a1bce2614f624b50d69d00a7a0f395304239",
+    "src/search.iii": "sha256:03fcce56a23fea34214bbd28201e1676f4ae2249abc4912a90dd62842baf715d",
     "src/sessions.iii": "sha256:85b7aa919301632dc3d8d29fb72b04cfffc7ce6a97e4faa2b9062d010192e768",
     "src/settings.iii": "sha256:67456897c24d85ab29ff0f55926292a8f89b37ee702c0eb4eb18962373166022",
     "src/trees.iii": "sha256:6db030e5efce9de78e5f2fc7fc739ea6eea7707a1b9bf12fa4546ef7af69ae04",
@@ -15582,7 +15582,6 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `document::to-markdown` does",
           "nobody says what `engine::functions::info` does"
         ],
         "varies": true
@@ -15634,6 +15633,39 @@
         },
         {
           "kind": "read",
+          "name": "document:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "document::to-markdown",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "document:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "from": {
+            "function": "document::to-markdown",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "document:Disk",
+          "place": {
+            "folder": "/"
+          },
+          "from": {
+            "function": "document::to-markdown",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
           "name": "session-manager:Iii_config",
           "place": {
             "memory": "Iii_config"
@@ -15649,14 +15681,6 @@
             "default": "data/session-manager"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "document::to-markdown",
-          "from": {
-            "function": "document::to-markdown",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "unknown",

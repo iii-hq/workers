@@ -14,7 +14,7 @@ Each of these says so when it is called, with an error. Nothing is made up.
 - **Sub-agents**: `tmux::subagents::transcript`. `agent.subagents` is **always empty**, and `agent.state` comes from the screen alone. An
   agent whose own turn is over, while its sub-agents work, shows as idle.
 - macOS: ports and processes are read from `/proc`.
-- `--config`, `--manifest`, `--install-tmux`, and `III_CONFIG_NAME`.
+- `--manifest`, `--install-tmux`, and `III_CONFIG_NAME`.
 
 ## What differs
 

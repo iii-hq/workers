@@ -26,5 +26,5 @@ What differs:
 What is NOT there yet:
 
 - `bridge::on-config-change` is the function that the language makes: it answers `null` and not `{ ok: true }`.
-- `--config` and `--manifest`. With `--config` the worker does not start.
+- `--manifest`.
 - Messages beyond what one WebSocket frame may hold (16 MiB), for which the Rust SDK has channels.

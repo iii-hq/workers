@@ -44,7 +44,7 @@ fn compose_bound(id: String, payload: Json): Json {
 // ── one call
 
 /// The calls that are on their way: each has a bell, which rings when it is answered and when the engine's workers change.
-resource OnTheWay = memory<Dispatched_?>() aside
+resource OnTheWay = memory<Dispatched_ ?> () aside
 /// For who observes `engine::on-workers-changed`.
 fn note_engine_change() { for bell in OnTheWay.keys() { ring(bell) } }
 

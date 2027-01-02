@@ -7,7 +7,7 @@ ADE and the native app. All function ids, fields and error codes are those of th
 
 - **Smaller pictures.** With `width`, the whole picture is answered (`smaller` in `src/media.iii`).
 - A proxy of the environment for pictures and files. They are fetched directly.
-- `--config <file>`, which seeds the settings, `--manifest`, and `III_GITHUB_UI_WATCH`.
+- `--manifest` and `III_GITHUB_UI_WATCH`.
 
 ## What differs
 

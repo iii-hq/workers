@@ -15,7 +15,7 @@ run. `request`, `validate` and `checks` refuse what could not work.
   `propertyNames`, and no `$ref` to another document. What it does not know it lets pass. The texts of its faults are its own.
 - **Without `default_max_concurrency`** the number of processors comes from Linux, without the limit of a container. Elsewhere it is 1.
 - A JSON answer that can't be read is refused without the position of the fault.
-- `workflow::on-config-change` is the function that the language has under that name. There is no `--config` file to start from.
+- `workflow::on-config-change` is the function that the language has under that name.
 
 ## What is not there yet
 

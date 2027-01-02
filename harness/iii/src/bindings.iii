@@ -101,7 +101,7 @@ fn state_watch(b: Binding): StateWatch = b.source ?> {
 }
 /// What it observes, for its owner to read.
 fn source_text(b: Binding): String? = b.source.map(s =>
-  "`${s.function_id}`${s.args.map(a => " args ${a}").or("")}${s.filters.map(f => " filters ${f}").or("")}")
+    "`${s.function_id}`${s.args.map(a => " args ${a}").or("")}${s.filters.map(f => " filters ${f}").or("")}")
 
 /// The router makes every session's model call to a provider as its own, so no stamp tells the calls apart.
 fn is_unobservable_source(function_id: String): Bool = function_id.starts_with("provider::")

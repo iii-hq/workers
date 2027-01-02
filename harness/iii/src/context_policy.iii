@@ -1,6 +1,5 @@
 // Small answers about the context of a model, and the run settings that a person picked in the composer.
 
-
 /// Return the Harness context-pruning policy for a destination model without making a model request.
 export fn context_policy as "context-policy"(model: String, ..): {
   /// Whether aged function results may be pruned for this model.

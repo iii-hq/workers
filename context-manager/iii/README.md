@@ -23,4 +23,4 @@ What is different:
 What is not there:
 
 - A new `lease_dir` while the worker runs: it counts from the next start. A `lease_dir` with `~` ends the worker.
-- `--config <file>`: the first settings from a file. The worker logs that it does not read it. `--manifest` is not there.
+- `--manifest`.

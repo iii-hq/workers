@@ -17,7 +17,7 @@ What is NOT there yet:
   `acquire` keeps the lease, and the tunnel goes to `reconnecting` and then `failed`, with an `error` that says so. It never has
   a `public_url`. Set `provider: cloudflared`.
 - The data of `quick-tunnel` does not move by itself. The worker does not start and says which folder to rename.
-- `--config`, `--local-config` and `--manifest`. With the first two the worker does not start.
+- `--local-config` and `--manifest`. With the first the worker does not start.
 
 What differs:
 

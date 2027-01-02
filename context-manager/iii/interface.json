@@ -12,7 +12,7 @@
     "src/messages.iii": "sha256:f6b69e65a48d25d1d97bc6e0b9dee4884d4bc1a62aae6c4c8a657f501ffc57d8",
     "src/results.iii": "sha256:5838dc827bc823555c3a3a188fdc6973dffc0304c48cb407b6d7e9cf2f8cd5d5",
     "src/screens.iii": "sha256:9418ede83db7401931a8cbe4973732125dbd177422cdf091bab0696bdfd06059",
-    "src/settings.iii": "sha256:b8141342b33d98909c15411f3dc15ff3204bba54e5c397af620af01455ba12e4",
+    "src/settings.iii": "sha256:09e3793bd99a71fa4abcdb1fe5917d2b3425c2e8d2d28f4dc2983f1617ce5092",
     "src/summarise.iii": "sha256:6a43d2492f1a0b3c47d3532f803a41427cc2d6094696e25b6c3051cba6f5788d",
     "src/summary.iii": "sha256:bb9e7146b50035ef4c7e76d87b655171300f0cc1ccedaf7f1e7939ed4b0fbe7b",
     "src/tail.iii": "sha256:8df4bfe5f6f217523ebe2ac1f7e4b7fefed7e06c507438c1284ec5b838987521",
@@ -1680,8 +1680,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `engine::channels::create` does",
-          "nobody says what `router::chat` does",
-          "nobody says what `router::count_tokens` does"
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -1719,6 +1718,47 @@
         },
         {
           "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::count_tokens",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::count_tokens",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "router::count_tokens",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "router::count_tokens",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
           "name": "context-manager:Run",
           "place": {
             "memory": "Run"
@@ -1731,11 +1771,6 @@
           "place": {
             "memory": "Run"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
           "evidence": "in code"
         },
         {
@@ -1760,6 +1795,250 @@
           "kind": "call",
           "function": "router::chat",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Flights",
+          "place": {
+            "memory": "Flights"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Flights",
+          "place": {
+            "memory": "Flights"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Flights",
+          "place": {
+            "memory": "Flights"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Calls_out",
+          "place": {
+            "memory": "Calls_out"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Calls_out",
+          "place": {
+            "memory": "Calls_out"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::read_pipe",
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -1852,17 +2131,9 @@
         },
         {
           "kind": "unknown",
-          "function": "router::chat",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::chat",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::count_tokens",
-          "from": {
-            "function": "router::count_tokens",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }
@@ -2997,8 +3268,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `engine::channels::create` does",
-          "nobody says what `router::chat` does",
-          "nobody says what `router::count_tokens` does"
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -3056,6 +3326,39 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::count_tokens",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "router::count_tokens",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "router::count_tokens",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "engine::channels::create",
           "evidence": "in code"
@@ -3077,6 +3380,250 @@
           "kind": "call",
           "function": "router::chat",
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Flights",
+          "place": {
+            "memory": "Flights"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Flights",
+          "place": {
+            "memory": "Flights"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Flights",
+          "place": {
+            "memory": "Flights"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Calls_out",
+          "place": {
+            "memory": "Calls_out"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Calls_out",
+          "place": {
+            "memory": "Calls_out"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Listed",
+          "place": {
+            "memory": "Listed"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Pipes",
+          "place": {
+            "memory": "Pipes"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::read_pipe",
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Bells",
+          "place": {
+            "memory": "Bells"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "router::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -3169,17 +3716,9 @@
         },
         {
           "kind": "unknown",
-          "function": "router::chat",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::chat",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::count_tokens",
-          "from": {
-            "function": "router::count_tokens",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }

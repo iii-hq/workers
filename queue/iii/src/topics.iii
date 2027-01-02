@@ -12,7 +12,8 @@ resource Serving = memory<Subscriber>() aside
 
 /// `until` is None while somebody listens.
 type Route = { until: Int? }
-type Subscriber = { id: String, topic: String, key: String, rules: SubscriberRules }
+/// `to` is the function that it runs, and `when` which messages it takes.
+type Subscriber = { id: String, topic: String, key: String, to: String, when: Json, rules: SubscriberRules }
 /// How a subscriber wants its messages.
 type SubscriberRules = {
   /// `fifo` takes one at a time. Everything else is the same as leaving it out.
@@ -185,10 +186,10 @@ export event on_message as "on-message"(
   backoff_ms: Whole? also "backoffDelayMs",
   queue_config: SubscriberRules?,
   group: String?,
-) joins (id, asked) => {
+) joins (id, asked, to, when) => {
   if asked.topic.trim() == "" { throw InvalidArgs { why: "topic is required for a queue::on-message observer" } }
   if Subscribers.get(id) != None { throw IdConflict { id } }
-  subscribe(Subscriber { id, topic: asked.topic, key: key_of(id, asked.group), rules: rules_for(asked.queue_config, asked.max_retries, asked.backoff_ms) })
+  subscribe(Subscriber { id, topic: asked.topic, key: key_of(id, asked.group), to, when, rules: rules_for(asked.queue_config, asked.max_retries, asked.backoff_ms) })
 } leaves (id, asked) => {
   unsubscribe(id)
 } metadata { title: "A message arrived on a topic" }
@@ -198,8 +199,10 @@ enum NotDelivered { NotDelivered { given: String, why: String } says "${why}" }
 const ANSWERS_WITHIN = 1800000
 /// The message as the whole input of the target of one observer, and what it answers. The engine ends the call after its
 /// `observers.activation_timeout_ms`, and a message that the filters do not take is done without one.
-fn deliver_through(observer: String, message: Json): Json throws NotDelivered =
-  call("queue::on-message", message) with { through: observer, timeout: ANSWERS_WITHIN } ?> { Ok(answer) => answer, Err(e) => throw NotDelivered { given: e.code, why: e.message } }
+fn deliver_through(to: Subscriber, message: Json): Json throws NotDelivered {
+  if !to.when.takes({ input: message }) { return null }
+  return call("queue::on-message", message) with { through: to.id, timeout: ANSWERS_WITHIN } ?> { Ok(answer) => answer, Err(e) => throw NotDelivered { given: e.code, why: e.message } }
+}
 
 test "the topic of a queue" {
   expect topic_of("a::b::observer:x::@y") == "a::b"

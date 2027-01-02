@@ -19,7 +19,6 @@ What is different:
 
 What is not there:
 
-- `--config <file>`: the first settings from a file. With it the worker does not start, so nobody runs without the rules of
-  that file. `--manifest` is not there either.
+- `--manifest`.
 - In the schema of the settings, the parts of a rule and the patterns that the floor refuses. The worker refuses them itself.
 - Patterns in `matches` with `\p{..}` or `&&` in a set. Such a rule is refused, and then only the deny lines run.

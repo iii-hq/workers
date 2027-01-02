@@ -94,9 +94,9 @@ fn vocabulary(messages: DocMessage[]): String[] = messages.flat_map(x => words_i
 
 /// An assistant's message has its own origin for a stamp. What a person said has that of the first assistant's message
 /// that answers it, which is found by going up from each one to the assistant's message before it.
-fn stamps_of(nodes: Node[]): Map<String, Map<String, Json>?> {
+fn stamps_of(nodes: Node[]): Map<String, Map<String, Json> ?> {
   const by_id = nodes.key_by(n => n.id)
-  let stamps: Map<String, Map<String, Json>?> = map()
+  let stamps: Map<String, Map<String, Json> ?> = map()
   for a in nodes.filter(n => n.assistant).sorted_by(n => n.id).sorted_by(n => n.at) {
     stamps.set(a.id, a.origin)
     let next = a.parent

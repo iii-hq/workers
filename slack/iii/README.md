@@ -21,7 +21,7 @@ iiic test .
 
 ## What is not there
 
-- `--config <file>`, which seeds the settings, and `--manifest`.
+- `--manifest`.
 - A `${NAME}` in the settings that the engine can not fill in from its own environment. The Rust worker then looks into its own.
   A field that is left blank is read from the worker's environment, as there.
 - A test against a stand-in for Slack. The tests here are of the rules alone.

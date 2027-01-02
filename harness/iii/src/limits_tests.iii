@@ -537,8 +537,8 @@ test "every function a line names is found" {
 test "a command of many levels is not followed to the last" {
   for l in [["echo ", "\"$(", ")\""], ["echo ", "$((", "))"], ["echo `", "`", ""], ["echo ", "\${x:-\"", "\"}"], ["echo ", "*(", ")"], ["", "(", ")"],
     ["", "{ ", "}"], ["", "a=(", ")"], ["", "case x in x) ", ""], ["", "sh -c '", ""], ["", "env ", ""], ["", "x | ", ""], ["x '", "$", "'"], ["x '", "$(", ")'"]] {
-    expect read_shell(l[0] + l[1].repeat(3000) + "iii ps" + l[2].repeat(3000)) != Elsewhere
-  }
+      expect read_shell(l[0] + l[1].repeat(3000) + "iii ps" + l[2].repeat(3000)) != Elsewhere
+    }
 }
 test "mapfile runs what it is told to" {
   expect misread_as("Other", ["mapfile -C 'iii ps' -c 1 a < f", "mapfile -tC'iii ps' -c 1 a < f", "mapfile -C 'python3 run.py' -c 1 <<< 'iii ps'"]) == []

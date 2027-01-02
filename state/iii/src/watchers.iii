@@ -55,7 +55,7 @@ fn holds(v: Json?, op: String, operand: Json): Bool = op ?> {
   _ => false
 }
 fn fits_element(filter: Json, e: Json): Bool = fields(filter).entries().all(c =>
-  if c.key == "$and" { c.value.items().all(f => fits_element(f, e)) }
+    if c.key == "$and" { c.value.items().all(f => fits_element(f, e)) }
   else if c.key == "$or" { c.value.items().any(f => fits_element(f, e)) }
   else if c.key == "$not" { !fits_element(c.value, e) }
   else if c.key.starts_with("$") { holds(Some(e), c.key, c.value) }
@@ -64,7 +64,7 @@ fn all_hold(v: Json?, ops: Json): Bool = fields(ops).entries().all(o => holds(v,
 
 /// Whether the filter takes this input, with each condition on something unknown taken as `unknown`.
 fn fits(filter: Json, input: Json, k: Known, unknown: Bool): Bool = fields(filter).entries().all(c =>
-  if c.key == "$and" { c.value.items().all(f => fits(f, input, k, unknown)) }
+    if c.key == "$and" { c.value.items().all(f => fits(f, input, k, unknown)) }
   else if c.key == "$or" { c.value.items().any(f => fits(f, input, k, unknown)) }
   else if c.key == "$not" { !fits(c.value, input, k, !unknown) }
   else { fits_path(c.key.split("."), c.value, input, k, unknown) })

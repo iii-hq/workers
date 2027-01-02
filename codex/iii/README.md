@@ -25,6 +25,5 @@ What differs:
 
 What is NOT there yet:
 
-- `--config` with a seed file, and `--manifest`. The settings come from the `configuration` worker and have the defaults of the
-  shipped `config.yaml`.
+- `--manifest`.
 - The whole was never run against a real `codex`: `shell::program::*` was not there when it was written.

@@ -10,7 +10,7 @@ The same worker as the Rust one beside it: the same functions, series, events, t
 ## What differs
 
 - **Settings** are in the entry `system` of the configuration worker, with the names and defaults of `config.yaml`, and a change is there
-  at once. There is no `--config`, and a field that nobody knows is not refused.
+  at once. A field that nobody knows is not refused.
 - **A figure that is not known** is left out of `system::snapshot` where the original says `null` (`pressure`, `battery`, `cpu.usage`, ..).
   In lists (`cpu.cores`, the points of `system::history`) it is `null` as before.
 - Docker is asked at `/run/docker.sock` only.

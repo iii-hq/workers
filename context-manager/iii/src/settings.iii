@@ -37,7 +37,6 @@ fn misfit(stored: Json): String? {
   return stored ?> { Object(_) => stored.over(all).misread<Config>(), _ => Some("it is no object") }
 }
 fn start() {
-  if args().any(a => a == "--config" || a.starts_with("--config=")) { log.warn("this worker reads no seed configuration; relying on the stored configuration entry") }
   const id = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("context-manager")
   const stored: Json = call("configuration::get", { id }) with { namespace: "default", timeout: 5000 } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw Unfit { why: "it can not be read: ${e.code}: ${e.message}" } }
   misfit(stored) ?> { Some(why) => throw Unfit { why }, None => {} }

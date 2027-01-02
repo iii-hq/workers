@@ -74,8 +74,8 @@ export fn explain(
 fn class_of(label: String): NodeClass {
   const l = label.lower()
   return if l.contains("index") { Index } else if l.contains("scan") || l.contains("seek") { Scan } else if l.contains("join") || l.contains("nested loop") { Join }
-    else if l.contains("sort") || l.contains("b-tree") { Sort } else if l.contains("aggregate") || l.contains("group") { Aggregate }
-    else if l.contains("cte") || l.contains("subquery") { Cte } else if l.contains("limit") { Limit } else { Other }
+  else if l.contains("sort") || l.contains("b-tree") { Sort } else if l.contains("aggregate") || l.contains("group") { Aggregate }
+  else if l.contains("cte") || l.contains("subquery") { Cte } else if l.contains("limit") { Limit } else { Other }
 }
 fn plan_number(j: Json?): Float? = j ?> { Some(Int(n)) => Some(float(n)), Some(Float(f)) => Some(f), Some(Text(s)) => s.float(), _ => None }
 fn plan_text(j: Json?): String? = j ?> { Some(Text(s)) => Some(s), _ => None }

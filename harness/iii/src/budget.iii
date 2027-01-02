@@ -140,7 +140,7 @@ fn session_target(o: TurnOptions): BudgetTarget? throws HarnessError {
   return Some({ scope: BUDGET_SCOPE, key: root, max_total_tokens: o.max_total_tokens, max_cost_microusd: cost_limit_of(o.max_cost_usd) })
 }
 fn parallel_misfit(id: String, most: Int?): String? = most.then(n =>
-  if n < 1 { Some("max_parallel must be at least 1") } else if !id.starts_with(OBJECTIVE_PREFIX) { Some("max_parallel is accepted only on an objective ledger (an id starting with ${OBJECTIVE_PREFIX}), not on ${id}") } else { None })
+    if n < 1 { Some("max_parallel must be at least 1") } else if !id.starts_with(OBJECTIVE_PREFIX) { Some("max_parallel is accepted only on an objective ledger (an id starting with ${OBJECTIVE_PREFIX}), not on ${id}") } else { None })
 fn run_target(l: BudgetLedger): BudgetTarget throws HarnessError {
   const chars = l.id.char_count()
   if chars == 0 || chars > MAX_LEDGER_ID_CHARS { throw InvalidRequest { why: "options.budget_ledger.id must be 1 to ${MAX_LEDGER_ID_CHARS} characters" } }

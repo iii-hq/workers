@@ -6,7 +6,7 @@
     "src/leases.iii": "sha256:6ec8c0b495e7d661f4ac28953fa32d274cd4bd8dccdc728404351e25aac46911",
     "src/providers.iii": "sha256:10a3bab81d79e3ce11e064829e07dcbea45934c7ba7c833f879177e59d50f6c6",
     "src/settings.iii": "sha256:79f7ac2ccbe9c1d1aa01814e922fed092fdff6854af5881106025dd366f8ebc2",
-    "src/tunnel.iii": "sha256:e6906a626f6626836f2dfec94aa206c22b8264f21cddb01d02bc4fee31d26f11",
+    "src/tunnel.iii": "sha256:96966488f1612a60efbeea950c2195924a994c702cbc60a3620370c86666e273",
     "src/tunnels.iii": "sha256:9b3d2d0508677eb271fff1c685819333ddbe4d9a5ffda2079d26f6ddcc98401a"
   },
   "functions": [

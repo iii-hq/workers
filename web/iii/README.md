@@ -23,4 +23,4 @@ IPv4 address, and short or octal forms of an IP. The address that was checked is
 
 ## What is not there
 
-- `--config <file>`, which seeds the settings, and `--manifest`.
+- `--manifest`.

@@ -4,7 +4,7 @@
   "source": {
     "iii.worker.yaml": "sha256:afb3f1ba9c7925357e601def0422453770cab38e30a0c1f88b5e13a243a41d12",
     "src/discovery.iii": "sha256:88434ed7c1241a0bc04ec006752f4cc039da2749e38c169dacf2a8cd9dcbf3e2",
-    "src/door.iii": "sha256:63833c04e54dc202428c365a0f08633a9d7bc9097057b3b756c854b429ad262e",
+    "src/door.iii": "sha256:8fbd59ada7f8fddf73c3047f3287653ce310ce0b9fa219f594125009d04a4f88",
     "src/frames.iii": "sha256:9e2d5da1496e73de42a1844e618bb939b9be69b8943daa67bbb328f6e2d67920",
     "src/gate.iii": "sha256:34e20ac648085c390444035832efae49e1e2eba289309343e70f598a71ca651c",
     "src/gate_test.iii": "sha256:1005e04e4a97f28495259287ba132194ac4118dd9fb496c8c38357c67deeb380",
@@ -876,14 +876,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "rbac-proxy:env.III_CONFIG_NAME",
-          "place": {
-            "variable": "III_CONFIG_NAME"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "name": "namespace:default",
           "function": "configuration::get",
@@ -895,6 +887,14 @@
         {
           "kind": "call",
           "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "rbac-proxy:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
           "evidence": "in code"
         },
         {

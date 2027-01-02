@@ -131,7 +131,7 @@ fn heal_card(card: AskEntry, rows: LoadedEntry[], since: Int) throws HarnessErro
     // Only a message from before stamps can go unstamped.
     if m.sent_at < since && is_formatted_answer(card, m.text) || is_stamped(card.session_id, row.entry_id) {
       close_quietly(card.session_id, card.question_id, e =>
-        if is_open(e) && answered_by_message(e) && e.asked_at == card.asked_at { Some(closed_by_message(e, m.text)) } else { None })
+          if is_open(e) && answered_by_message(e) && e.asked_at == card.asked_at { Some(closed_by_message(e, m.text)) } else { None })
       return
     }
   }

@@ -5,7 +5,6 @@ folder above, which stays the one that is released.
 
 What is not there yet:
 
-- `--config` for the first settings.
 
 What differs:
 

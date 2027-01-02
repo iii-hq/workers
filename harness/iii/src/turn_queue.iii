@@ -92,7 +92,7 @@ fn watch_step(session_id: String, turn_id: String, step: Int, seen: Int?, due: I
 }
 /// None: the turn lives or is gone. Otherwise when it counts as an orphan.
 fn orphan_at(r: TurnRecord?, s: Suspect, here: Bool): Int? = r.filter(x =>
-  x.awaits_step() && x.turn_id == s.turn_id && x.step == s.step && !here && s.seen.map(at => at == x.updated_at).or(true)).map(x => x.updated_at + ORPHAN_AFTER)
+    x.awaits_step() && x.turn_id == s.turn_id && x.step == s.step && !here && s.seen.map(at => at == x.updated_at).or(true)).map(x => x.updated_at + ORPHAN_AFTER)
 fn follow_up(at: Int) execution { in_order } {
   for session_id in Suspects.keys() {
     const s = Suspects.get(session_id).filter(s => s.due <= at) ?> { Some(s) => s, None => { continue } }

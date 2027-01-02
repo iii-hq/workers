@@ -3,7 +3,7 @@
   "worker": "bridge",
   "source": {
     "iii.worker.yaml": "sha256:322c235cdfb17a21b4ee216b9f43806279b7f5291830b20e11f007c2c1da28cb",
-    "src/bridge.iii": "sha256:fa8f67dd373fb52306000505d545086121afb1569b14f0d01dcce09a11bfb8d6",
+    "src/bridge.iii": "sha256:b684f81849f69825ef70111e3cbb6f583ca82d718d648f4a3a131dd2d4a78f0f",
     "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
     "src/link.iii": "sha256:2cd7b7645327f96f5a74d2a40a5198f95506983a43816d19bdcb506676fa0315",
     "src/pause.iii": "sha256:32624e851c9f527ae220a0ee8c8ee7b6a3bfb34c954ca50ba7fd9021853d99f8",
@@ -245,14 +245,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "bridge:env.III_CONFIG_NAME",
-          "place": {
-            "variable": "III_CONFIG_NAME"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "name": "namespace:default",
           "function": "configuration::get",
@@ -264,6 +256,14 @@
         {
           "kind": "call",
           "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "bridge:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
           "evidence": "in code"
         },
         {

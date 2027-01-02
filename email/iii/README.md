@@ -25,7 +25,7 @@ iiic test .
 
 ## What is not there
 
-- `--config <file>`, which seeds the settings, and `--manifest`.
+- `--manifest`.
 - Character sets other than UTF-8, ISO 8859-1, ISO 8859-15 and Windows-1252. What can not be read is marked with U+FFFD.
 - A letter inside a letter is listed as an attachment, with its size. It is not read.
 - Rare entities of HTML, such as `&boxh;`, stay as they are in the text of a page.

@@ -34,7 +34,6 @@ enum BridgeError {
 }
 
 fn start() {
-  if args().any(a => a == "--config" || a.starts_with("--config=")) { throw CanNotStart { why: "this worker reads no --config file: set the entry `${entry_id()}`" } }
   const all = call("engine::workers::list", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw CanNotStart { why: "failed to query engine::workers::list: ${e.message}" } }
   if has_builtin(all) { throw CanNotStart { why: "cannot start the bridge worker: the built-in iii-bridge worker is active and already registers bridge.invoke / bridge.invoke_async (plus its forward and expose functions) on this engine — duplicate function registrations silently collide (last-write-wins). Remove iii-bridge from the engine config (a config.yaml that doesn't list it won't run it), then start this worker." } }
   const c = stored()?

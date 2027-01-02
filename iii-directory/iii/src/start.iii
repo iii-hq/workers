@@ -18,9 +18,7 @@ ade::ui::asset { kind: "script", path: "iii-directory/page.js" } ~> ui_content
 fn config_id(): String = of_env(env("III_CONFIG_NAME")).map(n => n.trim()).or("iii-directory")
 fn configuration_id(): { id: String } = { id: config_id() }
 
-enum StartError { NoSeed says "--config is not read any more: change the entry iii-directory of the configuration worker" }
 fn start() {
-  if args().any(a => a == "--config" || a.starts_with("--config=")) { throw NoSeed }
   Asking.set("first_by", uptime() + FIRST_ANSWER_WITHIN)
   offer(ui_content, "iii-directory::ui-content", about: "Serve the iii-directory worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).", metadata: { internal: true })
   offer(configuration_id, "directory::configuration-id", about: "Returns this directory instance's configuration entry ID, without its value.", metadata: { internal: true })

@@ -188,7 +188,7 @@ fn proofs_of(session_id: String, r: Receipt, e: LoadedEntry): Json[]? {
 }
 fn is_proof(p: Extraction, session_id: String, entry_id: String): Bool =
   p.version == 1 && p.session_id == session_id && p.entry_id == entry_id && p.turn_id != "" && p.turn_id.len() <= MOST_ID && ["on", "off", "unknown"].contains(p.policy) &&
-    (p.policy != "on" || p.bank.map(b => b != "" && b.len() <= MOST_ID).or(false)) && p.terminal.map(t => ["completed", "failed", "cancelled"].contains(t.status)).or(false)
+  (p.policy != "on" || p.bank.map(b => b != "" && b.len() <= MOST_ID).or(false)) && p.terminal.map(t => ["completed", "failed", "cancelled"].contains(t.status)).or(false)
 
 /// The memory's answer says whether it may learn from this message. It counts once for each turn.
 fn acknowledge_extraction(input: Json, answer: Json, entries: LoadedEntry[]) {
