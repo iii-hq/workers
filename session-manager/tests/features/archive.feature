@@ -163,13 +163,13 @@ Feature: session::archive, session::unarchive and session::sizes
     Then the response field "results" has length 2
     When I call "session::search" with:
       """
-      { "query": "walrus" }
+      { "query": "walrus", "archived": "exclude", "count_archived": true }
       """
     Then the response field "results" has length 1
     And the response field "archived_matches" is 2
     When I call "session::search" with:
       """
-      { "query": "walrus", "archived": "any" }
+      { "query": "walrus" }
       """
     Then the response field "results" has length 3
     And the response has no field "archived_matches"

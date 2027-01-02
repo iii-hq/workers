@@ -41,13 +41,17 @@ pub struct SearchRequest {
     pub kinds: Option<Vec<SessionKind>>,
     /// When true, leave out sub-agent sessions (metadata `spawned_by`).
     pub roots: Option<bool>,
-    /// By default, count archived matches without returning them.
-    /// Use `exclude` to skip them entirely, `only` for archived hits
-    /// or `any` for both. A session counts as archived when it or an ancestor
+    /// Keep hits by their session's archive state. Default `any`. A
+    /// session counts as archived when it or an ancestor
     /// (`parent_session_id`, else `side_chat_of`) has `metadata.archived_at`,
     /// so a hit in a sub-agent of an archived conversation is archived.
     #[serde(default)]
     pub archived: Option<ArchivedFilter>,
+    /// With `archived: "exclude"`: also say how many archived sessions match,
+    /// in `archived_matches`. They are searched for it, so it takes as long as
+    /// `any`. Default false.
+    #[serde(default)]
+    pub count_archived: Option<bool>,
     /// Search only the messages this entry `origin` subset covers: an
     /// assistant message whose own `origin` holds every key with an equal
     /// value, and the person's messages it answers. The title is not
@@ -197,8 +201,8 @@ pub struct SearchResponse {
     /// message holding every word, then looser hits; last, chats whose
     /// branch holds the query's single word. Newest first within each.
     pub results: Vec<SearchHit>,
-    /// Matching archived sessions left out by default. Absent when zero
-    /// or when `archived` was specified.
+    /// With `count_archived`: how many archived sessions match and were left
+    /// out. Absent when none does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_matches: Option<usize>,
     /// A newer search of the same `searcher` ended this one: `results` is

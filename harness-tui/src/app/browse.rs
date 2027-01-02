@@ -250,7 +250,8 @@ impl App {
             let result = engine
                 .call(
                     "session::search",
-                    json!({"query":query,"roots":true,"kinds":["user"],"limit":SEARCH_LIMIT}),
+                    json!({"query":query,"roots":true,"kinds":["user"],"limit":SEARCH_LIMIT,
+                        "archived":"exclude","count_archived":true}),
                 )
                 .await
                 .and_then(parse::<Hits>)

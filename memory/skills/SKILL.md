@@ -76,9 +76,7 @@ rule; point-in-time information belongs in memories.
   call `memory::recall` when one needs it.
 - Recall found nothing and the user says they told you before —
   `memory::conversations { "query": "..." }` searches this bank's past
-  conversations, one dated line per session.
-  Archived chats are left out unless you ask for `archived: "any"` or `"only"`.
-  Use 2 to 5 distinctive words:
+  conversations, one dated line per session. Use 2 to 5 distinctive words:
   every word must match, so with no lines try one word at a time. The line is
   often not the one with the answer: call it again with that line's
   `{ "session_id": "...", "entry_id": "..." }` to read the conversation around

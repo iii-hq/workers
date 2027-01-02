@@ -86,9 +86,8 @@ pub struct ConversationsRequest {
     /// Lines a search returns, 1 to 10 (default 5).
     #[serde(default)]
     pub limit: Option<u32>,
-    /// Archived chats are counted by default. Use `any` to include them,
-    /// `only` for archived chats or `exclude` to skip the count. A
-    /// session-manager that doesn't count them yet returns them by default.
+    /// Archived chats are left out and counted by default. Use `any` to
+    /// include them, `only` for archived chats or `exclude` to skip the count.
     #[serde(default)]
     pub archived: Option<ArchivedFilter>,
 }
@@ -410,8 +409,12 @@ where
         "kinds": ["user"], "roots": true,
         "origin": { "memory_bank": bank },
     });
-    if let Some(filter) = &archived {
-        payload["archived"] = json!(filter);
+    match &archived {
+        Some(filter) => payload["archived"] = json!(filter),
+        None => {
+            payload["archived"] = json!(ArchivedFilter::Exclude);
+            payload["count_archived"] = json!(true);
+        }
     }
     let reply = call("session::search", payload).await;
     let reply = match reply {
@@ -680,10 +683,12 @@ mod tests {
                 filter,
                 |_, payload| async move {
                     if expected.is_some() {
-                        assert!(payload.get("archived").is_none());
+                        assert_eq!(payload["archived"], "exclude");
+                        assert_eq!(payload["count_archived"], true);
                         Ok(json!({"results": [], "archived_matches": 3}))
                     } else {
                         assert_eq!(payload["archived"], "only");
+                        assert!(payload.get("count_archived").is_none());
                         Ok(json!({"results": []}))
                     }
                 },
@@ -722,6 +727,7 @@ mod tests {
         assert_eq!(
             calls[0].1,
             json!({"query": "ferry harbor", "limit": 20, "kinds": ["user"], "roots": true,
+                   "archived": "exclude", "count_archived": true,
                    "origin": {"memory_bank": "blog"}})
         );
     }

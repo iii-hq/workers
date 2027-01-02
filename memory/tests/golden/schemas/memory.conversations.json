@@ -24,7 +24,7 @@
           }
         ],
         "default": null,
-        "description": "Archived chats are counted by default. Use `any` to include them, `only` for archived chats or `exclude` to skip the count. A session-manager that doesn't count them yet returns them by default."
+        "description": "Archived chats are left out and counted by default. Use `any` to include them, `only` for archived chats or `exclude` to skip the count."
       },
       "bank": {
         "default": null,

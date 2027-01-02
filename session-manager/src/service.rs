@@ -578,13 +578,12 @@ impl SessionService {
         }
         // Before any transcript is read: a left-out session costs nothing.
         let forest = Forest::new(&all);
-        let count_only = match req.archived {
-            Some(filter) => {
-                retain_archived(&mut metas, &forest, filter);
-                None
-            }
-            None => Some(forest.archived_ids()),
-        };
+        let archived = req.archived.unwrap_or_default();
+        let counts = archived == ArchivedFilter::Exclude && req.count_archived == Some(true);
+        let count_only = counts.then(|| forest.archived_ids());
+        if !counts {
+            retain_archived(&mut metas, &forest, archived);
+        }
         let mut archived_matches = 0;
 
         let by_id: HashMap<&str, &SessionMeta> =
@@ -3623,6 +3622,7 @@ mod tests {
                 kinds: None,
                 roots: None,
                 archived: None,
+                count_archived: None,
                 origin: None,
                 searcher: None,
             })
@@ -3961,6 +3961,7 @@ mod tests {
                 kinds: None,
                 roots: None,
                 archived: None,
+                count_archived: None,
                 origin: None,
                 searcher: None,
             })
@@ -4066,6 +4067,7 @@ mod tests {
                 kinds: None,
                 roots: None,
                 archived: None,
+                count_archived: None,
                 origin,
                 searcher: None,
             })
@@ -4534,6 +4536,7 @@ mod tests {
                 kinds: None,
                 roots: Some(true),
                 archived: None,
+                count_archived: None,
                 origin: None,
                 searcher: None,
             })
@@ -5271,7 +5274,7 @@ mod tests {
         .await;
         let live = session_with(&service, "live", serde_json::json!({}), &["walrus live"]).await;
         service.archive(&root, None).await.expect("archive");
-        let search = |archived: Option<ArchivedFilter>, limit| {
+        let search = |archived: Option<ArchivedFilter>, count_archived, limit| {
             let service = &service;
             async move {
                 let reply = service
@@ -5281,6 +5284,7 @@ mod tests {
                         kinds: None,
                         roots: None,
                         archived,
+                        count_archived,
                         origin: None,
                         searcher: None,
                     })
@@ -5295,24 +5299,33 @@ mod tests {
                 (ids, reply.archived_matches)
             }
         };
-        assert_eq!(search(None, None).await, (vec![live.clone()], Some(2)));
-        assert_eq!(search(None, Some(1)).await, (vec![live.clone()], Some(2)));
+        let exclude = Some(ArchivedFilter::Exclude);
+        // Also where the archived matches alone would fill the limit.
+        for limit in [None, Some(1)] {
+            assert_eq!(
+                search(exclude, Some(true), limit).await,
+                (vec![live.clone()], Some(2))
+            );
+        }
         assert_eq!(
-            search(Some(ArchivedFilter::Exclude), None).await,
+            search(exclude, None, None).await,
             (vec![live.clone()], None)
         );
         let mut archived = vec![root, sub];
         archived.sort();
+        // Nothing is left out there, so nothing is counted.
         assert_eq!(
-            search(Some(ArchivedFilter::Only), None).await,
+            search(Some(ArchivedFilter::Only), Some(true), None).await,
             (archived.clone(), None)
         );
         archived.push(live);
         archived.sort();
-        assert_eq!(
-            search(Some(ArchivedFilter::Any), None).await,
-            (archived, None)
-        );
+        for any in [None, Some(ArchivedFilter::Any)] {
+            assert_eq!(
+                search(any, Some(true), None).await,
+                (archived.clone(), None)
+            );
+        }
     }
 
     /// P1: a whole-map write from a client holding an old copy neither

@@ -153,10 +153,10 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 whatever map it is given, and `session::fork` drops it.
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
-"any"`. The list defaults to `any` so tree walks and cascade deletes see every child.
-Search leaves archived chats out by default and reports their number in
-`archived_matches` when positive. Explicit `exclude` skips their transcripts
-and the count. The mention menus always leave archived conversations out:
+"any"` (default `any`, so the harness's tree walk and cascade delete still
+see every child). With `exclude`, `session::search` reads no archived transcript;
+add `count_archived: true` and it reads them too and says how many match in
+`archived_matches`, when any does. The mention menus always leave archived conversations out:
 `session::mention::search` never offers a session that counts as archived,
 and `session::attachments::mention::search` offers nothing for one. `session::list` also takes `order: "archived_desc"` (the
 own `archived_at`, newest first, then `updated_at`, then id; the unarchived

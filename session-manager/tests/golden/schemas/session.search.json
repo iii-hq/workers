@@ -4,7 +4,7 @@
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
       "ArchivedFilter": {
-        "description": "Which sessions `session::list` and `session::search` keep by archive state: `exclude` leaves out every session that counts as archived, `only` keeps only those, `any` (the list default) keeps every session. A session counts as archived when it or an ancestor (followed through `metadata.parent_session_id`, else `metadata.side_chat_of`) has `metadata.archived_at`, so a sub-agent or a side chat of an archived conversation is archived with it.",
+        "description": "Which sessions `session::list` and `session::search` keep by archive state: `exclude` leaves out every session that counts as archived, `only` keeps only those, `any` (the default) keeps every session. A session counts as archived when it or an ancestor (followed through `metadata.parent_session_id`, else `metadata.side_chat_of`) has `metadata.archived_at`, so a sub-agent or a side chat of an archived conversation is archived with it.",
         "enum": [
           "exclude",
           "only",
@@ -33,7 +33,15 @@
           }
         ],
         "default": null,
-        "description": "By default, count archived matches without returning them. Use `exclude` to skip them entirely, `only` for archived hits or `any` for both. A session counts as archived when it or an ancestor (`parent_session_id`, else `side_chat_of`) has `metadata.archived_at`, so a hit in a sub-agent of an archived conversation is archived."
+        "description": "Keep hits by their session's archive state. Default `any`. A session counts as archived when it or an ancestor (`parent_session_id`, else `side_chat_of`) has `metadata.archived_at`, so a hit in a sub-agent of an archived conversation is archived."
+      },
+      "count_archived": {
+        "default": null,
+        "description": "With `archived: \"exclude\"`: also say how many archived sessions match, in `archived_matches`. They are searched for it, so it takes as long as `any`. Default false.",
+        "type": [
+          "boolean",
+          "null"
+        ]
       },
       "kinds": {
         "description": "Session kinds to search. Default `[\"user\"]`.",
@@ -382,7 +390,7 @@
     },
     "properties": {
       "archived_matches": {
-        "description": "Matching archived sessions left out by default. Absent when zero or when `archived` was specified.",
+        "description": "With `count_archived`: how many archived sessions match and were left out. Absent when none does.",
         "format": "uint",
         "minimum": 0.0,
         "type": [
