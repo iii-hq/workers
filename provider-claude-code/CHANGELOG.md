@@ -236,7 +236,8 @@
   connection now ends after a minute without a byte.
 - **After a restart of the worker, a waiting message runs with questions.** A message
   that waited for a card kept "Skip permission prompts" from when it was sent, also when
-  the person had turned it off by then. The next message has the setting as it is.
+  the person had turned it off by then. It waits until Claude Code is idle and can
+  restart with questions. The next message has the setting as it is.
 - **The worker raises its own limit of open files** at startup, to 65,536 (10,240 on
   macOS), or to the system's own maximum where that is lower, as the ide worker does.
 - **The first message on a new computer gets its reply.** Where Claude Code was

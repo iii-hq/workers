@@ -3908,6 +3908,41 @@ esac
         w.stop();
     }
 
+    // Prevents: a message that is to run with permission questions typed into
+    // the work of a Claude Code that skips them.
+    #[tokio::test]
+    async fn a_message_that_asks_waits_for_a_claude_code_that_skips_to_be_idle() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let (w, _) = held_at_launch(root, false).await;
+        std::fs::write(root.join("busy"), "").unwrap();
+        until("the asking turn ended", || ended(&w, "t1")).await;
+        w.with("c1", |s| {
+            s.behind[0].want.skip_permissions = Some(true);
+            s.behind[0].want.after_restart();
+            let launch = json!({
+                "version": crate::cli::sess::LAUNCH_VERSION, "hooks": true, "stream": false,
+                "skip_permissions": true,
+            });
+            s.launch = Some(serde_json::from_value(launch).unwrap());
+        });
+        sent(&w, "t2", "Claude Code: Yes").await;
+        until("chosen", || !chose(root).is_empty()).await;
+        for _ in 0..5 {
+            w.terminal_tick().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(w.with("c1", |s| s.behind.len()), Some(1));
+        assert!(typed(root).is_empty());
+        // The same work of one that asks takes it.
+        w.with("c1", |s| {
+            s.launch.as_mut().unwrap().skip_permissions = Some(false)
+        });
+        ticks(&w, "the message typed", || !typed(root).is_empty()).await;
+        assert_eq!(typed(root), ["say BANANA"]);
+        w.stop();
+    }
+
     // Prevents: a message behind a command that waits for good once the
     // command ended its turn (PR #2556 review).
     #[tokio::test]

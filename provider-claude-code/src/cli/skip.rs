@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::cli::config::Config;
-use crate::cli::sess::Launch;
+use crate::cli::sess::{Launch, Sess};
 
 /// The flag, exactly as a terminal takes it.
 pub const FLAG: &str = "--dangerously-skip-permissions";
@@ -113,6 +113,13 @@ pub fn fits(
     want.is_none_or(|on| {
         launch.is_none() || wanted(on, delegated, claude_args) == runs_skipping(launch, delegated)
     })
+}
+
+/// Whether a message that wants permission questions would run without them in
+/// the Claude Code that runs: only a restart brings them.
+pub fn needs_restart_to_ask(want: Option<bool>, s: &Sess, claude_args: &[String]) -> bool {
+    let asks = s.delegated || s.limited;
+    want == Some(false) && !fits(want, s.launch.as_ref(), asks, claude_args)
 }
 
 /// The permission mode a Claude Code transcript says the session runs in

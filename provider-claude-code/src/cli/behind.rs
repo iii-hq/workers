@@ -302,7 +302,16 @@ impl Worker {
                 return take(s);
             }
             // A command is a prompt of its own: never typed into other work.
-            if crate::cli::steer::message_refusal(&s.behind.first()?.message).is_some() {
+            let first = s.behind.first()?;
+            if crate::cli::steer::message_refusal(&first.message).is_some() {
+                return None;
+            }
+            // Nor one that asks into work that doesn't: idle, it restarts.
+            if crate::cli::skip::needs_restart_to_ask(
+                first.want.skip_permissions,
+                s,
+                &self.config.claude_args,
+            ) {
                 return None;
             }
             let turn = s.turn.as_mut().filter(|t| takes(t))?;
