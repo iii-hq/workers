@@ -44,10 +44,14 @@ interface PastedChip {
  * would land inside a code block makes it plain text instead. Returns
  * `false`, having changed nothing, where there is no caret or the caret is
  * in a code block (a chip there would read as code).
+ *
+ * A draft that is opened again (`isDraft`) is always read that way: one line
+ * of it can end in a skill.
  */
 export function $insertPromptWithChips(
   pieces: readonly PromptPiece[],
   chipAt: (index: number) => PastedChip,
+  isDraft = false,
 ): boolean {
   const selection = $getSelection()
   if (!$isRangeSelection(selection)) return false
@@ -61,7 +65,7 @@ export function $insertPromptWithChips(
   if (
     $isParagraphNode(block) &&
     block.isEmpty() &&
-    looksLikeComposerMarkdown(text) &&
+    (isDraft || looksLikeComposerMarkdown(text)) &&
     !text.includes(CHIP_MARK)
   ) {
     const marked = pieces
@@ -119,6 +123,7 @@ export function $fillPromptWithChips(
       chips.map((a) => a.offset),
     ),
     (index) => chips[index],
+    true,
   )
   if (shape().join('\n') === wanted) return
   $fillComposerMarkdown(text)

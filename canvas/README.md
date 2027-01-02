@@ -110,9 +110,15 @@ old one can't draw there any more; every other conversation may, and a round
 keeps what was there before.
 
 Which conversation is calling comes from the engine. An agent that isn't one of
-the harness's own (Claude Code, for example) says it in `session_id`: what
-`printenv III_SESSION_ID` prints. An agent with no conversation in this engine
-runs `canvas::notes::wait` in the background, which ends when a batch comes.
+the harness's own (Claude Code, Codex or Antigravity, for example) says it in
+`session_id`: what `printenv III_SESSION_ID` prints. An agent with no
+conversation in this engine runs `canvas::notes::wait` in the background, which
+ends when a batch comes or its `timeout_ms` is over. `iii call` waits 30 seconds
+for an answer, so there it needs a longer limit of its own:
+
+```bash
+iii call canvas::notes::wait --timeout-ms 3660000 --json '{"canvas_id": "checkout-in-one-page-7f3a", "timeout_ms": 3600000}'
+```
 
 ## The folder
 
@@ -299,7 +305,11 @@ and the log says which.
 
 [`skills/SKILL.md`](skills/SKILL.md) is how an agent works with a canvas, and
 [`skills/craft.md`](skills/craft.md) how to draw screens worth looking at. With
-`iii-directory`, agents read them as `canvas` and `canvas/craft`.
+`iii-directory`, agents read them as `canvas` and `canvas/craft`. Claude Code,
+Codex, Antigravity and the other agents of the Chat are told of both in the note
+on iii they get, and the `iii-canvas` skill of the kit
+[`iii/app-skills`](../kits/app-skills/) leads an agent in a plain terminal to
+them.
 
 ## From 0.x
 

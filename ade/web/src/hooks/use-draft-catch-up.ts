@@ -1,8 +1,11 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef } from 'react'
 import {
+  carriedPlacing,
   type DraftAttachmentStore,
+  type DraftPlacing,
   draftAttachmentIds,
   draftFromMeta,
+  placesOf,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
 import { joinFiles, joinTexts } from '@/lib/join-drafts'
@@ -19,9 +22,9 @@ const PAUSE_MS = 5_000
 const isEmpty = ({ text, files }: DraftContent) =>
   !text.trim() && files.length === 0
 
-/** Where a draft's files stand in its words. A draft saved from a browser says
+/** Where a draft's files stand in its words, to compare. An older browser saves
  *  no place. */
-const placesOf = (files: readonly Attachment[]) =>
+const spotsOf = (files: readonly Attachment[]) =>
   files
     .filter(({ offset }) => offset !== undefined)
     .map(({ attachmentId, offset }) => `${attachmentId}@${offset}`)
@@ -43,6 +46,7 @@ export function useDraftCatchUp({
   watched,
   conversationsRef,
   draftTextsRef,
+  draftPlacingRef,
   draftAttachmentsRef,
   loadedDraftFilesRef,
   writtenHereRef,
@@ -57,6 +61,8 @@ export function useDraftCatchUp({
   watched: readonly string[]
   conversationsRef: RefObject<Conversation[]>
   draftTextsRef: RefObject<Map<string, string>>
+  /** Where each draft's files stand in its text. */
+  draftPlacingRef: RefObject<Map<string, DraftPlacing>>
   draftAttachmentsRef: RefObject<DraftAttachmentStore>
   /** What each draft came with, before the composer reported its own chips. */
   loadedDraftFilesRef: RefObject<Map<string, Attachment[]>>
@@ -129,14 +135,21 @@ export function useDraftCatchUp({
         files: draftAttachmentIds(parked),
       }
       const known = places.current.get(id)
-      const spots = placesOf(parked)
+      const spots = spotsOf(parked)
       places.current.set(id, spots)
-      const moved = known !== undefined && spots !== '' && spots !== known
+      // What this tab saved last, marks and all: nobody else wrote since.
+      const words = meta.draft ?? ''
+      const isSaved =
+        saved?.words === words && there.files.join() === before.files.join()
+      const moved =
+        spots !== '' &&
+        (saved?.words !== undefined || (known !== undefined && spots !== known))
       const here = filesOf(open)
       const mine = draftTextsRef.current.get(id) ?? before.text
       if (isEmpty(there)) return latest.current.follow(id, meta)
       if (
-        ours.has(there.text) ||
+        isSaved ||
+        ours.has(words) ||
         ((there.text === before.text ||
           (!there.text.trim() && !before.text.trim())) &&
           there.files.join() === before.files.join() &&
@@ -153,6 +166,14 @@ export function useDraftCatchUp({
         reconcileDraftAttachments(here, parked) ?? [],
       )
       draftTextsRef.current.set(id, text)
+      // Of words that are still as they stand here, only this tab knows them.
+      const isOurs = text !== there.text && text === mine
+      if (!isOurs) {
+        const theirs = { text: there.text, places: placesOf(files) }
+        const placing = carriedPlacing(theirs, text)
+        if (placing) draftPlacingRef.current.set(id, placing)
+        else draftPlacingRef.current.delete(id)
+      }
       draftAttachmentsRef.current.delete(id)
       draftAttachmentsRef.current.set(id, files)
       filled.current.set(id, there)
@@ -165,6 +186,7 @@ export function useDraftCatchUp({
         writtenHereRef.current.delete(id)
         lastSavedDraftRef.current.set(id, {
           text: there.text,
+          words,
           attachmentIds: [...there.files],
         })
       }
@@ -185,6 +207,7 @@ export function useDraftCatchUp({
     [
       conversationsRef,
       draftAttachmentsRef,
+      draftPlacingRef,
       draftTextsRef,
       lastSavedDraftRef,
       writtenHereRef,
@@ -206,8 +229,8 @@ export function useDraftCatchUp({
       if (!chat || filled.current.has(id)) continue
       // What the composer is filled with now, else what was read last, else
       // what the draft came with: an open composer has reported its chips.
-      const shown = placesOf(chat.draftAttachments ?? [])
-      const first = placesOf(loadedDraftFilesRef.current.get(id) ?? [])
+      const shown = spotsOf(chat.draftAttachments ?? [])
+      const first = spotsOf(loadedDraftFilesRef.current.get(id) ?? [])
       const known = shown || places.current.get(id) || first
       if (known) places.current.set(id, known)
       const files = draftAttachmentsRef.current.get(id) ?? chat.draftAttachments

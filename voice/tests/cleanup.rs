@@ -15,7 +15,7 @@ mod common;
 use common::Bus;
 use iii_sdk::{InitOptions, register_worker};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use voice::cleanup::{Leave, polish};
 use voice::config::WorkerConfig;
 
@@ -101,6 +101,91 @@ async fn a_good_text_goes_through_as_it_is_and_an_answer_does_not() {
         );
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Which model tidied, with Voice's own setting and what llm-router says.
+async fn tidied_by(bus: &Bus, iii: &iii_sdk::IIIClient, own: &str) -> Result<Value, String> {
+    let before = bus.asked("router::complete").len();
+    let said = "so the order leaves at eight";
+    polish(iii, &cfg(own), said, &[], &Leave::default()).await?;
+    let mut asked = bus.asked("router::complete");
+    assert_eq!(asked.len(), before + 1);
+    Ok(asked.pop().unwrap()["model"].clone())
+}
+
+#[tokio::test]
+async fn the_model_chosen_for_texts_tidies_while_voice_names_none() {
+    let (bus, url) = Bus::start(json!({})).await;
+    let iii = register_worker(&url, InitOptions::default());
+    let text = json!([{ "type": "text", "text": "So the order leaves at eight." }]);
+    bus.answer(
+        "router::complete",
+        json!({ "message": { "stop_reason": "end", "content": text } }),
+    );
+    let provider =
+        json!({ "id": "demo", "configured": true, "available": true, "default_model": "large" });
+    bus.answer("router::provider::list", json!({ "providers": [provider] }));
+    let kinds = |chosen: Value, is: bool| {
+        let answer =
+            json!({ "chosen_model": chosen, "model_chosen": is, "automatic_model": "demo::mini" });
+        bus.answer("router::kinds", answer);
+    };
+
+    // An older router without `router::kinds`; or one that says nobody chose.
+    let model = tidied_by(&bus, &iii, "").await;
+    assert_eq!(model.unwrap(), "demo::large");
+    kinds(Value::Null, false);
+    let model = tidied_by(&bus, &iii, "").await;
+    assert_eq!(model.unwrap(), "demo::large");
+
+    kinds(json!("demo::small"), true);
+    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::small");
+    // With its provider beside it: the router gives a model of one it doesn't
+    // know to its default provider, and nobody chose that.
+    let asked = bus.asked("router::complete").pop().unwrap();
+    assert_eq!(asked["provider"], "demo");
+    let own = tidied_by(&bus, &iii, "demo::own").await;
+    assert_eq!(own.unwrap(), "demo::own");
+
+    // One is chosen or may be, and nobody says which: the text goes to nobody.
+    // `can't tell`: it names a choice but no model. `fails`: an invalid writing
+    // block answers `router/no_model`.
+    for state in ["can't tell", "fails"] {
+        match state {
+            "can't tell" => kinds(Value::Null, true),
+            _ => bus.fail("router::kinds", "router/no_model: no such kind"),
+        }
+        let asked = bus.asked("router::complete").len();
+        let error = tidied_by(&bus, &iii, "").await.unwrap_err();
+        assert!(error.contains("no other one"), "{state}: {error}");
+        assert_eq!(bus.asked("router::complete").len(), asked, "{state}");
+        let own = tidied_by(&bus, &iii, "demo::own").await;
+        assert_eq!(own.unwrap(), "demo::own", "{state}");
+    }
+
+    // A router too old for `model_chosen` answers `router::kinds` without the
+    // field (as main does before #2995): nobody chose one, so the clean-up
+    // stays on Voice's own default, no error.
+    bus.answer("router::kinds", json!({ "kinds": [] }));
+    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::large");
+
+    // A router that doesn't offer `router::kinds`: the clean-up stays on Voice's
+    // own default model, no error.
+    bus.is_gone("router::kinds");
+    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::large");
+
+    // It may take 3 s to say it, and a clean-up with less time than that ends
+    // with the text as it was heard, not with another model.
+    kinds(json!("demo::small"), true);
+    bus.slows("router::kinds", std::time::Duration::from_millis(2_500));
+    assert_eq!(tidied_by(&bus, &iii, "").await.unwrap(), "demo::small");
+    let mut hasty = cfg("");
+    hasty.stt.cleanup.timeout_ms = 500;
+    let asked = bus.asked("router::complete").len();
+    let said = "so the order leaves at eight";
+    let late = polish(&iii, &hasty, said, &[], &Leave::default()).await;
+    assert!(late.unwrap_err().contains("timed out"));
+    assert_eq!(bus.asked("router::complete").len(), asked);
 }
 
 /// Lower case, without the marks a person would not miss. Lines and list
