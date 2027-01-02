@@ -193,11 +193,13 @@ fn check_session(l: PgLink, until: Int) throws ConnectError {
   if said.or("") != (if wanted == "read-only" { "on" } else { "off" }) { throw NoWay { stage: AtTcp, message: "error connecting to server: session is not ${wanted}", class: "network" } }
 }
 
-/// Waits until the server is ready for the next one, and gives what it found wrong before that.
 fn pg_ready(l: PgLink, m: PgMessage) { Links.set(l.id, { good: true, in_transaction: m.body.at(0) != 73 }) }
 /// Statements without parameters, as one text. The first cell of the last answer.
 fn pg_simple(l: PgLink, sql: String, until: Int = 0 - 1): String? throws DbError {
   pg_send(l, message("Q", zero_ended(sql)))
+  return pg_said(l, until)
+}
+fn pg_said(l: PgLink, until: Int): String? throws DbError {
   let first: String? = None
   let wrong: DbError? = None
   while true {
@@ -270,7 +272,8 @@ fn pg_bind(name: String, formats: Bytes, values: Bytes): Bytes = message("B", jo
 type PgWhole = { columns: PgColumn[], answer: PgAnswer }
 /// A statement without parameters, in one trip. Rows of a type that has to be asked for first wait until the server is done.
 fn pg_at_once(l: PgLink, sql: String, most: Int, until: Int, first: Bytes? = None): PgWhole throws DbError {
-  pg_send(l, joined([first.or("".bytes()), pg_parse(sql, "iii"), pg_bind("iii", big2(0), big2(0)), message("E", zero_ended("").concat(big4(min(most, 2147483647)))), message("S", "".bytes())]))
+  const is_read = first != None
+  pg_send(l, joined([first.or("".bytes()), pg_parse(sql, "iii"), pg_bind("iii", big2(0), big2(0)), message("E", zero_ended("").concat(big4(min(most, 2147483647)))), message("S", "".bytes()), pg_last(is_read)]))
   let shape = NamesAndTypes { names: [], types: [] }
   let columns: PgColumn[]? = Some([])
   let rows: Json[][] = []
@@ -291,6 +294,7 @@ fn pg_at_once(l: PgLink, sql: String, most: Int, until: Int, first: Bytes? = Non
       _ => {}
     }
   }
+  if is_read { pg_cleaned(l, until) }
   wrong ?> { Some(e) => throw e, None => {} }
   const all = columns ?> { Some(c) => c, None => columns_of(l, shape, until) }
   for b in later { rows.push(pg_row(b, all)) }
@@ -306,7 +310,7 @@ fn pg_count(tag: Bytes): Int = tag.lossy().replace("\u{0}", "").words().last().t
 /// `count`: how many rows the server says it was about. `more`: there are more than `most`.
 type PgAnswer = { rows: Json[][], count: Int, more: Bool }
 /// Runs what was prepared last. `most` is 0 for every row.
-fn pg_run(l: PgLink, p: Prepared, params: Json[], most: Int, until: Int, name: String = "iii"): PgAnswer throws DbError {
+fn pg_run(l: PgLink, p: Prepared, params: Json[], most: Int, until: Int, name: String = "iii", is_read: Bool = false): PgAnswer throws DbError {
   if params.len() != p.params.len() { throw driver_error("postgres", None, "expected ${p.params.len()} parameters but got ${params.len()}") }
   let formats = big2(params.len())
   let values = big2(params.len())
@@ -317,7 +321,7 @@ fn pg_run(l: PgLink, p: Prepared, params: Json[], most: Int, until: Int, name: S
   }
   const bind = pg_bind(name, formats, values)
   const execute = message("E", zero_ended("").concat(big4(min(most, 2147483647))))
-  pg_send(l, joined([bind, execute, message("S", "".bytes())]))
+  pg_send(l, joined([bind, execute, message("S", "".bytes()), pg_last(is_read)]))
   let rows: Json[][] = []
   let count = 0
   let more = false
@@ -333,6 +337,7 @@ fn pg_run(l: PgLink, p: Prepared, params: Json[], most: Int, until: Int, name: S
       _ => {}
     }
   }
+  if is_read { pg_cleaned(l, until) }
   wrong ?> { Some(e) => throw e, None => return { rows, count, more } }
 }
 fn pg_row(body: Bytes, columns: PgColumn[]): Json[] {
@@ -358,6 +363,11 @@ fn pg_cancel(l: PgLink) {
   c.close()
 }
 /// What a caller left on the connection goes before the next one has it, an open transaction too.
-fn pg_clean(l: PgLink, until: Int) throws DbError {
-  pg_simple(l, "ROLLBACK; CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES;", until)
+const PG_CLEAN = "ROLLBACK; CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES;"
+fn pg_clean(l: PgLink, until: Int) throws DbError { pg_simple(l, PG_CLEAN, until) }
+/// A read takes that along in its own trip. Its answer waits for it: a lock that the read took is free by then.
+fn pg_last(is_read: Bool): Bytes = if is_read { message("Q", zero_ended(PG_CLEAN)) } else { "".bytes() }
+fn pg_cleaned(l: PgLink, until: Int) throws DbError {
+  pg_said(l, until)
+  Links.set(l.id, { good: true, in_transaction: false, clean: true })
 }

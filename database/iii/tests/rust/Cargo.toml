@@ -3,7 +3,7 @@
 
 [package]
 name = "database-tests"
-version = "0.0.0"
+version = "0.6.13"
 edition = "2024"
 publish = false
 
@@ -22,6 +22,7 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3"
+url = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 mysql_async = { version = "0.34", default-features = false, features = ["minimal-rust", "rustls-tls", "binlog"] }
 rusqlite = { version = "0.41", features = ["bundled", "chrono", "column_decltype", "limits", "hooks"] }

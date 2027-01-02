@@ -84,8 +84,10 @@ fn is_ready(f: Free, until: Int): Bool = f.link ?> {
 fn open_link(p: Pool, until: Int): Link throws ConnectError = p.plan ?> {
   ToPostgres { plan } => Pg { l: pg_connect(plan, p.id, until) }
   ToMysql { plan } => My { l: my_connect(plan, until) }
-  ToFile { path, journal } => Lite { l: lite_open(path, journal) ?> { Ok(l) => l, Err(e) => throw NoWay { stage: AtConfig, message: e.message } } }
+  ToFile { path, journal } => Lite { l: lite_open(if path.starts_with(":memory:") { in_memory_of(p) } else { path }, journal) ?> { Ok(l) => l, Err(e) => throw NoWay { stage: AtConfig, message: e.message } } }
 }
+/// The connections of a pool are to one database, and in SQLite `:memory:` is another one for each of them.
+fn in_memory_of(p: Pool): String = "file:${p.id}?mode=memory&cache=shared"
 /// What a caller hears says the class and no more: the log has the rest.
 fn no_link(p: Pool, class: String, message: String, until: Int): DbError {
   if uptime() >= until { return pool_timeout(p.name, p.acquire_ms) }
@@ -97,12 +99,13 @@ fn close_link(link: Link) {
   link ?> { Pg { l } => pg_discard(l, false), My { l } => my_discard(l), Lite { l } => lite_close(l) }
 }
 
-/// The caller is done with it. The server's part of that goes on beside the answer: nobody waits for it, and no other caller
-/// gets the connection before. What is broken, or still in a transaction that nobody ended, is closed.
+/// The caller is done with it. The server's part of that goes on beside the answer, but for a read of PostgreSQL, which may
+/// have taken a lock. No other caller gets the connection before. What is broken, or still in a transaction that nobody ended, is closed.
 fn give_back(p: Pool, link: Link, after_read: Bool = false) {
   link ?> {
     Lite { l } => { if lite_is_free(l) { put_back(p, link) } else { lite_close(l); count_out(p) } }
-    _ => give_clean(p, link, after_read) with { wait: false }
+    Pg { l } => if is_clean(l.id) { put_back(p, link) } else if after_read { give_clean(p, link, after_read) } else { give_clean(p, link, after_read) with { wait: false } }
+    My { l: _ } => give_clean(p, link, after_read) with { wait: false }
   }
 }
 fn give_clean(p: Pool, link: Link, after_read: Bool) {
@@ -122,6 +125,7 @@ fn give_clean(p: Pool, link: Link, after_read: Bool) {
 }
 /// A read runs in a transaction that is rolled back here.
 fn still_talks(id: String): Bool = Links.get(id).map(s => s.good).or(false)
+fn is_clean(id: String): Bool = Links.get(id).then(s => s.clean).or(false)
 fn is_done(id: String, after_read: Bool): Bool = Links.get(id).map(s => s.good && (after_read || !s.in_transaction)).or(false)
 fn my_let_go(l: MyLink, after_read: Bool, until: Int) throws DbError {
   if after_read { my_simple(l, "ROLLBACK", until) }
@@ -140,13 +144,15 @@ fn drop_pool(p: Pool) {
   Slots.set(p.id, { ..s, free: [], open: s.open - s.free.len() })
   for f in s.free { close_link(f.link) }
 }
+/// What is in memory is gone with its last connection.
+fn is_old(f: Free, p: Pool): Bool = uptime() - f.since > p.idle_ms && !(p.plan ?> { ToFile { path, journal: _ } => path.contains(":memory:") || path.contains("mode=memory"), _ => false })
 /// Connections that nobody has used for the pool's `idle_timeout_ms`, and what is left of pools that are gone.
 fn close_idle() {
   for p in Pools.list() {
     const s = slots_of(p.id)
-    const old = s.free.filter(f => uptime() - f.since > p.idle_ms)
+    const old = s.free.filter(f => is_old(f, p))
     if old.len() == 0 { continue }
-    Slots.set(p.id, { ..s, free: s.free.filter(f => uptime() - f.since <= p.idle_ms), open: s.open - old.len() })
+    Slots.set(p.id, { ..s, free: s.free.filter(f => !is_old(f, p)), open: s.open - old.len() })
     wake_next(p.id, p.max)
     for f in old { close_link(f.link) }
   }

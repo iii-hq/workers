@@ -54,7 +54,7 @@ fn pg_whole(l: PgLink, sql: String, params: Json[], most: Int, until: Int, first
   if params.len() == 0 { return pg_at_once(l, sql, most, until, first) }
   const p = pg_prepare(l, sql, until, first: first)
   check_nulls(l, p, params, until)
-  return { columns: p.columns, answer: pg_run(l, p, params, most, until) }
+  return { columns: p.columns, answer: pg_run(l, p, params, most, until, is_read: first != None) }
 }
 fn pg_columns(columns: PgColumn[]): Column[] = columns.map(c => Column { name: c.name, type: c.type.name })
 /// The text form of a list writes its nulls, and a server can be set to read that as a word.

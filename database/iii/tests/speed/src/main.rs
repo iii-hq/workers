@@ -1,4 +1,5 @@
 //! One table of work, done through a worker and without one:
+//! SQLite keeps its journal as both workers do, so that the writes wait for the same syncs.
 //!   speed sqlite <file> | speed postgres <url> | speed iii <engine> <db> | speed trip <engine>
 //! Every way uses the same SQL, up to 10 connections, and the durability that the database has by itself.
 
@@ -152,7 +153,7 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["sqlite", file] => {
-            let links = (0..LINKS).map(|_| { let c = rusqlite::Connection::open(file).unwrap(); c.busy_timeout(Duration::from_secs(10)).unwrap(); c }).collect();
+            let links = (0..LINKS).map(|_| { let c = rusqlite::Connection::open(file).unwrap(); c.busy_timeout(Duration::from_secs(10)).unwrap(); c.query_row("PRAGMA journal_mode = PERSIST", [], |_| Ok(())).unwrap(); c }).collect();
             measure(Way::Sqlite(Arc::new(Mutex::new(links)), Arc::new(tokio::sync::Semaphore::new(LINKS)))).await
         }
         ["postgres", url] => {

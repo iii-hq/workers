@@ -16,7 +16,7 @@ pub mod handlers {
             }
         )+ };
     }
-    use real::handlers::{query::QueryResp, transaction::TxResp};
+    use real::handlers::query::QueryResp;
     asked! {
         begin_transaction { handle_begin_transaction(BeginTxReq) -> BeginTxResp = "database::beginTransaction"; }
         browse { handle_browse(BrowseTableReq) -> BrowseTableResp = "database::browseTable"; }
@@ -71,7 +71,7 @@ mod program {
     impl Drop for Running {
         fn drop(&mut self) {
             for p in &mut self.programs {
-                let _ = p.kill();
+                drop(p.stdin.take());
                 let _ = p.wait();
             }
         }
@@ -98,8 +98,10 @@ mod program {
         let entry = json!({"id": name, "name": "Database", "description": "Of a test.", "schema": {"type": "object"}, "initial_value": settings});
         call(&iii, "configuration::ensure", entry, Some("default")).await.expect("the settings");
         let run = |program: String| {
-            let mut c = Command::new(&program);
-            c.env("III_URL", &url).env("III_NAMESPACE", &name).env("III_CONFIG_NAME", &name).env_remove("III_COMPOSE_DIR").stdin(Stdio::null());
+            // It ends with its input, and that ends with the test, however the test ends.
+            let mut c = Command::new("sh");
+            c.args(["-c", "\"$0\" < /dev/null & cat > /dev/null; kill $!; wait", &program]);
+            c.env("III_URL", &url).env("III_NAMESPACE", &name).env("III_CONFIG_NAME", &name).env_remove("III_COMPOSE_DIR").stdin(Stdio::piped());
             if std::env::var_os("SHOW").is_none() {
                 c.stdout(Stdio::null()).stderr(Stdio::null());
             }
@@ -140,6 +142,9 @@ mod program {
             Error::Remote { message, .. } => message.strip_prefix("handler error: ").unwrap_or(&message).to_owned(),
             e => e.to_string(),
         })?;
+        if std::env::var_os("SHOW").is_some() {
+            eprintln!("{id} {}\n  {answer}", serde_json::to_value(req).unwrap());
+        }
         serde_json::from_value(answer.clone()).map_err(|e| format!("{id} answers what the Rust worker does not: {e}: {answer}"))
     }
 }

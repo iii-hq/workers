@@ -192,14 +192,17 @@ struct Open {
 
 impl Open {
     fn new(at: &Place) -> Result<Self> {
-        let in_memory = at.path.starts_with(":memory:");
-        let conn = match in_memory {
+        let alone = at.path.starts_with(":memory:");
+        let conn = match alone {
             true => Connection::open_in_memory()?,
             false => {
                 make_folder(&at.path)?;
                 Connection::open(&at.path)?
             }
         };
+        let in_memory = alone
+            || at.path.starts_with("file:")
+                && (at.path.contains(":memory:") || at.path.contains("mode=memory"));
         // An attached file is any database of the machine. VACUUM needs one too, and is not there.
         conn.set_limit(SQLITE_LIMIT_ATTACHED, 0)?;
         // An unknown column is an error, and not a text.
