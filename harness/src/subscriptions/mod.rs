@@ -16,6 +16,8 @@
 //! event — e.g. for an ad-hoc signal, observe `state::on-changed` filtered on
 //! a key and have the signaller call the existing `state::set`.
 
+use crate::functions::observer_deliver::PUBLISH_FN;
+
 pub mod fired;
 
 /// Internal `session::on-deleted` observer id.
@@ -38,6 +40,15 @@ pub fn is_forbidden_source(function_id: &str) -> bool {
         && function_id != crate::finished::ON_SESSION_FINISHED_FN
 }
 
+/// Whether an observer of `function_id` hears what others asked of it and what
+/// they got: any function but an event. It goes by the name: a worker's events are
+/// called `W::on-<event>` and exist to be observed, as `publish` does. Of the
+/// harness's own there are only the timer and its child reports.
+pub fn hears_others_calls(function_id: &str) -> bool {
+    let name = function_id.rsplit("::").next().unwrap_or(function_id);
+    !(name.starts_with("on-") || function_id == PUBLISH_FN || function_id.starts_with("harness::"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,5 +64,27 @@ mod tests {
         assert!(!is_forbidden_source("cron::on-tick"));
         assert!(!is_forbidden_source("publish"));
         assert!(!is_forbidden_source("approval::on-pending-resolved"));
+    }
+
+    #[test]
+    fn an_event_is_nobodys_call() {
+        for event in [
+            "cron::on-tick",
+            "whatsapp::cloud::on-events",
+            "laptop::state::on-changed",
+            crate::timer::ON_TIMER_FN,
+            "harness::child-report",
+            "publish",
+        ] {
+            assert!(!hears_others_calls(event), "{event}");
+        }
+        for function in [
+            "session::messages-tail",
+            "database::query",
+            "on-call::list",
+            "x::publish",
+        ] {
+            assert!(hears_others_calls(function), "{function}");
+        }
     }
 }

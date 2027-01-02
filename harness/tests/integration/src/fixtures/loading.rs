@@ -71,6 +71,9 @@ pub struct ScenarioFixture {
     pub stand_in_functions: Vec<StandInFunction>,
     /// Calls the runner makes once the harness is ready, before the send.
     pub setup_calls: Vec<SetupCall>,
+    /// The `rules` of the approval gate's configuration. Only a scenario that
+    /// sets them runs the gate: it judges every call an agent makes.
+    pub approval_rules: Option<serde_json::Value>,
 }
 
 /// A function of a worker the stack does not run (the tmux worker's
@@ -135,6 +138,12 @@ pub const GATE_ACTION: &str = "probe::gate";
 /// with `observing: true`, then make the payload's `call`. For a session the
 /// scenario does not track (a child), where `after_parked` cannot see the park.
 pub const CALL_WHEN_PARKED_ACTION: &str = "probe::call-when-parked";
+
+/// SIGKILL the harness and start a new process `down_ms` later (its payload):
+/// between two turns, where [`FaultKind::HarnessSigkill`] is inside one.
+///
+/// [`FaultKind::HarnessSigkill`]: crate::types::scenario::FaultKind::HarnessSigkill
+pub const RESTART_HARNESS_ACTION: &str = "probe::restart-harness";
 
 /// A function the PROBE (test infra, not a model turn) invokes at a completion
 /// boundary — the seam that lets a scenario trip a state key after the main

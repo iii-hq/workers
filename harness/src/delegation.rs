@@ -437,7 +437,11 @@ pub(crate) async fn spawn(
         instructions: None,
         limits,
         person: false,
+        carry_on: false,
+        news: false,
+        carry_on_at: None,
         already_runs: false,
+        asked_now: false,
     };
     // A stop that came while the child was being set up.
     let started = match stopping(deps, parent) {

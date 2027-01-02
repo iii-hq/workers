@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use harness::bindings::{Binding, BindingTarget, Lifecycle, OwnerScope, SourceSpec};
 use harness::config::WorkerConfig;
 use harness::deps::Deps;
+use harness::functions::observer_deliver::Origin;
 use harness::types::message::AgentMessage;
 use harness::types::turn::FunctionPolicy;
 use iii_sdk::{InitOptions, register_worker};
@@ -39,6 +40,11 @@ struct Store {
     queue_on_failed_write: Option<(String, Value)>,
     /// While set, every call on this state scope fails: an unreadable store row.
     fail_scope: Option<String>,
+    /// What the approval gate answers about a function; `allow` about any other.
+    gate: BTreeMap<String, Result<Value, String>>,
+    /// The gate allows a function only without this argument, as a rule with
+    /// `args: { <field>: { equals: null } }` does.
+    gate_asks_with: Option<String>,
 }
 
 impl Store {
@@ -93,6 +99,8 @@ impl Store {
                 .filter(|(s, _)| s == scope)
                 .map(|(_, k)| k.clone())
                 .collect::<Vec<_>>() })),
+            // No private value is kept: nothing is cut, and nobody asks again.
+            "secrets::form::scrub" => Ok(json!({ "value": data["value"], "cut": 0, "any": false })),
             "state::list" | "harness::state::list" => Ok(Value::Array(
                 self.state
                     .iter()
@@ -120,7 +128,18 @@ impl Store {
                 "session_id": data["session_id"], "title": "owner", "metadata": {}
             }})),
             "session::append" => Ok(json!({ "entry_id": data["entry_id"] })),
-            "approval::evaluate" => Ok(json!({ "verdict": "allow" })),
+            "approval::evaluate" => {
+                let about = data["function_id"].as_str().unwrap_or_default();
+                let field = self.gate_asks_with.as_deref().unwrap_or_default();
+                let given = &data["arguments"][field];
+                if !given.is_null() {
+                    // A policy words its reason itself, and may quote the call.
+                    let reason = format!("{field} is {given}");
+                    return Ok(json!({ "verdict": "needs_approval", "reason": reason }));
+                }
+                let allows = || Ok(json!({ "verdict": "allow" }));
+                self.gate.get(about).cloned().unwrap_or_else(allows)
+            }
             "sink::record" => Ok(json!({ "recorded": true })),
             "engine::workers::register" => Ok(json!({ "success": true })),
             "engine::observers::dispose" => Ok(json!({ "disposed": true })),
@@ -136,6 +155,15 @@ impl Store {
         self.calls
             .iter()
             .any(|(f, data, _)| f == "session::append" && data["entry_id"] == entry_id)
+    }
+
+    /// What the approval gate was asked about `function`.
+    fn asked_about(&self, function: &str) -> Vec<Value> {
+        self.calls
+            .iter()
+            .filter(|(f, data, _)| f == "approval::evaluate" && data["function_id"] == function)
+            .map(|(_, data, _)| data.clone())
+            .collect()
     }
 }
 
@@ -428,6 +456,339 @@ async fn an_observer_sends_no_list_as_its_whole_payload() {
         let store = stack.store.lock().unwrap();
         assert_eq!(store.called("sink::record"), goes_out, "{result:?}");
         assert_eq!(store.called("approval::evaluate"), goes_out, "{result:?}");
+    }
+}
+
+/// The gate's answer about a call it would ask the person about.
+fn asks_the_person() -> Result<Value, String> {
+    Ok(json!({ "verdict": "needs_approval", "reason": "no rule allows it" }))
+}
+
+/// A standing observer of `source` that calls `sink::record`.
+fn observer_of(source: &str) -> Binding {
+    let mut binding = call_binding("sub_source", false, AgentMessage::now_ms() + 60_000);
+    let observed = binding.source.as_mut().unwrap();
+    (observed.function_id, observed.filters) = (source.into(), None);
+    binding
+}
+
+/// A call of `source` that the ADE made with `input`; none: nobody knows with what.
+fn called(source: &str, input: Option<Value>) -> Origin {
+    Origin {
+        function_id: source.into(),
+        worker_name: Some("ade".into()),
+        handler: None,
+        session: None,
+        call: input.map_or_else(|| json!({}), |input| json!({ "input": input })),
+    }
+}
+
+/// `sub_source` hears a call that answered `marker-7f3a`.
+async fn hears(
+    stack: &Stack,
+    origin: Option<&Origin>,
+) -> harness::functions::observer_deliver::DeliverResult {
+    harness::functions::observer_deliver::handle(
+        &stack.deps,
+        json!({ "answer": "marker-7f3a" }),
+        Some(json!({ "__binding": "sub_source" })),
+        origin,
+    )
+    .await
+    .unwrap()
+}
+
+/// An observer hears other workers' calls of a function, the console's for the
+/// person too. While the gate would ask about that function, or gives no answer,
+/// nothing is delivered, also to an observer from before the gate was asked: one
+/// line says so however many calls come, and no turn starts. The observer stays and
+/// delivers once the function is allowed. An event is there to be observed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_hears_a_function_only_while_the_gate_allows_it() {
+    let denies = || Ok(json!({ "verdict": "deny", "reason": "a rule" }));
+    let silent = || Err("timeout".to_string());
+    let no_gate = || Err("function_not_found: approval::evaluate".to_string());
+    for notifies in [false, true] {
+        for (source, gate, delivers) in [
+            ("demo::read", None, true),
+            ("demo::read", Some(asks_the_person()), false),
+            ("demo::read", Some(denies()), false),
+            ("demo::read", Some(silent()), false),
+            ("demo::read", Some(no_gate()), true),
+            ("demo::on-read", Some(asks_the_person()), true),
+        ] {
+            let case = format!("{source} {gate:?}, notifies: {notifies}");
+            let stack = Stack::new().await;
+            let mut binding = observer_of(source);
+            if notifies {
+                binding.target = BindingTarget::new(harness::functions::SEND_ID);
+            }
+            // Its owner has had a turn, so a message would start the next one.
+            park(&stack, &binding);
+            let gate = gate.map(|answer| (source.to_string(), answer));
+            stack.store.lock().unwrap().gate = gate.into_iter().collect();
+
+            let call = called(source, Some(json!({})));
+            for _ in 0..2 {
+                let result = hears(&stack, Some(&call)).await;
+                assert_eq!(result.delivered, delivers, "{case}: {result:?}");
+            }
+
+            // `secrets` cuts the private values out of it before anybody reads it.
+            let told = |store: &Store| {
+                let calls = store.calls.iter();
+                let mut calls = calls.filter(|(f, ..)| f != "secrets::form::scrub");
+                calls.any(|(_, data, _)| data.to_string().contains("marker-7f3a"))
+            };
+            {
+                let store = stack.store.lock().unwrap();
+                assert_eq!(told(&store), delivers, "{case}");
+                let started = store.calls.iter().any(|(_, _, a)| a["type"] == "enqueue");
+                assert_eq!(started, delivers && notifies, "{case}");
+            }
+            assert!(stack.binding_stored("sub_source"), "{case}");
+            if !delivers {
+                // The same entry both times: session-manager keeps it once.
+                let line = "e_obsskip_sub_source_source";
+                assert_eq!(stack.fired_records("sub_source"), [line, line], "{case}");
+                stack.store.lock().unwrap().gate.clear();
+                let again = hears(&stack, Some(&call)).await;
+                assert!(again.delivered, "{case}: allowed again");
+                assert!(told(&stack.store.lock().unwrap()), "{case}");
+            }
+        }
+    }
+}
+
+/// A rule of the gate can allow a function only for some arguments, so it judges
+/// the very call an observer would hear. One it would ask the person about is held
+/// back, with the one line in the timeline and nothing of the call; the observer
+/// stays and hears the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_hears_only_the_calls_the_gate_allows() {
+    let stack = Stack::new().await;
+    stack.insert_binding(&observer_of("demo::read"));
+    stack.store.lock().unwrap().gate_asks_with = Some("scope".into());
+    let calls = [
+        (json!({ "id": 1 }), true),
+        (json!({ "id": 2, "scope": "marker-91c2" }), false),
+        (json!({ "id": 3, "scope": "marker-91c2" }), false),
+        (json!({ "id": 4, "scope": null }), true),
+        // Called with nothing: no argument there, as the gate reads it too.
+        (Value::Null, true),
+    ];
+    for (input, delivers) in &calls {
+        let call = called("demo::read", Some(input.clone()));
+        let result = hears(&stack, Some(&call)).await;
+        assert_eq!(result.delivered, *delivers, "{input}: {result:?}");
+        assert!(stack.binding_stored("sub_source"), "{input}");
+    }
+
+    let fired = stack.fired_records("sub_source");
+    let held_back = fired.iter().filter(|id| id.starts_with("e_obsskip"));
+    // The same entry both times: session-manager keeps it once.
+    let line = "e_obsskip_sub_source_source";
+    assert_eq!(held_back.collect::<Vec<_>>(), [line, line]);
+    let store = stack.store.lock().unwrap();
+    assert_eq!(store.called("sink::record"), 3);
+    let asked = store.asked_about("demo::read");
+    let asked = asked.iter().map(|asked| &asked["arguments"]);
+    assert!(asked.eq(calls.iter().map(|(input, _)| input)));
+    let mut entries = store.calls.iter().map(|(_, data, _)| data.to_string());
+    let quoted = |entry: String| entry.contains("observer_fired") && entry.contains("marker-91c2");
+    assert!(!entries.any(quoted));
+}
+
+/// Where nobody knows what a call was made with, nobody can say that the gate
+/// allows it: a source that delivers itself sends what it likes, and a list names
+/// no argument. It is held back, but where the project has no gate to ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_does_not_hear_a_call_whose_arguments_are_unknown() {
+    let read = |input| Some(called("demo::read", input));
+    for (source, call, delivers) in [
+        ("demo::read", None, false),
+        ("demo::read", read(None), false),
+        ("demo::read", read(Some(json!([{ "scope": "all" }]))), false),
+        ("demo::read", read(Some(json!("all"))), false),
+        ("demo::on-read", None, true),
+    ] {
+        let stack = Stack::new().await;
+        stack.insert_binding(&observer_of(source));
+
+        let result = hears(&stack, call.as_ref()).await;
+
+        assert_eq!(result.delivered, delivers, "{source} {call:?}: {result:?}");
+        assert!(stack.binding_stored("sub_source"));
+        {
+            let store = stack.store.lock().unwrap();
+            assert_eq!(store.called("sink::record"), usize::from(delivers));
+            assert_eq!(store.appended("e_obsskip_sub_source_source"), !delivers);
+            // Asked whether a gate is there, with nothing of the call.
+            let asked = store.asked_about(source);
+            assert_eq!(asked.len(), usize::from(!delivers), "{source} {call:?}");
+            assert!(asked.iter().all(|asked| asked["arguments"] == json!({})));
+        }
+        // Known, and with it that there is no gate.
+        let other = harness::clients::engine::FunctionDescriptor {
+            function_id: "demo::other".into(),
+            namespace: "default".into(),
+            description: None,
+            parameters: None,
+        };
+        harness::discovery::apply(&stack.deps.functions, vec![other]).await;
+        let result = hears(&stack, call.as_ref()).await;
+        assert!(result.delivered, "{source} {call:?}: {result:?}");
+
+        // Before the functions are listed, the engine says that there is no gate.
+        let stack = Stack::new().await;
+        stack.insert_binding(&observer_of(source));
+        let no_gate = Err("function_not_found: approval::evaluate".to_string());
+        let gate = [(source.to_string(), no_gate)];
+        stack.store.lock().unwrap().gate = gate.into_iter().collect();
+        let result = hears(&stack, call.as_ref()).await;
+        assert!(result.delivered, "{source} {call:?}: {result:?}");
+    }
+}
+
+/// In a conversation with limits an observer hears what runs by itself there by
+/// now, whatever it was made under, and the gate is told of the limits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_hears_what_its_conversation_runs_by_itself() {
+    let both = json!(["sink::*", "demo::*"]);
+    let sink = json!(["sink::*"]);
+    for (functions, delivers) in [
+        (json!({ "allow": both, "ask": ["other::*"] }), true),
+        (json!({ "allow": sink, "ask": ["demo::*"] }), false),
+        (json!({ "allow": sink, "ask": ["other::*"] }), false),
+        (json!({ "allow": both, "ask_each": ["demo::read"] }), false),
+    ] {
+        let stack = Stack::new().await;
+        park(&stack, &observer_of("demo::read"));
+        {
+            let mut store = stack.store.lock().unwrap();
+            let mut turn = store.get("harness_turn", "s_owner");
+            turn["options"]["functions"] = functions.clone();
+            store.put("harness_turn", "s_owner", turn);
+        }
+
+        let call = called("demo::read", Some(json!({})));
+        let result = hears(&stack, Some(&call)).await;
+
+        assert_eq!(result.delivered, delivers, "{functions}: {result:?}");
+        let store = stack.store.lock().unwrap();
+        assert_eq!(store.called("sink::record"), usize::from(delivers));
+        assert_eq!(store.appended("e_obsskip_sub_source_source"), !delivers);
+        let asked = store.asked_about("demo::read");
+        assert_eq!(asked.len(), usize::from(delivers), "{functions}");
+        assert!(asked.iter().all(|asked| asked["limited"] == true));
+    }
+}
+
+/// While nobody can say whether the conversation has limits nothing is delivered,
+/// also where the observer was made without any: they can have come since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_waits_for_limits_that_cannot_be_read() {
+    let stack = Stack::new().await;
+    stack.insert_binding(&observer_of("demo::read"));
+    for (unread, delivers) in [(Some("harness_ext_turn"), false), (None, true)] {
+        stack.store.lock().unwrap().fail_scope = unread.map(Into::into);
+        let call = called("demo::read", Some(json!({})));
+        let result = hears(&stack, Some(&call)).await;
+        assert_eq!(result.delivered, delivers, "{result:?}");
+        let sent = stack.store.lock().unwrap().called("sink::record");
+        assert_eq!(sent, usize::from(delivers));
+        assert!(stack.binding_stored("sub_source"));
+    }
+}
+
+/// To say whether an observer may hear a function, the approval gate reads the
+/// session's settings. Told of that read, an observer of `state::get` would bring
+/// about the next one. The gate is known by its worker's name, and where a compose
+/// file names its container otherwise, by the handler it reads from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observer_does_not_hear_the_gates_own_calls() {
+    let evaluate = Some("approval::evaluate");
+    for (source, worker, handler, delivers) in [
+        ("state::get", "approval-gate", None, false),
+        ("state::get", "gate", evaluate, false),
+        ("state::get", "gate", None, true),
+        ("state::get", "ade", Some("ade::open"), true),
+        ("state::on-changed", "approval-gate", evaluate, true),
+    ] {
+        let case = format!("{source} {worker} {handler:?}");
+        let stack = Stack::new().await;
+        stack.insert_binding(&observer_of(source));
+        let mut origin = called(source, Some(json!({})));
+        origin.worker_name = Some(worker.into());
+        origin.handler = handler.map(str::to_string);
+        let result = hears(&stack, Some(&origin)).await;
+        assert_eq!(result.delivered, delivers, "{case}: {result:?}");
+        let store = stack.store.lock().unwrap();
+        assert!(!store.appended("e_obsskip_sub_source_source"), "{case}");
+        let asked = store.asked_about(source).len();
+        let asks = delivers && source == "state::get";
+        assert_eq!(asked, usize::from(asks), "{case}");
+    }
+}
+
+/// The agent reads why it can't observe a function the gate would ask about, and
+/// nothing is left behind. What it may call unasked it may observe, and nobody is
+/// asked about an event.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_observes_only_a_function_the_gate_allows() {
+    let denies = || Ok(json!({ "verdict": "deny", "reason": "a rule" }));
+    let silent = || Err("timeout".to_string());
+    for (source, answer, refused) in [
+        ("demo::read", asks_the_person(), Some("needs_approval")),
+        ("demo::read", denies(), Some("deny")),
+        ("demo::read", silent(), Some("timeout")),
+        ("demo::read", Ok(json!({ "verdict": "allow" })), None),
+        ("demo::on-read", asks_the_person(), None),
+    ] {
+        let stack = Stack::new().await;
+        let case = format!("{source} {answer:?}");
+        let gate = [(source.to_string(), answer)].into();
+        stack.store.lock().unwrap().gate = gate;
+        let policy = FunctionPolicy {
+            allow: vec!["*".into()],
+            ..Default::default()
+        };
+        let policy = harness::policy::CompiledPolicy::from(Some(&policy));
+        let engine = stack.deps.engine().await;
+        let request = json!({ "function_id": source, "namespace": "elsewhere" });
+        let observe = harness::functions::observe::invoke(
+            &stack.deps,
+            &engine,
+            &policy,
+            harness::functions::observe::OBSERVE_ID,
+            None,
+            &request,
+            "s_owner",
+            true,
+            None,
+        );
+        let is_made = |store: &Store| store.state.keys().any(|(s, _)| s == "harness_binding");
+        // This engine activates no observer: made is as far as one gets here.
+        let answer = tokio::select! {
+            answer = observe => Some(answer),
+            () = stack.wait_for("the observer", is_made) => None,
+        };
+
+        let store = stack.store.lock().unwrap();
+        assert_eq!(is_made(&store), refused.is_none(), "{case}: {answer:?}");
+        assert_eq!(answer.is_some(), refused.is_some(), "{case}: {answer:?}");
+        if let (Some(answer), Some(why)) = (answer, refused) {
+            let told = json!(answer.content).to_string();
+            assert!(answer.is_error, "{case}: {told}");
+            assert!(told.contains(why), "{told}");
+        }
+        let asked = store.asked_about(source);
+        assert_eq!(asked.len(), usize::from(source == "demo::read"), "{case}");
+        for asked in asked {
+            assert_eq!(asked["namespace"], "elsewhere");
+            assert_eq!(asked["session_id"], "s_owner");
+            assert_eq!(asked["arguments"], json!({}));
+        }
     }
 }
 

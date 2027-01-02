@@ -377,6 +377,8 @@ fn lifecycle_failure(run: &RunEvidence, expected: &FloorExpectations) -> Option<
         "context",
         "open_asks",
         "account",
+        "waiting_for_limit",
+        "waiting_for_provider",
     ]);
     let shape = payloads.iter().all(|payload| {
         let Some(map) = payload.as_object() else {
@@ -602,7 +604,6 @@ mod tests {
             tree_sessions: Vec::new(),
             tree_statuses: Vec::new(),
             router_evidence: Value::Null,
-            meta_updates: Vec::new(),
         }
     }
 

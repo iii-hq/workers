@@ -851,6 +851,32 @@
         ],
         "type": "object"
       },
+      "NotReady": {
+        "description": "Why a message would not get an answer now. More reasons may follow: treat one you don't know as not ready.",
+        "oneOf": [
+          {
+            "description": "The provider's usage limit.",
+            "enum": [
+              "limit"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The provider gave no answer: it is down, busy or can't be reached.",
+            "enum": [
+              "provider_away"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It wants a new sign-in, or a key that works.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "PrefixDivergenceV1": {
         "description": "One generation that rewrote a row an earlier request of the session had already sent: a prefix-matching provider cache (DeepSeek) stops reusing at that row.",
         "properties": {
@@ -935,6 +961,18 @@
               }
             ],
             "description": "What the turn that takes it in may do without asking: a send from a limited turn, or a notification that limits."
+          },
+          "carry_on": {
+            "description": "`options.carry_on` of its send, in iii's own loop; another harness's is in `turn_opts`.",
+            "type": "boolean"
+          },
+          "carry_on_at": {
+            "description": "When that was asked (epoch ms). Unlike `queued_at` it stays when the queue is reordered.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "channel": {
             "anyOf": [
@@ -1371,7 +1409,7 @@
           },
           "observing": {
             "default": false,
-            "description": "The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running.\n\nSerialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.",
+            "description": "The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running. Also true while the session waits for its usage limit (`waiting_for_limit`), or its provider (`waiting_for_provider`), and carries on by itself: a `failed` turn is not the outcome then.\n\nSerialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.",
             "type": "boolean"
           },
           "open_asks": {
@@ -1494,6 +1532,30 @@
               "integer",
               "null"
             ]
+          },
+          "waiting_for_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitingForLimit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The failed turn hit its provider's usage limit, and the session carries on by itself: until when it waits. The turn is then not the run's outcome; without this field it is. Lean and verbose."
+          },
+          "waiting_for_provider": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitingForProvider"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The same for a provider that gave no answer, or wants a new sign-in, when the send asked to be carried on (`options.carry_on`). Lean and verbose."
           },
           "waits_for": {
             "anyOf": [
@@ -1633,7 +1695,7 @@
                 "type": "null"
               }
             ],
-            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone."
+            "description": "What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone; for a provider's own code, that it wants a new sign-in."
           },
           "retryable": {
             "description": "The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.",
@@ -1665,6 +1727,10 @@
               "null"
             ]
           },
+          "signed_out": {
+            "description": "The provider wants a new sign-in, whatever code it says so with.",
+            "type": "boolean"
+          },
           "usage_limit": {
             "description": "The Claude Code account reached its plan's usage limit.",
             "type": "boolean"
@@ -1682,6 +1748,18 @@
       "TurnOpts": {
         "description": "What a send named for its turn, passed to the owning worker as is. A queued message keeps its own, so it runs with what its send named.",
         "properties": {
+          "carry_on": {
+            "description": "`options.carry_on` of the turn's message.",
+            "type": "boolean"
+          },
+          "carry_on_at": {
+            "description": "When that was asked last (epoch ms): what somebody ended since then is over.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "cwd": {
             "description": "The session's working folder (`options.metadata.fs_scope.root`).",
             "type": [
@@ -1712,6 +1790,10 @@
               "string",
               "null"
             ]
+          },
+          "news": {
+            "description": "`carry_on` is there only because the message is news: no send asked for it.",
+            "type": "boolean"
           },
           "parent_session_id": {
             "description": "The iii session an agent started this conversation from (`harness::spawn { harness }`, chat-harnesses H32): the turn's end reports to it, and the worker runs the turn as a delegated one, never with more permission than the person's own conversations. Set only by the harness; a send never carries it.",
@@ -1852,6 +1934,74 @@
         ],
         "type": "string"
       },
+      "WaitingForLimit": {
+        "description": "What `harness::status` says of a chat that carries on by itself.",
+        "properties": {
+          "provider_named": {
+            "description": "The provider named that time. False: the chat tries again after 2, 5 and 15 minutes, and one a send asked to carry on after 30 and then every hour, for a day.",
+            "type": "boolean"
+          },
+          "since_ms": {
+            "description": "When the chat began to wait (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tries": {
+            "description": "How often it has tried again in vain.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "until_ms": {
+            "description": "When it starts next (epoch ms). A try the limit refuses moves it; in the past, something else holds the chat.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider_named",
+          "since_ms",
+          "tries",
+          "until_ms"
+        ],
+        "type": "object"
+      },
+      "WaitingForProvider": {
+        "description": "What `harness::status` says of a chat that carries on by itself once its provider answers, or somebody has signed in.",
+        "properties": {
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NotReady"
+              }
+            ],
+            "description": "`provider_away` or `signed_out`."
+          },
+          "since_ms": {
+            "description": "When the chat began to wait (epoch ms).",
+            "format": "int64",
+            "type": "integer"
+          },
+          "tries": {
+            "description": "How often it has tried again in vain: 0 after the first failure.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "until_ms": {
+            "description": "When it tries next (epoch ms); in the past, something else holds the chat.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "since_ms",
+          "tries",
+          "until_ms"
+        ],
+        "type": "object"
+      },
       "WaitsFor": {
         "description": "What a session still waits for.",
         "oneOf": [
@@ -1872,6 +2022,13 @@
             "description": "A turn runs, or waits for an approval.",
             "enum": [
               "turn"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It carries on by itself after its provider's usage limit, or once its provider answers.",
+            "enum": [
+              "limit"
             ],
             "type": "string"
           },

@@ -515,6 +515,21 @@ pub(crate) fn session_observing(resp: &Value) -> bool {
     observing_flag(resp).unwrap_or(false)
 }
 
+/// The node's turn failed with something the harness waits for (`observing`): its
+/// provider's usage limit, or what the last try met instead: a provider or a worker that
+/// was away, or a sign-in that ran out. A stop ends that wait and leaves the turn
+/// `failed`, not `cancelled`. An older harness names no failure. Pure.
+fn may_have_waited(resp: &Value) -> bool {
+    let failure = &resp["failure"];
+    let code = failure["code"].as_str().unwrap_or_default();
+    resp["status"] == "failed"
+        && (failure.is_null()
+            || code == "llm.usage_limit"
+            || code.eq_ignore_ascii_case("function_not_found")
+            || failure["retryable"] == true
+            || failure["details"]["signed_out"] == true)
+}
+
 /// The outcome a node's `harness::status` reply gives it on a run stopped or not
 /// (`abort`), for an attempt that has `submitted` its result or not. Pure.
 pub(crate) fn status_outcome(resp: &Value, abort: bool, submitted: bool) -> NodeOutcome {
@@ -606,8 +621,9 @@ fn pollable(record: &WorkflowRunRecord) -> Vec<(String, String, bool)> {
 /// later turn in the same session). A finished reply is trusted only from the
 /// confirming poll `SETTLE_CONFIRM_MS` later (`settle_outcomes`). An attempt that
 /// submitted its result settles despite an active observer; a node settled that way
-/// has the run written, then its session stopped so the observer never fires. A
-/// tolerant node cancelled by a stop of the caller's turn aborts the run
+/// has the run written, then its session stopped so the observer never fires. When
+/// the caller's turn was stopped, a tolerant node it cancelled, or one that failed
+/// and may have waited for its usage limit, aborts the run
 /// (`caller_to_check`); a failed caller poll defers that cancel to the next pass.
 /// A read-only node whose turn failed transiently waits for its continue
 /// (`transient_outcome`) and is not polled (`pollable`) until `send_due_retries`
@@ -628,6 +644,8 @@ pub async fn reconcile_run(
     // the rest of the run (which previously bubbled up, failed the whole tick, and
     // dead-lettered). Log and move on — the node stays Running and is re-polled
     // next tick; the timeout sweep is the backstop.
+    let waited = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let waited_at = &waited;
     let poll = move |uid: &str, session_id: &str| {
         let (uid, session_id) = (uid.to_string(), session_id.to_string());
         async move {
@@ -648,6 +666,11 @@ pub async fn reconcile_run(
                         "reconcile: harness::status poll failed; leaving node Running"
                     )
                 })
+                .inspect(|resp| {
+                    if may_have_waited(resp) {
+                        waited_at.lock().unwrap().insert(uid.clone());
+                    }
+                })
                 .ok()
         }
     };
@@ -656,6 +679,7 @@ pub async fn reconcile_run(
     // Read after the confirm, so node durations include it.
     let now = deps.now_ms();
     let mut cancelled = Vec::new();
+    let mut failed = Vec::new();
     // Sessions of nodes settled while still observing.
     let mut leftover = Vec::new();
 
@@ -718,7 +742,11 @@ pub async fn reconcile_run(
                         .pending_at
                         .map(|p| (now - p).max(0) as f64)
                         .unwrap_or(0.0);
-                    crate::telemetry::record_node_terminal(false, dur);
+                    failed.push((uid.clone(), dur));
+                }
+                // It may have waited for its limit until the caller was stopped.
+                if waited.lock().unwrap().contains(&uid) {
+                    cancelled.push(uid);
                 }
             }
             NodeOutcome::Cancelled => {
@@ -746,6 +774,12 @@ pub async fn reconcile_run(
                 defer_tolerant_cancels(def, record, &cancelled);
                 caller_unread = true;
             }
+        }
+    }
+    for (uid, dur) in failed {
+        // Not one that is asked again in the next pass.
+        if record.nodes.get(&uid).map(|cp| cp.state) == Some(NodeState::Failed) {
+            crate::telemetry::record_node_terminal(false, dur);
         }
     }
 
@@ -1403,6 +1437,25 @@ mod tests {
                 ("fail".to_string(), NodeOutcome::Failed("boom".into()), true),
                 ("cancel".to_string(), NodeOutcome::Cancelled, true)
             ]
+        );
+    }
+
+    #[test]
+    fn a_node_that_waits_for_its_usage_limit_is_still_running() {
+        let mut limited = json!({"status": "failed", "result_error": "usage limit reached",
+            "failure": {"code": "llm.usage_limit", "retryable": false}, "observing": true});
+        assert!(may_have_waited(&limited) && may_have_waited(&transient()));
+        let its_own = json!({"status": "failed", "failure": {"code": "x", "retryable": false}});
+        assert!(!may_have_waited(&its_own));
+        assert_eq!(
+            status_outcome(&limited, false, false),
+            NodeOutcome::StillRunning
+        );
+        // The harness no longer waits.
+        limited["observing"] = json!(false);
+        assert_eq!(
+            status_outcome(&limited, false, false),
+            NodeOutcome::Failed("usage limit reached".into())
         );
     }
 

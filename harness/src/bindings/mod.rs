@@ -17,6 +17,7 @@
 pub mod brake;
 pub mod compose;
 pub mod expiry;
+pub mod filters;
 pub mod gc;
 pub mod migrate;
 mod store;
@@ -208,7 +209,8 @@ pub struct SourceSpec {
 
 impl SourceSpec {
     /// The observer's source. It captures the call's metadata too, beside the
-    /// default parts: delivery reads the session stamp there.
+    /// default parts: delivery reads the session stamp there. Its filters are
+    /// the part the engine compares ([`filters::engines`]).
     pub fn to_source(&self) -> Source {
         let mut source = Source::function(self.function_id.clone()).capture([
             Capture::Input,
@@ -223,7 +225,7 @@ impl SourceSpec {
             source = source.args(args.clone());
         }
         if let Some(filters) = &self.filters {
-            source = source.filters(filters.clone());
+            source = source.filters(filters::engines(filters).into_owned());
         }
         source
     }
@@ -639,6 +641,29 @@ mod tests {
             at_most: None,
             created_at: 0,
         }
+    }
+
+    /// The engine compares the call as it was made. From which of its observers
+    /// fire, an agent would read a value letter by letter.
+    #[test]
+    fn the_engine_gets_no_filter_that_reads_a_value() {
+        let source = |filters: Value| {
+            let spec = SourceSpec {
+                function_id: "shop::on-sale".into(),
+                namespace: None,
+                args: None,
+                filters: Some(filters),
+            };
+            spec.to_source()
+        };
+        let known = json!({ "output.status": { "$eq": "paid" } });
+        let sent = |filters: &Value| source(Value::Null).filters(filters.clone());
+        assert_eq!(source(known.clone()), sent(&known));
+        let guess = json!({ "output.status": { "$eq": "paid" }, "output.key": { "$gte": "qy" } });
+        // Only that there is something to compare.
+        let mut there = known.clone();
+        there["output.key"] = json!({ "$exists": true });
+        assert_eq!(source(guess), sent(&there));
     }
 
     /// A binding's observer captures the call metadata, where delivery reads

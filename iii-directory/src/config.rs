@@ -342,8 +342,8 @@ pub struct SkillsConfig {
     pub claude_skills_folder: Option<String>,
 
     /// Where kits install the same skills for the other coding agents on
-    /// this machine (Codex, OpenCode, Gemini CLI, GitHub Copilot CLI, pi, …):
-    /// the folder of the `~/.agents/skills` convention, recorded in
+    /// this machine (Codex, OpenCode, Gemini CLI, Antigravity, GitHub Copilot
+    /// CLI, pi, …): the folder of the `~/.agents/skills` convention, recorded in
     /// `kits.lock` as `agents-skills/<name>/…`. The default is used only when
     /// one of them (or `~/.agents`) is on the machine; any other folder is
     /// always used. `null` or `""` disables the target. Supports the same

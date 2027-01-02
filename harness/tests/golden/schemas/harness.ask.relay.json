@@ -525,6 +525,14 @@
           "null"
         ]
       },
+      "form": {
+        "additionalProperties": true,
+        "description": "Private form card: `{v: 1, form_id, title, for, name, state}`, for a form the harness's own agent asked a person to fill in. The rest of it, never a value, is `secrets::form::get`'s; `state` is `waiting`, then what became of it (`filled`, `refused`, `not_now`, `withdrawn`, `gone`). Only the harness itself opens one ([`crate::private_form`]).",
+        "type": [
+          "object",
+          "null"
+        ]
+      },
       "held_message": {
         "additionalProperties": true,
         "description": "Held message card: `{v: 1, sender, body, complete, lines_total, chars_total, reason, reason_text, expires_ms, choices, asked_ms, truncated?}`, for a message another session sent that the agent holds until the person delivers or declines it. The question's option labels are its choices' labels.",

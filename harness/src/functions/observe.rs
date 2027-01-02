@@ -87,7 +87,7 @@ const DEFAULT_OBSERVER_EXPIRY_MS: i64 = 600_000;
 pub struct ObserveRequest {
     /// The function to observe: `state::on-changed`, `cron::on-tick`,
     /// `harness::on-timer`, `database::on-row-changed`, or any other
-    /// function. What it returns is the event.
+    /// function you may call without asking. What it returns is the event.
     pub function_id: String,
     /// Where the function is hosted; omitted: this harness's namespace, then
     /// `default`, then Compose's.
@@ -103,7 +103,8 @@ pub struct ObserveRequest {
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub args: Value,
     /// Which calls reach this observer, a JSON object of explicit operators
-    /// on the call's fields: `{ "input.scope": { "$eq": "run" } }`.
+    /// on the call's fields: `{ "input.scope": { "$eq": "run" } }`. They
+    /// compare what you may read: a private value is `[private]` to them.
     #[serde(default)]
     #[schemars(with = "Option<serde_json::Map<String, Value>>")]
     pub filters: Value,
@@ -145,6 +146,11 @@ pub struct ObserveRequest {
     /// When the observer stops delivering; top-level `once` is the shorthand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<LifecycleRequest>,
+    /// What no field above took. Refused ([`refuse_unknown`]): a dropped end is one the
+    /// caller tells the user about.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    unknown: std::collections::BTreeMap<String, Value>,
 }
 
 /// A rule the user asked for. An object, so that it can say more
@@ -514,6 +520,39 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
+    invoke_for(
+        deps,
+        crate::private_form::Reader::agent(session_id),
+        engine,
+        policy,
+        function_id,
+        namespace,
+        arguments,
+        session_id,
+        caller_holds_session_lock,
+        caller,
+    )
+    .await
+}
+
+/// [`invoke`], for a `reader` of the conversation other than its agent: private values
+/// are cut out of what it is answered, and counted, as for that one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn invoke_for(
+    deps: &Deps,
+    reader: crate::private_form::Reader<'_>,
+    engine: &EngineClient,
+    policy: &CompiledPolicy,
+    function_id: &str,
+    namespace: Option<&str>,
+    arguments: &Value,
+    session_id: &str,
+    caller_holds_session_lock: bool,
+    caller: Option<CallerModel<'_>>,
+) -> ResultData {
+    if function_id == crate::private_form::ASK_ID {
+        return crate::private_form::not_here();
+    }
     if agents_never_call(function_id) {
         return never_called(function_id);
     }
@@ -591,11 +630,27 @@ pub async fn invoke(
             crate::functions::observers_list::OBSERVERS_LIST_ID
             | crate::functions::observers_list::OBSERVERS_DISPOSE_ID
             | crate::ask_store::WITHDRAW_ID
-            | crate::functions::link_card::ID => {
+            | crate::tell::TELL_ID
+            | crate::tell::peers::PEERS_ID
+            | crate::functions::link_card::ID
+            | crate::linked_items::LINK_ID
+            | crate::linked_items::UNLINK_ID
+            | crate::linked_items::LINKS_ID => {
                 // In-turn controls always target their caller. External console
                 // calls bypass this chokepoint and continue supplying session_id.
-                let args = with_caller_session_id(arguments, session_id);
-                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+                match with_caller_session_id(function_id, arguments, session_id) {
+                    Ok(args) => {
+                        call::invoke_target_classified(
+                            engine,
+                            policy,
+                            function_id,
+                            namespace,
+                            &args,
+                        )
+                        .await
+                    }
+                    Err(error) => (refused_arguments(function_id, &error), false),
+                }
             }
             // Tag the job with its owner so `harness::stop` can reap it
             // (`shell::kill-session-jobs`), and with its call, so the person
@@ -604,8 +659,19 @@ pub async fn invoke(
             "shell::exec_bg" => {
                 crate::background::watch(deps, namespace.unwrap_or(&implicit)).await;
                 let call_id = caller.and_then(|caller| caller.function_call_id);
-                let args = with_job_owner(arguments, session_id, call_id);
-                call::invoke_target_classified(engine, policy, function_id, namespace, &args).await
+                match with_job_owner(arguments, session_id, call_id) {
+                    Ok(args) => {
+                        call::invoke_target_classified(
+                            engine,
+                            policy,
+                            function_id,
+                            namespace,
+                            &args,
+                        )
+                        .await
+                    }
+                    Err(error) => (refused_arguments(function_id, &error), false),
+                }
             }
             internal if agent_call_forbidden(internal) => (call::denied_result(internal), false),
             _ => {
@@ -627,6 +693,8 @@ pub async fn invoke(
     if let (Some(note), false) = (start_note, result.is_error) {
         result.content.push(ContentBlock::text(note));
     }
+    // Before the cap: a value cut in half would not be recognised.
+    let result = Box::pin(crate::private_form::clean(deps, reader, result)).await;
     call::cap_result(result, deps.cfg().await.max_result_bytes)
 }
 
@@ -661,9 +729,10 @@ pub fn is_harness_control(function_id: &str) -> bool {
         crate::functions::SEND_ID
             | crate::functions::SPAWN_ID
             | crate::functions::ASK_ID
-            | crate::description::SET_DESCRIPTION_ID
             | crate::agent_extend::EXTEND_ID
             | crate::todo::TODO_ID
+            | crate::tell::TELL_ID
+            | crate::tell::peers::PEERS_ID
             | OBSERVE_ID
             | UNOBSERVE_ID
     ) || crate::side_chat::consult::is_source(function_id)
@@ -711,6 +780,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::UNQUEUE_ID
         || function_id == crate::functions::MOVE_QUEUED_ID
         || function_id == crate::functions::TEARDOWN_ID
+        // The person's choice on a failed turn, of any session too.
+        || function_id == crate::accounts::RETRY_ID
         // `harness::function::call` takes the session lock a running step
         // already holds: an agent calling it for its own session deadlocks,
         // and recursive pipeline invocation is never an agent need.
@@ -718,6 +789,11 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // Releases a held call: an agent would approve a call the person
         // has to (a sub-agent in another harness, H32), whatever the mode.
         || function_id == crate::functions::FUNCTION_RESOLVE_ID
+        // What a person types in a private form, and what is made of it, is
+        // theirs and the harness's. An agent only asks, in its own turn.
+        || (function_id.contains("secrets::form::")
+            && function_id != crate::private_form::ASK_ID
+            && function_id != crate::private_form::READERS_ID)
         // The target of every binding's observer: a direct call names its
         // binding in the payload, so it could deliver into another session.
         || function_id == crate::functions::observer_deliver::DELIVER_ID
@@ -732,19 +808,22 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // It calls what an MCP client from outside names, with that worker's
         // authority: no conversation is in it.
         || crate::limits::function_of("mcp-server::", function_id) == Some("handler")
+        // The same of opengantry's governed port, for who is connected there.
+        || crate::limits::function_of("gantry::", function_id) == Some("middleware")
         // It writes in a conversation as the person.
         || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
-        // The person's app draws, keeps and reports a widget with these, by its
-        // id alone; the last two take what the engine tells `widgets`.
+        || function_id == crate::titles::regenerate::ID
+        // The person's app draws and reports a widget with these, and asks what
+        // is on the Dashboard, by its id alone; the last two take what the engine tells their worker.
         || matches!(
             function_id,
-            "widgets::open"
-                | "widgets::keep"
-                | "widgets::report"
-                | "widgets::on-event"
-                | "widgets::on-conversation-deleted"
+            "cockpit::widgets::open"
+                | "cockpit::widgets::kept"
+                | "cockpit::widgets::report"
+                | "cockpit::widgets::on-event"
+                | "cockpit::widgets::on-conversation-deleted"
         )
         // Only the worker an answer went to reports its relay; and the
         // Needs-you index is the person's, kept from the gate's events.
@@ -765,6 +844,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             // What a conversation asks the person about, and what the person
             // always allows in it.
             "harness::limits::",
+            // What a chat does at its usage limit is the person's call.
+            "harness::usage-limits::",
             // What is called for a conversation outside its turns, and the
             // person's yes to it.
             "harness::outside::",
@@ -921,7 +1002,8 @@ async fn intercept_send(
     request: crate::functions::send::SendRequest,
     caller_session_id: &str,
 ) -> ResultData {
-    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id).await;
+    let to = request.session_id.as_deref();
+    let sender = crate::calling_chat::of_call(deps, engine, caller_session_id, to).await;
     match boxed(|| {
         crate::functions::send::handle_from_invoke(deps, request, caller_session_id, true, sender)
     })
@@ -941,26 +1023,45 @@ async fn intercept_send(
     }
 }
 
-/// Stamp `session_id` with the calling session. Non-object args pass through
-/// untouched — the target's own deserialization owns that rejection.
-fn with_caller_session_id(arguments: &Value, session_id: &str) -> Value {
-    let mut args = arguments.clone();
-    if let Some(map) = args.as_object_mut() {
-        map.insert("session_id".into(), Value::String(session_id.to_string()));
-    }
-    args
+/// Stamp `session_id` with the calling session. Refuses what is no object: the
+/// target would read an array field by field, `session_id` first.
+fn with_caller_session_id(
+    function_id: &str,
+    arguments: &Value,
+    session_id: &str,
+) -> Result<Value, HarnessError> {
+    let Some(mut args) = arguments.as_object().cloned() else {
+        return Err(HarnessError::InvalidRequest(
+            "the arguments must be a JSON object".into(),
+        ));
+    };
+    args.insert("session_id".into(), json!(session_id));
+    let args = Value::Object(args);
+    Ok(if function_id == crate::linked_items::LINK_ID {
+        crate::linked_items::as_the_agents(args)
+    } else {
+        args
+    })
 }
 
 /// [`with_caller_session_id`], and the call that starts the job.
-pub(super) fn with_job_owner(arguments: &Value, session_id: &str, call_id: Option<&str>) -> Value {
-    let mut args = with_caller_session_id(arguments, session_id);
+pub(super) fn with_job_owner(
+    arguments: &Value,
+    session_id: &str,
+    call_id: Option<&str>,
+) -> Result<Value, HarnessError> {
+    let mut args = with_caller_session_id("shell::exec_bg", arguments, session_id)?;
     if let Some(map) = args.as_object_mut() {
         match call_id {
             Some(id) => map.insert("function_call_id".into(), Value::String(id.to_string())),
             None => map.remove("function_call_id"),
         };
     }
-    args
+    Ok(args)
+}
+
+fn refused_arguments(function_id: &str, error: &HarnessError) -> ResultData {
+    call::invocation_error_result(Some(error.code().into()), format!("{function_id}: {error}"))
 }
 
 /// The `once` default, by SHAPE — the single semantic that killed three of
@@ -1069,7 +1170,8 @@ fn standing_binding_advisory(req: &ObserveRequest, once: bool) -> Option<String>
         }
         return Some(
             "note: this observer NOTIFIES and is STANDING (`once: false`) — every future matching \
-             event notifies this session with a new paid turn until unobserved. Bound it with \
+             event notifies this session with a new paid turn until unobserved. It has NO END: \
+             don't tell the user that it stops by itself. Bound it with \
              lifecycle { max_fires | expires_in_ms } or unobserve it in your teardown so it \
              cannot notify you forever."
                 .to_string(),
@@ -1306,6 +1408,37 @@ async fn mark_of(
     Ok((!elsewhere).then_some(at_most))
 }
 
+/// Other names for an observer's end that callers have used.
+const ENDS: [&str; 6] = [
+    "deadline",
+    "ends_at",
+    "expires_at",
+    "expires_in",
+    "expires_in_ms",
+    "until",
+];
+
+/// Refuse a field nobody reads, and say where it belongs. The engine adds its own with a
+/// `_`, and `description` only names the call.
+fn refuse_unknown(unknown: &std::collections::BTreeMap<String, Value>) -> Result<(), HarnessError> {
+    let mut names = unknown.keys().map(String::as_str);
+    let Some(name) = names.find(|name| !name.starts_with('_') && *name != "description") else {
+        return Ok(());
+    };
+    let belongs = if ENDS.contains(&name) {
+        "The observer's end belongs in `lifecycle`, as milliseconds from now: `\"lifecycle\": { \
+         \"expires_in_ms\": 3600000 }`."
+    } else if name == "max_fires" {
+        "It belongs in `lifecycle`: `\"lifecycle\": { \"max_fires\": 3 }`."
+    } else {
+        "It takes function_id, namespace, args, filters, label, action, rule, collect, once, \
+         target, conditions and lifecycle."
+    };
+    Err(HarnessError::InvalidRequest(format!(
+        "{OBSERVE_ID} has no field `{name}`, so nothing is observed. {belongs}"
+    )))
+}
+
 /// Build the durable binding an observe describes, create ONE observer aimed
 /// at the delivery hop, and hand the id back. Both shapes — notify, mechanical
 /// call — produce the same record; only the target differs.
@@ -1317,6 +1450,7 @@ async fn handle(
     caller: Option<CallerModel<'_>>,
     policy: &CompiledPolicy,
 ) -> Result<ObserveResponse, HarnessError> {
+    refuse_unknown(&req.unknown)?;
     validate_object("args", &req.args)?;
     validate_object("filters", &req.filters)?;
     // The one harness hook point an agent MAY observe: a post-turn validator
@@ -1397,6 +1531,20 @@ async fn handle(
     // An unqualified source can resolve outside its implicit namespace
     // (`default`, Compose's): the policy must allow it where it is observed.
     authorize_source(policy, host.namespace.as_deref(), &req.function_id)?;
+    if subscriptions::hears_others_calls(&req.function_id) {
+        // Boxed: its future is deep, and it is polled inside a turn.
+        Box::pin(approval_allows(
+            deps,
+            &req.function_id,
+            host.namespace.as_deref(),
+            session_id,
+            &json!({}),
+            policy.asks(),
+            SOURCE_ADVICE,
+        ))
+        .await
+        .map_err(HarnessError::InvalidRequest)?;
+    }
 
     let topology = deps.topology.lock().await;
     super::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -2227,6 +2375,7 @@ async fn observe_post_turn(
     approval_allows(
         deps,
         &validator,
+        None,
         session_id,
         &template,
         limited,
@@ -2412,6 +2561,7 @@ pub(crate) async fn approval_allows_unattended(
     approval_allows(
         deps,
         target,
+        None,
         session_id,
         arguments,
         limited,
@@ -2437,17 +2587,28 @@ pub(crate) const VALIDATOR_ADVICE: &str = "The harness calls a validator at the 
      another validator, check the result yourself before you end the turn, or have an operator \
      allow it.";
 
-/// [`approval_allows_unattended`], telling the agent `advice` when the gate
-/// withholds the call.
+/// The same, of the function an observer listens to. When the agent observes, no call
+/// is there yet: the gate is asked with no arguments, which says whether the function
+/// runs without asking at all. Whether the agent may hear a call that comes is asked
+/// then, with that call's arguments (`may_hear` in `observer_deliver.rs`).
+pub(crate) const SOURCE_ADVICE: &str = "An observer hears the calls others make of a function, the \
+     console's for the person too, so it has to be one that runs without asking. Observe an event \
+     of its worker (`<worker>::on-<event>`), call the function yourself on a turn, or have an \
+     operator allow it.";
+
+/// [`approval_allows_unattended`] in `namespace` (the implicit one when none),
+/// telling the agent `advice` when the gate withholds the call.
 pub(crate) async fn approval_allows(
     deps: &Deps,
     target: &str,
+    namespace: Option<&str>,
     session_id: &str,
     arguments: &Value,
     limited: bool,
     advice: &str,
 ) -> Result<(), String> {
-    match approval_verdict(deps, target, None, session_id, arguments, limited).await {
+    let arguments = Some(arguments);
+    match approval_verdict(deps, target, namespace, session_id, arguments, limited).await {
         Ok(Verdict::Allow) => Ok(()),
         Ok(Verdict::Withheld { verdict, reason }) => Err(format!(
             "`{target}` is `{verdict}` for this session: {reason}. {advice}"
@@ -2455,8 +2616,8 @@ pub(crate) async fn approval_allows(
         Err(problem) => {
             tracing::warn!(target, error = %problem, "approval probe failed; refusing the call");
             Err(format!(
-                "could not check whether `{target}` needs approval ({problem}); refusing a call \
-                 that would run unattended"
+                "could not check whether `{target}` needs approval ({problem}); refused while that \
+                 is not known"
             ))
         }
     }
@@ -2501,7 +2662,7 @@ pub(crate) async fn approval_denies(
     arguments: &Value,
     limited: bool,
 ) -> Option<String> {
-    let namespace = Some(namespace);
+    let (namespace, arguments) = (Some(namespace), Some(arguments));
     match approval_verdict(deps, target, namespace, session_id, arguments, limited).await {
         Ok(Verdict::Withheld { verdict, reason }) if verdict == "deny" => Some(reason),
         Ok(_) => None,
@@ -2525,13 +2686,14 @@ pub(crate) enum Verdict {
 }
 
 /// Ask `approval::evaluate` (side-effect-free). Open ONLY when the project has
-/// no gate; an undetermined verdict is an `Err`, which callers fail closed.
+/// no gate; an undetermined verdict is an `Err`, which callers fail closed, and
+/// so is one about a call whose `arguments` are not known (`None`).
 pub(crate) async fn approval_verdict(
     deps: &Deps,
     target: &str,
     namespace: Option<&str>,
     session_id: &str,
-    arguments: &Value,
+    arguments: Option<&Value>,
     limited: bool,
 ) -> Result<Verdict, String> {
     let gated = boxed(|| deps.hooks.gate_settled(None)).await?;
@@ -2540,11 +2702,19 @@ pub(crate) async fn approval_verdict(
     if !gated && deps.function_known_absent(APPROVAL_EVALUATE_ID).await {
         return Ok(Verdict::Allow);
     }
+    const UNKNOWN: &str = "its arguments are not known by name, and a rule can turn on them";
+    if arguments.is_none() && gated {
+        return Err(UNKNOWN.into());
+    }
+    // Where the functions are not listed yet, only this call says whether a gate is
+    // there. Asked with no arguments, its verdict says nothing of a call not known.
+    let nothing = json!({});
+    let asked = arguments.unwrap_or(&nothing);
     let resp = deps
         .iii
         .call(CallRequest {
             function_id: APPROVAL_EVALUATE_ID.to_string(),
-            payload: approval_probe_payload(session_id, target, namespace, arguments, limited),
+            payload: approval_probe_payload(session_id, target, namespace, asked, limited),
             action: None,
             timeout_ms: Some(deps.cfg().await.dispatch_timeout_ms),
         })
@@ -2560,6 +2730,9 @@ pub(crate) async fn approval_verdict(
             return Err(msg);
         }
     };
+    if arguments.is_none() {
+        return Err(UNKNOWN.into());
+    }
     match resp.get("verdict").and_then(Value::as_str) {
         Some("allow") => Ok(Verdict::Allow),
         Some(other) => Ok(Verdict::Withheld {
@@ -2592,7 +2765,8 @@ pub(crate) async fn scaffold_start_approval(
         return call::StartGate::Pass;
     };
     let limited = policy.asks();
-    let verdict = approval_verdict(deps, adds, None, session_id, &json!({}), limited).await;
+    let nothing = json!({});
+    let verdict = approval_verdict(deps, adds, None, session_id, Some(&nothing), limited).await;
     start_after_approval(arguments, verdict)
 }
 
@@ -2620,7 +2794,8 @@ fn start_after_approval(arguments: &Value, verdict: Result<Verdict, String>) -> 
 pub(crate) const COMPOSE_ADD_ID: &str = "compose::add";
 
 /// An observer-delivered call runs with no namespace, so both namespace fields
-/// are its implicit one: a grant stored with a namespace still matches.
+/// are its implicit one: a grant stored with a namespace still matches. An
+/// observed function has the one it is observed in.
 fn approval_probe_payload(
     session_id: &str,
     target: &str,
@@ -2744,7 +2919,7 @@ fn source_at(req: &ObserveRequest, namespace: Option<String>) -> SourceSpec {
 
 /// Refuse observing `function_id` in `namespace` (its implicit one when none)
 /// unless the policy allows calling it there.
-fn authorize_source(
+pub(crate) fn authorize_source(
     policy: &CompiledPolicy,
     namespace: Option<&str>,
     function_id: &str,
@@ -3613,6 +3788,52 @@ pub(crate) mod tests {
         );
     }
 
+    /// Prevents: an end in the wrong place that is dropped without a word, so that the
+    /// observer never ends while the agent tells the user it does.
+    #[test]
+    fn a_field_nobody_reads_is_refused_and_told_where_it_belongs() {
+        let refused = |field: &str, value: Value| {
+            let mut call = json!({ "function_id": "email::on-new-mail", "once": false });
+            call[field] = value;
+            let agents = refuse_unknown(&req(call.clone()).unknown);
+            call["session_id"] = json!("s");
+            let direct: DirectObserveRequest = serde_json::from_value(call).unwrap();
+            assert_eq!(direct.session_id.as_deref(), Some("s"));
+            let direct = refuse_unknown(&direct.observe.unknown);
+            assert_eq!(agents.is_err(), direct.is_err(), "{field}");
+            agents.err().map(|e| e.to_string())
+        };
+        for end in ENDS {
+            let why = refused(end, json!(319_284_000)).unwrap();
+            assert!(why.contains(&format!("no field `{end}`")), "{why}");
+            assert!(
+                why.contains("nothing is observed")
+                    && why.contains(r#""lifecycle": { "expires_in_ms""#),
+                "{why}"
+            );
+        }
+        let fires = refused("max_fires", json!(3)).unwrap();
+        assert!(fires.contains(r#""lifecycle": { "max_fires""#), "{fires}");
+        let other = refused("filter", json!({})).unwrap();
+        assert!(
+            other.contains("no field `filter`") && other.contains("filters"),
+            "{other}"
+        );
+        // The engine's own, and what only names the call.
+        for free in ["_caller_worker_id", "description"] {
+            assert_eq!(refused(free, json!("x")), None, "{free}");
+        }
+        // Each field it has is read, and none of them lands there.
+        let all = req(json!({
+            "function_id": "email::on-new-mail", "namespace": "n", "args": {}, "filters": {},
+            "label": "l", "action": "a", "rule": { "text": "t" }, "collect": true, "once": false,
+            "target": { "function_id": "state::set" }, "conditions": [],
+            "lifecycle": { "expires_in_ms": 60_000 },
+        }));
+        assert!(all.unknown.is_empty(), "{:?}", all.unknown);
+        assert_eq!(all.lifecycle.unwrap().expires_in_ms, Some(60_000));
+    }
+
     /// Prevents: an agent that worked an end out wrong and tells the user it is exact.
     #[test]
     fn the_answer_says_the_time_and_the_end() {
@@ -3713,17 +3934,28 @@ pub(crate) mod tests {
     #[test]
     fn in_turn_observer_calls_are_forced_to_the_calling_session() {
         // Absent, null, and forged explicit ids all take the caller.
-        let filled = with_caller_session_id(&json!({}), "s_me");
-        assert_eq!(filled["session_id"], "s_me");
-        let filled = with_caller_session_id(&json!({ "session_id": null }), "s_me");
-        assert_eq!(filled["session_id"], "s_me");
-        let replaced = with_caller_session_id(&json!({ "session_id": "s_other" }), "s_me");
-        assert_eq!(replaced["session_id"], "s_me");
-        // Non-object args pass through for the target to reject.
-        assert_eq!(
-            with_caller_session_id(&json!("nope"), "s_me"),
-            json!("nope")
-        );
+        let filled = |id: &str, args: Value| with_caller_session_id(id, &args, "s_me");
+        let links = crate::linked_items::LINKS_ID;
+        for args in [
+            json!({}),
+            json!({ "session_id": null }),
+            json!({ "session_id": "s_other" }),
+        ] {
+            assert_eq!(
+                filled(links, args).unwrap(),
+                json!({ "session_id": "s_me" })
+            );
+        }
+        let link = json!({ "items": [], "source": "manual" });
+        let linked = filled(crate::linked_items::LINK_ID, link).unwrap();
+        assert_eq!(linked["source"], "agent");
+        // An array would be read field by field: its session must not pass.
+        for shapeless in [json!("nope"), json!(null), json!(["s_other", []])] {
+            let refused = with_job_owner(&shapeless, "s_me", None).unwrap_err();
+            assert_eq!(refused.code(), "harness/invalid_request");
+            let refused = filled(links, shapeless).unwrap_err();
+            assert_eq!(refused.code(), "harness/invalid_request");
+        }
     }
 
     #[test]
@@ -3953,6 +4185,8 @@ pub(crate) mod tests {
         "engine::observers::dispose",
         "mcp-server::handler",
         "laptop::mcp-server::handler",
+        "gantry::middleware",
+        "laptop::gantry::middleware",
         "harness::child-report",
         crate::chat_key::REGISTER_ID,
         crate::chat_key::REVOKE_ID,
@@ -3965,11 +4199,11 @@ pub(crate) mod tests {
         crate::functions::outside::feed::ON_EVENT_ID,
         "widget::call",
         "widget::feed",
-        "widgets::open",
-        "widgets::keep",
-        "widgets::report",
-        "widgets::on-event",
-        "widgets::on-conversation-deleted",
+        "cockpit::widgets::open",
+        "cockpit::widgets::kept",
+        "cockpit::widgets::report",
+        "cockpit::widgets::on-event",
+        "cockpit::widgets::on-conversation-deleted",
         "provider::openai-codex::login::start",
         "provider::openai-codex::login::poll",
         "provider::openai-codex::login::cancel",
@@ -3990,6 +4224,7 @@ pub(crate) mod tests {
         "cron::state::list",
         "cron::state::compare-and-set",
         "security-scan::state::compare-and-set",
+        "cockpit::state::compare-and-set",
         "home::state::compare-and-set",
         "other-worker::state::get",
         // Its payload names a binding: a direct call would deliver into it.
@@ -4000,7 +4235,10 @@ pub(crate) mod tests {
         "mcp-client::login::start",
         // Console controls that take any session's id.
         crate::functions::UNQUEUE_ID,
+        crate::functions::EDIT_QUEUED_ID,
+        crate::functions::MOVE_QUEUED_ID,
         crate::functions::TEARDOWN_ID,
+        crate::accounts::RETRY_ID,
         // Another harness's turn controls, and the calls its worker makes
         // back: an agent must not drive an agent that runs with its own
         // permissions. The probe and the session preview start processes.
@@ -4025,6 +4263,7 @@ pub(crate) mod tests {
         crate::functions::ext_turn::REPORT_ID,
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
+        crate::titles::regenerate::ID,
         // Only the worker an answer went to reports its relay; the Needs-you
         // index and its approval target are the person's (permission-requests).
         crate::ask_store::RELAY_ID,
@@ -4107,6 +4346,32 @@ pub(crate) mod tests {
         assert!(!is_harness_event("shell::on-job-finished"));
         // Observing the timer stays allowed: the guard is on calls only.
         assert!(!agent_call_forbidden(crate::timer::ON_TIMER_FN));
+    }
+
+    /// code-runner has a list of its own, for scripts, and its test reads this file: a name
+    /// that is added only here turns that one red.
+    #[test]
+    fn what_agents_never_call_is_written_down() {
+        let catalog = crate::surface::catalog().into_iter();
+        let ids: std::collections::BTreeSet<&str> = catalog
+            .map(|spec| spec.function_id)
+            .filter(|id| agents_never_call(id))
+            .chain(AGENT_FORBIDDEN_CALLS.iter().copied())
+            .collect();
+        let now: String = ids.into_iter().map(|id| format!("{id}\n")).collect();
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/golden/agents-never-call.txt"
+        );
+        if std::env::var("UPDATE_GOLDENS").is_ok_and(|update| update == "1") {
+            std::fs::write(file, &now).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap_or_default(),
+            now,
+            "UPDATE_GOLDENS=1 cargo test writes {file}; a new name belongs in \
+             code-runner/src/agent_dispatch.rs too"
+        );
     }
 
     #[tokio::test]
@@ -4292,6 +4557,9 @@ pub(crate) mod tests {
             "voice::talk::push",
             "approval::let-through",
             "approval::set-mode",
+            "harness::usage-limits::carry-on",
+            "harness::usage-limits::list",
+            "harness::usage-limits::check",
         ] {
             assert!(agent_call_forbidden(id), "{id} must be forbidden");
         }
@@ -4542,6 +4810,9 @@ pub(crate) mod tests {
         for id in [
             "acme-mcp-server::handler",
             "laptop::acme-mcp-server::handler",
+            "acme-gantry::middleware",
+            // An agent may ask for it.
+            "gantry::verify",
         ] {
             assert!(!agents_never_call(id), "{id}");
             assert_eq!(validate_call_target(id, &policy_allowing(&["*"])), Ok(()));

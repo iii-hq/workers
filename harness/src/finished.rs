@@ -1,6 +1,6 @@
 //! `harness::on-session-finished`: a session's work is over. Not one turn of
-//! it: a session that waits for an answer, a timer, a sub-agent or a queued
-//! message goes on by itself, so its last turn is not its end.
+//! it: a session that waits for an answer, a timer, a sub-agent, a queued
+//! message or its usage limit goes on by itself, so its last turn is not its end.
 //!
 //! [`crate::child_report`] knows this for the parent of a sub-agent; here it is
 //! an ordinary event of any session, whichever harness runs it, that agents,
@@ -117,6 +117,8 @@ pub enum WaitsFor {
     Message,
     /// A turn runs, or waits for an approval.
     Turn,
+    /// It carries on by itself after its provider's usage limit, or once its provider answers.
+    Limit,
     /// An answer to its question.
     Answer,
     /// Something it observes once, a timer included.
@@ -412,6 +414,9 @@ async fn waits_beside(
     if !turn.ended_for_good() {
         return Ok(Some(WaitsFor::Turn));
     }
+    if crate::limit_wait::holds_report(deps, session_id).await? {
+        return Ok(Some(WaitsFor::Limit));
+    }
     if crate::ask_store::open_count(deps, session_id).await? > 0 {
         return Ok(Some(WaitsFor::Answer));
     }
@@ -464,7 +469,8 @@ async fn runs_silently(
         return Ok(false);
     };
     let turn = read_child(deps, child, None).await?;
-    Ok(turn.is_some_and(|turn| !turn.ended_for_good()))
+    Ok(turn.is_some_and(|turn| !turn.ended_for_good())
+        || crate::limit_wait::holds_report(deps, child).await?)
 }
 
 /// `event` as the owner of `binding` may read it now. Its right to read the

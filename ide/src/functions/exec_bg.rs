@@ -177,6 +177,13 @@ pub(crate) async fn spawn_host_job(
     let chosen = job_id.is_some();
     let id = resolve_job_id(job_id)?;
     let mut cmd = build_command(&argv, &cfg, &overrides)?;
+    // Without one of its own it starts in the worker's.
+    let cwd = match cmd.as_std().get_current_dir() {
+        Some(dir) => Some(dir.to_path_buf()),
+        None => std::env::current_dir().ok(),
+    };
+    // Where a link leads now, not later.
+    let cwd = cwd.map(|dir| dir.canonicalize().unwrap_or(dir));
     let record = JobRecord {
         id: id.clone(),
         argv: argv.clone(),
@@ -203,6 +210,7 @@ pub(crate) async fn spawn_host_job(
             child: Some(child),
             host_pid,
             background: background.clone(),
+            cwd,
         })
     })
     .await?;
@@ -518,6 +526,7 @@ pub(crate) async fn spawn_sandbox_job(
             child: None,
             host_pid: None,
             background: background.clone(),
+            cwd: None,
         },
         cfg.max_concurrent_jobs,
     )
