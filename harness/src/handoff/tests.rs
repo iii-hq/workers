@@ -1,3 +1,5 @@
+mod eval;
+
 use super::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;

@@ -3522,6 +3522,35 @@ An answer's harness is the one that wrote it: the assistant message's
 `agent` names the agent worker that produced it, and is absent on this
 worker's turns. After a switch, a chat holds replies of both harnesses.
 
+### Handoff model eval
+
+[These 12 cases](tests/handoff/cases.json) measure the first response after a
+move. The model gets the rendered history and
+the next message as two text blocks. It can request one simulated note at a
+time. A trial passes when it makes exactly the expected calls, uses the
+earlier facts to continue, and avoids asking again, claiming earlier work or
+inventing missing details. Two cases require a read, including a retry after
+an error. The checks use English phrases and can miss paraphrases or reject
+valid wording. This measures the text in isolation from the full agent loop.
+
+From `harness/`, set `OPENAI_BASE_URL` to the API root for a Responses API
+that supports streaming and function calls, and set `OPENAI_API_KEY`.
+Only the last command contacts a model.
+
+```sh
+cargo test -p harness --locked --lib handoff::tests::eval::model_inputs_match_renderer -- --exact
+python3 tests/handoff/test_run.py
+python3 tests/handoff/run.py --model MODEL --tries 3
+```
+
+The Rust test renders the [stored entries](src/handoff/tests/eval.rs) with
+`handoff::render_entries` and checks `tests/handoff/rendered.json` byte for
+byte. To generate that file, run the test with `UPDATE_HANDOFF_INPUTS=1` and
+append `--nocapture` after `--exact`. The same JSON appears between
+`BEGIN HANDOFF INPUTS` and `END HANDOFF INPUTS`. Review the diff before
+accepting a change. The runner reports the pass rate and exits 2 for an
+incomplete run. With `--bar PERCENT`, it exits 1 below that threshold.
+
 ### A sub-agent in another harness
 
 An agent's way to hand work to another harness's agent is a sub-agent there
