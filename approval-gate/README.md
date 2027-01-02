@@ -349,6 +349,18 @@ and a `deny` that an earlier `allow` of the same name shadows still refuses
 nothing. Deny `home::*`, and `cockpit::dashboard::apply`, which was
 `home::apply`, is denied too.
 
+`cockpit::widgets::push`, which brings a widget up to date, goes by what is
+said of `cockpit::widgets::write`, which made it. Where `write` is refused, so
+is a push; where `write` runs or is asked about, a push runs, for the widget is
+there by a yes to `write`. Two things change that:
+
+- A line about `push` and not about `write`, in any of the lists, by its name or
+  by a pattern (`*::push`), and the push is judged by its own id as any function.
+- A rule of `write` with `args` can't be read for a push, which has other
+  arguments: the push is asked about.
+
+A configured `policy` function is asked about the push itself.
+
 Rule patterns may name an engine namespace: prefix `<namespace>/` to match
 one namespace (`laptop/shell::*`); a bare pattern matches every namespace.
 The qualifier must be a plain, non-empty namespace: `*/shell::exec` or

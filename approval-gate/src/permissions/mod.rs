@@ -11,7 +11,7 @@ pub use compile::{
 pub use types::{Action, ConstraintSpec, Decision, RuleSpec};
 
 use compile::CompileError;
-use iii_renamed_functions::other_name;
+use iii_renamed_functions::{goes_by, other_name};
 use serde_json::Value;
 use tracing::warn;
 
@@ -114,6 +114,18 @@ impl Permissions {
         args: &Value,
         mode: PermissionMode,
     ) -> Decision {
+        self.first(namespace, function_id, Some(args), mode)
+    }
+
+    /// The first rule about the call. Without `args` nobody knows them, and the
+    /// first rule that turns on them leaves the call undecided.
+    fn first(
+        &self,
+        namespace: Option<&str>,
+        function_id: &str,
+        args: Option<&Value>,
+        mode: PermissionMode,
+    ) -> Decision {
         let mut other = other_name(function_id);
         for rule in &self.rules {
             if !rule_applies_in_mode(rule, mode) {
@@ -133,6 +145,11 @@ impl Permissions {
             if !in_namespace || !names_it {
                 continue;
             }
+            let args = match args {
+                Some(args) => args,
+                None if rule.constraints.is_empty() => &Value::Null,
+                None => return Decision::NeedsApproval,
+            };
             let (outcome, matched) = match_constraints(args, &rule.constraints);
             if matches!(outcome, ConstraintMatch::Mismatch) {
                 continue;
@@ -167,28 +184,34 @@ impl Permissions {
         function_id: &str,
         mode: PermissionMode,
     ) -> bool {
-        let other = other_name(function_id);
-        let old_spellings = namespace
-            .filter(|ns| Some(*ns) != implicit)
-            .map_or_else(Vec::new, |ns| old_mesh_spellings(ns, function_id));
-        self.rules.iter().any(|rule| {
-            !rule.constraints.is_empty()
-                && rule_applies_in_mode(rule, mode)
-                && (match (rule.namespace.as_deref(), namespace) {
-                    (None, _) | (Some(_), None) => true,
-                    (Some(rule_ns), Some(ns)) => rule_ns == ns,
-                } && (match_function_id(rule, function_id)
-                    || other
-                        .as_deref()
-                        .is_some_and(|id| match_function_id(rule, id)))
-                    || rule.action == Action::Deny
-                        && rule.namespace.is_none()
-                        && old_spellings.iter().any(|old| match_function_id(rule, old)))
-        })
+        let other = self.goes_by(namespace, implicit, function_id, mode);
+        let about = about(namespace, implicit, other.unwrap_or(function_id), mode);
+        let mut rules = self.rules.iter();
+        rules.any(|rule| !rule.constraints.is_empty() && about(rule))
+    }
+
+    /// The function whose rules a call of `function_id` goes by
+    /// ([`iii_renamed_functions::goes_by`]), unless one that applies in `mode`
+    /// is about `function_id` alone.
+    pub fn goes_by(
+        &self,
+        namespace: Option<&str>,
+        implicit: Option<&str>,
+        function_id: &str,
+        mode: PermissionMode,
+    ) -> Option<&'static str> {
+        let other = goes_by(function_id)?;
+        let about_it = about(namespace, implicit, function_id, mode);
+        let about_other = about(namespace, implicit, other, mode);
+        let mut rules = self.rules.iter();
+        let alone = rules.any(|rule| about_it(rule) && !about_other(rule));
+        (!alone).then_some(other)
     }
 
     /// [`Self::check_in`] for a call whose implicit namespace is `implicit`,
-    /// plus the old mesh spelling of a call in another namespace.
+    /// plus the old mesh spelling of a call in another namespace. One that
+    /// [`Self::goes_by`] another function gets what these rules say of that one,
+    /// whose arguments nobody knows here.
     pub fn check_call(
         &self,
         namespace: Option<&str>,
@@ -197,6 +220,9 @@ impl Permissions {
         args: &Value,
         mode: PermissionMode,
     ) -> Decision {
+        let other = self.goes_by(namespace, implicit, function_id, mode);
+        let args = other.is_none().then_some(args);
+        let function_id = other.unwrap_or(function_id);
         // Before machines were namespaces the hub saw this call as `<namespace>::<id>`, and only
         // a rule written for that spelling matched it. Such a deny wins over every allow, as it
         // did when it was the only rule in play.
@@ -213,6 +239,11 @@ impl Permissions {
                 {
                     continue;
                 }
+                let args = match args {
+                    Some(args) => args,
+                    None if rule.constraints.is_empty() => &Value::Null,
+                    None => return Decision::NeedsApproval,
+                };
                 let (outcome, matched) = match_constraints(args, &rule.constraints);
                 if outcome != ConstraintMatch::Mismatch {
                     return Decision::Deny {
@@ -222,7 +253,33 @@ impl Permissions {
                 }
             }
         }
-        self.check_in(namespace, function_id, args, mode)
+        self.first(namespace, function_id, args, mode)
+    }
+}
+
+/// Whether a rule could apply in `mode` to a call of `function_id`, whatever its
+/// arguments: under the function's other name and, for a deny, the old mesh
+/// spelling of a call in another namespace too.
+fn about(
+    namespace: Option<&str>,
+    implicit: Option<&str>,
+    function_id: &str,
+    mode: PermissionMode,
+) -> impl Fn(&CompiledRule) -> bool {
+    let names = [Some(function_id.to_string()), other_name(function_id)];
+    let old_spellings = namespace
+        .filter(|ns| Some(*ns) != implicit)
+        .map_or_else(Vec::new, |ns| old_mesh_spellings(ns, function_id));
+    let fits = |rule: &CompiledRule, id: &String| match_function_id(rule, id);
+    move |rule| {
+        rule_applies_in_mode(rule, mode)
+            && (match (rule.namespace.as_deref(), namespace) {
+                (None, _) | (Some(_), None) => true,
+                (Some(rule_ns), Some(ns)) => rule_ns == ns,
+            } && names.iter().flatten().any(|id| fits(rule, id))
+                || rule.action == Action::Deny
+                    && rule.namespace.is_none()
+                    && old_spellings.iter().any(|old| fits(rule, old)))
     }
 }
 
@@ -274,6 +331,21 @@ impl PatternList {
         Ok(Self {
             rules: Permissions { rules },
         })
+    }
+
+    /// [`Self::matching`], for a list of what is asked about: where that is the
+    /// function a call goes by ([`Permissions::goes_by`]), nobody is asked about
+    /// the call too.
+    pub fn asking(
+        &self,
+        namespace: Option<&str>,
+        implicit: Option<&str>,
+        function_id: &str,
+    ) -> Option<String> {
+        let mode = PermissionMode::Manual;
+        let other = self.rules.goes_by(namespace, implicit, function_id, mode);
+        let pattern = || self.matching(namespace, implicit, function_id);
+        other.is_none().then(pattern).flatten()
     }
 
     /// The first pattern that covers this call, if any.
