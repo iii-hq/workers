@@ -21,7 +21,7 @@
     }
   },
   "scripts": {
-    "build": "rm -rf dist && esbuild src/index.ts --bundle --format=esm --packages=external --jsx=automatic --target=es2022 --outfile=dist/index.js && tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && tsdown src/index.ts --tsconfig tsconfig.build.json --platform browser --target es2022 --dts",
     "prepack": "pnpm build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -49,9 +49,9 @@
     "@types/node": "^25.8.0",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
-    "esbuild": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
+    "tsdown": "^0.21.4",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }
