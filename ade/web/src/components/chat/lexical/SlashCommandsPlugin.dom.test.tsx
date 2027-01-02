@@ -108,19 +108,23 @@ async function open(text: string, harness?: string, page?: SlashCommand[]) {
   return { editor, onSubmit }
 }
 
-async function press(key: 'Enter' | 'ArrowDown' | 'ArrowUp') {
+type Key = 'Enter' | 'ArrowDown' | 'ArrowUp'
+
+function strike(key: Key) {
   const editable = container.querySelector('[aria-label="message composer"]')
-  await act(async () => {
-    editable?.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key,
-        code: key,
-        keyCode: { Enter: 13, ArrowUp: 38, ArrowDown: 40 }[key],
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
-  })
+  editable?.dispatchEvent(
+    new KeyboardEvent('keydown', {
+      key,
+      code: key,
+      keyCode: { Enter: 13, ArrowUp: 38, ArrowDown: 40 }[key],
+      bubbles: true,
+      cancelable: true,
+    }),
+  )
+}
+
+async function press(key: Key) {
+  await act(async () => strike(key))
   await settle()
 }
 
@@ -331,6 +335,37 @@ it('runs a command of the page behind other words, and only its letters go', asy
     'fix it ',
   )
 })
+
+// Prevents: "/mo" stays in the message when Enter comes right behind "/mod",
+// because Lexical's menu had not been told of the last letters yet.
+it.each([
+  ['fix it /mod', 'fix it /model'],
+  ['fix it /model', 'fix it /mod'],
+  ['/model', '/mod'],
+])(
+  'takes the whole word when "%s" has just become "%s"',
+  async (known, now) => {
+    answers = { [SKILLS]: () => skills() }
+    const run = vi.fn()
+    const { editor } = await open(known, undefined, [
+      pageCommand({ anywhere: true, run }),
+    ])
+    await act(async () => {
+      const type = () => {
+        const words = $createTextNode(now)
+        $getRoot().getFirstDescendant()?.replace(words)
+        words.selectEnd()
+      }
+      editor.update(type, { discrete: true })
+      strike('Enter')
+    })
+    await settle()
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(
+      editor.getEditorState().read(() => $getRoot().getTextContent()),
+    ).toBe(now.slice(0, now.indexOf('/')))
+  },
+)
 
 it('shows why a command cannot run, and does not pick it', async () => {
   answers = { [SKILLS]: () => skills('review') }

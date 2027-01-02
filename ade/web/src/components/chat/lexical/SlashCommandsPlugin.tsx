@@ -35,6 +35,7 @@ import { namesIt } from '@/lib/slash-search'
 import { FlipMenu } from './FlipMenu'
 import { SlashRow } from './MentionRow'
 import { $createSlashCommandNode } from './SlashCommandNode'
+import { $typedWord } from './typed-word'
 
 class SlashCommandOption extends MenuOption {
   entry: SlashCommand
@@ -177,6 +178,7 @@ export function SlashCommandsPlugin({
   // Whether the `/` starts the message; behind other words only skills count.
   const [leads, setLeads] = useState(true)
   const other = Boolean(harness && harness !== DEFAULT_HARNESS_ID)
+  const triggerFn = other ? agentSlashTriggerFn : slashTriggerFn
   const { entries, note, refresh } = useSlashEntries({
     harness,
     compact,
@@ -220,10 +222,11 @@ export function SlashCommandsPlugin({
   const onSelectOption = useCallback(
     (
       option: SlashCommandOption,
-      textNodeContainingQuery: TextNode | null,
+      known: TextNode | null,
       closeMenu: () => void,
     ) => {
       if (option.entry.disabled) return
+      const textNodeContainingQuery = $typedWord(known, triggerFn)
       if (option.entry.run) {
         textNodeContainingQuery?.remove()
         closeMenu()
@@ -244,7 +247,7 @@ export function SlashCommandsPlugin({
       }
       closeMenu()
     },
-    [],
+    [triggerFn],
   )
 
   return (
@@ -264,7 +267,7 @@ export function SlashCommandsPlugin({
         refresh()
       }}
       onClose={release}
-      triggerFn={other ? agentSlashTriggerFn : slashTriggerFn}
+      triggerFn={triggerFn}
       // NORMAL so the typeahead consumes Enter before the composer's send,
       // which listens at the front of LOW.
       commandPriority={COMMAND_PRIORITY_NORMAL}

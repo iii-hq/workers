@@ -66,6 +66,7 @@ import {
   ProviderMoreRow,
   ProviderRow,
 } from './MentionRow'
+import { $typedWord } from './typed-word'
 import { useFileSearch } from './use-file-search'
 import { $createWorkerMentionNode } from './WorkerMentionNode'
 
@@ -248,17 +249,14 @@ export function MentionsPlugin({
      (or "more …") rewrites the query to `@<worker>:` and keeps the menu, as
  the "show more" row keeps it to grow the list. */
   const onSelectOption = useCallback(
-    (
-      option: MentionOption,
-      textNodeContainingQuery: TextNode | null,
-      closeMenu: () => void,
-    ) => {
+    (option: MentionOption, known: TextNode | null, closeMenu: () => void) => {
       const { row } = option.entry
       if (row.kind === 'more') {
         revealAtRef.current = options.findIndex((o) => o.entry.row === row)
         setPage((current) => current + 1)
         return
       }
+      const textNodeContainingQuery = $typedWord(known, atTriggerFn)
       if (row.kind === 'provider' || row.kind === 'provider-more') {
         if (textNodeContainingQuery) {
           const text = scopedText(
