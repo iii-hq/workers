@@ -232,6 +232,15 @@ describe('an iii app that draws 14 before 13', () => {
     expect(await draws({ catalog: 14 })).toBe('9 yes, 12 yes, 13 yes, 14 yes')
   })
 
+  it('is no reason to warn an app that asked, as an app without 14 is', async () => {
+    const said = async (o: Partial<TestHostOptions>) => warned(await mounted('asks14', o))
+    expect(await said({ catalog: 12, env: { draws: [14] } })).toEqual([])
+    expect(await said({ catalog: 14 })).toEqual([])
+    for (const o of [{ catalog: 12 }, { catalog: 12, env: { draws: [13] } }]) {
+      expect(await said(o)).toEqual([expect.stringMatching(/^native-ui: List\.follow is catalogue 14, /)])
+    }
+  })
+
   it('has its requests', async () => {
     const press = async (o: Partial<TestHostOptions>) => {
       const h = await mounted('draws14', o)

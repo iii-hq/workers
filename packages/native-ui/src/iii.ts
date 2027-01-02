@@ -568,6 +568,7 @@ function applyEnv(changes: unknown): void {
     for (const [key, value] of Object.entries(changes as Record<string, unknown>)) {
       if (!(key in ENV_DEFAULTS) || value === undefined || sameValue(env[key as EnvKey], value)) continue
       envSetters[key as EnvKey](() => value)
+      if (key === 'draws') hostCatalog.draws = value as readonly number[]
       changed.push(key as EnvKey)
     }
   })
