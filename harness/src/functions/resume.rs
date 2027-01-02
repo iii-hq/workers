@@ -68,9 +68,6 @@ pub enum WhyNot {
     Running,
     /// A question, an approval or another card waits: its answer goes on.
     NeedsYou,
-    /// A usage limit that ends at `until_ms`, or is tried again then: going on now would
-    /// most likely fail.
-    Limit,
     /// The agent's own sub-agent.
     ReadOnly,
     /// The worker of its harness is not there.
@@ -89,6 +86,8 @@ pub struct GetResponse {
     /// Messages held in the queue, which going on releases too. Not those the agent may have
     /// already: they are sent again one by one, or with `harness::resume_queued`.
     pub held: usize,
+    /// When the usage limit ends that the last turn failed on. The person can go on before:
+    /// another model or account may be picked, or the limit lifted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until_ms: Option<i64>,
 }
@@ -219,6 +218,7 @@ struct Facts {
     connected: bool,
 }
 
+/// `now_ms`: for a limit that is over by then.
 fn answer(facts: &Facts, now_ms: i64) -> GetResponse {
     let last = facts.last.as_ref();
     let end = last.map(|last| last.end);
@@ -239,10 +239,7 @@ fn answer(facts: &Facts, now_ms: i64) -> GetResponse {
         Some(how) => {
             let limit = last.and_then(|last| last.limit_until_ms);
             until_ms = limit.filter(|until| how != How::Release && *until > now_ms);
-            match until_ms {
-                Some(_) => no(WhyNot::Limit),
-                None => (Some(how), None),
-            }
+            (Some(how), None)
         }
     };
     GetResponse {
@@ -344,7 +341,7 @@ pub async fn get(deps: &Deps, req: GetRequest) -> Result<GetResponse, HarnessErr
 
 fn refused(why: WhyNot) -> HarnessError {
     let message = match why {
-        WhyNot::Nothing | WhyNot::Running | WhyNot::Limit => {
+        WhyNot::Nothing | WhyNot::Running => {
             "There is nothing to go on with: the conversation's last turn ended by itself."
         }
         WhyNot::NeedsYou => "The conversation waits for your answer to a card first.",
@@ -359,9 +356,7 @@ pub async fn resume(deps: &Deps, req: ResumeRequest) -> Result<ResumeResponse, H
     // turn this starts.
     let asked_at = deps.cancels.tick(None);
     let (facts, route) = look(deps, &req.session_id).await?;
-    // The person asked, so a limit that would still hold is tried: another model or
-    // account may have been picked since.
-    let state = answer(&facts, i64::MAX);
+    let state = answer(&facts, AgentMessage::now_ms());
     boxed(|| go(deps, &req, state, route, None, asked_at)).await
 }
 
@@ -381,6 +376,11 @@ pub(crate) async fn last_end(deps: &Deps, session_id: &str) -> Option<End> {
         tracing::warn!(session_id, %error, "could not read how a chat's last turn stands");
         None
     })
+}
+
+/// Whether it can go on without the person: into a limit that still holds only they go.
+fn goes_on_alone(state: &GetResponse) -> bool {
+    state.how.is_some() && state.until_ms.is_none()
 }
 
 /// What became of a chat that was to go on by itself ([`after_restart`]).
@@ -414,7 +414,7 @@ pub(crate) async fn after_restart(deps: &Deps, session_id: &str) -> Tried {
         }
     };
     let state = answer(&facts, AgentMessage::now_ms());
-    if state.how.is_none() || !model_is_there(deps, session_id, &route).await {
+    if !goes_on_alone(&state) || !model_is_there(deps, session_id, &route).await {
         return Tried::NotYet;
     }
     let req = ResumeRequest {
@@ -578,7 +578,8 @@ mod tests {
         assert_eq!(how(&done), Err(WhyNot::Nothing));
     }
 
-    // Prevents: a Resume that can only fail again until the limit ends, and none after.
+    // Prevents: a person who can't try before the limit ends, though they picked another
+    // account, a chat that goes into the limit by itself, and a time shown that is over.
     #[test]
     fn a_limit_says_until_when() {
         let limited = |until| {
@@ -588,12 +589,14 @@ mod tests {
         };
         let ahead = limited(Some(NOW + 1));
         assert_eq!(
-            (ahead.why_not, ahead.until_ms),
-            (Some(WhyNot::Limit), Some(NOW + 1))
+            (ahead.how, ahead.why_not, ahead.until_ms),
+            (Some(How::Continue), None, Some(NOW + 1))
         );
+        assert!(!goes_on_alone(&ahead));
         for until in [Some(NOW), None] {
             let over = limited(until);
             assert_eq!((over.how, over.until_ms), (Some(How::Continue), None));
+            assert!(goes_on_alone(&over));
         }
     }
 

@@ -231,11 +231,11 @@ async fn a_persons_message_is_tried_at_once_and_ahead_of_the_queue() {
     assert_eq!(started_with(&stack)[3], BOTH[0]);
 }
 
-// Prevents: a Resume that is refused because the chat waits, that uses up one of its
+// Prevents: a Resume that stays away because the chat waits, that uses up one of its
 // tries, or that ends the wait and leaves the queue behind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resume_tries_at_once_and_a_refused_one_waits_on() {
-    use crate::functions::resume::{WhyNot, get, resume};
+    use crate::functions::resume::{How, get, resume};
     let stack = agent().await;
     let turn = start(&stack, "hello").await;
     says(&stack, "second").await;
@@ -247,7 +247,7 @@ async fn a_resume_tries_at_once_and_a_refused_one_waits_on() {
 
     let seen = get(&stack.deps, serde_json::from_value(ask.clone()).unwrap());
     let seen = seen.await.unwrap();
-    assert_eq!((seen.how, seen.why_not), (None, Some(WhyNot::Limit)));
+    assert_eq!((seen.how, seen.why_not), (Some(How::Continue), None));
     assert_eq!((seen.until_ms, seen.held), (wait.due_at_ms, 2));
 
     let click = || resume(&stack.deps, serde_json::from_value(ask.clone()).unwrap());

@@ -8,7 +8,6 @@ import { useResume } from './use-resume'
 const nothing: ResumeState = {
   how: null,
   turnId: 't1',
-  untilMs: null,
   passing: false,
 }
 const stopped: ResumeState = { ...nothing, how: 'continue' }
@@ -140,17 +139,6 @@ it('a click that ends in a chat left behind changes nothing in the open one', as
   expect(shown.resume).toBeDefined()
 })
 
-it('comes when a limit has ended', async () => {
-  state = { ...nothing, untilMs: Date.now() + 60_000 }
-  await show()
-  expect(shown.resume).toBeUndefined()
-  state = stopped
-  await pass(59_000)
-  expect(shown.resume).toBeUndefined()
-  await pass(2_000)
-  expect(shown.resume).toBeDefined()
-})
-
 it('asks again when something changed, not on a timer', async () => {
   for (const unanswered of [true, false]) {
     state = { ...nothing, passing: true }
@@ -177,11 +165,4 @@ it('asks again when something changed, not on a timer', async () => {
     expect(shown.resume).toBeDefined()
     expect(off).toHaveBeenCalledOnce()
   }
-})
-
-it('asks a server whose clock is behind once a second, not without a pause', async () => {
-  state = { ...nothing, untilMs: Date.now() - 30_000 }
-  await show()
-  await pass(5_000)
-  expect(resumeState.mock.calls.length).toBeLessThanOrEqual(6)
 })
