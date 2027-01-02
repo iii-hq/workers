@@ -63,6 +63,7 @@ let settled: boolean[]
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   draft = {}
   said = []
   settled = []
@@ -80,6 +81,7 @@ beforeEach(() => {
       draft.text = text
     },
     getDraftAttachments: () => draft.attachments,
+    saveDraftNow: async () => true,
     setDraftAttachments: (_id: string, attachments: Attachment[]) => {
       draft.attachments = attachments
     },
@@ -103,12 +105,14 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
+/** 20 ms of the chat's own time, however long that takes here. */
 const settle = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.advanceTimersByTimeAsync(20)
   })
 
 let commands: PageCommand[]
@@ -260,6 +264,18 @@ describe('a chat says that somebody uses it', () => {
     'but when they add %s to a restored one',
     async (text) => {
       draft = { text: '1. pears\n\nand plums' }
+      const used = vi.fn()
+      await open(chat, {}, used)
+      await act(async () => insertIntoComposer(text, { inline: true }))
+      await settle()
+      expect(used).toHaveBeenCalled()
+    },
+  )
+
+  it.each([' *', '*', '\n'])(
+    'also when all they add to a restored one is %j',
+    async (text) => {
+      draft = { text: 'from yesterday' }
       const used = vi.fn()
       await open(chat, {}, used)
       await act(async () => insertIntoComposer(text, { inline: true }))

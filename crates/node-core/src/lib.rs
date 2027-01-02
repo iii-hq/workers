@@ -18,3 +18,4 @@ pub mod ops;
 pub mod protocol;
 pub mod runtime;
 pub mod wire;
+mod worker_namespaces;

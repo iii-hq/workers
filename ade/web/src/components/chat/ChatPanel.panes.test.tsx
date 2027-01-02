@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, useEffect, useRef, useState } from 'react'
+import { act, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
@@ -9,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   phone: false,
   /** Whether a view that opens takes the caret, as on a desktop. */
   caret: false,
+  /** What the last view was told to call once somebody uses it. */
+  used: undefined as undefined | (() => void),
+  undo: undefined as undefined | (() => void),
 }))
 
 vi.mock('@/lib/conversations-context', () => ({
@@ -26,9 +30,13 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
   ConversationSidebar: ({
     conversations,
     onSelect,
+    onDiscardDraft,
+    onDropFiles,
   }: {
     conversations: Conversation[]
     onSelect: (id: string) => void
+    onDiscardDraft: (id: string, keyboard: boolean) => void
+    onDropFiles: (id: string, files: File[]) => void
   }) => (
     <div>
       {conversations.map((c) => (
@@ -37,10 +45,21 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
           type="button"
           data-pick={c.id}
           onClick={() => onSelect(c.id)}
+          onDrop={() => onDropFiles(c.id, [new File([], 'plan.txt')])}
         />
       ))}
+      <button
+        type="button"
+        data-discard
+        onClick={() => onDiscardDraft('draft', false)}
+      />
     </div>
   ),
+}))
+vi.mock('@/lib/undo-offers', () => ({
+  offerUndo: (offer: { undo: () => void }) => {
+    mocks.undo = offer.undo
+  },
 }))
 vi.mock('./ChatView', () => ({
   ChatView: ({
@@ -55,6 +74,7 @@ vi.mock('./ChatView', () => ({
     onUsed?: () => void
   }) => {
     const box = useRef<HTMLTextAreaElement>(null)
+    if (onUsed) mocks.used = onUsed
     useEffect(() => {
       if (mocks.caret && takesCaret) box.current?.focus()
     }, [takesCaret])
@@ -77,6 +97,11 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { requestChatShown } from '@/lib/chat-requests'
+import {
+  claimHeldFiles,
+  onComposerAttach,
+  registerComposer,
+} from '@/lib/composer-insert'
 import { memoryIndexedDb } from '@/lib/saved-copy/memory-idb'
 import { openSavedCopy, type SavedCopy } from '@/lib/saved-copy/store'
 import { ChatPanel } from './ChatPanel'
@@ -224,6 +249,8 @@ let page: {
 /** What this browser kept of `chat-c` on the last visit, if anything. */
 let savedChats: SavedCopy | null = null
 
+let whenDrawn: ((activeId: string | null) => void) | undefined
+
 /** The store as it boots, its rule for the active chat included. */
 function Booting({ children }: { children: () => React.ReactNode }) {
   const [list, setList] = useState<Conversation[]>([draft])
@@ -249,6 +276,8 @@ function Booting({ children }: { children: () => React.ReactNode }) {
   useEffect(() => {
     if (activeId) localStorage.setItem('active', activeId)
   }, [activeId])
+  // Drawn, and no pane's effect has run yet.
+  useLayoutEffect(() => whenDrawn?.(activeId), [activeId])
   globalActive = activeId
   page = {
     arrive: (found, gone = [], hidden = []) => {
@@ -267,6 +296,21 @@ function Booting({ children }: { children: () => React.ReactNode }) {
     createNew: () => {
       select('draft')
       return 'draft'
+    },
+    // The open draft makes room for a blank one, and comes back on undo.
+    discardDraft: () => {
+      const blank = { ...conversation('blank'), draft: true }
+      setList((now) => [...now.filter((c) => c.id !== 'draft'), blank])
+      select('blank')
+      return {
+        replacement: 'blank',
+        undo: () => {
+          // As the store does it: listed and drawn first, active after that.
+          flushSync(() => setList((now) => [draft, ...now]))
+          select('draft')
+        },
+        commit: () => {},
+      }
     },
     select,
     missingConversationIds: missing,
@@ -479,6 +523,39 @@ describe('a reload', () => {
     expect(globalActive).toBe('chat-b')
   })
 
+  it('waits on when it is pressed just as the other pane has its chat back', async () => {
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await press('pane-2')
+    let pressed = 0
+    whenDrawn = (active) => {
+      if (active !== 'chat-b' || pressed++ > 0) return
+      host
+        .querySelector('[data-pane="tab-a:pane-1"] > *')
+        ?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+    }
+    await arrive(conversations.filter(({ id }) => id !== 'chat-c'))
+    whenDrawn = undefined
+    expect(pressed).toBeGreaterThan(0)
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+  })
+
+  it('leaves a phone on the list of the pane that is not in front, too', async () => {
+    mocks.phone = true
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[data-pane="tab-a:pane-1"] [data-back]')
+        ?.click(),
+    )
+    expect(shownIn('tab-a:pane-1')).toBeUndefined()
+    await press('pane-2')
+    await arrive()
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    expect(shownIn('tab-a:pane-1')).toBeUndefined()
+  })
+
   it('leaves a phone on the list it was opened on meanwhile', async () => {
     mocks.phone = true
     await reload({ 'pane-1': 'chat-c' })
@@ -492,6 +569,45 @@ describe('a reload', () => {
     // A chat somebody asks for still leaves the list.
     await act(async () => page.select('chat-b'))
     expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+  })
+
+  it('still comes back when the draft that stood in was discarded, also undone', async () => {
+    for (const undone of [false, true]) {
+      await reload({ 'pane-1': 'chat-c' })
+      await act(async () =>
+        host.querySelector<HTMLElement>('[data-discard]')?.click(),
+      )
+      expect(shownIn('tab-a:pane-1')).toBe('blank')
+      if (undone) await act(async () => mocks.undo?.())
+      if (undone) expect(shownIn('tab-a:pane-1')).toBe('draft')
+      await arrive()
+      expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+      await render(null)
+    }
+  })
+
+  it('stays when a file pasted in the chat before it arrives late', async () => {
+    // The pane drawn last is the one whose composer still has a file to come.
+    await reload({ 'pane-2': 'chat-b', 'pane-1': 'chat-c' })
+    const late = mocks.used
+    await press('pane-2')
+    await arrive()
+    await act(async () => late?.())
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    expect(loadPaneChat(chatPaneKey('tab-a', 'pane-1'))).toBe('chat-c')
+  })
+
+  it('so too while the pane waits on and another chat stands in by now', async () => {
+    await reload({ 'pane-2': 'chat-b', 'pane-1': 'chat-c' })
+    const late = mocks.used
+    await press('pane-2')
+    await arrive([conversations[1]])
+    expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+    await act(async () => late?.())
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
   })
 
   it('leaves the caret with somebody who is writing elsewhere', async () => {
@@ -812,6 +928,33 @@ describe('ChatPanel in workspace panes', () => {
     await pick('tab-a:pane-1', 'chat-c')
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+  })
+
+  it('opens a chat files were dropped on, unless it is in sight elsewhere', async () => {
+    const drop = (id: string) =>
+      act(async () => {
+        host
+          .querySelector(`[data-pane="tab-a:pane-1"] [data-pick="${id}"]`)
+          ?.dispatchEvent(new Event('drop', { bubbles: true }))
+      })
+    let behind = false
+    const taken = vi.fn()
+    const offs = [
+      registerComposer('right', 'chat-b', () => behind),
+      onComposerAttach(taken, 'right'),
+    ]
+    await render(<Workspace tab="tab-a" panes={['pane-1', 'pane-2']} />)
+    await pick('tab-a:pane-2', 'chat-b')
+    await drop('chat-b')
+    // Its composer in the other pane has them; one here would not.
+    expect(taken).toHaveBeenCalledTimes(1)
+    expect(shownIn('tab-a:pane-1')).toBe('chat-a')
+    behind = true
+    await drop('chat-b')
+    expect(taken).toHaveBeenCalledTimes(1)
+    expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+    expect(claimHeldFiles('chat-b')).toHaveLength(1)
+    for (const off of offs) off()
   })
 
   it('remembers a pane’s chat across a reload', async () => {

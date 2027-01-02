@@ -324,6 +324,12 @@ export function openElsewhereNote(harness: string): string {
     : 'Close the session where it is open first.'
 }
 
+/** An agent's name by the id its harness has here, which may be the source's own. */
+export const agentNames: Record<string, string | undefined> = {
+  ...conversationSources,
+  'acp-codex': conversationSources.codex,
+}
+
 /** The harness that can continue a source's sessions, when it is ready and its worker has adopt. */
 export function continueHarness(
   source: ConversationSource,
