@@ -93,7 +93,7 @@ pub(super) async fn check_settings(real: &Real) {
         for (profile, model) in [("own", None), ("profiles/fake", Some("iii-gateway/chat"))] {
             let path = root.join(profile).join("config/config.yaml");
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "# before").unwrap();
+            std::fs::write(&path, "{}\n").unwrap();
             let words = format!("write settings: {}", path.display());
             let session = format!("{mode}-{}", outcomes.len());
             let cards = real

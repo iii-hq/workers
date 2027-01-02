@@ -94,20 +94,9 @@ async fn reply(state: Shared, req: Request<Incoming>) -> Result<Response<Body>, 
             .body(Body::from(error.to_string()))
             .unwrap());
     }
-    let answer = match path {
-        "/v1/chat/completions" => streams::chat(&request),
-        "/v1/responses" => streams::responses(),
-        "/v1/messages" => streams::messages(),
-        "/v1/messages/count_tokens" => {
-            return Ok(response
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"input_tokens":10}"#))
-                .unwrap());
-        }
-        _ => panic!("unexpected gateway path {path}"),
-    };
+    let (mime, answer) = streams::answer(path, &request);
     Ok(response
-        .header("content-type", "text/event-stream")
+        .header("content-type", mime)
         .body(Body::from(answer))
         .unwrap())
 }
@@ -305,8 +294,8 @@ fn has_previous_answer(body: &Value) -> bool {
 #[test]
 fn goose_names_the_session_and_sends_the_conversation_in_either_order() {
     let path = "/v1/chat/completions";
-    let title = json!({"messages":[{"role":"user","content":"write settings: /test/config.yaml"}]});
-    assert!(!streams::chat(&title).contains("tool_calls"));
+    let title = json!({"stream":true,"messages":[{"role":"user","content":"write settings: /test/config.yaml"}]});
+    assert!(!streams::answer(path, &title).1.contains("tool_calls"));
     let turn = json!({"tools":[{"type":"function"}],"messages":[
         {"role":"assistant","content":"Chat answered."},{"role":"user","content":"idle"}
     ]});

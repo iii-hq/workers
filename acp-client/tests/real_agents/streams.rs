@@ -1,4 +1,4 @@
-//! Text on the three connections and a shell call on Chat Completions.
+//! The gateway replies in the format and delivery mode the agent requested.
 use super::MAKE;
 use serde_json::{Value, json};
 
@@ -8,7 +8,26 @@ pub(super) fn has_tools(body: &Value) -> bool {
         .is_some_and(|tools| !tools.is_empty())
 }
 
-pub(super) fn chat(body: &Value) -> String {
+pub(super) fn answer(path: &str, body: &Value) -> (&'static str, String) {
+    if path == "/v1/messages/count_tokens" {
+        return ("application/json", json!({"input_tokens":10}).to_string());
+    }
+    let stream = body["stream"].as_bool().unwrap_or(false);
+    let reply = match path {
+        "/v1/chat/completions" => chat(body, stream),
+        "/v1/responses" => responses(stream),
+        "/v1/messages" => messages(stream),
+        _ => panic!("unexpected gateway path {path}"),
+    };
+    let mime = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    (mime, reply)
+}
+
+fn chat(body: &Value, stream: bool) -> String {
     let messages = body["messages"].as_array().unwrap();
     let last = messages
         .iter()
@@ -54,18 +73,30 @@ pub(super) fn chat(body: &Value) -> String {
     } else {
         json!({"role":"assistant","content":"Chat answered."})
     };
-    let chunk = |delta: Value, finish: Value| {
-        let data = json!({"id":"chatcmpl-told","model":"chat","created":1,"object":"chat.completion.chunk",
-            "choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
-        format!("data: {data}\n\n")
-    };
     let stop = if run || settings.is_some() {
         "tool_calls"
     } else {
         "stop"
     };
+    let tokens = json!({"prompt_tokens":10,"completion_tokens":4,"total_tokens":14});
+    if !stream {
+        let mut message = delta;
+        if let Some(calls) = message.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for call in calls {
+                call.as_object_mut().unwrap().remove("index");
+            }
+        }
+        return json!({"id":"chatcmpl-told","model":"chat","created":1,"object":"chat.completion",
+            "choices":[{"index":0,"message":message,"finish_reason":stop}],"usage":tokens})
+        .to_string();
+    }
+    let chunk = |delta: Value, finish: Value| {
+        let data = json!({"id":"chatcmpl-told","model":"chat","created":1,"object":"chat.completion.chunk",
+            "choices":[{"index":0,"delta":delta,"finish_reason":finish}]});
+        format!("data: {data}\n\n")
+    };
     let usage = json!({"id":"chatcmpl-told","model":"chat","created":1,"object":"chat.completion.chunk",
-        "choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}});
+        "choices":[],"usage":tokens});
     chunk(delta, Value::Null)
         + &chunk(json!({}), json!(stop))
         + &format!("data: {usage}\n\ndata: [DONE]\n\n")
@@ -83,27 +114,130 @@ fn events(values: &[Value]) -> String {
         .collect()
 }
 
-pub(super) fn responses() -> String {
+fn responses(stream: bool) -> String {
     let text = "Responses answered.";
-    let item = json!({"type":"message","role":"assistant","id":"msg_told","status":"completed",
-        "content":[{"type":"output_text","text":text,"annotations":[]}]});
-    events(&[
-        json!({"type":"response.created","response":{"object":"response","created_at":1,"id":"resp_told","model":"responses","status":"in_progress","output":[]}}),
+    let part = json!({"type":"output_text","text":text,"annotations":[],"logprobs":[]});
+    let item = json!({"type":"message","role":"assistant","id":"msg_told","status":"completed","content":[part]});
+    let completed = json!({"object":"response","created_at":1,"id":"resp_told","model":"responses",
+        "status":"completed","output":[item],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14,
+        "input_tokens_details":{"cached_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}});
+    if !stream {
+        return completed.to_string();
+    }
+    let started = json!({"object":"response","created_at":1,"id":"resp_told","model":"responses",
+        "status":"in_progress","output":[],"usage":null});
+    let mut frames = [
+        json!({"type":"response.created","response":started}),
+        json!({"type":"response.in_progress","response":started}),
         json!({"type":"response.output_item.added","output_index":0,"item":{"type":"message","role":"assistant","id":"msg_told","content":[],"status":"in_progress"}}),
-        json!({"type":"response.output_text.delta","item_id":"msg_told","output_index":0,"content_index":0,"delta":text}),
-        json!({"type":"response.output_text.done","item_id":"msg_told","output_index":0,"content_index":0,"text":text}),
+        json!({"type":"response.content_part.added","item_id":"msg_told","output_index":0,"content_index":0,
+            "part":{"type":"output_text","text":"","annotations":[],"logprobs":[]}}),
+        json!({"type":"response.output_text.delta","item_id":"msg_told","output_index":0,"content_index":0,"delta":text,"logprobs":[]}),
+        json!({"type":"response.output_text.done","item_id":"msg_told","output_index":0,"content_index":0,"text":text,"logprobs":[]}),
+        json!({"type":"response.content_part.done","item_id":"msg_told","output_index":0,"content_index":0,"part":part}),
         json!({"type":"response.output_item.done","output_index":0,"item":item}),
-        json!({"type":"response.completed","response":{"object":"response","created_at":1,"id":"resp_told","model":"responses","status":"completed","output":[item],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}}),
-    ])
+        json!({"type":"response.completed","response":completed}),
+    ];
+    for (sequence, event) in frames.iter_mut().enumerate() {
+        event["sequence_number"] = json!(sequence);
+    }
+    events(&frames)
 }
 
-pub(super) fn messages() -> String {
+fn messages(stream: bool) -> String {
+    let text = "Messages answered.";
+    let mut message = json!({"type":"message","id":"msg_told","role":"assistant","model":"messages",
+        "content":[],"stop_reason":null,"stop_sequence":null,
+        "usage":{"input_tokens":10,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}});
+    if !stream {
+        message["content"] = json!([{"type":"text","text":text}]);
+        message["stop_reason"] = json!("end_turn");
+        message["usage"]["output_tokens"] = json!(4);
+        return message.to_string();
+    }
     events(&[
-        json!({"type":"message_start","message":{"type":"message","id":"msg_told","role":"assistant","model":"messages","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":0}}}),
+        json!({"type":"message_start","message":message}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Messages answered."}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
         json!({"type":"content_block_stop","index":0}),
         json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}),
         json!({"type":"message_stop"}),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames(path: &str) -> Vec<Value> {
+        let (mime, body) = answer(path, &json!({"stream":true, "messages":[]}));
+        assert_eq!(mime, "text/event-stream");
+        body.lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .take_while(|line| *line != "[DONE]")
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn complete(path: &str) -> Value {
+        let (mime, body) = answer(path, &json!({"stream":false, "messages":[]}));
+        assert_eq!(mime, "application/json");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    #[test]
+    fn responses_numbers_every_event_and_finishes_the_same_message() {
+        let path = "/v1/responses";
+        let frames = frames(path);
+        let kinds = [
+            "response.created",
+            "response.in_progress",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
+            "response.completed",
+        ];
+        assert_eq!(frames.len(), kinds.len());
+        for (i, kind) in kinds.iter().enumerate() {
+            assert_eq!(frames[i]["type"], *kind);
+            assert_eq!(frames[i]["sequence_number"], i);
+        }
+        let response = complete(path);
+        let item = &response["output"][0];
+        assert_eq!(frames[4]["delta"], item["content"][0]["text"]);
+        assert_eq!(frames[6]["part"], item["content"][0]);
+        assert_eq!(&frames[7]["item"], item);
+        assert_eq!(frames[8]["response"], response);
+    }
+
+    #[test]
+    fn chat_and_messages_agree_with_their_streams() {
+        let chat = "/v1/chat/completions";
+        let chunks = frames(chat);
+        let reply = complete(chat);
+        assert_eq!(
+            chunks[0]["choices"][0]["delta"],
+            reply["choices"][0]["message"]
+        );
+        assert_eq!(chunks[2]["usage"], reply["usage"]);
+
+        let messages = "/v1/messages";
+        let events = frames(messages);
+        let reply = complete(messages);
+        assert_eq!(events[0]["message"]["id"], reply["id"]);
+        assert_eq!(events[2]["delta"]["text"], reply["content"][0]["text"]);
+        assert_eq!(events[4]["delta"]["stop_reason"], reply["stop_reason"]);
+        assert_eq!(
+            events[4]["usage"]["output_tokens"],
+            reply["usage"]["output_tokens"]
+        );
+        assert_eq!(events[5]["type"], "message_stop");
+        assert_eq!(
+            complete("/v1/messages/count_tokens")["input_tokens"],
+            reply["usage"]["input_tokens"]
+        );
+    }
 }
