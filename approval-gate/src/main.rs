@@ -18,7 +18,7 @@
 //!   4. Register the two event functions (`approval::on-pending-created`,
 //!      `approval::on-pending-resolved`) — first, because the function
 //!      handlers call them through the emitter.
-//!   5. Register the 13 `approval::*` functions (each reads the live config
+//!   5. Register the 15 `approval::*` functions (each reads the live config
 //!      snapshot per call).
 //!   6. Observe the harness hook functions (gate + filesystem-access-watch),
 //!      `session::on-deleted` and `harness::on-turn-completed`. An observer
@@ -179,6 +179,7 @@ async fn main() -> Result<()> {
         .await
         .map_err(anyhow::Error::msg)
         .context("loading approval-gate configuration")?;
+    approval_gate::deciders::warn_on_prefixes(&cfg.deciders);
     // A stored entry wins over a seed; on a restart a seed that asks for a
     // different floor or policy is not applied, and an operator should know.
     if let Some(seed) = &seed
@@ -222,7 +223,7 @@ async fn main() -> Result<()> {
     // snapshot cell.
     configuration::observe_config_changes(&iii, cell);
 
-    tracing::info!("approval-gate ready: 13 approval::* functions + 2 event functions");
+    tracing::info!("approval-gate ready: 15 approval::* functions + 2 event functions");
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("approval-gate shutting down");

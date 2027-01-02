@@ -29,7 +29,7 @@ that answers `continue` / `deny` / `hold` from a per-session permission model
 (mode + two allow-lists) with an inline config-`rules` fallback and an
 optional policy function for calls no rule matched, under a deployment
 floor no mode lifts (`never`, `always_ask`); a decision
-plane (`approval::resolve` + settings RPCs, human/console-only); and an
+plane (`approval::resolve` + settings RPCs, only for a caller `deciders` names); and an
 **ephemeral** pending inbox (state scope `approval_pending`, two event
 functions) that exists only while calls are held. It never executes the held
 function itself — on allow it asks the harness to release the call through
@@ -62,6 +62,7 @@ flowchart LR
 | **mode** | Per-session permission mode: `manual` (default) / `auto` / `full`. |
 | **`approved_always`** | Per-session grants from an approval prompt; honoured in **every** mode (remembered human decisions). |
 | **`always_allow`** | Curated trust list (seeded from the deployment's `always_allow_seed`); consulted **only in auto mode**, dormant under manual. |
+| **deciders** | The callers, by the name the engine stamps (`caller.worker_name`), whose decisions the gate accepts. Default `*` (every other caller); `harness`, `mcp-server`, `iii-engine` and names starting with `rbac-proxy:` never. |
 | **lazy seeding** | Settings records materialize on first mutation only; reads compute effective settings from configuration defaults in memory. |
 
 ## Standalone status
