@@ -1,6 +1,7 @@
 // Ready once the steps have a queue: without one no turn would run.
 fn start() throws StartError {
   define_queue()?
+  spawn ring_forgotten()
   Ready.set("", now())
   on_ready("ready", now())
 }

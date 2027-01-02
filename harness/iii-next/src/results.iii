@@ -1,0 +1,87 @@
+// What the model gets to see of a result: no more than it can use, and nothing twice.
+
+const INFO = "engine::functions::info"
+/// Of a contract, what says nothing about how to call the function.
+const ABOUT = ["response_schema", "worker_name", "observer_count", "sealed"]
+
+/// The same came of the same call this often in a turn, and it did not work.
+type Failing = { call: String, error: String, count: Int }
+const ENOUGH = 2
+fn call_digest(c: Call): String = digest({ function_id: c.function_id, namespace: c.namespace, arguments: c.arguments })
+/// A success forgets the failures of a call, and another error starts the count again.
+fn failing_after(all: Failing[], c: Call, came: Came): Failing[] {
+  if came.details.text_at("error") == Some("repeated_failure") { return all }
+  const id = call_digest(c)
+  const others = all.filter(f => f.call != id)
+  if !came.is_error { return others }
+  const error = digest(came.content)
+  const before = all.find(f => f.call == id && f.error == error).map(f => f.count).or(0)
+  return others.concat([{ call: id, error, count: before + 1 }])
+}
+/// A call that failed twice in the same way would only say so again.
+fn failed_enough(c: Call, t: Talk): Came? {
+  const f = t.failing.find(f => f.call == call_digest(c) && f.count >= ENOUGH)?
+  return failed_with("`${c.function_id}` was not called: in this turn it failed ${f.count} times with these arguments and the same error. Change the arguments, take another way, or say what is in the way.", { error: "repeated_failure", count: f.count })
+}
+
+/// Contracts are shown without what is no help for a call, and one that the model has in front of it only by where it is.
+fn contracts(came: Came, rows: Row[]): Came {
+  const before = rows.map(r => r.message).compact().filter(m => m.text_at("function_id") == Some(INFO) && m.bool_at("is_error") != Some(true))
+  const v = came.details
+  const content: Json = v.get("functions") ?> { Some(all) => v.and("functions", all.items().map(f => contract(f, before))), None => contract(v, before) }
+  return { ..came, content: said(content.canonical()) }
+}
+fn contract(f: Json, before: Json[]): Json {
+  const s = slim(f)
+  if s.get("request_schema") == None { return s }
+  const there = before.find(m => items_of(first_text(m)).contains(s)) ?> { Some(m) => m, None => { return s } }
+  return { contract_status: "unchanged_in_context", function_id: s.get("function_id"), namespace: s.get("namespace"), source_function_call_id: there.get("function_call_id") }
+}
+fn slim(f: Json): Json {
+  let s = f
+  for name in ABOUT { s = s.without(name) }
+  return s
+}
+fn first_text(m: Json): Json = m.items_at("content").get(0).then(b => b.text_at("text")).then(t => t.json()).or({})
+fn items_of(v: Json): Json[] = v.get("functions") ?> { Some(all) => all.items(), None => [v] }
+
+/// What is too large for the record, the messages of the engine and the model is left out, and the model hears what it was.
+fn capped(came: Came): Came {
+  const most = config.max_result_bytes
+  const size = came.content.text().bytes().len() + came.details.text().bytes().len()
+  if most == 0 || size <= most { return came }
+  const text = came.content.items().map(b => b.text_at("text").or("")).join("")
+  const shape = came.details ?> {
+    List(all) => "${all.len()} array elements"
+    Object(all) if came.details.get("content") == None => "${all.len()} object keys"
+    _ => "a ${text.len()}-char string"
+  }
+  return { ..came, content: said("<omitted: result was ~${size / 1024} KB (${shape}); it is too large for the conversation. Ask for less: a filter, a range or fewer fields, or let a function work on it where it is>"), details: { result_capped: { max_bytes: most, bytes: size } } }
+}
+
+fn some_came(text: String, is_error: Bool): Came = { content: said(text), is_error, details: {} }
+test "the same failure is counted, another one starts again, and a success forgets" {
+  const c = some_call("1", New)
+  const once = failing_after([], c, some_came("no", true))
+  const twice = failing_after(once, c, some_came("no", true))
+  expect failed_enough(c, { ..some_talk(), failing: once }) == None
+  const refused = failed_enough(c, { ..some_talk(), failing: twice })?
+  expect refused.details == { error: "repeated_failure", count: 2 }
+  expect failing_after(twice, c, refused) == twice
+  expect failed_enough({ ..c, arguments: { x: 1 } }, { ..some_talk(), failing: twice }) == None
+  expect failing_after(twice, c, some_came("other", true))[0].count == 1
+  expect failing_after(twice, c, some_came("yes", false)) == []
+}
+test "a contract that did not change is shown once" {
+  const f: Json = { function_id: "a::b", namespace: "default", request_schema: { "type": "object" }, worker_name: "a" }
+  const first = contracts({ content: [], is_error: false, details: f }, [])
+  expect first.details == f
+  const row = Row { entry_id: "1", message: Some({ function_id: INFO, function_call_id: "c1", content: first.content }) }
+  const again = contracts({ content: [], is_error: false, details: { functions: [f, f.and("description", "new")] } }, [row])
+  expect first_text({ content: again.content }).items_at("functions").map(f => f.text_at("source_function_call_id")) == [Some("c1"), None]
+}
+test "what is too large is left out" {
+  const big = capped(some_came("x".repeat(300000), false))
+  expect big.content.text().len() < 1000 && big.details.int_at("result_capped.max_bytes") == Some(262144)
+  expect capped(some_came("x", false)) == some_came("x", false)
+}

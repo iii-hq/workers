@@ -7,7 +7,7 @@ fn words_for(turn_id: String): Mailbox<Word> = mailbox("turn ${turn_id}")
 type Frame = { "type": String, partial: Json?, delta: String?, message: Json?, error: Json?, .. }
 type Request = { model: String, provider: String?, system_prompt: String, messages: Json[], tools: Json[] }
 /// How a reply ended. `calls` is what the model wants called.
-type Reply = { calls: Call[], text: String, failure: TurnFailure? }
+type Reply = { calls: Call[], text: String, failure: TurnFailure?, halted: Bool = false }
 
 /// The words in between are written down at most this often.
 const WRITE_EVERY = 120
@@ -37,6 +37,7 @@ fn generate(t: Talk, r: Request): Reply {
   let last: Json = {}
   let written = 0
   let halted = false
+  let whole = false
   while !halted {
     const f = frames.next(within: 300) ?> {
       Ok(Some(f)) => f.read<Frame>().or({ "type": "" })
@@ -47,7 +48,8 @@ fn generate(t: Talk, r: Request): Reply {
     f.partial ?> { Some(p) => { last = p }, None => { f.delta ?> { Some(d) => { last = with_more(last, d) }, None => {} } } }
     if f.type == "done" { last = f.message.or(last) }
     if f.type == "error" { last = f.error.or(last) }
-    if uptime() - written > WRITE_EVERY && f.partial != None {
+    whole = whole || f.type == "done" || f.type == "error"
+    if uptime() - written > WRITE_EVERY && (f.partial != None || f.delta != None) {
       written = uptime()
       write_reply(t.session_id, entry_id, { content: last.items_at("content"), streaming: true })
     }
@@ -55,15 +57,20 @@ fn generate(t: Talk, r: Request): Reply {
   }
   // The stop may have come through another process.
   halted = halted || load(t.session_id).map(n => n.stopped).or(false)
-  const failure = if halted { None } else { asked.join() }
+  const failure = if halted { None } else { asked.join() ?> {
+    Some(error) => Some(provider_failure(error, last))
+    None if last.text_at("stop_reason") == Some("error") => Some(provider_failure({}, last))
+    None if !whole => Some(provider_failure({ code: "router/stream_incomplete", message: "stream ended without a terminal frame" }, {}))
+    None => None
+  } }
   const ended = if halted { "aborted" } else { if failure != None { "error" } else { last.text_at("stop_reason").or("end") } }
   const through = exposes_one(t.options.functions)
-  const content = (if through { last.items_at("content").map(b => wrapped(b)) } else { last.items_at("content") }).filter(b => ended != "aborted" && ended != "error" || b.text_at("type") == Some("text"))
+  const content = (if through { last.items_at("content").map(b => wrapped(b)) } else { last.items_at("content") }).filter(b => ended != "aborted" && ended != "error" || b.text_at("text").or("").trim() != "" && b.text_at("type") == Some("text"))
   write_reply(t.session_id, entry_id, { content, streaming: false, stop_reason: ended, usage: last.get("usage"), model: last.text_at("model").or(r.model), provider: last.text_at("provider").or(r.provider.or("")) })
-  return { calls: if halted || failure != None { [] } else { calls_in(content) }, text: text_of(content), failure }
+  return { calls: if halted || failure != None { [] } else { calls_in(content) }, text: text_of(content), failure, halted }
 }
-/// Gives None when the model answered, and why it did not otherwise. The stream is over when this is.
-fn put_to_model(t: Talk, r: Request, to: Sink<Json>): TurnFailure? {
+/// Gives None when the model answered, and the error otherwise. The stream is over when this is.
+fn put_to_model(t: Talk, r: Request, to: Sink<Json>): Json? {
   using out = to then out.close()
   const text = "${t.prompt.map(p => p.text).or("")}"
   const sections: Json = if text != "" && r.system_prompt.starts_with(text) {
@@ -81,7 +88,7 @@ fn put_to_model(t: Talk, r: Request, to: Sink<Json>): TurnFailure? {
     Err(e) => { return Some({ code: e.code, message: e.message }) }
   }
   if a.bool_at("ok") != Some(false) { return None }
-  return Some({ code: a.text_at("error.code").or("llm.failed"), message: a.text_at("error.message").or("the model gave no answer"), retryable: a.bool_at("error.retryable").or(false) })
+  return Some(a.get("error").or({}))
 }
 /// Which request a reply answers: a digest of each part, and the build that asked.
 fn origin_of(t: Talk, r: Request): Json {

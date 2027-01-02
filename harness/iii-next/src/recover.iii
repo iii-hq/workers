@@ -1,0 +1,131 @@
+// What the harness does when the model's provider fails: it waits and asks again, from what there is, a few times in a row.
+
+/// What a provider can fail with. The first two pass by themselves.
+const PASSING = ["transient", "rate_limited"]
+const KINDS = ["transient", "rate_limited", "permanent", "auth_expired", "context_overflow"]
+/// The names of the router, for who only has the name.
+fn kind_of(code: String): String = code ?> {
+  "router/provider_transient" | "router/provider_unavailable" | "router/stream_incomplete" | "router/stream_idle_timeout" | "router/stream_setup_failed" | "router/request_in_progress" => "transient"
+  "router/provider_rate_limited" | "router/capacity_exceeded" => "rate_limited"
+  "router/provider_auth_expired" => "auth_expired"
+  "router/context_overflow" | "context/overflow" => "context_overflow"
+  _ => if KINDS.contains(code) { code } else { if BACK_SOON.contains(code) { "transient" } else { "permanent" } }
+}
+fn code_of(code: String): String = code ?> {
+  "transient" | "rate_limited" | "auth_expired" => "router/provider_${code}"
+  "permanent" => "router/provider_rejected"
+  "context_overflow" => "router/context_overflow"
+  _ => code
+}
+fn either<T>(a: T?, b: T?): T? = a ?> { Some(x) => Some(x), None => b }
+/// Reads the error of the router: an answer's `error`, or what its call failed with. `said` is the last message of the stream, which can say more.
+fn provider_failure(error: Json, said: Json): TurnFailure {
+  const code = either(error.text_at("code"), said.text_at("error_kind")).or("transient")
+  const kind = either(error.text_at("kind"), said.text_at("error_kind")).filter(k => KINDS.contains(k)).or(kind_of(code))
+  const message = either(error.text_at("message"), said.text_at("error_message")).or("the model gave no answer")
+  const more = either(error.get("error_details"), said.get("error_details"))
+  // The account is used up until its limit is reset, so asking again is of no use.
+  if more.then(m => m.bool_at("usage_limit")) == Some(true) { return { code: "llm.usage_limit", message, class: Some("llm.usage_limit"), details: more } }
+  return { code: code_of(code), message, retryable: PASSING.contains(kind) && error.bool_at("retryable").or(true), class: Some("llm.${kind}") }
+}
+
+/// What a person reads of a failure. The provider's own words are the detail.
+type Plain = { summary: String, action: String }
+fn plain(f: TurnFailure): Plain = f.class.or("") ?> {
+  "llm.transient" => { summary: "The response was interrupted.", action: "Try again in a moment." }
+  "llm.rate_limited" => { summary: "The provider is limiting requests.", action: "Try again in a moment." }
+  "llm.permanent" => { summary: "The provider rejected this request.", action: "Review the selected model and provider settings, then try again." }
+  "llm.auth_expired" => { summary: "The provider did not accept the sign-in.", action: "Sign in to the provider again, or check its key, then try again." }
+  "llm.context_overflow" => { summary: "The conversation is too long for this model.", action: "Compact the conversation or choose a model with a larger context, then try again." }
+  "llm.usage_limit" => { summary: "The account reached its usage limit.", action: "Wait until the limit resets, or continue with another account." }
+  _ => { summary: "The turn could not be completed.", action: "Try again." }
+}
+fn failure_entry(t: Talk, f: TurnFailure): Json {
+  const p = plain(f)
+  const from_model = f.class != None
+  const entry: Json = {
+    status: "error", code: f.code, class: f.class.or("harness.turn_internal"), phase: if from_model { "generation" } else { "turn" },
+    summary: p.summary, detail: f.message, reason: f.message, next_actions: [p.action], retryable: f.retryable,
+    provider: t.options.provider, model: t.options.model, partial_result_available: t.partial,
+    recovery: { attempted: t.resumes, max_attempts: t.most_resumes, outcome: if t.resumes > 0 { "exhausted" } else { "not_attempted" } },
+    turn_id: t.turn_id, timestamp: now(),
+  }
+  return entry.also("details", f.details)
+}
+
+const PAUSES = [2000, 8000, 30000]
+fn pause_after(resumes: Int): Int = PAUSES.get(resumes).or(30000)
+fn can_resume(t: Talk): Bool = t.failure.map(f => f.retryable && t.resumes < t.most_resumes).or(false)
+
+const GO_ON = "The connection to the model was lost in the middle of your last reply. What you had written is above, and it may be incomplete. Any function call in that reply did not run. Go on from where it stops, without repeating it, and make the call again if you still need it."
+/// The next step asks the model again after a pause. What it had said stays, and it is asked to go on from there.
+fn resume(t: Talk) throws Lost {
+  const f = t.failure.or({ code: "", message: "" })
+  const nth = t.resumes_in_all + 1
+  const pause = pause_after(t.resumes)
+  add_custom(t.session_id, "e_${t.turn_id}_recovery_${nth}", "recovery", {
+    status: "recovering", attempt: t.resumes + 1, max_attempts: t.most_resumes, phase: "generation", code: f.code, class: f.class,
+    summary: "${plain(f).summary} Trying again in ${pause / 1000} s (${t.resumes + 1}/${t.most_resumes}).", detail: f.message, partial_result_available: t.partial,
+    turn_id: t.turn_id, timestamp: now(),
+  })
+  if t.cut { add_message(t.session_id, "e_${t.turn_id}_transient_resume_${nth}", { role: "user", content: said(GO_ON), timestamp: now() }, { turn_id: t.turn_id, step: t.step }) }
+  const at = now() + pause
+  wake_at({ session_id: t.session_id, turn_id: t.turn_id, step: t.step + 1, depth: t.depth, at })
+  now_as(t, n => Some({ ..step_after(n), failure: None, cut: false, resumes: n.resumes + 1, resumes_in_all: nth, wakes_at: Some(at) }))?
+}
+/// The model answered again.
+fn tell_recovered(t: Talk) {
+  add_custom(t.session_id, "e_${t.turn_id}_recovered_${t.resumes_in_all}", "recovery", { status: "recovered", attempt: t.resumes, max_attempts: t.most_resumes, phase: "generation", summary: "The model answers again.", turn_id: t.turn_id, timestamp: now() })
+}
+
+// A step that begins later. `queue` has no message that waits, other than one that failed, and `cron` knows no single moment. So the alarm is
+// written down, this process waits for it, and when it is gone by then another one rings it.
+
+type Alarm = { session_id: String, turn_id: String, step: Int, depth: Int, at: Int }
+const ALARMS = "harness_alarm"
+const LOOK_EVERY = 15000
+/// Who waits for an alarm is a little late at most. After this long nobody does.
+const LATE = 5000
+fn alarm_key(a: Alarm): String = "${a.session_id}:${a.turn_id}:${a.step}"
+
+/// Do it before the record says that the step waits, as with `go_on`.
+fn wake_at(a: Alarm) {
+  ask("state::set", { scope: ALARMS, key: alarm_key(a), value: a })
+  ring(a) with { wait: false }
+}
+/// A second ring does no harm: the step is over by then.
+fn ring(a: Alarm) {
+  sleep(max(a.at - now(), 0))
+  turn_step(a.session_id, a.turn_id, a.step, a.depth, None) with { queue: TURNS, baggage: { "iii.session.id": a.session_id, "iii.message.id": a.turn_id } }
+  ask("state::delete", { scope: ALARMS, key: alarm_key(a) })
+}
+fn ring_forgotten() {
+  while true {
+    const all: Json = call("state::list", { scope: ALARMS }) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => [] }
+    for a in all.items().map(a => a.read<Alarm>()).compact() {
+      if now() - a.at > LATE { ring(a) ?> { Ok(_) => {}, Err(e) => log.warn("a step that waits could not be started", { session_id: a.session_id, code: e.code }) } }
+    }
+    sleep(LOOK_EVERY)
+  }
+}
+
+test "what passes by itself is tried again, and the rest is not" {
+  const f = provider_failure({ code: "transient", message: "cut" }, {})
+  expect f.retryable && f.class == Some("llm.transient") && f.code == "router/provider_transient"
+  expect provider_failure({ code: "router/stream_incomplete", message: "cut" }, {}).retryable
+  expect provider_failure({ code: "engine_lost", message: "gone" }, {}).retryable
+  expect !provider_failure({ code: "invocation_failed", message: "no" }, {}).retryable
+  expect !provider_failure({ code: "router/stream_timeout", message: "slow", kind: "permanent" }, {}).retryable
+  expect !provider_failure({ code: "transient", message: "no", retryable: false }, {}).retryable
+}
+test "a used up account is not asked again" {
+  const f = provider_failure({ code: "rate_limited", message: "limit" }, { error_details: { usage_limit: true, window: "week" } })
+  expect !f.retryable && f.code == "llm.usage_limit" && f.details.then(d => d.text_at("window")) == Some("week")
+}
+test "the tries in a row are counted" {
+  const t = { ..some_talk(), most_resumes: 3, failure: Some(provider_failure({ code: "transient" }, {})) }
+  expect next(t) == Resume
+  expect next({ ..t, resumes: 3 }) == End(Failed)
+  expect next({ ..t, stopped: true }) == End(Cancelled)
+  expect [0, 1, 2, 3].map(n => pause_after(n)) == [2000, 8000, 30000, 30000]
+}

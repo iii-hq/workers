@@ -7,13 +7,7 @@ fn tools_of(p: FunctionPolicy?): Json[] {
   if exposes_one(p) { return [agent_call()].concat(todo_) }
   const all: Json = ask("engine::functions::list", {})
   const ids = all.items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id != TODO && may_call(p, id)).unique()
-  let tools: Json[] = []
-  for some in ids.chunks(32) {
-    const found: Json = ask("engine::functions::info", { function_ids: some })
-    for f in found.items_at("functions") {
-      if f.get("error") == None { tools.push(tool(f.text_at("function_id").or(""), f.text_at("description").or(""), f.get("request_schema").or({ "type": "object" }))) }
-    }
-  }
+  const tools = contracts_of(ids).map(f => tool(f.text_at("function_id").or(""), f.text_at("description").or(""), f.get("request_schema").or({ "type": "object" })))
   return todo_.concat(tools.sorted_by(t => t.text_at("name").or("")))
 }
 fn tool(name: String, description: String, parameters: Json): Json = { name, description, parameters, execution_mode: "sequential" }
