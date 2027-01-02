@@ -86,6 +86,13 @@ Use the shared contracts for repeated Console interactions:
   confirm({ … })`) or `ConfirmDialog` replaces `window.confirm` — a lint
   error in worker UI: cancel owns initial focus, Escape cancels, and unsaved
   items can be listed under the description.
+- A `Dialog` (and `ShadcnDialog`) keeps what somebody typed: once a text
+  field in it was changed, a click beside it and Escape don't close it, the X
+  and Cancel do. Search fields don't count when they say so (`SearchField`,
+  `type="search"`, `role="searchbox"` or `role="combobox"`). A dialog that
+  keeps its draft, saves while one types, or asks by itself takes
+  `closesWithTypedText`; a sheet a page draws itself asks `createTypedText()`
+  from `@iii-dev/console-ui/typed-text`.
 - `AnnotationLayer` is the one way to put numbered pins with notes on a
   picture: the note is written in a callout beside the pin; the page owns
   the list and sends it on through `host.chat.compose`. `AnnotationList`

@@ -43,13 +43,13 @@ import {
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { splitBranch } from './BranchName'
 import { workspaceValidate } from './coder'
+import { branchDraftPath, draftFor, keptDraft, type MergeDraft } from './merge-draft'
 import { basename } from './paths'
 import { RepoSetup } from './RepoSetup'
 import { useWorktreeOps, type WorktreesPage } from './use-worktree-ops'
 import {
   CheckoutQuestionDialog,
   DeleteBranchDialog,
-  type MergeDraft,
   MergeForm,
   mergeable,
   RemoveWorktreeDialog,
@@ -291,7 +291,7 @@ function BranchPicker({
     setOpen(next)
     if (!next) return
     setQuery('')
-    setMerging(null)
+    setMerging(keptDraft)
     setUnseen(false)
     // The first row after the current one: what a switch most likely wants.
     setActive(0)
@@ -341,7 +341,7 @@ function BranchPicker({
     }
   }
   const openMerge = (key: string, read: () => Promise<string>) => {
-    setMerging({ path: key, squash: true, message: '' })
+    setMerging(draftFor(key))
     void read().then((message) =>
       setMerging((draft) => (draft?.path === key && draft.message === '' ? { ...draft, message } : draft)),
     )
@@ -353,7 +353,7 @@ function BranchPicker({
     const merge =
       wt === null
         ? own
-          ? () => openMerge(`branch:${entry.name}`, () => ops.branchMergeMessage(entry.name))
+          ? () => openMerge(branchDraftPath(mainPath, entry.name), () => ops.branchMergeMessage(entry.name))
           : null
         : mergeable(wt, target)
           ? () => openMerge(wt.path, () => ops.mergeMessage(wt))
@@ -443,7 +443,7 @@ function BranchPicker({
     const folder = wt === null ? null : folderOf(wt)
     const { prefix, rest } = splitBranch(name)
     const gone = wt !== null && (wt.prunable || wt.bare)
-    const draftKey = wt === null ? `branch:${entry.name}` : wt.path
+    const draftKey = wt === null ? branchDraftPath(mainPath, entry.name) : wt.path
     return (
       <div key={item.key} className="shui-bp-row-wrap">
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: the search field drives the rows from the keyboard */}
@@ -634,7 +634,7 @@ function BranchPicker({
               onChange={(event) => {
                 setQuery(event.target.value)
                 setActive(0)
-                setMerging(null)
+                setMerging(keptDraft)
               }}
               onKeyDown={onKeyDown}
               placeholder="Search or create a branch"

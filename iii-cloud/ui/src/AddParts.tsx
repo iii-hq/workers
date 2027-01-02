@@ -3,6 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button, Eyebrow, IconButton, Input, SegmentedControl, Skeleton } from '@iii-dev/console-ui'
+import { createTypedText } from '@iii-dev/console-ui/typed-text'
 import { ArrowUp, Check, Cloud, Folder, FolderGit2, X } from '@iii-workers/icons'
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { useFolders } from './AddProject'
@@ -42,6 +43,8 @@ function Steps({ step, last }: { step: AddStep; last?: string }) {
 const TABBABLE = 'a[href],button,input,select,textarea,[tabindex]:not([tabindex="-1"])'
 /** What had focus before the first sheet opened. */
 let opener: HTMLElement | null = null
+/** What somebody typed in any of the sheet's steps: each step is a sheet of its own, and closing loses them all. */
+const typedText = createTypedText()
 
 export function AddPage({
   step,
@@ -82,6 +85,7 @@ export function AddPage({
         if (document.querySelector('.iii-cloud-sheet')) return
         opener?.focus()
         opener = null
+        typedText.clear()
       })
   }, [from])
   const trap = (e: KeyboardEvent<HTMLElement>) => {
@@ -94,22 +98,28 @@ export function AddPage({
       all[e.shiftKey ? last : 0]?.focus()
     }
   }
+  /** A click beside the sheet, or Escape: neither throws away what was typed. Close does. */
+  const strayClose = () => {
+    if (!typedText.has()) onClose?.()
+  }
   return (
     <div className="iii-cloud-sheetroot" data-narrow={narrow ? '' : undefined}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the scrim is a pointer shortcut; Close and Escape are the keyboard's. */}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: Escape on the sheet closes it (below). */}
-      <div className="iii-cloud-sheetscrim" onClick={onClose} />
+      <div className="iii-cloud-sheetscrim" onClick={strayClose} />
       <section
         className="iii-cloud-add iii-cloud-sheet"
         role="dialog"
         aria-modal="true"
         aria-label="Add a project"
         data-narrow={narrow ? '' : undefined}
+        onFocus={(e) => typedText.came(e.target)}
+        onInput={(e) => typedText.typed(e.target)}
         onKeyDown={(e) => {
           trap(e)
           if (e.key === 'Escape' && onClose && !e.defaultPrevented) {
             e.preventDefault()
-            onClose()
+            strayClose()
           }
         }}
       >

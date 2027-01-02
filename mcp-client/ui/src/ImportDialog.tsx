@@ -447,7 +447,12 @@ export function ImportDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
+    // Once imported, there is nothing typed left to lose.
+    <Dialog
+      open={open}
+      closesWithTypedText={phase === 'done'}
+      onOpenChange={(next) => (next ? undefined : close())}
+    >
       <DialogContent
         className="mcp-ui-import"
         showCloseButton={phase !== 'importing'}

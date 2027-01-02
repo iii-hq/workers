@@ -59,6 +59,7 @@ import { BranchName } from './BranchName'
 import { BranchPage } from './BranchPage'
 import type { BranchContext, BranchRef, GitWindowRequest } from './branch-menu'
 import { type Beside, besideOf, Flyout, useHoverIntent } from './flyout'
+import type { MergeDraft } from './merge-draft'
 import { basename } from './paths'
 import type { PushTarget } from './push'
 import { useWorktreeOps, type WorktreesPage } from './use-worktree-ops'
@@ -66,7 +67,6 @@ import {
   BranchNameForm,
   CheckoutQuestionDialog,
   DeleteBranchDialog,
-  type MergeDraft,
   MergeForm,
   mergeable,
   NewWorktreeForm,

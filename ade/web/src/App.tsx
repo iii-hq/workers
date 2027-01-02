@@ -2078,6 +2078,8 @@ export function ConfigurationOverlay({
       // portaled popup (a select's list, a menu) must not close settings.
       // Back and Escape are the ways out.
       disablePointerDismissal
+      // The forms in here ask before they are left.
+      closesWithTypedText
       onOpenChange={(open) => {
         if (!open) onClose()
       }}

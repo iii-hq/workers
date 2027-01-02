@@ -59,10 +59,11 @@ import {
   type RefTreeNode,
   refsTree,
 } from './git-log-window'
+import type { MergeDraft } from './merge-draft'
 import type { PushTarget } from './push'
 import { useCommitDetails, useGitLog, useWorkingDiff } from './use-git-log'
 import { useWorktreeEpoch, type WorktreeOps } from './use-worktree-ops'
-import { BranchNameForm, type MergeDraft, MergeForm, NewWorktreeForm } from './WorktreeForms'
+import { BranchNameForm, MergeForm, NewWorktreeForm } from './WorktreeForms'
 import { pushTarget, type Worktree, worktreeAt } from './worktrees'
 import { writeBranchForCommit, writeBranchForItsCommits } from './written-texts'
 

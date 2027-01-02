@@ -575,7 +575,8 @@ export function FilesTab({
         </div>
       </div>
 
-      <Dialog open={op !== null} onOpenChange={(open) => !open && setOp(null)}>
+      {/* What was typed stays for the next time it opens. */}
+      <Dialog open={op !== null} closesWithTypedText onOpenChange={(open) => !open && setOp(null)}>
         {op === null || opField === null ? null : (
           <DialogContent className="cr-page-dialog">
             <DialogTitle>fs::{op}</DialogTitle>

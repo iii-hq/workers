@@ -293,6 +293,8 @@
   card and tells the agent what to ask the person.
   Other settings files, reads and what a person does in the IDE page stay as
   they were.
+- **A merge message you wrote is still there after a stray click.** The branch menu closes as before,
+  and opens again with it. Cancel, the merge itself and starting another merge take it away.
 - **Generate writes commit messages in your style.** With no
   `commit_messages.model` set, `router::draft` writes them with the router's
   small model instead of the chat's, and the style and the settings for the

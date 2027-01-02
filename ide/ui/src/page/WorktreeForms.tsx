@@ -5,8 +5,9 @@
 import { Button, ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogTitle } from '@iii-dev/console-ui'
 import { GitMerge } from '@iii-workers/icons'
 import { useState } from 'react'
+import type { MergeDraft } from './merge-draft'
 import { basename } from './paths'
-import type { BranchDeletion, CheckoutQuestion, ManyRemoval, MergeOptions, Removal } from './use-worktree-ops'
+import type { BranchDeletion, CheckoutQuestion, ManyRemoval, Removal } from './use-worktree-ops'
 import type { Worktree } from './worktrees'
 import { useWrittenText, WrittenTextRow } from './WrittenText'
 import type { Write } from './written-texts'
@@ -143,10 +144,6 @@ export function BranchNameForm({
   )
 }
 
-export interface MergeDraft extends MergeOptions {
-  path: string
-}
-
 export function MergeForm({
   draft,
   target,
@@ -177,7 +174,7 @@ export function MergeForm({
       <textarea
         className="shui-scm-message"
         value={draft.message}
-        onChange={(event) => onChange({ ...draft, message: event.target.value })}
+        onChange={(event) => onChange({ ...draft, message: event.target.value, typed: event.target.value.trim() !== '' })}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault()

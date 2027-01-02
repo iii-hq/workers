@@ -1392,12 +1392,21 @@ export type ConfirmOptions = Pick<
   'title' | 'description' | 'confirmLabel' | 'cancelLabel' | 'tone'
 >
 
-/** Root is state-only; compose with `DialogTrigger`/`DialogContent`. */
+/**
+ * Root is state-only; compose with `DialogTrigger`/`DialogContent`. Once
+ * somebody changed a text field in it, a click beside the dialog and Escape
+ * no longer close it, so nothing typed is lost; the X, Cancel and your own
+ * `open={false}` always do. Search fields (`SearchField`, or an input with
+ * `type="search"`, `role="searchbox"` or `role="combobox"`) don't count.
+ */
 export interface DialogProps {
   open?: boolean
   defaultOpen?: boolean
   onOpenChange?(open: boolean): void
   modal?: boolean
+  /** Closes on a stray click after typing too: for a dialog that keeps its
+   *  draft, saves while one types, or asks by itself. */
+  closesWithTypedText?: boolean
   children?: React.ReactNode
 }
 export declare const Dialog: React.ComponentType<DialogProps>
@@ -2352,6 +2361,8 @@ export interface ShadcnDialogProps {
   defaultOpen?: boolean
   onOpenChange?: (open: boolean) => void
   modal?: boolean
+  /** See `DialogProps`: closes on a stray click after typing too. */
+  closesWithTypedText?: boolean
   children?: React.ReactNode
 }
 export declare const ShadcnDialog: React.ComponentType<ShadcnDialogProps>
@@ -2772,7 +2783,9 @@ export declare const Wordmark: React.ComponentType<WordmarkProps>
 /* ── 2026-09 additions: sheets, keys, live regions, labels, strips ───── */
 
 /** Mobile bottom sheet (Radix Dialog underneath); the portal keeps the worker's `data-iii-ui` scope. */
-export declare const BottomSheet: React.ComponentType<DialogProps>
+export declare const BottomSheet: React.ComponentType<
+  Omit<DialogProps, 'closesWithTypedText'>
+>
 export declare const BottomSheetTrigger: React.ComponentType<DialogTriggerProps>
 export declare const BottomSheetClose: React.ComponentType<DialogTriggerProps>
 export interface BottomSheetContentProps extends React.HTMLAttributes<HTMLDivElement> {

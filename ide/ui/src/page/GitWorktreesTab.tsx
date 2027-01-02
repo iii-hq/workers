@@ -31,10 +31,11 @@ import { useId, useRef, useState } from 'react'
 import { ActionRail, type GitAction, menuItems } from './ActionRail'
 import { glyphColor, glyphOf } from './CommitGraph'
 import { useContextMenu } from './ContextMenu'
+import type { MergeDraft } from './merge-draft'
 import { basename } from './paths'
 import { pickKeys, pickRows, speedMarks, useRowNav } from './use-row-nav'
 import type { WorktreeOps } from './use-worktree-ops'
-import { type MergeDraft, MergeForm, mergeable, NewWorktreeForm, worktreeMarks } from './WorktreeForms'
+import { MergeForm, mergeable, NewWorktreeForm, worktreeMarks } from './WorktreeForms'
 import { branchOf, type Worktree, worktreeAt } from './worktrees'
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })

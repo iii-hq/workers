@@ -367,7 +367,12 @@ export function AutocompactDialog({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog
+        open={open}
+        onOpenChange={onOpenChange}
+        // Everything but the summary's text is saved as it changes.
+        closesWithTypedText={!instructionsDirty}
+      >
         <PanelDialogContent
           data-autocompact-dialog=""
           className="flex max-h-[calc(100dvh-2rem)] w-[min(48rem,calc(100vw-2rem))] flex-col [--dialog-max-width:48rem]"

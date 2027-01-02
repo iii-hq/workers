@@ -130,7 +130,8 @@ export function RunCodeDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
+    // What was typed stays for the next time it opens.
+    <Dialog open={open} closesWithTypedText onOpenChange={(next) => !next && !busy && onClose()}>
       {!open ? null : (
         <DialogContent className="cr-page-dialog">
           <DialogTitle>run code</DialogTitle>

@@ -228,6 +228,13 @@ function ProjectRow({
           aria-label={`name for ${project.path}`}
           value={draftName}
           onChange={(event) => onDraftNameChange(event.target.value)}
+          onKeyDown={(event) => {
+            // Out of the field, not out of the whole menu.
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+            event.preventDefault()
+            event.stopPropagation()
+            onCancelRename()
+          }}
           className="min-w-0 flex-1 rounded-sm border border-input bg-transparent px-2 py-1.5 font-inter text-base text-ink outline-none dark:bg-input/30 focus-visible:ring-3 focus-visible:ring-ring/50 md:py-1 md:text-sm"
         />
         <Button
@@ -371,6 +378,7 @@ export function DirectoryPicker({
   const [query, setQuery] = useState('')
   const [renamingPath, setRenamingPath] = useState<string | null>(null)
   const [projectName, setProjectName] = useState('')
+  const [renamedFrom, setRenamedFrom] = useState('')
   // desktop "Add folder" dialog (phones browse inside the sheet instead)
   const [browseOpen, setBrowseOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -397,11 +405,13 @@ export function DirectoryPicker({
   const openPanel = useCallback(() => {
     setView('projects')
     setQuery('')
-    setRenamingPath(null)
+    // A new name somebody wrote and didn't save is still there.
+    const written = projectName.trim()
+    if (written === '' || written === renamedFrom.trim()) setRenamingPath(null)
     setError(externalError ?? null)
     setOpen(true)
     void refreshProjects()
-  }, [externalError, refreshProjects])
+  }, [externalError, projectName, refreshProjects, renamedFrom])
 
   useEffect(() => {
     void refreshProjects()
@@ -491,6 +501,7 @@ export function DirectoryPicker({
   const beginRename = useCallback((project: SavedFolder) => {
     setRenamingPath(project.path)
     setProjectName(project.name)
+    setRenamedFrom(project.name)
     setError(null)
   }, [])
 

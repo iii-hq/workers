@@ -1,5 +1,5 @@
 // The Add a project sheet is modal: focus goes into it, Tab stays inside, Escape closes it from anywhere in it, and
-// focus returns to what opened it.
+// focus returns to what opened it. Once something was typed, a click beside it and Escape leave it open; Close doesn't.
 import { act, useState } from 'react'
 import { describe, expect, it } from 'vitest'
 import { AddPage } from '../AddParts'
@@ -54,5 +54,41 @@ describe('the Add a project sheet', () => {
     await flush()
     expect(el.querySelector('[role=dialog]')).toBeNull()
     expect(document.activeElement).toBe(opener)
+  })
+
+  it('keeps what was typed from a click beside it and from Escape, but not from Close', async () => {
+    await act(async () => root.render(<Host />))
+    const open = async () => {
+      await click(el.querySelector('#opener') as HTMLElement)
+      await flush()
+    }
+    const sheet = () => el.querySelector('[role=dialog]')
+    const scrim = () => el.querySelector('.iii-cloud-sheetscrim') as HTMLElement
+    await open()
+    await click(scrim())
+    await flush()
+    expect(sheet()).toBeNull()
+
+    await open()
+    const folder = el.querySelector('input') as HTMLInputElement
+    await act(async () => {
+      folder.focus()
+      folder.value = '~/shop'
+      folder.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(scrim())
+    await press(folder, 'Escape')
+    await flush()
+    expect(sheet()).not.toBeNull()
+    expect(folder.value).toBe('~/shop')
+    await click(el.querySelector('[aria-label="Close"]') as HTMLElement)
+    await flush()
+    expect(sheet()).toBeNull()
+
+    // Opened again, it starts anew.
+    await open()
+    await click(scrim())
+    await flush()
+    expect(sheet()).toBeNull()
   })
 })

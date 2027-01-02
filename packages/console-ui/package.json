@@ -44,6 +44,10 @@
       "types": "./hooks.d.mts",
       "default": "./hooks.mjs"
     },
+    "./typed-text": {
+      "types": "./typed-text.d.mts",
+      "default": "./typed-text.mjs"
+    },
     "./agent-symbol": {
       "types": "./agent-symbol.d.mts",
       "default": "./agent-symbol.mjs"
@@ -76,6 +80,8 @@
     "format.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
+    "typed-text.mjs",
+    "typed-text.d.mts",
     "agent-symbol.mjs",
     "agent-symbol.d.mts",
     "build-worker-ui.mjs",

@@ -124,6 +124,11 @@
   first turn.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
+- **A stray click beside a dialog no longer throws away what you typed.** Once a text field in it
+  was changed, a click beside the dialog and Escape leave it open, in the console and on every
+  worker's page; the X and Cancel close it as before. Take the text back, and the click closes it
+  again. Search fields don't count, and a dialog that asks by itself still does. A new name for a
+  folder waits in the folder menu when that closes.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
   `API_KEY=••• make`, and so do the background list, a running monitor's card and the preview of a
   chat to import. An argument named `password` or `api_key` reads `•••` too. The common forms are left

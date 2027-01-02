@@ -342,7 +342,8 @@ export function ModelLibraryDialog({
   const full = pinned.length >= PINNED_MODELS_MAX
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    // A provider's settings ask before they are left.
+    <Dialog open={open} onOpenChange={handleOpenChange} closesWithTypedText>
       <DialogContent
         aria-label="model library"
         style={

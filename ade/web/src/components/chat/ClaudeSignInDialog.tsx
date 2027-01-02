@@ -252,7 +252,12 @@ export function ClaudeSignInDialog({
   const close = () => onOpenChange(false)
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      // The code was used, or is of no use any more.
+      closesWithTypedText={phase.kind === 'done' || phase.kind === 'stopped'}
+    >
       <FormDialogContent
         data-claude-sign-in={target.id}
         className="w-[min(30rem,calc(100vw-2rem))] [--dialog-max-width:30rem]"

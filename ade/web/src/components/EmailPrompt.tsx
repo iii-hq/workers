@@ -112,6 +112,8 @@ export function EmailPrompt() {
   return (
     <Dialog
       open={open}
+      // Once the address is sent there is nothing left to lose.
+      closesWithTypedText={sentTo !== null}
       onOpenChange={(next) => {
         if (!next) close()
       }}

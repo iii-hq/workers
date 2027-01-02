@@ -105,6 +105,8 @@ export function TicketDialog({
   }
   return (
     <ShadcnDialog
+      // `close` asks before it drops what was typed.
+      closesWithTypedText
       onOpenChange={(open: boolean) => {
         if (!open) close()
       }}

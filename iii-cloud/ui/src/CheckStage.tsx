@@ -770,7 +770,8 @@ export function TypedConfirm({
     }
   }
   return (
-    <Dialog open={open} onOpenChange={close}>
+    // A name typed to confirm is no work to lose: Escape backs out of it.
+    <Dialog open={open} onOpenChange={close} closesWithTypedText>
       <DialogContent>
         <DialogTitle>{title}</DialogTitle>
         <DialogDescription>{description}</DialogDescription>
