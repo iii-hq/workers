@@ -143,7 +143,8 @@ screen, and else as one line that the person opens or not. Nothing changes and n
 | `iii://<worker>/…` | a place in a worker's own page |
 
 What is not a letter, a digit or one of `- . _ ~` is percent-encoded. An address that could be read in two ways is
-refused with what is wrong: a `..`, two slashes together, a control character, a `%` without its two digits.
+refused with what is wrong: a `..`, two slashes together, a control character, a `%` without its two digits. So is one
+that has more than 32 KiB once it is encoded, which is how the app gets it.
 [`vectors/addresses.json`](https://github.com/iii-hq/workers/blob/main/cockpit/vectors/addresses.json) has what is read
 and what isn't.
 

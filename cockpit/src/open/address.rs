@@ -108,11 +108,18 @@ impl Address {
         let rest = &address[SCHEME.len()..];
         let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
         let (host, rest) = rest.split_at(end);
-        match host {
+        let read = match host {
             "app" => of_the_app(rest),
             "storage" => of_storage(rest),
             _ => of_a_worker(host, rest),
+        }?;
+        // An app reads it as it is sent, with the same limit.
+        if read.to_string().len() > MAX {
+            return Err(format!(
+                "it has more than {MAX} bytes once it is percent-encoded"
+            ));
         }
+        Ok(read)
     }
 
     /// The names of what an app can open, as it says them in `opens`.
@@ -289,13 +296,10 @@ fn of_a_worker(host: &str, rest: &str) -> Read<Address> {
     if decoded(rest)?.chars().any(char::is_control) {
         return Err("it has a control character".to_string());
     }
-    let rest = escaped(&rest[1..], may_be_in_a_uri);
-    if SCHEME.len() + worker.len() + 1 + rest.len() > MAX {
-        return Err(format!(
-            "it has more than {MAX} bytes once it is percent-encoded"
-        ));
-    }
-    Ok(Address::Page { worker, rest })
+    Ok(Address::Page {
+        worker,
+        rest: escaped(&rest[1..], may_be_in_a_uri),
+    })
 }
 
 /// A file or a folder of any system, from its root.
@@ -511,10 +515,18 @@ mod tests {
         assert!(fits(view(MAX_NAME)) && !fits(view(MAX_NAME + 1)));
         let page = |bytes| format!("iii://kanban/{}", "a".repeat(bytes - 13));
         assert!(fits(page(MAX)) && !fits(page(MAX + 1)));
-        // What it grows to is what the apps get, and is read again.
+        // What it grows to is what the apps get, and is read again: a letter
+        // of these has two bytes, and six once it is percent-encoded.
         let page = |letters| format!("iii://kanban/{}", "é".repeat(letters));
         let most = (MAX - 13) / 6;
         assert!(fits(page(most)) && !fits(page(most + 1)));
+        let key = |letters| format!("iii://storage/shop/{}", "é".repeat(letters));
+        let most = (MAX - 19) / 6;
+        assert!(fits(key(most)) && !fits(key(most + 1)));
+        let (text, slash) = ("é".repeat(MAX_TEXT / 2), "iii://app/chat/new?folder=/");
+        let chat = |letters| format!("{slash}{}&text={text}", "é".repeat(letters));
+        let most = (MAX - slash.len() - 6 - 3 * MAX_TEXT) / 6;
+        assert!(fits(chat(most)) && !fits(chat(most + 1)));
     }
 
     /// The vectors have one of each.

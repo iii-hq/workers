@@ -351,6 +351,21 @@ async fn the_registry_and_the_widgets_say_what_there_is() {
         code(open("iii://app/worker/nobody").await),
         "COCKPIT_UNKNOWN_WORKER"
     );
+    // The registry doesn't know it, and Compose, where it may be, doesn't answer.
+    let compose = live.connect("compose").await;
+    compose.register_function(
+        "compose::status",
+        RegisterFunction::new(|_: Value| {
+            Err::<Value, _>(Error::Handler("busy with an update".to_string()))
+        }),
+    );
+    live.until("Compose doesn't answer", async || {
+        code(call(&harness, "compose::status", json!({})).await) != "function_not_found"
+    })
+    .await;
+    let opened = open("iii://app/worker/nobody").await.unwrap();
+    let did = "Asked Ana's Mac to open the page of nobody in the registry";
+    assert_eq!(opened["did"], did);
 
     let source = "import { Text } from '@iii-dev/native-ui'\n\nexport default function Main() {\n  \
                   return <Text>Hello, Ana</Text>\n}\n";

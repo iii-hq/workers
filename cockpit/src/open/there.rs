@@ -26,7 +26,7 @@ pub async fn is(home: &Home, address: Address) -> Result<Address, Refusal> {
         }
         Address::Worker { worker } => {
             let (runs, published) = tokio::join!(runs(home, worker), published(home, worker));
-            if runs != Some(true) && published == Some(false) {
+            if runs == Some(false) && published == Some(false) {
                 let message = format!("the registry has no worker {worker}");
                 return Err(Refusal::new(UNKNOWN_WORKER, message));
             }
