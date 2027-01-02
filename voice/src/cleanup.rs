@@ -795,13 +795,21 @@ fn provider_error(message: &Value) -> Option<String> {
         return Some("the model would not answer".into());
     }
     // Providers can repeat the prompt even in an error code.
-    let kind = match message["error_kind"].as_str() {
-        Some(
-            kind @ ("auth_expired" | "rate_limited" | "rate_limit" | "context_overflow"
-            | "transient" | "permanent"),
-        ) => kind,
-        _ => "unknown",
+    let known = |kind: &&str| {
+        matches!(
+            *kind,
+            "auth_expired"
+                | "rate_limited"
+                | "rate_limit"
+                | "context_overflow"
+                | "transient"
+                | "permanent"
+        )
     };
+    let kind = message["error_kind"]
+        .as_str()
+        .filter(known)
+        .unwrap_or("unknown");
     match message["stop_reason"].as_str()? {
         "error" => Some(format!("router::complete: provider error {kind}")),
         "length" => Some("the model's reply was cut by its limit".into()),
