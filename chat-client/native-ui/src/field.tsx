@@ -468,6 +468,8 @@ export function AskCard(props: { of: Asking; room: number; onChange: (next: Aski
   }
   const large = () => Math.min(48, wide() - 16)
   const isBig = () => wide() >= 100
+  /** On a phone the cross is under the number, over the words and their line. */
+  const high = () => (draws13() && !isBig() ? 148 : tall())
   const Worded = (option: () => string, at: number) => (
     <TextField
       testTag={`option-text-${at}`}
@@ -492,7 +494,7 @@ export function AskCard(props: { of: Asking; room: number; onChange: (next: Aski
     )
     return (
       <Card flush>
-        <Band fill={colourOfOption(option(), at)} height={tall()} padding={[6, 4, 10, isBig() ? 12 : 7]}>
+        <Band fill={colourOfOption(option(), at)} height={high()} padding={[6, 4, 10, isBig() ? 12 : 7]}>
           <Row align="start">
             <Text size={largeOn(number(), wide())} fontWeight="semibold" weight={1} maxLines={1} text={number()} />
             <Show when={isBig()}>
@@ -563,7 +565,7 @@ export function AskCard(props: { of: Asking; room: number; onChange: (next: Aski
             <Card
               testTag="option-add"
               width={wide()}
-              height={tall()}
+              height={high()}
               a11yLabel="Add an answer"
               onPress={() => props.onChange({ ...props.of, options: [...props.of.options, ''] })}
             >
