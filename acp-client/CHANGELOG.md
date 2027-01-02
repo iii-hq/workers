@@ -172,7 +172,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Full, offers the models and options of that account, and takes pictures.
   It tells a spent allowance from a temporary rate limit and shows the reset
   time when Cursor supplies one. The program for it is in `cursor/`.
-  The project's own Cursor settings are left out.
+  The project's own Cursor settings are left out. The agent cannot switch
+  itself into or out of Plan mode.
 - **What to know before the first message.** An agent the worker knows can
   describe a `notice`, such as whose account pays for it, and `full_only`,
   for one that can't ask before a step. The console shows both before

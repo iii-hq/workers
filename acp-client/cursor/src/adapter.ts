@@ -259,8 +259,9 @@ function optionsOf(
   return {
     apiKey,
     model,
-    // Nothing here can answer it, so the agent asks in its text.
-    disallowedTools: ['askQuestion'],
+    // Ask in text and stay in the mode the chat shows, also on resume.
+    // T3 Code #70545, Copyright (c) 2026 T3 Tools Inc. MIT License, see README.md.
+    disallowedTools: ['askQuestion', 'switchMode'],
     local: { cwd, settingSources, sandboxOptions: { enabled: false }, autoReview: false, store },
   }
 }

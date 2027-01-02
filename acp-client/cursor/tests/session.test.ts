@@ -8,7 +8,7 @@ const FULL_ONLY = "Grok Build (Cursor) can't ask before each step yet, so it run
 
 const optionsIn = (place: Place) => ({
   model: { id: 'auto' },
-  disallowedTools: ['askQuestion'],
+  disallowedTools: ['askQuestion', 'switchMode'],
   local: {
     cwd: place.project,
     // Without the project's own.
