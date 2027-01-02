@@ -375,10 +375,13 @@ const read = asRead(picture('a.png'))
 const waiting = { submitBlocked: true, holdSubmit: true }
 
 it('waits for its file first, and then for the chat', async () => {
-  await render({ initialText: 'look', ...waiting })
+  const onHeld = vi.fn()
+  await render({ initialText: 'look', ...waiting, onHeld })
   const arrive = slowly()
   await add('a.png')
   await click('send message')
+  // Before the file is here: the chat must not be swapped for another one.
+  expect(onHeld).toHaveBeenCalledOnce()
   await arrive(read)
   expect(onSubmit).not.toHaveBeenCalled()
   expect(button('waiting to send')).not.toBeNull()

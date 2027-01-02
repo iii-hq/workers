@@ -212,6 +212,7 @@ export function useDraftState(
         sentInWord.current =
           editorRef.current?.editor()?.view.composing ?? false
         setNotice(WAITS_FOR_FILES)
+        now.onHeld?.()
         return
       }
       if (!canSendRef.current) {
