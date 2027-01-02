@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::git::git_for;
 use super::git::{At, Output, QUICK, git};
 #[cfg(unix)]
-use super::git::{started_in, watch};
+use super::git::{LAST_CHANCE, started_in, watch};
 use super::setup::Setup;
 use crate::fs::error::FsError;
 
@@ -110,7 +110,9 @@ pub async fn run_hook(
         child => child,
     };
     let child = child.map_err(|e| FsError::new("S216", format!("{hook} failed to start: {e}")))?;
-    watch(child, limit, setup, None).await.map(Some)
+    watch(child, limit, LAST_CHANCE, setup, None)
+        .await
+        .map(Some)
 }
 
 #[cfg(not(unix))]

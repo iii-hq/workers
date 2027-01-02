@@ -175,3 +175,63 @@ async fn a_cancel_during_the_hook_of_a_relative_folder_takes_all_of_it_back() {
     assert!(making.await.unwrap().is_err());
     assert_eq!(state(&r), before);
 }
+
+// A hook that ignores TERM must not get the time git needs to undo a checkout.
+#[tokio::test]
+async fn cancelling_stops_the_hook_and_what_it_started() {
+    for relative in [true, false] {
+        let r = repos();
+        let (hooks, cache) = if relative {
+            sh(&r.repo, &["config", "core.hooksPath", ".hooks"]);
+            (r.repo.join(".hooks"), None)
+        } else {
+            // On a disk with clones, the worker starts this one after
+            // --no-checkout. Otherwise git itself runs it.
+            let cache = Arc::new(CheckoutCache::new(r.repo.with_file_name("kept")));
+            cache.remember(&r.repo, &cfg()).await;
+            (r.repo.join(".git/hooks"), Some(cache))
+        };
+        let pids = r.repo.join(".git/pids");
+        let text = format!(
+            "#!/bin/sh\ntrap '' TERM\nsleep 30 &\necho $$ $! > '{}'\nwait\n",
+            pids.display()
+        );
+        script(&hooks.join("post-checkout"), &text);
+        let before = state(&r);
+        let setups = Setups::new(None);
+        let setup = setups.begin("one").unwrap();
+        let asked = ask(&r.repo, Some("a"));
+        let making = tokio::spawn(create(asked, cfg(), cache, Some(setup)));
+        let wait = async {
+            while !pids.metadata().is_ok_and(|file| file.len() > 0) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), wait)
+            .await
+            .unwrap();
+        let began = std::time::Instant::now();
+        assert!(setups.cancel("one").await.cancelled);
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert_eq!(making.await.unwrap().unwrap_err().code, "S225");
+        assert_eq!(state(&r), before);
+        let running = std::fs::read_to_string(pids).unwrap();
+        let running: Vec<i32> = running
+            .split_whitespace()
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        assert_eq!(running.len(), 2);
+        for pid in running {
+            let gone = async {
+                // SAFETY: signal zero only asks whether it is still there.
+                while unsafe { libc::kill(pid, 0) } == 0 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), gone)
+                .await
+                .expect("the hook or its child is still running");
+        }
+    }
+}

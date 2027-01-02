@@ -188,13 +188,15 @@ async fn run(
         std::io::ErrorKind::NotFound => FsError::new("S223", "git is not installed"),
         _ => FsError::new("S216", format!("git failed to start: {e}")),
     })?;
-    watch(child, limit, setup, makes).await
+    watch(child, limit, limit, setup, makes).await
 }
 
-/// Waits for what was started, and reads what it prints.
+/// Waits for what was started, and reads what it prints. After TERM,
+/// the program itself gets `grace` to finish cleaning up.
 pub(super) async fn watch(
     mut child: tokio::process::Child,
     limit: Duration,
+    grace: Duration,
     setup: Option<&Setup>,
     makes: Option<&Path>,
 ) -> Result<Output, FsError> {
@@ -227,7 +229,7 @@ pub(super) async fn watch(
     // Killed by somebody else, or for want of memory, git took nothing back either.
     let (code, left) = match code {
         Some(_) => (code, Left::Nothing),
-        None => end(&mut child, pid, limit, makes).await,
+        None => end(&mut child, pid, grace, makes).await,
     };
     if code.is_none() {
         return Ok(Output {
@@ -399,8 +401,8 @@ impl Drop for Pipe {
     }
 }
 
-/// For what git started, once git is gone: a hook has nothing to take back here.
-const LAST_CHANCE: Duration = Duration::from_secs(2);
+/// For a hook, whether started by git or by the worker itself.
+pub(super) const LAST_CHANCE: Duration = Duration::from_secs(2);
 
 /// Ends git and all that it started: asked first, and killed if that is not enough.
 /// Asked, git takes its lock files back, and a worktree it is still filling, which
@@ -428,8 +430,9 @@ async fn end(
         _ => Left::Nothing,
     };
     let mut group = Group(pid);
-    if signal_group(pid, ASK) {
-        let ended = tokio::time::timeout(limit, child.wait()).await;
+    if signal_group(pid, ASK)
+        && let Ok(ended) = tokio::time::timeout(limit, child.wait()).await
+    {
         // Before the wait for the others: the path is free for anybody now.
         let left = there();
         let others = async {
@@ -440,9 +443,7 @@ async fn end(
         if tokio::time::timeout(LAST_CHANCE, others).await.is_ok() {
             group.0 = None;
         }
-        if let Ok(ended) = ended {
-            return (ended.ok().and_then(|status| status.code()), left);
-        }
+        return (ended.ok().and_then(|status| status.code()), left);
     }
     drop(group);
     // Where there are no groups, at least git itself.
