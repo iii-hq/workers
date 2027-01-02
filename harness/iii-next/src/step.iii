@@ -7,8 +7,16 @@ const TRIES = 3
 /// Asks the queue to run the step that `t` is at. Do it before `t` is written: after a crash in between, who wanted it does it again.
 /// The other way round nobody would.
 fn go_on(t: Talk, preview: String?) throws Never {
-  turn_step(t.session_id, t.turn_id, t.step, t.depth, preview) with { queue: TURNS, baggage: { "iii.session.id": t.session_id, "iii.message.id": t.turn_id } }
+  turn_step(t.session_id, t.turn_id, t.step, t.depth, preview) with { queue: TURNS, baggage: trace_tags(t, preview) }
 }
+/// What the ADE finds a turn's trace by, and shows as its name. A later step of the same turn keeps the words of the first one.
+fn trace_tags(t: Talk, preview: String?): Map<String, String> {
+  const words = either(preview.map(p => trace_name(p)), baggage("iii.tag.message")).filter(w => w != "")
+  let tags: Map<String, String> = { "iii.session.id": t.session_id, "iii.message.id": t.turn_id, "iii.tag.kind": if t.depth > 0 { "harness.subagent" } else { "harness.turn" } }
+  words ?> { Some(w) => tags.set("iii.tag.message", w), None => {} }
+  return tags
+}
+fn trace_name(words: String): String = one_line(words).take(30)
 
 /// Runs one step of a turn. The queue calls it. A message for a step that is over does nothing.
 export fn turn_step as "turn"(session_id: String, turn_id: String, step: Int, depth: Int = 0, message_preview: String?) metadata { internal: true } execution { in_order } {

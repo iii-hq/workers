@@ -58,6 +58,7 @@ export fn send(
   }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
+  trace_note({ "iii.tag.message": trace_name(said) })
   const sent = arrive(id, arrival, said, model, provider, session, options, is_person(idempotency_key), None, harness)?
   idempotency_key ?> { Some(k) => { put(SENT, k, sent) }, None => {} }
   return sent
