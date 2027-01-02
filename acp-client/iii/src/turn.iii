@@ -178,7 +178,6 @@ fn call_agent(mut t: Turn, line: String, method: String, params: Json): Json thr
 fn drive(mut t: Turn, mut live: Live?): String throws TurnFailure {
   missing_adapter(t.e) ?> { Some(m) => { throw Fell { f: other(m) } }, None => {} }
   not_held(t) ?> { Some(why) => { throw Fell { f: other(why) } }, None => {} }
-  if has_files(t.req.message, true) { throw Fell { f: other(files_not_there(t.e.name)) } }
   const cwd = turn_folder(t)
   t.placed = place(t.e, t.req.account) ?> {
     Ok(p) => p
@@ -312,6 +311,7 @@ fn open_session(mut t: Turn, line: String, cwd: String, path: String, v: Int): O
   let params: Json = { cwd, mcpServers: [] }
   const in_system = values.caps.system_prompt == Some(true) && iii_reaches(t, path, cwd)
   if in_system { params = params.and("systemPrompt", system_note(t.idle_ms, t.req.instructions)) }
+  params = and_uploads(values, params)
   const session = call_agent(mut t, line, "session/new", params)
   const id = words(session, "sessionId") ?> { Some(i) => i, None => throw Fell { f: other("The agent opened a session without an id.") } }
   values = took_session(values, session)
@@ -338,12 +338,18 @@ fn why_new(t: Turn, print_: String, cwd: String): String? {
   const now_ = real_folder(cwd) ?> { Ok(f) => f.map(f => f.path), Err(_) => None }
   return if was != None && was == now_ { None } else { Some("This chat's folder changed, so ${name} starts a new agent session there") }
 }
+/// The agent may read what people attached without asking. It is the folder of all uploads, as the one of a turn is not there yet.
+fn and_uploads(values: Known, params: Json): Json {
+  if values.caps.additional_directories != Some(true) { return params }
+  return uploads_root() ?> { Some(r) => params.and("additionalDirectories", [r]), None => params }
+}
 /// Takes up the session, or loads it. None when the agent can do neither or failed, and then a new one follows.
 fn reopen(mut t: Turn, line: String, mut values: Known, id: String, cwd: String): String? throws TurnFailure {
   const method = if values.caps.resume { "session/resume" } else if values.caps.load_session { "session/load" } else { "" }
   if method != "" {
     let params: Json = { sessionId: id, cwd, mcpServers: [] }
     if t.row.note_in_system && values.caps.system_prompt == Some(true) && agents_url() != None { params = params.and("systemPrompt", system_note(t.idle_ms, t.req.instructions)) }
+    params = and_uploads(values, params)
     const result = replay(mut t, line, mut values, method, id, params) ?> {
       Ok(r) => Some(r)
       Err(Fell { f: why }) => {

@@ -196,6 +196,8 @@ fn park_log(p: PendingLog, deadline: Int): Bool throws Refusal {
     params: [new_id("occ"), p.dedupe_key, p.at_ms, text_or_null(p.trace_id), text_or_null(p.span_id), text_or_null(p.session_id), text_or_null(p.worker_version), p.message, text_or_null(p.evidence), p.evidence.map(e => e.len()).or(0), deadline, bit(p.session_unknown)],
   }])
   add_up("parked")
+  const bell: Mailbox<Bool> = mailbox("parked")
+  bell.put(true)
   return true
 }
 fn pending_log(row: Json): PendingLog = {
@@ -211,15 +213,15 @@ const JOIN_RESCAN = 30000
 /// wait early, since only this process knows of it.
 fn next_due_logs(most: Int): PendingLog[] throws Refusal {
   while true {
-    const before = counted("parked")
+    const bell: Mailbox<Bool> = mailbox("parked")
+    bell.clear()
     const deadline = query("SELECT MIN(join_deadline_ms) AS deadline FROM sentinel_occurrences WHERE pending_join = 1", []).first().then(r => int_in(r, "deadline"))
     const at = now()
     if deadline.map(d => d <= at).or(false) { return due_logs(at, most)? }
     const until = at + min(deadline.map(d => d - at).or(JOIN_RESCAN), JOIN_RESCAN)
-    while now() < until && counted("parked") == before { sleep(clamp(until - now(), 1, 250)) }
+    bell.take(max(until - now(), 1))
   }
 }
-fn clamp(n: Int, low: Int, high: Int): Int = min(max(n, low), high)
 /// To take them is part of reading them: one that can't get its group stays due, and would be queued again with each round.
 fn due_logs(at: Int, most: Int): PendingLog[] throws Refusal {
   const due = query("SELECT ${PENDING_COLUMNS} FROM sentinel_occurrences WHERE pending_join = 1 AND join_deadline_ms <= ? ORDER BY join_deadline_ms LIMIT ?", [at, most]).map(r => pending_log(r))

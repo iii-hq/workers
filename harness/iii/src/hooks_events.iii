@@ -33,7 +33,7 @@ type CallInput = {
 type CallResultInput = { function_call_id: String, function_id: String, content: Json[], is_error: Bool, details: Json }
 
 /// Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }.
-export event hook_pre_turn as "harness::hook::on-pre-turn"(
+export event hook_pre_turn as "hook::on-pre-turn"(
   /// The hook point, as `harness::hooks::list` names it (`pre_turn`).
   point: String,
   session_id: String, turn_id: String, step: Whole,
@@ -67,11 +67,14 @@ export event hook_pre_turn as "harness::hook::on-pre-turn"(
   /// The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.
   input: String[]?,
 ) if false
-joins (id, asked) => { hook_joins(PreTurn, id, asked) }
+joins (id, asked, to) => {
+  refuse_spawn_target(to)
+  hook_joins(PreTurn, id, asked)
+}
 leaves (id, _asked) => { HookBindings.delete(id) }
 
 /// Synchronous hook: after context assembly, before generation. May extend the system prompt, append messages, or veto. Each matching observer's target is called with the hook input plus `generate` { system_prompt, messages, model, provider, functions_generation, tools, expose } as the previous target left it, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them; the harness gets back the merged outcome { decision, reason?, system_prompt?, append_messages?, annotations? }. An observer whose contribution is static passes it as args.inject_prompt; it joins the prompt before assembly of the turns its `sessions` globs and filters select, and its target is not called. A target that reads a few fields lists them as args.input (dotted paths, `[]` maps a list) and gets those plus the envelope.
-export event hook_pre_generate as "harness::hook::on-pre-generate"(
+export event hook_pre_generate as "hook::on-pre-generate"(
   /// The hook point, as `harness::hooks::list` names it (`pre_turn`).
   point: String,
   session_id: String, turn_id: String, step: Whole,
@@ -110,11 +113,14 @@ export event hook_pre_generate as "harness::hook::on-pre-generate"(
   /// The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.
   input: String[]?,
 ) if false
-joins (id, asked) => { hook_joins(PreGenerate, id, asked) }
+joins (id, asked, to) => {
+  refuse_spawn_target(to)
+  hook_joins(PreGenerate, id, asked)
+}
 leaves (id, _asked) => { HookBindings.delete(id) }
 
 /// Synchronous hook: after the final assistant message update. Observe only: each matching observer's target is called with the hook input plus `generated` { message }; the harness gets back { decision: continue }.
-export event hook_post_generate as "harness::hook::on-post-generate"(
+export event hook_post_generate as "hook::on-post-generate"(
   /// The hook point, as `harness::hooks::list` names it (`pre_turn`).
   point: String,
   session_id: String, turn_id: String, step: Whole,
@@ -149,11 +155,14 @@ export event hook_post_generate as "harness::hook::on-post-generate"(
   /// The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.
   input: String[]?,
 ) if false
-joins (id, asked) => { hook_joins(PostGenerate, id, asked) }
+joins (id, asked, to) => {
+  refuse_spawn_target(to)
+  hook_joins(PostGenerate, id, asked)
+}
 leaves (id, _asked) => { HookBindings.delete(id) }
 
 /// Synchronous hook: after the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` { id, function_id, namespace, implicit_namespace, arguments }, the arguments as the previous target left them; the harness gets back the merged outcome { decision, reason?, held_by?, arguments?, annotations? }.
-export event hook_pre_call as "harness::hook::on-pre-call"(
+export event hook_pre_call as "hook::on-pre-call"(
   /// The hook point, as `harness::hooks::list` names it (`pre_turn`).
   point: String,
   session_id: String, turn_id: String, step: Whole,
@@ -192,11 +201,14 @@ export event hook_pre_call as "harness::hook::on-pre-call"(
   /// The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.
   input: String[]?,
 ) if false
-joins (id, asked) => { hook_joins(PreCall, id, asked) }
+joins (id, asked, to) => {
+  refuse_spawn_target(to)
+  hook_joins(PreCall, id, asked)
+}
 leaves (id, _asked) => { HookBindings.delete(id) }
 
 /// Synchronous hook: after the called function returns, before the result is appended. May rewrite content/details/is_error. Args `functions` globs select the called functions. Each matching observer's target is called with the hook input plus `call` and `result` { function_call_id, function_id, content, is_error, details }; the harness gets back the merged outcome { decision, held_by?, result?, annotations? }. A `shell::*`/`coder::*` target may answer mutations.fs_scope.root on a `shell::*`/`coder::*` call to move the session's working directory.
-export event hook_post_call as "harness::hook::on-post-call"(
+export event hook_post_call as "hook::on-post-call"(
   /// The hook point, as `harness::hooks::list` names it (`pre_turn`).
   point: String,
   session_id: String, turn_id: String, step: Whole,
@@ -232,11 +244,14 @@ export event hook_post_call as "harness::hook::on-post-call"(
   /// The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.
   input: String[]?,
 ) if false
-joins (id, asked) => { hook_joins(PostCall, id, asked) }
+joins (id, asked, to) => {
+  refuse_spawn_target(to)
+  hook_joins(PostCall, id, asked)
+}
 leaves (id, _asked) => { HookBindings.delete(id) }
 
 /// Synchronous hook: at finalize, after the output contract validated the result, before the turn completes. Deny re-prompts the turn (bounded by max_validation_retries). Args `sessions` globs scope it; args `payload`+`result_into` call a plain composition function (fp::pipe) as the validator. Each matching observer's target is called with the hook input plus the turn's `result` (or the template with the result injected); the harness gets back the merged outcome { decision, reason?, prompt? }.
-export event hook_post_turn as "harness::hook::on-post-turn"(
+export event hook_post_turn as "hook::on-post-turn"(
   /// The hook point, as `harness::hooks::list` names it (`pre_turn`).
   point: String,
   session_id: String, turn_id: String, step: Whole,
@@ -272,5 +287,8 @@ export event hook_post_turn as "harness::hook::on-post-turn"(
   /// The hook-input fields the target reads, as dotted paths; `[]` after a name maps over a list (`generate.tools[].name` sends each tool as `{ name }`). The target gets those plus the envelope (`point`, `session_id`, `turn_id`, `step`, `depth`, `metadata`, `own_namespace`, `agent_id`). Omit to get the whole input. An on-pre-generate input carries the whole prompt, so a target that reads a few fields of it should list them.
   input: String[]?,
 ) if false
-joins (id, asked) => { hook_joins(PostTurn, id, asked) }
+joins (id, asked, to) => {
+  refuse_spawn_target(to)
+  hook_joins(PostTurn, id, asked)
+}
 leaves (id, _asked) => { HookBindings.delete(id) }

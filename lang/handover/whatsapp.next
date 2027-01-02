@@ -1,0 +1,9 @@
+Folder: /home/user/wfx/whatsapp/iii. `iiic check` clean, 48 of 48 tests pass, with /home/user/lang/iiic/target/release/iiic (bin/iiic is older
+and lacks decrypt_rsa). Never run against an engine, a database, Meta or a phone. 231 of 231 catalogue ids.
+
+Left:
+- the worker whatsapp-link (Go, whatsmeow): its interface is in whatsapp.md
+- descriptions of the fields of cloud::on-events (cloud_events.payload.schema.json, cloud_events.md)
+- type field defaults for CloudSettings
+- main.go: command line, waiting for the database
+The tests of the original (*_test.go) were not ported. catalog.json has the exact contract of every function.

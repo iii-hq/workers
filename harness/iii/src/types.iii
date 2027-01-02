@@ -39,6 +39,23 @@ fn rejected_code(e: HarnessError): String? = e ?> {
 }
 /// The code of a failure: what is in front of the `:` on the wire.
 fn code_of(e: HarnessError): String = e ?> { Rejected => "harness/rejected", _ => e.words().before(":") }
+/// The failure of a text on the wire, for one that is passed on later than it was caught.
+fn failure_from(message: String): HarnessError {
+  const why = message.after(": ")
+  return message.before(":") ?> {
+    "harness/invalid_message_role" => InvalidMessageRole { why }
+    "harness/invalid_request" => InvalidRequest { why }
+    "harness/spawn_depth_exceeded" => SpawnDepthExceeded { why }
+    "harness/spawn_fanout_exceeded" => SpawnFanoutExceeded { why }
+    "harness/dependency" => Dependency { why }
+    "harness/context_overflow" => HarnessError::ContextOverflow { why }
+    "harness/state" => State { why }
+    "harness/project_store" => ProjectStore { why }
+    "harness/folder_store" => FolderStore { why }
+    "harness/internal" => Internal { why }
+    _ => Rejected { why: message }
+  }
+}
 fn words(e: HarnessError): String = e ?> {
   InvalidMessageRole { why } => "harness/invalid_message_role: ${why}"
   InvalidRequest { why } => "harness/invalid_request: ${why}"

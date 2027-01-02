@@ -1,0 +1,216 @@
+// What the Chat's pickers offer for Claude Code: its models and efforts, and its slash commands.
+
+type ModelName = { id: String, alias: String?, name: String }
+/// `alias`: what `claude --model` takes for the newest of a family.
+fn model_names(): ModelName[] = [
+  { id: "claude-opus-5-6", alias: "opus", name: "Opus 5.6" },
+  { id: "claude-sonnet-5-6", alias: "sonnet", name: "Sonnet 5.6" },
+  { id: "claude-haiku-5-5", alias: "haiku", name: "Haiku 5.5" },
+  { id: "claude-fable-5-2", alias: "fable", name: "Fable 5.2" },
+  { id: "claude-opus-5-5", name: "Opus 5.5" },
+  { id: "claude-sonnet-5-5", name: "Sonnet 5.5" },
+]
+const HARNESS_EFFORTS = ["low", "medium", "high", "xhigh"]
+const WINDOW = 1000000
+/// Claude Code does not compact below this.
+const MIN_WINDOW = 100000
+const WINDOW_VAR = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+
+/// The id for a name from the settings or a send: `opus`, `opus[1m]`, `claude-opus-5-6`.
+fn harness_model(name: String): String? {
+  const bare = name.replace_match("\\[[^\\n\\r]*\\]$", m => "").trim()
+  if bare == "" { return None }
+  return Some(model_names().find(m => m.id == bare || m.alias == Some(bare)).map(m => m.id).or(bare))
+}
+/// A size in the settings is a whole number. `"auto"`, a number in a text and anything smaller is none.
+fn setting_size(v: Json): Int? = v.float().filter(n => v.string() == None && n.is_finite() && n.floor() == n && n >= float(MIN_WINDOW)).map(n => int(min(n, 1e15)))
+/// The variable: tokens, with `k` or `m` after them, and commas.
+fn var_size(v: Json): Int? {
+  const t = (v.string() ?> { Some(s) => s.replace(",", ""), None => v.float().map(_ => v.text())? }).trim().lower()
+  const scale = if t.ends_with("k") { 1000.0 } else if t.ends_with("m") { 1000000.0 } else { 1.0 }
+  const tokens = (if scale > 1.0 { t.slice(0, t.len() - 1) } else { t }).trim().float()? * scale
+  return if tokens.is_finite() && tokens >= 1.0 { Some(max(int(min(tokens, 1e15)), MIN_WINDOW)) } else { None }
+}
+enum OwnWindow { Auto, Size(Int) }
+/// The entry of this very id goes first, and then those under its alias.
+fn model_window(settings: Json, id: String): OwnWindow? {
+  const all = fields(settings.get("modelSettings").or(null))
+  const own = all.entries().filter(e => e.key == id).concat(all.entries().filter(e => e.key != id && harness_model(e.key) == Some(id)))
+  for e in own {
+    const w = e.value.get("autoCompactWindow").or(null)
+    if w.string() == Some("auto") { return Some(Auto) }
+    setting_size(w) ?> { Some(n) => { return Some(Size(n)) }, None => {} }
+  }
+  return None
+}
+/// Where Claude Code compacts a conversation by itself, which is what the Chat's meter shows as full.
+fn window_in(settings: Json, id: String): Int {
+  const by_var = var_size(deep(settings, "env/${WINDOW_VAR}"))
+  const size = by_var ?> {
+    Some(n) => n
+    None => model_window(settings, id) ?> { Some(Size(n)) => n, Some(Auto) => WINDOW, None => setting_size(settings.get("autoCompactWindow").or(null)).or(WINDOW) }
+  }
+  return min(size, WINDOW)
+}
+/// A missing or broken file reads as no settings.
+fn settings_of(folder: String): Json = read_text("${folder}/settings.json") ?> { Ok(t) => json_in(t).or(null), Err(_) => null }
+
+fn harness_models(): Json throws HarnessOff = model_list(settings_of(the_harness().config_dir))
+fn model_list(settings: Json): Json {
+  const model = harness_model(words(settings, "model").or("")).or(model_names()[0].id)
+  const effort = fields(settings.get("modelSettings").or(null)).get(model).then(m => words(m, "effortLevel")).filter(e => HARNESS_EFFORTS.contains(e))
+  const row: Json = { id: PROVIDER, display_name: "Claude Code", default_model: model, icon_svg: embed("icon.svg") }
+  const efforts: Json = HARNESS_EFFORTS.map(effort => ({ effort }))
+  const models: Json[] = model_names().map(m => ({ id: m.id, provider: PROVIDER, display_name: m.name, context_window: window_in(settings, m.id), supports_thinking: true, supports_thinking_off: false, reasoning_efforts: efforts, supports_vision: true }))
+  return { providers: [row.and_some("default_thinking_level", effort.map(e => text_json(e)))], models }
+}
+
+// ── commands
+
+/// What the start of a file says of a skill or a command.
+type Front = { name: String?, description: String?, hint: String? }
+fn front_of(text: String): Front {
+  let out = Front {}
+  const m = text.find_match(r"\A---\r?\n(?<all>(?s:.)*?)\r?\n---") ?> { Some(m) => m.all, None => { return out } }
+  for l in m.split("\n") {
+    const f = l.replace_match("\\r$", x => "").find_match(r"\A(?<key>name|description|argument-hint):\s*(?<value>.*)\z") ?> { Some(f) => f, None => continue }
+    const v = Some(f.value.replace_match("^[\"']", x => "").replace_match("[\"']$", x => "").trim())
+    f.key ?> { "name" => { out.name = v }, "description" => { out.description = v }, _ => { out.hint = v } }
+  }
+  return out
+}
+/// The start of each of these files that is there.
+const HEADS = "m=$1; shift; for f in \"$@\"; do [ -f \"$f\" ] || continue; printf '%s%s\\n' \"$m\" \"$f\"; head -c 65536 -- \"$f\"; printf '\\n'; done; exit 0"
+fn fronts(files: String[]): Map<String, Front> {
+  let out: Map<String, Front> = map()
+  for some in files.chunks(200) {
+    const mark = "__iii_${uuid()}__"
+    const r = run_program("/bin/sh", ["-c", HEADS, "sh", mark].concat(some), map(), None, 15000) ?> { Ok(r) => r, Err(_) => continue }
+    for part in r.stdout.split(mark).skip(1) { out.set(part.before("\n"), front_of(part.after("\n"))) }
+  }
+  return out
+}
+fn under(folder: String, name: String): String = "${folder}/${name.replace_match("^/+", m => "")}"
+fn skill_file(folder: String, name: String): String = "${under("${folder}/skills", name)}/SKILL.md"
+/// A command in a folder is named `git:push`, as is one whose file is called that.
+fn command_files(folder: String, name: String): String[] = ["${under("${folder}/commands", name)}.md", "${under("${folder}/commands", name.replace(":", "/"))}.md"]
+
+/// The names that Claude Code itself lists, and the folders of the person's plugins.
+type Names = { commands: String[], skills: String[], plugins: Map<String, String> }
+type Known_ = { names: Names?, at: Int, ended: Int }
+resource NamesOf = memory<Known_>() aside
+const NAMES_MS = 20000
+const NAMES_FOR = 600000
+/// It runs a command that needs no model, with a proxy that leads nowhere, so nothing reaches Anthropic and no session is kept.
+fn claude_names(h: Harness): Names? {
+  const nowhere = "http://127.0.0.1:9"
+  const around = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].map(v => "${v}=${nowhere}").concat(["NO_PROXY=", "no_proxy="])
+  const args = ["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "/reload-skills"]
+  const r = run_program("/bin/sh", ["-c", CLEAN, "sh", h.config_dir_env.or(""), "/usr/bin/env"].concat(around).concat([h.claude_bin]).concat(args), map(), Some(h.home), NAMES_MS) ?> { Ok(r) => r, Err(_) => { return None } }
+  return names_in(r.stdout.before("\n"))
+}
+fn names_in(line: String): Names? {
+  const v = json_in(line)?
+  if !is(v, "type", "system") || !is(v, "subtype", "init") { return None }
+  let plugins: Map<String, String> = map()
+  for p in list_at(v, "plugins") {
+    const name = words(p, "name").or("")
+    const path = words(p, "path").or("")
+    if path.starts_with("/") && !plugins.has(name) { plugins.set(name, path) }
+  }
+  return Some({ commands: list_at(v, "slash_commands").map(s => s.string()).compact(), skills: list_at(v, "skills").map(s => s.string()).compact(), plugins })
+}
+/// Asked at most every ten minutes, and the last good list meanwhile. Who comes during a run gets what it finds.
+fn names_for(h: Harness): Names? {
+  const key = "${h.config_dir} ${h.claude_bin}"
+  const came = uptime()
+  using t = turn("names ${key}") then t.give()
+  const last = NamesOf.get(key)
+  last ?> { Some(l) => { if l.ended >= came || l.names != None && uptime() - l.at < NAMES_FOR { return l.names } }, None => {} }
+  const fresh = claude_names(h)
+  const names = if fresh != None { fresh } else { last.then(l => l.names) }
+  NamesOf.set(key, { names, at: if fresh != None { uptime() } else { last.map(l => l.at).or(0) }, ended: uptime() })
+  return names
+}
+fn clipped(text: String, most: Int): String {
+  const l = text.replace_match("\\s+", m => " ").trim().chars()
+  return if l.len() > most { "${l.take(most - 1).join("")}…" } else { l.join("") }
+}
+fn add_command(mut all: Command[], name: String, description: String?, hint: String?) {
+  if name == "" || LEFT_OUT.contains(name) || all.any(c => c.name == name) { return }
+  all.push({ name, description: clipped(description.filter(d => d != "").or("Claude Code skill ${name}"), 160), input_hint: hint.filter(h => h != "").map(h => clipped(h, 60)) })
+}
+fn own_description(name: String): String? = SKILLS.find(s => s.name == name).map(s => s.description)
+/// The plugin's folder for `demo:greet`, and the name inside it.
+type InPlugin = { plugin: String, folder: String, own: String }
+fn plugin_of(n: Names, name: String): InPlugin? {
+  const at = name.index_of(":")?
+  const folder = n.plugins.get(name.slice(0, at))?
+  return Some({ plugin: name.slice(0, at), folder, own: name.slice(at + 1, name.len()) })
+}
+fn harness_commands(): { commands: Command[] } throws HarnessOff {
+  const h = the_harness()
+  return { commands: names_for(h) ?> { Some(n) => listed_commands(h, n), None => commands_on_disk(h) } }
+}
+fn listed_commands(h: Harness, n: Names): Command[] {
+  let all = built_in()
+  const files = n.skills.map(s => plugin_of(n, s) ?> { Some(p) => skill_file(p.folder, p.own), None => skill_file(h.config_dir, s) }).concat(n.commands.flat_map(c => plugin_of(n, c) ?> { Some(p) => command_files(p.folder, p.own), None => command_files(h.config_dir, c) }))
+  const front = fronts(files.unique())
+  for s in n.skills {
+    const f = front.get(plugin_of(n, s) ?> { Some(p) => skill_file(p.folder, p.own), None => skill_file(h.config_dir, s) }).or({})
+    add_command(mut all, s, if own_description(s) != None { own_description(s) } else { f.description }, f.hint)
+  }
+  for c in n.commands {
+    const p = plugin_of(n, c)
+    const two = p ?> { Some(x) => command_files(x.folder, x.own), None => command_files(h.config_dir, c) }
+    const f = (if front.has(two[0]) { front.get(two[0]) } else { front.get(two[1]) }).or({})
+    const said = f.description.filter(d => d != "")
+    p ?> {
+      Some(x) => add_command(mut all, c, Some(said.or("From the ${x.plugin} plugin")), f.hint)
+      // One of Claude Code's own that is not above stays out: it has no description.
+      None => { if own_description(c) != None || said != None { add_command(mut all, c, if own_description(c) != None { own_description(c) } else { said }, f.hint) } }
+    }
+  }
+  return all
+}
+const IN_FOLDER = "cd -- \"$1\" 2>/dev/null || exit 0; LC_ALL=C ls -A | while IFS= read -r n; do { [ \"$2\" = all ] || [ -d \"$n\" ] || [ -L \"$n\" ]; } && printf '%s\\n' \"$n\"; done; exit 0"
+fn in_folder(folder: String, kind: String): String[] = run_program("/bin/sh", ["-c", IN_FOLDER, "sh", folder, kind], map(), None, 15000) ?> { Ok(r) => r.stdout.lines().filter(l => l != ""), Err(_) => [] }
+/// When Claude Code does not answer: the person's own, from the disk.
+fn commands_on_disk(h: Harness): Command[] {
+  let all = built_in()
+  const skills = in_folder("${h.config_dir}/skills", "folders")
+  const files = in_folder("${h.config_dir}/commands", "all").filter(f => f.ends_with(".md")).map(f => f.slice(0, f.len() - 3))
+  const front = fronts(skills.map(s => skill_file(h.config_dir, s)).concat(files.flat_map(c => command_files(h.config_dir, c))))
+  for s in skills {
+    const f = front.get(skill_file(h.config_dir, s)).or({})
+    if f.description.filter(d => d != "") != None { add_command(mut all, f.name.filter(n => n != "").or(s), f.description, f.hint) }
+  }
+  for c in files {
+    const two = command_files(h.config_dir, c)
+    const f = (if front.has(two[0]) { front.get(two[0]) } else { front.get(two[1]) }).or({})
+    add_command(mut all, c, f.description, f.hint)
+  }
+  return all
+}
+
+test "where a conversation is full" {
+  expect harness_model("opus[1m]") == Some("claude-opus-5-6") && harness_model(" ") == None && harness_model("mine") == Some("mine")
+  expect window_in(null, "claude-opus-5-6") == 1000000
+  expect window_in({ autoCompactWindow: 300000 }, "claude-opus-5-6") == 300000 && window_in({ autoCompactWindow: 5 }, "claude-opus-5-6") == 1000000 && window_in({ autoCompactWindow: "300000" }, "claude-opus-5-6") == 1000000
+  expect window_in({ autoCompactWindow: 300000, modelSettings: { opus: { autoCompactWindow: "auto" } } }, "claude-opus-5-6") == 1000000
+  expect window_in({ autoCompactWindow: 300000, modelSettings: { "opus[1m]": { autoCompactWindow: 400000 } } }, "claude-opus-5-6") == 400000
+  expect ["200k", "0.3m", "300,000", "1e6", "5", "0", "x", "9m"].map(s => window_in({ env: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: s }, autoCompactWindow: 500000 }, "claude-opus-5-6")) == [200000, 300000, 300000, 1000000, 100000, 500000, 500000, 1000000]
+  const l = model_list({ model: "sonnet", modelSettings: { "claude-sonnet-5-6": { effortLevel: "high" } } })
+  expect list_at(l, "providers")[0].get("default_model") == Some("claude-sonnet-5-6") && list_at(l, "providers")[0].get("default_thinking_level") == Some("high") && list_at(l, "models").len() == 6
+}
+test "names and descriptions" {
+  expect front_of("---\r\nname: a\r\ndescription: \"b c\"\nother: x\nargument-hint:  <z>\n---\nbody") == { name: "a", description: "b c", hint: "<z>" } && front_of("name: a") == {}
+  const n = names_in("{\"type\":\"system\",\"subtype\":\"init\",\"slash_commands\":[\"a\"],\"skills\":[\"s\",1],\"plugins\":[{\"name\":\"d\",\"path\":\"/p\"},{\"name\":\"b\",\"path\":\"builtin\"}]}")?
+  expect n.skills == ["s"] && plugin_of(n, "d:x:y") == Some({ plugin: "d", folder: "/p", own: "x:y" }) && plugin_of(n, "b:x") == None
+  let all = built_in()
+  add_command(mut all, "model", Some("x"), None)
+  add_command(mut all, "status", Some("x"), None)
+  add_command(mut all, "mine", None, Some("h"))
+  expect all.len() == built_in().len() + 1 && all.last() == Some({ name: "mine", description: "Claude Code skill mine", input_hint: "h" })
+  expect clipped("a \n b", 9) == "a b" && clipped("abcdef", 4) == "abc…"
+}

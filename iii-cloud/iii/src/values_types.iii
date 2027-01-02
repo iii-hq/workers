@@ -1,0 +1,75 @@
+// Values that an environment needs, and who was asked for them.
+
+enum SecretState {
+  Waiting "waiting"
+  Set "set"
+  LeftEmpty "left_empty"
+  Noted "noted"
+  Failed "failed"
+}
+enum CloudOutcome {
+  Set "set"
+  Skipped "skipped"
+  Failed "failed"
+}
+enum LocalOutcome {
+  Set "set"
+  Skipped "skipped"
+  /// The project has no folder on this machine: the value is in iii cloud only.
+  NoFolder "no_folder"
+}
+/// Why a value saved for iii cloud did not reach the run's `.env` (`local: skipped`): the page
+/// says this, never a guess.
+enum LocalSkip {
+  /// The run here does not read the name (the compose file reads it with a default, or not at all).
+  NotRead "not_read"
+  /// git tracks the `.env`: a value there would be committed.
+  Tracked "tracked"
+  /// The folder is not a git repository (or git did not answer): whether the `.env` is tracked is unknown.
+  NoRepository "no_repository"
+  /// A value of several lines: a `.env` line can't hold it.
+  MultiLine "multi_line"
+  /// iii cloud did not take the value, so the run's copy was not written either.
+  CloudFailed "cloud_failed"
+  /// The `.env` could not be written (its error is the record's).
+  WriteFailed "write_failed"
+  /// Copied from another environment inside iii cloud: no value passed through here.
+  Copied "copied"
+  /// The compose file reads it only through the `secrets` worker (`secret://NAME`,
+  /// `env://NAME`): iii cloud gives it to that worker's vault, and the run here takes it from
+  /// the `secrets` worker, never from its `.env`.
+  Vault "vault"
+  /// Nothing here runs this environment (another one is in use, and no agent works on it here), so
+  /// no `.env` is its: the person's own folder keeps what it has.
+  NoRunHere "no_run_here"
+}
+enum SecretMode {
+  Ask "ask"
+  NotNeeded "not_needed"
+}
+type SecretRequest = {
+  id: String,
+  environment_id: String,
+  name: String,
+  description: String,
+  mode: SecretMode,
+  state: SecretState,
+  cloud: CloudOutcome?,
+  local: LocalOutcome?,
+  /// Why `local` is `skipped`, when it is (absent in records made before it was kept).
+  local_skipped: LocalSkip?,
+  asked_at: String,
+  resolved_at: String?,
+  error: WorkerError?,
+  /// Asked for a database URL the person chose to keep outside iii cloud.
+  external: Bool = false,
+  /// Where the value goes: the team, worktree and environment the request was
+  /// asked for, whatever the page has selected when the value is saved.
+  target: Target?,
+}
+type VariableRow = {
+  name: String,
+  type: String,
+  status: String,
+  required_by: String[],
+}

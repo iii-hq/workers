@@ -28,6 +28,8 @@ fn go_on_with_all(): Unit {
   }
 }
 fn start() {
+  watch_calls()
+  follow_guidance()
   offer(submit, "workflow-result::submit", about: SUBMIT_ABOUT)
   // The steps of one run go one after the other. A step that was cut off by a restart of the engine is asked for again at once,
   // which does no harm, where its run would wait for the whole time of the queue.
@@ -35,8 +37,27 @@ fn start() {
   // Who is told of an end looks at the run id, and needs no order.
   define_queue("workflow-notify", { type: "standard", concurrency: 10, max_retries: 3, backoff_ms: 1000 })
   go_on_with_all()
-  if config.sweep_expression != EACH_MINUTE { log.warn("sweep_expression is not followed: the sweep runs each minute", { sweep_expression: config.sweep_expression }) }
+  spawn follow_sweep()
   log.info("workflow ready")
 }
-const EACH_MINUTE = "0 * * * * *"
-cron::on-tick { expression: "0 * * * * *" } ~> workflow::sweep
+/// The sweep runs when `sweep_expression` says. The one before stays until the cron worker took the new one, and goes on when it is
+/// refused. While that worker is away, the new one waits for it.
+fn follow_sweep() {
+  const id = uuid()
+  const expression = config.sweep_expression
+  observe(id, "cron::on-tick", to: sweep, args: { expression }, capture: ["output"])
+  const until = uptime() + 10000
+  while observer_state(id) == Some(Pending) && uptime() < until { sleep(100) }
+  observer_state(id) ?> {
+    Some(Failed { code, message }) => {
+      unobserve(id)
+      log.error("workflow sweep observer refused; fix sweep_expression", { expression, code, error: message })
+      return
+    }
+    _ => {}
+  }
+  const before = Own.get("sweep")
+  Own.set("sweep", id)
+  Own.set("expression", expression)
+  before ?> { Some(b) => { unobserve(b); log.info("workflow sweep observer replaced (sweep_expression changed)") }, None => {} }
+}

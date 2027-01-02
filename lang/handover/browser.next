@@ -1,0 +1,15 @@
+browser: what is done, what is left (originals under /home/user/wfx/browser/src)
+
+Done, in browser/iii/src
+Round 1: errors, settings, address, sockets, devtools, hearing, events, tabs, find, chrome, pages, going, sessions, reading, acting, sites, looks, handoff, worker.
+Round 2: attach, cast, viewers, films (recording), judging and run, installs, drawing, render_html, render_pdf, screens with build.sh, dom, xpath, css, parsing, alike, markdown.
+Round 3: addresses, web_urls, names, wire, charsets, robots, links, fetched, http_tier, cookie_jar, documents, gate, scrape_ask, scraper, scrape_page, tiers, url_shots, scrape_sessions, site_map, crawl, crawl_feed, guidance, provider, provided (with sh/keep_build.sh), adaptive; regex.
+
+All functions of tests/golden/schemas but the four of stream::* are there. Their descriptions are the same. fetch, crawl, session-open and session-fetch name more parameters.
+
+Check it with a compiler that has Pattern.places.
+
+Left:
+1. live.rs, live-view/, functions/stream.rs, session.rs 3717-4130 (WebRTC).
+2. fetch/curl_compat.rs, browserforge.rs (the fingerprint of a browser).
+3. Trying what the README lists as not tried. First sh/keep_build.sh, which removes files: only its syntax and the counting of sizes were tried.

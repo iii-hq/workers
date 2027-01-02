@@ -6,15 +6,15 @@
     "src/addresses.iii": "sha256:d0b8222c38f7f7a64f1d242b14f3ba94205dd6235a4fcc45aef6e0c219b2ad4a",
     "src/content.iii": "sha256:7894da2731cf59f68fe0999da4b526501783207a2c89977e0f1c29a888e051f1",
     "src/fetch.iii": "sha256:1b45dc79a509f18475c66de29d0183a05db24002e6dd193740d03137adaf9b4f",
-    "src/guidance.iii": "sha256:561bd96e5d72902b272bc01cc03f5bfd5fec7f58504f42fb16b432d72ef67bdc",
+    "src/guidance.iii": "sha256:157031aa67f85d95cbe267890fade1daf6c04bc826e3a56b488df795cb86b5c9",
     "src/html.iii": "sha256:95e6ce53128eec27dd2cce401883b48d7ce58e2b46bf6be65a854dd5bd5a9852",
     "src/http.iii": "sha256:3b5ebed462ab9df673abca292d7ae11fef56882d6d329117da6d1121a6e3f424",
     "src/json.iii": "sha256:481b0952d818c6c89caa43567ef8ba910f53e25639300d44a5f938f71cf09944",
     "src/markdown.iii": "sha256:1cc61425bb5e790adf03bd0c6bd9ccedd2c8266e7c0d425e244ec7394040b567",
     "src/names.iii": "sha256:61e6fd65d1c5e93f24d1b1737e7bfdb5a5ac60543fbc258e7d1e2d3f74183e96",
-    "src/reader.iii": "sha256:5febe49621d545e1c2c2db7723eacb6204aedac69210e2f74617c610cc23dd89",
+    "src/reader.iii": "sha256:a105977cd6432282b6c7a84b6117ecc128b6062642c9075ad391923dd84b16ba",
     "src/screens.iii": "sha256:b7d36ca17cec29cc313b95537afe90eb1a2669f342eaa849b9d464fdd6c4a634",
-    "src/settings.iii": "sha256:0f5a13a7f3e6b2b7dd0d2eb4b29969edd78ea63168cab6143942449029974754",
+    "src/settings.iii": "sha256:a5bbed5785f0068f9af1896dfff2606af7d8ce508b62d028bfd281bdebbd0fb4",
     "src/urls.iii": "sha256:200282c9063b05d4621ac9a6feba93c4c250d5a2fd86097863910e70253f730c",
     "src/words.iii": "sha256:8345080f80a7ab604c3082be6890e85b29d46e3491d228c579720904409d93fe",
     "dist/page.js": "sha256:fca8cd720d2281eb650988d67d36e7a44882758def231a80ef7336e9347b9913",
@@ -555,7 +555,7 @@
     },
     {
       "id": "web::inject-guidance",
-      "description": "Internal pre_generate hook: appends web::fetch usage guidance to the agent system prompt. Observes harness::hook::on-pre-generate from worker startup; not called directly.",
+      "description": "Internal pre_generate hook: appends web::fetch usage guidance to the agent system prompt. Observes harness::hook::on-pre-generate while inject_guidance is on; not called directly.",
       "request": {
         "type": "object",
         "properties": {
@@ -656,6 +656,35 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "web:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "web:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "web:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "harness::hook::on-pre-generate",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "configuration::get",
           "from": {
@@ -750,9 +779,59 @@
       "access": "read"
     }
   ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "web:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "web:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "web:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "harness::hook::on-pre-generate",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "web:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "grade": "confirmed",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      }
+    }
+  },
   "observes": [
     "ade::ui::asset",
-    "configuration::on-updated",
-    "harness::hook::on-pre-generate"
+    "configuration::on-updated"
   ]
 }

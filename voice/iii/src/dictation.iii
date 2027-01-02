@@ -1,0 +1,373 @@
+// `voice::dictation::*`: a microphone that is open. The sound of the sentence in progress is kept; when the sentence ends, whoever
+// writes the final text gets it, and the `final` events leave in the order of the sentences.
+
+const MAX_PUSH_BYTES = 65536
+/// Sound kept before a sentence that is not there yet, and before its first word.
+const ONSET_PAD = 8000
+const ONSET_LEAD = 3200
+const LIVE_ONSET = 32000
+const MAX_SENTENCE = 960000
+/// What is said of a sentence once somebody wrote it, or could not.
+type Pass = { index: Int, done: Bool = false, text: String?, error: String? }
+type Session = {
+  id: String, output: String, model: String, language: String?, who: Held, plan: Plan,
+  /// The live model, when it writes this language.
+  stream: String?,
+  /// Hears that somebody speaks. With a live model, it finds what that one missed.
+  ears: Detector,
+  found: Int = 0, stream_segment: Int = 0, has_writer: Bool,
+  segments: Segment[] = [], passes: Pass[] = [], partial: String = "", sound: Bytes,
+  failure: String?, stood_in: Problem?, seq: Int = 0, last_push: Int = -1, started_at: Int, last_audio: Int,
+  /// No more chunks: what is on its way is still written.
+  closing: Bool = false,
+}
+resource Sessions = memory<Session>()
+/// The chunks of a session that wait for the ones before them.
+resource Waiting = memory<Int[]>()
+fn of_session(id: String): Session? = Sessions.get(id).filter(s => !s.closing)
+fn open_count(): Int = Sessions.list().filter(s => !s.closing).len()
+
+fn checked_output(id: String): String throws VoiceError {
+  const t = id.trim()
+  if t == "" { throw Said { why: "output_function_id is required: the function that receives transcript events" } }
+  if t.len() > 512 || t.matches(r"\s") { throw Said { why: "output_function_id must be a single function id without whitespace" } }
+  if t.starts_with("voice::") { throw Said { why: "output_function_id must not be one of the voice worker's own functions" } }
+  return id
+}
+
+type Started = {
+  session_id: String, model: String, sample_rate: Int,
+  /// `false`: no partial events, only a final one per sentence, once its silence closes it.
+  live_words: Bool,
+  /// The language asked for, as a BCP-47 tag.
+  language: String?,
+}
+/// Open a dictation session. Transcript events (partial, final, closed) are delivered to output_function_id as audio arrives through voice::dictation::push; stop with voice::dictation::stop. Audio must be 16 kHz mono 16-bit PCM. With language, live_words says whether partial events come: a language the live model does not write gets whole sentences only, closed by silence.
+export fn dictation_start as "dictation::start"(
+  /// Function that receives every transcript event of this session.
+  output_function_id: String,
+  /// Sample rate of the audio the caller will push. Only 16000 is accepted.
+  sample_rate: Int?,
+  /// BCP-47 language of the speech, such as `en` or `pt-BR`. Refused, with the model to download and its size, when no installed model writes it; nothing is downloaded by itself. Absent, the configured models write whatever they hear, as English.
+  language: String?,
+  /// Who the person said yes to: each service as `provider` of voice::choices::list has it, such as `elevenlabs` or `address:speech.example.com`. The sound of this dictation goes to no other: it is refused with `not_agreed` and the `service` that listens. A model on the engine (`engine:…`) needs none. Absent, nothing is refused.
+  agreed: String[]?,
+): Started throws VoiceError metadata { title: "Start dictating" } {
+  sample_rate.filter(r => r != RATE) ?> { Some(r) => throw Said { why: "sample_rate ${r} is not supported; resample to ${RATE} Hz before pushing" }, None => {} }
+  const tag = tag_of(language)
+  refuse_paid_step("voice::dictation::start", Side::Listening)
+  const who = held(Side::Listening, agreed)
+  const output = checked_output(output_function_id)
+  using t = turn("open a dictation") then t.give()
+  const most = config.max_sessions
+  if open_count() >= most { throw Said { why: "${most} dictation sessions are already open (max_sessions); stop one first" } }
+  if config.stt.backend == SttBackend::Off { throw refusal(side_off(Side::Listening)) }
+  const plan = planned(tag)
+  // The yes was to who listened then.
+  if [SttBackend::Router, SttBackend::Openai].contains(plan.writer.backend) && plan.writer.backend != who.stt { throw Said { why: "who listens changed just now; try again" } }
+  const writer = writer_name(plan.writer, who)
+  const live = find_model(config.stt.model).filter(_ => plan.live)
+  const stream = live.map(m => open_stream(m))
+  const s = Session {
+    id: "d_${uuid().replace("-", "")}", output, model: [live.map(m => m.id), writer].compact().join("+"), language: tag, who, plan, stream,
+    // The live model has a moment more to close a sentence by itself.
+    ears: detector(if live == None { 0.0 } else { 0.4 }), has_writer: writer != None, sound: "".bytes(), started_at: now(), last_audio: now(),
+  }
+  Sessions.set(s.id, s)
+  on_session_started(s.id, s.model, now())
+  return { session_id: s.id, model: s.model, sample_rate: RATE, live_words: live != None, language: tag }
+}
+/// Who writes the final text, as `model` of a session says it.
+fn writer_name(w: Writer, who: Held): String? = w.backend ?> {
+  Off => None
+  Local => some_text(w.final_model).filter(id => find_model(id).filter(m => is_installed(m)) != None)
+  WhisperCpp => Some(w.whisper_model)
+  Router => Some(some_text(who.model).or("router"))
+  Openai => Some(who.server.model)
+}
+
+/// Feed one chunk of 16 kHz mono 16-bit PCM (base64, at most 64 KiB) to an open dictation session. Chunks carry a rising seq; ~100 ms per chunk keeps partial text prompt.
+export fn dictation_push as "dictation::push"(
+  session_id: String,
+  /// Rising per-session counter; a chunk not after the last accepted one is rejected.
+  seq: Int where it >= 0,
+  /// Little-endian signed 16-bit PCM, 16 kHz mono, base64.
+  pcm16_base64: String,
+): {
+  accepted: Bool, seq: Int,
+  /// Milliseconds of audio this chunk held.
+  queued_ms: Int,
+} throws VoiceError metadata { title: "Send sound to a dictation", trace_hidden: true } execution { unobservable } {
+  if of_session(session_id) == None { throw no_session() }
+  const pcm = pcm16_base64.trim().from_base64() ?> { Some(b) => b, None => throw Said { why: "audio chunk is not valid base64" } }
+  if pcm.len() > MAX_PUSH_BYTES { throw Said { why: "audio chunk is ${pcm.len()} bytes, over the ${MAX_PUSH_BYTES}-byte cap" } }
+  if pcm.len() % 2 != 0 { throw Said { why: "audio chunk has an odd byte count; expected 16-bit samples" } }
+  wait_in_line(session_id, seq)
+  using t = turn(session_id) then t.give()
+  let s = of_session(session_id) ?> { Some(s) => s, None => throw no_session() }
+  if seq <= s.last_push { throw late(seq, s.last_push) }
+  s.last_push = seq
+  s.last_audio = now()
+  take_sound(mut s, pcm)
+  Sessions.set(s.id, s)
+  return { accepted: true, seq, queued_ms: samples_of(pcm) * 1000 / RATE }
+}
+fn no_session(): VoiceError = Said { why: "no dictation session with this session_id; start one with voice::dictation::start" }
+fn late(seq: Int, last: Int): VoiceError = Said { why: "chunk seq ${seq} is not after the last accepted seq ${last}" }
+/// Calls run side by side, and a network may turn two messages around: a chunk waits for the ones before it, 250 ms at most. With
+/// more than 64 that wait, about 6 s of sound, the oldest goes on.
+fn wait_in_line(id: String, seq: Int) throws VoiceError {
+  const key = "line ${id}"
+  const before = Waiting.get(key).or([])
+  if before.contains(seq) { throw Said { why: "chunk seq ${seq} came twice" } }
+  Waiting.set(key, before.concat([seq]))
+  using k = key then leave_line(k, seq)
+  const until = uptime() + 250
+  while true {
+    const last = of_session(id).map(s => s.last_push) ?> { Some(l) => l, None => { return } }
+    if seq <= last { throw late(seq, last) }
+    const waits = Waiting.get(key).or([])
+    const first = waits.min() == Some(seq)
+    if first && (seq == last + 1 || last < 0 && seq <= 1 || uptime() >= until || waits.len() > 64) { return }
+    sleep(4)
+  }
+}
+fn leave_line(key: String, seq: Int) {
+  const rest = Waiting.get(key).or([]).filter(x => x != seq)
+  if rest.len() == 0 { Waiting.delete(key) } else { Waiting.set(key, rest) }
+}
+
+fn take_sound(mut s: Session, pcm: Bytes) throws VoiceError {
+  const all = s.sound.concat(pcm)
+  s.sound = cut(all, samples_of(all) - MAX_SENTENCE, samples_of(all))
+  const stream = s.stream ?> {
+    Some(id) => id
+    None => {
+      for span in hear(mut s.ears, pcm) { stage(mut s, unwritten(s.segments.len(), span)) }
+      trim_sound(mut s)
+      return
+    }
+  }
+  const step = feed_stream(stream, pcm)
+  s.stream_segment = step.segment
+  for f in step.finals { stage(mut s, { ..f, segment: f.segment + s.found }) }
+  if s.has_writer {
+    const missed = hear(mut s.ears, pcm).last()
+    if step.finals.len() > 0 || step.has_words { forget_sentence(mut s.ears) } else {
+      missed ?> {
+        Some(span) => {
+          // A word it still finds would be said twice.
+          forget_stream(stream)
+          stage(mut s, unwritten(step.segment + s.found, span))
+          s.found += 1
+        }
+        None => {}
+      }
+    }
+  }
+  step.partial ?> { Some(p) => { s.partial = p; tell(mut s, TranscriptKind::Partial, p, s.stream_segment + s.found, None, None) }, None => {} }
+  trim_sound(mut s)
+}
+fn unwritten(segment: Int, span: Span): Segment = { segment, text: "", start_secs: secs_of(span.start), end_secs: secs_of(span.end) }
+/// Sound that no sentence needs any more: a long silence before the words makes the second pass mishear.
+fn trim_sound(mut s: Session) {
+  const d = s.ears
+  const open = d.open.map(o => heard_by(d) - o.start + ONSET_PAD)
+  const keep = if s.stream != None {
+    if !s.has_writer || s.partial != "" { return } else { max(open.or(ONSET_PAD), LIVE_ONSET) }
+  } else { open ?> { Some(n) => n, None => if d.closed > 0 { ONSET_PAD } else { return } } }
+  const have = samples_of(s.sound)
+  if have > keep { s.sound = cut(s.sound, have - keep, have) }
+}
+/// A sentence ended: its sound goes to who writes it, and what may belong to the next one stays.
+fn stage(mut s: Session, seg: Segment) {
+  const have = samples_of(s.sound)
+  const next = began_again(s.sound, samples_in(config.stt.silence_after_speech_secs))
+  const pcm = next ?> { Some(at) => cut(s.sound, 0, at - ONSET_LEAD), None => s.sound }
+  s.sound = next ?> { Some(at) => cut(s.sound, at - ONSET_LEAD, have), None => cut(s.sound, have - ONSET_PAD, have) }
+  s.partial = ""
+  const index = s.segments.len()
+  s.segments.push(seg)
+  s.passes.push({ index })
+  write_later(s.id, index, pcm, s.plan.writer, s.who, s.language.map(l => primary(l)), s.has_writer) with { wait: false }
+}
+const REFINE_MS = 30000
+fn write_later(id: String, index: Int, pcm: Bytes, w: Writer, who: Held, language: String?, has_writer: Bool) {
+  const pass = if !has_writer { Pass { index, done: true } } else {
+    written(pcm, w, who, language) ?> { Ok(t) => { index, done: true, text: t.trim() }, Err(e) => { index, done: true, error: e.message } }
+  }
+  using t = turn(id) then t.give()
+  // A dictation that was thrown away has no session any more.
+  let s = Sessions.get(id) ?> { Some(s) => s, None => { return } }
+  s.passes = s.passes.map(p => if p.index == index { pass } else { p })
+  while s.passes.first().map(p => p.done).or(false) {
+    const p = s.passes.remove(0)
+    settle_pass(mut s, p)
+  }
+  Sessions.set(id, s)
+}
+fn written(pcm: Bytes, w: Writer, who: Held, language: String?): String throws VoiceError = w.backend ?> {
+  Local => write_final(w.final_model, pcm, REFINE_MS)
+  WhisperCpp => words_said(write_whisper(w.whisper_model, pcm, language, REFINE_MS))
+  Router => router_writes(who, pcm, language, REFINE_MS).transcript.text
+  Openai => server_writes(who.server, pcm, language, REFINE_MS).text
+  Off => ""
+}
+fn settle_pass(mut s: Session, p: Pass) {
+  const was = s.segments[p.index]
+  const text = p.text.or(was.text)
+  s.segments[p.index] = { ..was, text }
+  p.error ?> {
+    Some(e) => {
+      const t = told(e)
+      if was.text.trim() == "" {
+        s.failure = Some(e)
+        tell(mut s, TranscriptKind::Error, "", was.segment, Some(t.words), t.problem)
+      } else {
+        // The words of the live model stand.
+        if t.problem != None { s.stood_in = t.problem }
+        tell(mut s, TranscriptKind::Final, text, was.segment, None, t.problem)
+      }
+    }
+    None => tell(mut s, TranscriptKind::Final, text, was.segment, None, None)
+  }
+}
+/// To the function of the session, and to whoever observes. A sentence without words was a noise.
+fn tell(mut s: Session, kind: TranscriptKind, text: String, segment: Int, reason: String?, problem: Problem?) {
+  s.seq += 1
+  if kind == TranscriptKind::Final && text.trim() == "" { return }
+  const e = TranscriptEvent { session_id: s.id, seq: s.seq, kind, text, segment, timestamp_ms: now(), reason, problem }
+  call(s.output, e) with { wait: false }
+  on_transcript(e.session_id, e.seq, e.kind, e.text, e.segment, e.timestamp_ms, e.reason, e.problem)
+}
+
+type Stopped = {
+  session_id: String, text: String, segments: Segment[], duration_secs: Float,
+  /// The recognizer's text before the clean-up pass; absent when the pass did not run or did not change anything.
+  raw_text: String?,
+  /// The `provider::model` that cleaned the text up, when one did.
+  cleanup_model: String?,
+  /// Why the clean-up did not run, when it was wanted; the text is the recognizer's.
+  cleanup_error: String?,
+  /// What a person can do about it: with the code `not_agreed`, say yes to the `service` that would clean the text up. With `stays_on_engine`, nothing: a step had a part in the dictation, and no yes changes it.
+  cleanup_problem: Problem?,
+  /// Why part of the speech has no text, in a dictation without live words.
+  error: String?,
+  /// What a person can do about it. Without `error`: the service that writes failed, and `text` has the live words in its place; or, with the code `no_words`, there was sound and no word in it, and `text` is empty.
+  problem: Problem?,
+}
+/// Close a dictation session, flush the recognizer and return the whole transcript, cleaned up by the configured language model when stt.cleanup is on (raw_text keeps the recognizer's words). hints and cleanup apply to this dictation alone. The text of a dictation that a step of a pipe opened or ends goes to no model outside the engine. discard=true throws the text away instead.
+export fn dictation_stop as "dictation::stop"(
+  session_id: String,
+  /// Drop the transcript instead of returning it.
+  discard: Bool = false,
+  /// Names and terms the speaker may have said (people, files, issue numbers), so that the clean-up writes them right. At most 40 of at most 80 characters are used. They go to the clean-up's model with the text; without a clean-up they are not used.
+  hints: String[] = [],
+  /// Clean this dictation up, or do not, whatever stt.cleanup says.
+  cleanup: Bool?,
+  /// Who the person said yes to for the text: the id of the chat provider that cleans it up, as `cleanup.provider` of voice::choices::list has it. Another one gets nothing: the text stays as it was said, and cleanup_problem says why. A model on the engine needs none. Absent, the `agreed` of the start counts, and without that nothing is refused.
+  agreed: String[]?,
+): Stopped throws VoiceError metadata { title: "End a dictation and get its text" } {
+  const out = end_session(session_id, discard, if discard { "discarded" } else { "stopped" })
+  const wanted = !discard && cleanup.or(config.stt.cleanup.map(c => c.enabled).or(true))
+  // A few words are written as they were heard.
+  return if wanted && out.text.words().len() >= FEW_WORDS { { ..out, cleanup_error: NO_CLEANUP } } else { out }
+}
+const FEW_WORDS = 4
+const NO_CLEANUP = "the clean-up of a dictation is not in this worker yet"
+fn end_session(id: String, discard: Bool, reason: String): Stopped throws VoiceError {
+  if of_session(id) == None { throw no_session() }
+  // The last words may still be on their way in.
+  if !discard {
+    sleep(30)
+    const until = uptime() + 500
+    while Waiting.get("line ${id}") != None && uptime() < until { sleep(4) }
+  }
+  last_sound(id, discard)
+  const until = uptime() + REFINE_MS + 5000
+  while !discard && Sessions.get(id).map(s => s.passes.len() > 0).or(false) && uptime() < until { sleep(20) }
+  using t = turn(id) then t.give()
+  let s = Sessions.get(id) ?> { Some(s) => s, None => throw Said { why: "no dictation session with this session_id" } }
+  const duration_secs = secs_of(heard_by(s.ears))
+  const segments = s.segments.filter(x => x.text.trim() != "")
+  const text = join_segments(segments)
+  tell(mut s, TranscriptKind::Closed, text, s.segments.len(), Some(reason), None)
+  Sessions.delete(id)
+  on_session_stopped(id, reason, now())
+  const out = Stopped { session_id: id, text, segments, duration_secs }
+  if discard { return out }
+  s.failure.map(f => told(f)) ?> { Some(f) => { return { ..out, error: f.words, problem: f.problem } }, None => {} }
+  const heard = s.segments.len() > 0 || duration_secs >= 3.0
+  return { ..out, problem: if s.stood_in != None { s.stood_in } else if heard && text == "" { Some(no_words()) } else { None } }
+}
+/// Nothing comes in any more: what was being said is a sentence too, unless all of it is thrown away.
+fn last_sound(id: String, discard: Bool) throws VoiceError {
+  using t = turn(id) then t.give()
+  let s = of_session(id) ?> { Some(s) => s, None => throw Said { why: "no dictation session with this session_id" } }
+  s.closing = true
+  const left = if discard { s.segments = []; s.passes = []; [] } else { last_sentences(mut s) }
+  for seg in left { stage(mut s, seg) }
+  s.stream ?> { Some(id) => close_stream(id), None => {} }
+  Sessions.set(id, s)
+}
+fn last_sentences(mut s: Session): Segment[] {
+  const index = s.segments.len()
+  s.stream ?> {
+    Some(id) => {
+      const step = finish_stream(id) ?> { Ok(x) => x, Err(e) => { log.warn("the live model did not end its text", { error: e.message }); { finals: [] } } }
+      if step.finals.len() > 0 { return step.finals.map(f => Segment { ..f, segment: f.segment + s.found }) }
+      if !s.has_writer || speaking_since(s.ears) == None { return [] }
+      return [hear_end(mut s.ears)].compact().map(x => unwritten(index, x))
+    }
+    None => {}
+  }
+  const end = hear_end(mut s.ears)
+  // Whisper and the services invent words over plain noise, and the second pass does not.
+  const faint = s.plan.writer.backend == SttBackend::Local && index == 0 && s.ears.loudest >= FAINT
+  return [if end == None && faint { Some(Span { start: 0, end: heard_by(s.ears) }) } else { end }].compact().map(x => unwritten(index, x))
+}
+
+type OpenDictation = { session_id: String, model: String, started_at_ms: Int, duration_secs: Float, segments: Int, idle_secs: Int }
+/// List the dictation sessions this worker currently holds open, with their age, audio duration and idle time.
+export fn dictation_list as "dictation::list"(): { sessions: OpenDictation[] } metadata { title: "List the dictations still open" } = {
+  sessions: Sessions.list().filter(s => !s.closing).sorted_by(s => s.started_at).map(s => OpenDictation {
+    session_id: s.id, model: s.model, started_at_ms: s.started_at, duration_secs: secs_of(heard_by(s.ears)), segments: s.segments.len(), idle_secs: (now() - s.last_audio) / 1000,
+  }),
+}
+
+// ── as long as the worker runs
+
+fn start() { spawn sweep() }
+fn stop() { for s in Sessions.list() { end_session(s.id, false, "shutdown") ?> { _ => {} } } }
+fn sweep() {
+  while true {
+    sleep(10000)
+    const quiet = Sessions.list().filter(s => !s.closing && now() - s.last_audio >= config.session_idle_secs * 1000)
+    for s in quiet { end_session(s.id, false, "idle") ?> { _ => {} } }
+    if open_count() == 0 { forget_idle_models() }
+  }
+}
+
+fn plain_session(id: String): Session = {
+  id, output: "screen::words", model: "router", who: { ..as_set(Side::Listening), model: "elevenlabs::scribe" }, has_writer: true, sound: "".bytes(), ears: detector(0.0), started_at: now(), last_audio: now(),
+  plan: { live: false, writer: { ..set_writer(), backend: SttBackend::Router } },
+}
+test "a sentence is written once silence closes it, and the stop gives all of them" {
+  with router::transcribe = (audio_base64: String) => { text: "one two three", provider: "elevenlabs", model: "scribe" }
+  with screen::words = (kind: String) => null
+  Sessions.set("d_1", plain_session("d_1"))
+  const sound = voice_sound(1000, 1000)
+  expect dictation_push("d_1", 0, cut(sound, 0, 16000).base64()).queued_ms == 1000
+  dictation_push("d_1", 1, cut(sound, 16000, 32000).base64())
+  const out = dictation_stop("d_1")
+  expect out.text == "one two three" && out.segments.len() == 1 && out.error == None
+  expect dictation_list().sessions.len() == 0
+}
+test "a chunk that is not after the last one is refused, and so is another's function" {
+  with screen::words = (kind: String) => null
+  Sessions.set("d_2", plain_session("d_2"))
+  dictation_push("d_2", 1, "")
+  expect dictation_push("d_2", 1, "") throws Said
+  expect checked_output("voice::dictation::push") throws Said
+  expect dictation_stop("d_2", true).text == ""
+}

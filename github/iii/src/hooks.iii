@@ -139,7 +139,7 @@ fn start_webhooks() {
     Ok(_) => {}
     Err(e) => { log.error("webhook storage unavailable; mutations disabled", { error: e.message }); NotOpen.set("", e.message); return }
   }
-  observe_sources(h) ?> { Ok(_) => {}, Err(e) => { log.error("webhook observer refused", { error: e.message }); record_failure(e.message) ?> { Ok(_) => {}, Err(_) => {} } } }
+  observe_sources(h)
   spawn recover_at_start()
 }
 fn recover_at_start() {
@@ -147,17 +147,71 @@ fn recover_at_start() {
   record_failure(why) ?> { Ok(_) => {}, Err(e) => { log.error("cannot persist startup recovery failure", { error: e.message }) } }
   log.error("webhook startup recovery failed; durable work retained", { error: why })
 }
-/// The four sources of the webhooks, which only exist while they are on, with arguments from the settings. iii can not observe
-/// so yet. When it can:
-/// - `http::on-request { method: "POST", path: "/webhooks/github/:endpoint_id", public_webhook: true }` to `webhooks::receive`
-/// - `queue::on-message { topic: <webhooks.queue>, group: "github-webhooks", max_retries: 5, backoff_ms: 1000 }` to
-///   `webhooks::process`, under the fixed id of `queue_observer_id`, which takes the place of the process before
-/// - `tunnel::on-changed` with the filter `input.tunnel_id == <webhooks.tunnel_id>` to `webhooks::tunnel-changed`
-/// - `cron::on-tick { expression: "*/10 * * * * *" }` to `webhooks::maintain`
-/// A route or an id that another one still holds (`HTTP_ROUTE_CONFLICT`, `OBSERVER_ID_CONFLICT`) is asked for again after 1, 2, 4…
-/// seconds, 30 at most; any other refusal stays as the last error of `watch-status`.
-fn observe_sources(h: Hooks) throws HookFailure {
-  throw EngineFailed { why: "webhook observer ${queue_observer_id(env("III_NAMESPACE"), worker_name(), h.queue)} refused: the iii language can not observe what the settings name yet" }
+/// The four sources of the webhooks, which only exist while they are on, with arguments from the settings.
+enum WebhookSource { Route, Jobs, Tunnel, Clock }
+/// How an observer of one of them goes: `tries` were refused because another one holds what it wants, and `said` is the error
+/// that it left behind.
+type SourceState = { source: WebhookSource, tries: Int, said: String? }
+resource Sources = memory<SourceState>() aside
+fn observe_sources(h: Hooks) {
+  const queue_id = queue_observer_id(env("III_NAMESPACE"), worker_name(), h.queue)
+  for source in [Route, Jobs, Tunnel, Clock] {
+    const id = if source == Jobs { queue_id } else { uuid() }
+    Sources.set(id, { source, tries: 0, said: None })
+    observe_source(id, source, h)
+    spawn say_when_late(id)
+  }
+}
+fn observe_source(id: String, source: WebhookSource, h: Hooks) {
+  source ?> {
+    Route => observe(id, "http::on-request", to: hand_in, args: { method: "POST", path: "/webhooks/github/:endpoint_id", public_webhook: true }, capture: [], news: source_told)
+    Jobs => observe(id, "queue::on-message", to: webhooks_process, args: { topic: h.queue, group: "github-webhooks", max_retries: 5, backoff_ms: 1000 }, capture: [], news: source_told)
+    Tunnel => observe(id, "tunnel::on-changed", to: webhooks_tunnel_changed, when: { "input.tunnel_id": { "$eq": h.tunnel_id } }, capture: ["output"], news: source_told)
+    Clock => observe(id, "cron::on-tick", to: webhooks_maintain, args: { expression: "*/10 * * * * *" }, capture: ["output"], news: source_told)
+  }
+}
+/// `observe` takes no function that reads a stream, so the route goes through this one.
+fn hand_in(request: Json): Json = call("github::webhooks::receive", request) with { timeout: 8000 }
+fn say_when_late(id: String) {
+  sleep(60000)
+  if observer_state(id) == Some(Pending) { log.warn("webhook observer not active yet; its source's worker may not be running", { observer: id }) }
+}
+/// A route or an id that another one still holds is asked for again: a process before this one may not be gone yet. Any other
+/// refusal stays as the last error of `watch-status`.
+fn source_told(id: String, state: ObserverState) {
+  const was = Sources.get(id) ?> { Some(s) => s, None => { return } }
+  state ?> {
+    Observing => {
+      if was.said == None { return }
+      log.info("webhook observer active after a refusal", { observer: id })
+      Sources.set(id, { ..was, tries: 0, said: None })
+      // Another one's error stays.
+      keep_source_error(d => if d.last_error == was.said { Data { ..d, last_error: None } } else { d })
+    }
+    Failed { code, message } => {
+      const why = "webhook observer ${id} refused: ${code}: ${message}"
+      const held = is_held(code)
+      if was.said == None { log.error("webhook observer refused", { observer: id, error: message, code, retry: held }) }
+      Sources.set(id, { ..was, tries: was.tries + 1, said: Some(why) })
+      keep_source_error(d => Data { ..d, last_error: Some(why) })
+      if !held { return }
+      sleep(wait_after(was.tries))
+      observe_source(id, was.source, started())
+    }
+    _ => {}
+  }
+}
+fn is_held(code: String): Bool = ["HTTP_ROUTE_CONFLICT", "OBSERVER_ID_CONFLICT"].contains(code)
+/// 1, 2, 4… seconds, 30 at most.
+fn wait_after(tries: Int): Int {
+  let ms = 1000
+  for _ in 0..min(tries, 5) { ms *= 2 }
+  return min(ms, 30000)
+}
+fn keep_source_error(f: (Data) => Data) { change(f) ?> { Ok(_) => {}, Err(e) => { log.error("cannot persist webhook observer activation", { error: e.message }) } } }
+test "how long a refused source waits" {
+  expect [0, 1, 4, 5, 90].map(n => wait_after(n)) == [1000, 2000, 16000, 30000, 30000]
+  expect is_held("HTTP_ROUTE_CONFLICT") && !is_held("INVALID_ARGS")
 }
 /// The same for every process of the worker, so that a new one takes over from the one before. The engine takes 128 bytes: a
 /// longer one is the start of the name with a digest.
@@ -166,7 +220,7 @@ fn queue_observer_id(namespace: String?, worker: String, queue: String): String 
   if id.len() <= 128 { return id }
   const tail = ":webhooks:sha256:${id.sha256().hex()}"
   let name = worker
-  while name.len() > 128 - tail.len() { name = name.take(name.char_count() - 1) }
+  while name.len() > 128 - tail.len() { name = name.chars().take(name.char_count() - 1).join("") }
   return "${name}${tail}"
 }
 

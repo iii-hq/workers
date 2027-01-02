@@ -1,0 +1,135 @@
+// The summary that an agent writes of a scope: what of it is taken, and what of it still holds for what is there now.
+
+const MAX_AGE = 1800000
+const MOST_DIARY = 50
+const MOST_CHECKS = 40
+const RESULT_SCHEMA = embed("result.schema.json")
+const REF = r"^([A-Z][A-Z0-9]*-[0-9]+|session:\S+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*)$"
+const PULL = r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$"
+const CHECKED = r"^(question|stalled|card|reply):.+$|^found:([A-Z][A-Z0-9]*-[0-9]+|session:\S+)$"
+const STAMP = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$"
+
+type Brief = { headline: String, happened: String, happening: String, remaining: String, refs: String[] }
+type Event = { at: String, text: String, refs: String[] }
+type Note = { text: String, refs: String[] }
+type Check = { id: String, waiting: Bool, text: String, recommendation: String, refs: String[] }
+type Summary = { checked_at: String, unchanged: Bool, brief: Brief, diary: Event[], now: Map<String, Note>, pr_waits: Map<String, Note>, needs_you: Check[] }
+
+fn is_stamp(s: String): Bool = s.matches(STAMP) && s.time().is_some()
+fn moment(s: String): Int = s.time().or(0)
+fn good_refs(refs: String[]): Bool = refs.all(r => r.matches(REF)) && refs.unique().len() == refs.len()
+fn good_line(text: String, refs: String[]): Bool = text != "" && !refs.is_empty() && good_refs(refs)
+/// Either nothing at all, or a headline with more to say and its references.
+fn good_brief(b: Brief): Bool {
+  const more = b.happened != "" || b.happening != "" || b.remaining != ""
+  return good_refs(b.refs) && (if b.headline != "" { more && !b.refs.is_empty() } else { !more && b.refs.is_empty() })
+}
+/// A note is about its own subject, so it names it.
+fn good_notes(notes: Map<String, Note>): Bool = notes.entries().all(e => good_line(e.value.text, e.value.refs) && e.value.refs.contains(e.key))
+fn holds(s: Summary): Bool =
+  is_stamp(s.checked_at) && good_brief(s.brief) && s.diary.all(d => is_stamp(d.at) && good_line(d.text, d.refs)) &&
+  s.now.keys().all(k => k.matches(r"^session:\S+$")) && s.pr_waits.keys().all(k => k.matches(PULL)) && good_notes(s.now) && good_notes(s.pr_waits) &&
+  s.needs_you.len() <= MOST_CHECKS && s.needs_you.all(c => c.id.matches(CHECKED) && good_line(c.text, c.refs))
+
+/// The newest first, each event once with all of its references, and no more than fit.
+fn tidy(diary: Event[]): Event[] {
+  let kept: Event[] = []
+  for e in diary.sorted_by(e => -moment(e.at)) {
+    kept.find_index(k => k.at == e.at && k.text == e.text) ?> {
+      Some(i) => { kept[i] = Event { ..e, refs: kept[i].refs.concat(e.refs).unique() } }
+      None => { kept.push(e) }
+    }
+  }
+  return kept.take(MOST_DIARY)
+}
+/// What an agent wrote, when it can be taken: it fits, is not from the future, and not older than what is there.
+fn accepted(value: Json, was: Summary?): Summary? {
+  if value.misread<Summary>() != None { return None }
+  const s = value.read<Summary>() ?> { Some(s) if holds(s) => s, _ => { return None } }
+  const at = moment(s.checked_at)
+  const next = Summary { ..s, diary: tidy(s.diary) }
+  if at > now() || was.map(w => at < moment(w.checked_at)).or(false) || next.diary.any(d => moment(d.at) > at) { return None }
+  return was ?> {
+    Some(w) if s.unchanged => Some(Summary { ..w, checked_at: s.checked_at, unchanged: true })
+    _ => Some(next)
+  }
+}
+
+// ── against what is there now
+
+fn run_ref(r: Run): String = "session:${r.session.session_id}"
+fn pull_ref(p: Pull): String = "${p.repo}#${p.number}"
+/// Without the references to what is gone, and the notes about it.
+fn resolved(s: Summary, p: Portrait): Summary {
+  const sessions = p.runs.map(run_ref).set()
+  const pulls = p.prs.map(pull_ref).set()
+  const live = p.tickets.map(t => word(t, "key")).set().union(sessions).union(pulls)
+  return Summary {
+    ..s,
+    brief: Brief { ..s.brief, refs: s.brief.refs.filter(r => live.has(r)) },
+    diary: s.diary.map(d => Event { ..d, refs: d.refs.filter(r => live.has(r)) }),
+    now: notes_of(s.now, sessions, live),
+    pr_waits: notes_of(s.pr_waits, pulls, live),
+    needs_you: s.needs_you.map(c => Check { ..c, refs: c.refs.filter(r => live.has(r)) }),
+  }
+}
+fn notes_of(notes: Map<String, Note>, subjects: Set<String>, live: Set<String>): Map<String, Note> =
+  notes.filter((k, _) => subjects.has(k)).map_values(n => Note { ..n, refs: n.refs.filter(r => live.has(r)) })
+
+fn agent_check(c: Check, s: Summary): AgentCheck = { waiting: c.waiting, text: c.text, recommendation: c.recommendation, checked_at: s.checked_at }
+/// What waits for a person, with the agent's word on it. A chat that only looked like a question is left out, and what the agent
+/// found beyond the rules comes at the end. Questions, runs that stand still and marked cards always stay.
+fn with_checks(s: Summary?, p: Portrait): Item[] {
+  const sum = s ?> { Some(s) => s, None => { return p.items } }
+  let items: Item[] = []
+  for i in p.items {
+    sum.needs_you.filter(c => c.id == i.id).last() ?> {
+      Some(c) if i.kind == Reply && !c.waiting => {}
+      Some(c) => { items.push(Item { ..i, agent: Some(agent_check(c, sum)) }) }
+      None => { items.push(i) }
+    }
+  }
+  let covered = items.flat_map(subjects_of).set()
+  for c in sum.needs_you.filter(c => c.waiting && c.id.starts_with("found:")) {
+    const subject = c.id.after("found:")
+    if covered.has(subject) { continue }
+    found_item(c, subject, sum, p) ?> {
+      Some(i) => {
+        covered.add(subject)
+        items.push(i)
+      }
+      None => {}
+    }
+  }
+  return items
+}
+fn subjects_of(i: Item): String[] = [i.card.map(c => word(c, "key")), Some(i.sessionId).filter(s => s != "").map(s => "session:${s}")].compact()
+fn found_item(c: Check, subject: String, s: Summary, p: Portrait): Item? {
+  const run = p.runs.find(r => run_ref(r) == subject)
+  const closed = [Some(p.board.doneStatus), p.board.canceledStatus.then(x => x)].compact().filter(x => x != "")
+  const own = p.tickets.find(t => word(t, "key") == subject && !closed.contains(word(t, "status")))
+  const card = own ?> { Some(t) => Some(t), None => run.then(r => r.card) }
+  if run == None && card == None { return None }
+  return Some(Item { ..bare_item(c.id, Found, run.map(r => r.session.session_id).or(""), c.text), card, createdAt: moment(s.checked_at), agent: Some(agent_check(c, s)) })
+}
+
+fn test_summary(): Json = {
+  checked_at: "2026-01-01T00:00:00Z", unchanged: false, brief: { headline: "H", happened: "x", happening: "", remaining: "", refs: ["KAN-616"] },
+  diary: [{ at: "2025-12-31T10:00:00Z", text: "Merged.", refs: ["KAN-616"] }, { at: "2025-12-31T11:00:00Z", text: "Later.", refs: ["a/b#1"] }, { at: "2025-12-31T10:00:00Z", text: "Merged.", refs: ["KAN-616", "session:s"] }],
+  now: { "session:s": { text: "Runs.", refs: ["session:s"] } }, pr_waits: {}, needs_you: [],
+}
+fn test_over(change: Json, was: Summary? = None): Summary? = accepted(change.over(test_summary()), was)
+test "a summary is taken only when it fits" {
+  sleep(max(0, moment("2026-01-02T00:00:00Z") - now()))
+  const s = accepted(test_summary(), None)?
+  expect s.diary.map(d => d.text) == ["Later.", "Merged."] && s.diary[1].refs == ["KAN-616", "session:s"]
+  expect test_over({ extra: true }) == None && test_over({ unchanged: "false" }) == None
+  expect test_over({ checked_at: "2026-02-30T12:00:00Z" }) == None && test_over({ checked_at: "2026-01-01T00:00Z" }) == None && test_over({ checked_at: "2999-01-01T00:00:00Z" }) == None
+  expect test_over({ brief: { headline: "", happened: "", happening: "", remaining: "", refs: [] } }).is_some()
+  expect test_over({ brief: { headline: "H", happened: "x", happening: "", remaining: "", refs: [] } }) == None
+  expect test_over({ now: { "session:gone": { text: "Waits.", refs: ["KAN-616"] } } }) == None
+  expect test_over({ pr_waits: { "a/b#0": { text: "W", refs: ["a/b#0"] } } }) == None
+  expect test_over({ needs_you: [{ id: "found:KAN-1", waiting: true, text: "Pick", recommendation: "", refs: ["KAN-1"] }] }).is_some()
+  expect test_over({ checked_at: "2025-12-31T23:00:00Z" }, Some(s)) == None
+  expect test_over({ unchanged: true, checked_at: "2026-01-01T01:00:00Z", diary: [] }, Some(s)).map(n => n.diary.len()) == Some(2)
+}

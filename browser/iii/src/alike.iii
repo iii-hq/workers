@@ -26,9 +26,8 @@ fn run_together(text: String): String = text.replace("\n", "").replace("\r", "")
 
 type Stretch = { a: Int, b: Int, size: Int }
 type Window = { a: Int, a_end: Int, b: Int, b_end: Int }
-fn ratio(first: String, second: String): Float {
-  const a = first.chars()
-  const b = second.chars()
+fn ratio(first: String, second: String): Float = list_ratio(first.chars(), second.chars())
+fn list_ratio(a: String[], b: String[]): Float {
   if a.len() + b.len() == 0 { return 1.0 }
   let places: Map<String, Int[]> = map()
   for x in b.indexed() { places.set(x.value, places.get(x.value).or([]).concat([x.index])) }

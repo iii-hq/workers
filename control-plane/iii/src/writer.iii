@@ -1,0 +1,319 @@
+// The agent that writes the summaries: one chat and at most one turn of it per scope, a pause between two of them, and what
+// `state` keeps of it over a restart.
+
+const KEPT_IN = "control-plane"
+const WRITER = "control-plane-writer"
+const PROFILE_ERROR = "writer profile missing: apply the control plane kit"
+const MODEL_ERROR = "set the summary model in the Control plane settings"
+const UPDATE_ERROR = "update failed"
+const NOT_OURS = "writer session unavailable: belongs to another agent or origin"
+/// Detail reads only: the digest in the message carries the scope, so the agent never lists a whole board.
+const WRITER_READS = ["kanban::ticket::get", "kanban::activity::list", "session::messages-tail", "harness::status", "harness::ask::list", "github::pr::checks"]
+
+type PendingTurn = { turn_id: String, hash: String, order: Int }
+type Writer = {
+  result: Summary?, valid_hash: String?, checked_at: String?, error: String?, unavailable: Bool,
+  failures: Int, last_attempt: Int, last_send: Int, order: Int,
+  /// Goes up when the person deleted the chat: the harness never takes a deleted id again.
+  generation: Int,
+  pending: PendingTurn?,
+}
+type WriterSnapshot = { result: Summary??, valid_hash: String??, checked_at: String??, error: String??, unavailable: Bool, writing: Bool }
+resource Writers = memory<Writer>()
+
+fn new_writer(): Writer = { unavailable: false, failures: 0, last_attempt: 0, last_send: 0, order: 0, generation: 0 }
+fn writer_chat(scope: String, w: Writer): String = "control-plane-${scope}${if w.generation > 0 { "~${w.generation}" } else { "" }}"
+fn writer_pause(): Int = minutes(config.summary.interval_min)
+/// With what the settings say about it now.
+fn with_settings(w: Writer): Writer {
+  if config.summary.model == None { return Writer { ..w, error: Some(MODEL_ERROR), unavailable: true } }
+  return if w.error == Some(MODEL_ERROR) { Writer { ..w, error: None, unavailable: false } } else { w }
+}
+fn snapshot_of(w: Writer): WriterSnapshot = { result: or_null(w.result), valid_hash: or_null(w.valid_hash), checked_at: or_null(w.checked_at), error: or_null(w.error), unavailable: w.unavailable, writing: w.pending.is_some() }
+fn snapshot(scope: String): WriterSnapshot = snapshot_of(with_settings(Writers.get(scope).or(new_writer())))
+
+/// After three failures the pause doubles, up to eight times.
+fn next_check(scope: String): Int {
+  const w = Writers.get(scope).or(new_writer())
+  if w.last_attempt == 0 { return 0 }
+  const times = if w.failures < 3 { 1 } else if w.failures >= 5 { 8 } else { 2 * (w.failures - 2) }
+  return max(w.last_attempt + writer_pause() * times, w.last_send + writer_pause())
+}
+fn keep(scope: String, w: Writer): Writer {
+  Writers.set(scope, w)
+  return w
+}
+
+// ── what it covers
+
+/// The sources, and what the person wants of the prose: after a change of the model, the effort, the language or the guidance
+/// the next check writes again.
+fn target_of(hash: String, s: SummarySettings): String {
+  const wants: Json = [s.model, s.reasoning, s.language, s.guidance.map(g => g.trim()).or("")]
+  return "${hash}|${wants.text()}"
+}
+type Reasoning = { reasoning: String?, thinking_level: String?, provider_options: Json? }
+/// The effort that somebody picked, as the chat sends it.
+fn reasoning_options(provider: String, effort: String?): Reasoning {
+  const e = effort.or("")
+  if e == "" { return {} }
+  if e == "lowest" { return { reasoning: Some("lowest") } }
+  const level = Some(e).filter(e => ["off", "minimal", "low", "medium", "high", "xhigh"].contains(e))
+  let own: Map<String, Json> = map()
+  if e != "default" { own.set(provider, { reasoning_effort: e }) }
+  return { thinking_level: level, provider_options: if e == "off" { None } else { Some(own) } }
+}
+
+// ── one check
+
+fn load_writer(scope: String): WriterSnapshot {
+  using t = turn("writer ${scope}") then t.give()
+  return snapshot_of(keep(scope, with_settings(stored_writer(scope))))
+}
+fn check_summary(scope: String, asked: Bool): WriterSnapshot {
+  using t = turn("writer ${scope}") then t.give()
+  let w = keep(scope, with_settings(stored_writer(scope)))
+  if config.summary.model == None { return snapshot_of(w) }
+  const at = now()
+  const due = at >= next_check(scope)
+  // Who asks can always have one. When a turn runs already, they join it.
+  if w.pending.is_some() && (asked || due) { w = reconciled(scope, w, chat_status(scope, w)) }
+  if w.pending.is_some() || (!asked && at < next_check(scope)) {
+    if w.pending.is_some() && at >= next_check(scope) { w = keep(scope, Writer { ..w, last_attempt: at }) }
+    return snapshot_of(w)
+  }
+  w = keep(scope, Writer { ..w, last_attempt: at })
+  return look_and_write(scope, asked) ?> {
+    Ok(_) => snapshot(scope)
+    Err(e) => {
+      log.error("control-plane writer ${scope}: update failed", { why: e.message })
+      snapshot_of(failed(scope, Writers.get(scope).or(w)))
+    }
+  }
+}
+fn look_and_write(scope: String, asked: Bool) {
+  const p = writer_sources(scope)
+  const w = Writers.get(scope).or(new_writer())
+  if !is_whole(p) {
+    failed(scope, w)
+  } else if !asked && Some(target_of(p.sourceHash, config.summary)) == w.valid_hash {
+    confirmed(scope, w)
+  } else if asked || now() >= w.last_send + writer_pause() {
+    send_fresh(scope, p, asked)
+  }
+}
+fn is_whole(p: Portrait): Bool {
+  const e = p.errors
+  return [e.board, e.sessions, e.needsYou, e.questions, e.prs].all(x => x.then(x => x) == None)
+}
+/// Without pull requests when they were not read, since that is not the same as none.
+fn writer_sources(scope: String): Portrait {
+  const p = read_scope(scope)
+  if has_github() && pulls_read(scope) { return p }
+  const next = Portrait { ..p, prs: [], repositories: [], errors: Errors { ..p.errors, prs: Some(None) } }
+  return Portrait { ..next, sourceHash: hash_of(next) }
+}
+/// Nothing changed since it was written.
+fn confirmed(scope: String, w: Writer) {
+  store(scope, keep(scope, Writer { ..w, checked_at: Some(now().iso()), error: None, unavailable: false, failures: 0 }))
+  tell_summary(scope)
+}
+fn failed(scope: String, w: Writer): Writer {
+  const next = keep(scope, Writer { ..w, failures: w.failures + 1, error: Some(UPDATE_ERROR), unavailable: false })
+  store(scope, next) ?> { Ok(_) => {}, Err(e) => log.warn("the state of the summary is not stored", { scope, why: e.message }) }
+  tell_summary(scope)
+  return next
+}
+fn refused(scope: String, w: Writer, why: String) {
+  keep(scope, Writer { ..w, error: Some(why), unavailable: true })
+  tell_summary(scope)
+}
+
+// ── the turn of the agent
+
+fn chat_status(scope: String, w: Writer): Json = call("harness::status", { session_id: writer_chat(scope, w), verbose: true })
+fn is_terminal(status: Json): Bool = ["completed", "cancelled", "failed"].contains(word(status, "status"))
+/// Only what the harness itself says about the turn counts.
+fn reconciled(scope: String, w: Writer, status: Json): Writer {
+  const p = w.pending ?> { Some(p) => p, None => { return w } }
+  const ours = maybe(status, "session_id") == Some(writer_chat(scope, w)) && maybe(status, "turn_id") == Some(p.turn_id)
+  if ours && !is_terminal(status) { return w }
+  const free = keep(scope, Writer { ..w, pending: None })
+  const good = ours && p.order == w.order && word(status, "status") == "completed" && !filled(status, "result_error")
+  const s = (if good { accepted(part(status, "result"), w.result) } else { None }) ?> { Some(s) => s, None => { return failed(scope, free) } }
+  const next = keep(scope, Writer { ..free, result: Some(s), valid_hash: Some(p.hash), checked_at: Some(now().iso()), error: None, unavailable: false, failures: 0 })
+  store(scope, next)
+  tell_summary(scope)
+  return next
+}
+/// Who tells of an end can neither make a scope known nor bring a result.
+fn writer_completed(event: Json) {
+  const session = word(event, "session_id")
+  const turn_id = maybe(event, "turn_id") ?> { Some(t) if session.starts_with("control-plane-") => t, _ => { return } }
+  const scope = session.after("control-plane-").replace_match(r"~\d+$", "")
+  if Writers.get(scope) == None { return }
+  using t = turn("writer ${scope}") then t.give()
+  const w = Writers.get(scope).or(new_writer())
+  if w.pending.map(p => p.turn_id) != Some(turn_id) { return }
+  const status = chat_status(scope, w)
+  if maybe(status, "turn_id") == Some(turn_id) { reconciled(scope, w, status) }
+}
+
+fn send_fresh(scope: String, p: Portrait, asked: Bool) {
+  send_update(scope, p, asked) ?> {
+    Ok(_) => {}
+    Err(e) if e.message.contains("is tombstoned by") => {
+      const w = Writers.get(scope).or(new_writer())
+      keep(scope, Writer { ..w, generation: w.generation + 1 })
+      send_update(scope, p, asked)
+    }
+    Err(e) => throw e
+  }
+}
+fn send_update(scope: String, p: Portrait, asked: Bool) {
+  let w = Writers.get(scope).or(new_writer())
+  const model = config.summary.model.map(m => "${m}").or("")
+  const has_profile = call("directory::agents::get", { id: WRITER }) ?> { Ok(_) => true, Err(_) => false }
+  if !has_profile { return refused(scope, w, PROFILE_ERROR) }
+  const chat = writer_chat(scope, w)
+  let ensured: Json = call("session::ensure", { session_id: chat, title: chat, kind: "automation", metadata: { origin: "control-plane" } })
+  const status = chat_status(scope, w)
+  const ran = word(status, "turn_id") != ""
+  if ran { ensured = call("session::ensure", { session_id: chat }) }
+  const meta = part(ensured, "meta")
+  const about = part(meta, "metadata")
+  const ours = word(meta, "kind") == "automation" && word(about, "origin") == "control-plane" && (!ran || maybe(part(about, "agent_profile"), "id") == Some(WRITER))
+  if !ours { return refused(scope, w, NOT_OURS) }
+  if status != null && (!is_terminal(status) || !items_of(status, "queued").is_empty()) { return }
+
+  w = keep(scope, Writer { ..w, last_send: now(), order: w.order + 1 })
+  store(scope, w)
+  const slot = w.last_send / max(1, writer_pause())
+  const parts = model.split_once("::")
+  const provider = parts.map(p => p.before).or(model)
+  const sent: Json = call("harness::send", {
+    session_id: chat,
+    idempotency_key: "control-plane:${scope}:${slot}${if asked { ":refresh:${w.order}" } else { "" }}",
+    message: update_message(scope, w, p),
+    provider,
+    model: parts.map(p => p.after).or(""),
+    options: writer_options(provider, !ran),
+  })
+  const turn_id = word(sent, "turn_id")
+  // A send that was merged, queued or known already starts no turn that covers this view. It still counts as a try.
+  if turn_id == "" || filled(sent, "merged") || filled(sent, "queued") || filled(sent, "deduplicated") {
+    log.error("control-plane writer ${scope}: the send did not start a turn", { sent })
+    failed(scope, w)
+    return
+  }
+  w = keep(scope, Writer { ..w, pending: Some({ turn_id, hash: target_of(p.sourceHash, config.summary), order: w.order }) })
+  store(scope, w)
+  keep(scope, Writer { ..w, error: w.error.filter(e => e == UPDATE_ERROR), unavailable: false })
+}
+type Update = { checked_at: String??, refresh_at: String, project_id: String??, repos: String[], session_ids: String[], args: String, guidance: String?, digest: Json }
+fn update_message(scope: String, w: Writer, p: Portrait): String {
+  const m: Json = Update {
+    checked_at: or_null(w.checked_at), refresh_at: now().iso(), project_id: or_null(Some(scope).filter(s => s != ALL)),
+    repos: p.repositories, session_ids: p.runs.map(r => r.session.session_id),
+    args: "language=${config.summary.language}", guidance: config.summary.guidance.map(g => g.trim()).filter(g => g != ""),
+    digest: scope_digest(p, scope),
+  }
+  return m.text()
+}
+fn writer_options(provider: String, first: Bool): Json {
+  const reasoning: Json = reasoning_options(provider, config.summary.reasoning)
+  const fixed: Json = { functions: { allow: WRITER_READS }, output: { type: "json", schema: RESULT_SCHEMA.json() } }
+  const agent: Json = { agent: WRITER }
+  const both = reasoning.over(fixed)
+  return if first { agent.over(both) } else { both }
+}
+
+// ── in `state`
+
+/// What is known of it, which is read from `state` the first time. A result of an older shape is dropped, and written again.
+fn stored_writer(scope: String): Writer {
+  Writers.get(scope) ?> { Some(w) => { return w }, None => {} }
+  const s: Json = call("state::get", { scope: KEPT_IN, key: "summary:${scope}" })
+  const w = if s == null { new_writer() } else { writer_from(s) }
+  return if w.pending.is_some() { reconciled(scope, w, chat_status(scope, w)) } else { keep(scope, w) }
+}
+fn writer_from(s: Json): Writer {
+  const attempt = number(s, "last_attempt_at")
+  const turns = part(s, "pending_turns").read<Map<String, { sent_at: Int, .. }>>().map(m => m.values().map(t => t.sent_at)).or([])
+  const older = turns.concat([number(s, "last_refresh_at"), attempt]).max().or(0)
+  const failures = number(s, "failures")
+  return {
+    result: s.get("result").filter(r => r != null).then(r => accepted(r, None)), valid_hash: maybe(s, "valid_hash"), checked_at: maybe(s, "checked_at"),
+    error: if failures > 0 { Some(UPDATE_ERROR) } else { None }, unavailable: false,
+    failures, last_attempt: attempt, last_send: s.get("last_send_at").then(t => t.int()).or(older), order: number(s, "send_order"),
+    generation: number(s, "session_generation"), pending: part(s, "pending_turn").read<PendingTurn>(),
+  }
+}
+type StoredWriter = {
+  result: Summary??, valid_hash: String??, checked_at: String??, pending_turn: PendingTurn??,
+  send_order: Int, session_generation: Int, failures: Int, last_attempt_at: Int, last_send_at: Int,
+}
+fn store(scope: String, w: Writer) {
+  const value: Json = StoredWriter {
+    result: or_null(w.result), valid_hash: or_null(w.valid_hash), checked_at: or_null(w.checked_at), pending_turn: or_null(w.pending),
+    send_order: w.order, session_generation: w.generation, failures: w.failures, last_attempt_at: w.last_attempt, last_send_at: w.last_send,
+  }
+  call("state::set", { scope: KEPT_IN, key: "summary:${scope}", value })
+}
+
+// ── when it runs by itself
+
+/// The next check of the scopes that somebody watches or works in. While checks run, nothing new is planned.
+fn wait_for_writer() {
+  if Counts.get("writer ready") != Some(1) || Counts.get("writer runs") == Some(1) { return }
+  const n = next_count("writer")
+  const due = active_scopes().map(next_check).min() ?> { Some(t) if config.summary.model.is_some() => t, _ => { return } }
+  write_when_due(n, max(100, min(60000, due - now()))) with { wait: false }
+}
+fn write_when_due(n: Int, ms: Int) {
+  sleep(ms)
+  if !is_newest("writer", n) { return }
+  Counts.set("writer runs", 1)
+  const at = now()
+  active_scopes().filter(s => next_check(s) <= at).at_once(check_quietly)
+  Counts.set("writer runs", 0)
+  wait_for_writer()
+}
+fn check_quietly(scope: String): Bool = check_summary(scope, false) ?> {
+  Ok(_) => true
+  Err(e) => {
+    log.error("control-plane schedule", { scope, why: e.message })
+    false
+  }
+}
+fn tell_summary(scope: String) {
+  wait_for_age(scope)
+  wait_for_writer()
+  on_changed(scope, now().iso(), ["summary"])
+}
+/// Tells the page when the summary gets too old.
+fn wait_for_age(scope: String) {
+  const n = next_count("age ${scope}")
+  const s = snapshot(scope)
+  const left = s.checked_at.then(c => c).then(c => c.time()).map(t => t + MAX_AGE + 1 - now()).or(0)
+  if s.error.then(e => e).is_some() || left <= 0 { return }
+  tell_age(scope, n, left) with { wait: false }
+}
+fn tell_age(scope: String, n: Int, ms: Int) {
+  sleep(ms)
+  if is_newest("age ${scope}", n) { on_changed(scope, now().iso(), ["summary"]) }
+}
+
+test "an effort as the chat sends it" {
+  const a: Json = reasoning_options("x", Some("high"))
+  const b: Json = reasoning_options("x", Some("default"))
+  const c: Json = reasoning_options("x", Some("off"))
+  const d: Json = reasoning_options("x", Some("max"))
+  expect a.text() == "{\"thinking_level\":\"high\",\"provider_options\":{\"x\":{\"reasoning_effort\":\"high\"}}}"
+  expect b.text() == "{\"provider_options\":{}}" && c.text() == "{\"thinking_level\":\"off\"}" && d.text() == "{\"provider_options\":{\"x\":{\"reasoning_effort\":\"max\"}}}"
+}
+test "what was stored before there was one clock" {
+  const w = writer_from({ result: null, valid_hash: "h", failures: 2, last_attempt_at: 5, last_refresh_at: 9, pending_turns: { a: { sent_at: 7 } } })
+  expect w.last_send == 9 && w.last_attempt == 5 && w.error == Some(UPDATE_ERROR) && w.pending == None
+  expect target_of("h", SummarySettings { guidance: Some(" a ") }) == "h|[null,null,\"English\",\"a\"]"
+}

@@ -26,7 +26,7 @@ export event on_turn_started as "on-turn-started"(
   /// The Claude Code account the turn runs on and why (`claude-code` turns, chat-projects phase 4).
   account: AccountRef?,
 ) for ()
-joins (id, _asked) => { refuse_spawning(id) }
+joins (_id, _asked, to) => { refuse_spawn_target(to) }
 
 /// A harness turn reached a terminal status (completed/cancelled/failed). For UIs and infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning session as a `[notification] child …` notification, except a cancelled child, and a successful one when the spawn result says only failures report.
 export event on_turn_completed as "on-turn-completed"(
@@ -48,7 +48,7 @@ export event on_turn_completed as "on-turn-completed"(
   /// The Claude Code account the turn ran on and why (`claude-code` turns, chat-projects phase 4).
   account: AccountRef?,
 ) for ()
-joins (id, _asked) => { refuse_spawning(id) }
+joins (_id, _asked, to) => { refuse_spawn_target(to) }
 
 /// A message parked in a session's server-side queue while its turn streams. For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.
 export event on_message_queued as "on-message-queued"(session_id: String, entry_id: String, queued_at: Int, timestamp: Int) for ()
@@ -110,18 +110,6 @@ enum CompactionCause {
 /// The name that a record's `source` has for older readers.
 fn source_of(c: CompactionCause): String = c ?> { ByCommand => "command", ByThreshold => "auto", Inline => "auto_inline", AtLimit => "limit" }
 type CompactFailure = { kind: String, message: String, error_details: ErrorDetails? }
-
-/// A delivery never makes an agent. `joins` knows who observes by its id only, so the engine is asked what it would run; when the engine does not say, the
-/// observer is refused too. To become `joins (id, asked, to)` once the language has it.
-fn refuse_spawning(observer_id: String) throws HarnessError {
-  const target = observer_info(observer_id).map(o => o.target.function_id) ?> {
-    Some(t) => t
-    None => throw Dependency { why: "the engine does not say what the observer `${observer_id}` runs" }
-  }
-  if target == "harness::spawn" {
-    throw rejected("FORBIDDEN", "harness::spawn is not an observer target: delivery never creates an agent. Spawn children directly and watch what they write.", {})
-  }
-}
 
 // ── ready
 

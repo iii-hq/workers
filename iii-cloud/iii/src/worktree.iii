@@ -1,0 +1,227 @@
+// The agent's copy of the code: a git worktree beside the person's folder, which takes the environment's branch and, when asked, the
+// person's commits. Nothing here changes the person's own checkout.
+
+enum Start { Fresh, Reused, Resumed }
+type Prepared = { workspace: Workspace, start: Start }
+type WorktreeEntry = { path: String, branch: String? }
+type WorktreeAsk = { top: String, env: EnvironmentInfo, env_branches: String[], default_branch: String?, from_checkout: Bool, source: String?, ours: String[] }
+
+fn worktrees(top: String): WorktreeEntry[] throws No = git(top, ["worktree", "list", "--porcelain"]).split("\n\n").flat_map(block => {
+  const path = block.lines().find(l => l.starts_with("worktree ")) ?> { Some(l) => l.slice(9, l.len()), None => { return [] } }
+  const branch = block.lines().find(l => l.starts_with("branch refs/heads/")).map(l => l.slice(18, l.len()))
+  return [WorktreeEntry { path, branch }]
+})
+fn worktree_failed(e: Failure): No {
+  log.warn("git worktree step failed", { error: e.message })
+  const lines = e.message.lines().map(l => l.trim()).filter(l => l != "")
+  const why = lines.find(l => l.starts_with("fatal:") || l.starts_with("error:"))
+  const said = if why == None { lines.last() } else { why }
+  return no(trouble("WORKTREE_FAILED", "Couldn't make your agent's copy of the code. Check that the folder is a clean git repository with room on disk, then try again.", fix: said.map(l => cut(l, 300))))
+}
+fn git_step(top: String, args: String[]) throws No { git(top, args) ?> { Ok(_) => {}, Err(e) => throw worktree_failed(e) } }
+fn default_branch_of(top: String, known: String?): String? = known.filter(k => k != "") ?> {
+  Some(k) => Some(k)
+  None => git_word(top, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).map(b => b.replace_match("^origin/", m => ""))
+}
+fn branch_here(top: String): String = git_word(top, ["rev-parse", "--abbrev-ref", "HEAD"]).or("HEAD")
+/// The commit of a branch that the person named.
+fn source_commit(top: String, source: String): String throws No {
+  const refs = ["refs/heads/${source}"].concat(if source.starts_with("origin/") { ["refs/remotes/${source}"] } else { [] })
+  for r in refs { git_word(top, ["rev-parse", "--verify", "--quiet", "${r}^{commit}"]) ?> { Some(sha) => { return sha }, None => {} } }
+  throw invalid("${source} is not a branch here: name one of checkout.branches")
+}
+fn is_merging(wt: String): Bool = git_ok(wt, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+fn is_ancestor(dir: String, a: String, b: String): Bool = git_ok(dir, ["merge-base", "--is-ancestor", a, b])
+
+/// Which branch and folder the copy gets, and what is there already.
+fn prepare_worktree(w: WorktreeAsk): Prepared throws No {
+  const top = w.top
+  git(top, ["fetch", "--prune", "origin"]) ?> { Ok(_) => {}, Err(_) => {} }
+  const direct = default_branch_of(top, w.default_branch).filter(d => d != w.env.branch)
+  const origin = fetched_origin(top, w.env.branch, direct)
+  const from = if !w.from_checkout { None } else { Some(w.source ?> { Some(s) => source_commit(top, s), None => git(top, ["rev-parse", "HEAD"]).trim() }) }
+  git(top, ["worktree", "prune"]) ?> { Ok(_) => {}, Err(_) => {} }
+  const list = worktrees(top)
+  const branch = free_branch(w, list)
+  const there = list.find(e => e.branch == Some(branch)).map(e => e.path)
+  const made = there ?> {
+    Some(path) => { path, start: if refresh_merged(top, path, branch, origin) { Fresh } else { Reused } }
+    None => new_worktree(w, list, branch, origin, direct)
+  }
+  from ?> { Some(head) => { if !same_path(top, made.path) { take_commits(w, made.path, head, origin) } }, None => {} }
+  const from_head = if from == None { None } else { Some(git(made.path, ["rev-parse", "HEAD"]).trim()) }
+  return { workspace: { mode: Worktree, path: made.path, branch, from_head, source: w.source.filter(_ => w.from_checkout), source_sha: from }, start: made.start }
+}
+/// A branch that is not on origin yet starts from the default one.
+fn fetched_origin(top: String, branch: String, direct: String?): String throws No {
+  const e = git(top, ["fetch", "origin", branch]) ?> { Ok(_) => { return "origin/${branch}" }, Err(e) => e }
+  const d = direct ?> { Some(d) => d, None => throw no(trouble_in(e)) }
+  git(top, ["fetch", "origin", d])
+  return "origin/${d}"
+}
+fn beside(top: String, name: String): String = join_path(parent_of(top).or("/"), name)
+fn made_here(w: WorktreeAsk, path: String): Bool {
+  const dir = base_name(w.top)
+  return ["${dir}-iii-cloud", "${dir}-iii-cloud-${w.env.name}"].any(n => same_path(path, beside(w.top, n))) || w.ours.any(o => same_path(o, path))
+}
+/// `iii-cloud/ready-<environment>`, or with a number when an environment or somebody's own worktree has it.
+fn free_branch(w: WorktreeAsk, list: WorktreeEntry[]): String {
+  const base = "iii-cloud/ready-${w.env.name}"
+  let branch = base
+  let n = 1
+  while w.env_branches.contains(branch) || list.any(e => e.branch == Some(branch) && (same_path(w.top, e.path) || !made_here(w, e.path))) {
+    n += 1
+    branch = "${base}-${n}"
+  }
+  return branch
+}
+type NewTree = { path: String, start: Start }
+fn new_worktree(w: WorktreeAsk, list: WorktreeEntry[], branch: String, origin: String, direct: String?): NewTree throws No {
+  const top = w.top
+  const local = git_ok(top, ["rev-parse", "--verify", "--quiet", "refs/heads/${branch}"])
+  const remote = git_ok(top, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/${branch}"])
+  if !local && !remote {
+    const older = list.find(e => direct != None && e.branch == Some(w.env.branch) && is_there(e.path) && !same_path(top, e.path) && made_here(w, e.path))
+    older ?> {
+      Some(e) => {
+        git_step(e.path, ["checkout", "-b", branch])
+        return { path: e.path, start: Reused }
+      }
+      None => {}
+    }
+    const path = new_path(w, list, branch)
+    git_step(top, ["worktree", "add", "-b", branch, path, origin])
+    return { path, start: Fresh }
+  }
+  const path = new_path(w, list, branch)
+  if local {
+    git_step(top, ["worktree", "add", path, branch])
+    if remote { git_ok(path, ["merge", "--ff-only", "-q", "origin/${branch}"]) }
+  } else { git_step(top, ["worktree", "add", "-b", branch, path, "origin/${branch}"]) }
+  if refresh_merged(top, path, branch, origin) { return { path, start: Fresh } }
+  catch_up(path, branch, origin, w.env.branch)
+  return { path, start: Resumed }
+}
+fn new_path(w: WorktreeAsk, list: WorktreeEntry[], branch: String): String throws No {
+  const plain = beside(w.top, "${base_name(w.top)}-iii-cloud")
+  const path = if list.any(e => e.branch != None && same_path(e.path, plain)) { "${plain}-${w.env.name}" } else { plain }
+  if is_there(path) { throw no(trouble("WORKTREE_PATH_TAKEN", "${path} exists and is not a worktree on ${branch}.")) }
+  return path
+}
+/// A copy whose pull request is merged starts again from origin, when nothing in it is unsaved.
+fn refresh_merged(top: String, wt: String, branch: String, origin: String): Bool {
+  if same_path(top, wt) { return false }
+  const clean = git(wt, ["status", "--porcelain"]) ?> { Ok(t) => t.trim() == "", Err(_) => false }
+  const ahead = git_word(wt, ["rev-list", "--count", "${origin}..HEAD"]).then(n => n.int()).or(0)
+  if !clean || ahead == 0 { return false }
+  const head = git_word(wt, ["rev-parse", "HEAD"]) ?> { Some(h) => h, None => { return false } }
+  const merged = gh(top, ["pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid", "--limit", "20"]) ?> { Ok(t) => t.json().or([]).items(), Err(_) => [] }
+  return merged.any(p => text_at(p, "headRefOid") == Some(head)) && git_ok(wt, ["reset", "--hard", origin])
+}
+fn catch_up(wt: String, branch: String, origin: String, env_branch: String) throws No {
+  if is_ancestor(wt, "HEAD", origin) {
+    git(wt, ["reset", "--hard", "-q", origin])
+    return
+  }
+  const files = merge_commit(wt, origin, "Merge ${env_branch} into ${branch}")
+  if !files.is_empty() {
+    throw no(trouble("MERGE_CONFLICT", "${branch} holds your agent's earlier work, and it conflicts with ${env_branch}: your agent can run `git merge ${origin}` in the worktree ${wt} and resolve them. Conflicting files: ${files.join(", ")}."))
+  }
+}
+/// The files in conflict. The merge is not left open then.
+fn merge_commit(wt: String, what: String, message: String): String[] throws No {
+  if !git_ok(wt, ["var", "GIT_COMMITTER_IDENT"]) {
+    throw no(trouble("GIT_IDENTITY_MISSING", "Git here has no name and email, and the worktree needs a merge commit. Set them with git config --global user.name \"Your Name\" and git config --global user.email you@example.com, then retry."))
+  }
+  const e = git(wt, ["merge", "--no-ff", "--no-edit", "-q", "-m", message, what]) ?> { Ok(_) => { return [] }, Err(e) => e }
+  const files = (git(wt, ["diff", "--name-only", "--diff-filter=U"]) ?> { Ok(t) => t, Err(_) => "" }).lines().filter(l => l != "")
+  if is_merging(wt) { git_ok(wt, ["merge", "--abort"]) }
+  if files.is_empty() { throw no(trouble_in(e)) }
+  return files
+}
+/// The person's commits come in; when they can't, the copy is as it was.
+fn take_commits(w: WorktreeAsk, wt: String, head: String, origin: String) throws No {
+  const mine = w.source.or(branch_here(w.top))
+  const before = snapshot_of(wt)
+  take_checkout(wt, head, mine, origin, w.env.branch) ?> { Ok(_) => {}, Err(e) => throw no(put_back(wt, before, trouble_in(e))) }
+}
+fn take_checkout(wt: String, head: String, mine: String, origin: String, env_branch: String) throws No {
+  if is_merging(wt) { throw no(trouble("MERGE_IN_PROGRESS", "Your agent started merging ${mine} in ${wt} and hasn't committed it; it can finish the merge (commit) and check again.")) }
+  git_ok(wt, ["merge", "--ff-only", "-q", origin])
+  if is_ancestor(wt, head, origin) || git_ok(wt, ["merge", "--ff-only", "-q", head]) { return }
+  const files = merge_commit(wt, head, "Merge ${mine} into ${env_branch} for the check")
+  if !files.is_empty() { throw no(trouble("MERGE_CONFLICT", "The commits of ${mine} conflict with ${env_branch}: your agent can merge ${mine} in the worktree ${wt} and resolve them. Conflicting files: ${files.join(", ")}.")) }
+}
+type Snapshot_ = { head: String, branch: String, changes: String?, unsaved: Bool, untracked: String[] }
+fn snapshot_of(wt: String): Snapshot_? {
+  const head = git_word(wt, ["rev-parse", "HEAD"])?
+  const branch = git_word(wt, ["rev-parse", "--abbrev-ref", "HEAD"])?
+  const dirty = (git(wt, ["status", "--porcelain", "--untracked-files=no"]) ?> { Ok(t) => Some(t.trim() != ""), Err(_) => None })?
+  const changes = if dirty { git_word(wt, ["stash", "create"]) } else { None }
+  return Some({ head, branch, changes, unsaved: dirty && changes == None, untracked: untracked_in(wt)? })
+}
+fn untracked_in(wt: String): String[]? = git(wt, ["ls-files", "-z", "--others", "--exclude-standard"]) ?> { Ok(t) => Some(t.split("\u{0}").filter(f => f != "")), Err(_) => None }
+fn is_back(wt: String, s: Snapshot_): Bool = git_word(wt, ["rev-parse", "HEAD"]) == Some(s.head) && git_word(wt, ["rev-parse", "--abbrev-ref", "HEAD"]) == Some(s.branch)
+fn put_back(wt: String, before: Snapshot_?, t: WorkerError): WorkerError {
+  const s = before ?> { Some(s) => s, None => { return t } }
+  if is_back(wt, s) { return t }
+  if !s.unsaved {
+    git_ok(wt, ["reset", "-q", "--hard", s.head])
+    s.changes ?> { Some(c) => { git_ok(wt, ["stash", "apply", "-q", c]) }, None => {} }
+  }
+  const added = untracked_in(wt).or([]).filter(f => !s.untracked.contains(f))
+  if !added.is_empty() { git_ok(wt, ["--literal-pathspecs", "clean", "-fdq", "--"].concat(added)) }
+  return if is_back(wt, s) { t } else { trouble(t.code, "${t.message} The worktree ${wt} could not be put back on ${s.branch} (${s.head.take(7)}): look at it before using it.") }
+}
+
+/// What a run here leaves is never committed by accident.
+const EXCLUDED = [".iii/", "*.iii-cloud-run.yaml", "*.iii-cloud-run.lock", "iii-cloud-run-*.yaml", ".env"]
+fn exclude_file(top: String): String throws No {
+  const said = git(top, ["rev-parse", "--git-path", "info/exclude"]).trim()
+  return if said.starts_with("/") { said } else { join_path(top, said) }
+}
+fn exclude_run_files(top: String) throws No {
+  const path = exclude_file(top)
+  if is_there(path) && text_of(path) == None { throw no(trouble("GIT_FAILED", "${path} can't be read.")) }
+  const now_ = text_of(path).or("")
+  const more = EXCLUDED.filter(p => !now_.lines().contains(p))
+  if more.is_empty() { return }
+  write_exclude(path, "${now_}${if now_ == "" || now_.ends_with("\n") { "" } else { "\n" }}${more.map(p => "${p}\n").join("")}") ?> { Ok(_) => {}, Err(e) => throw no(trouble("GIT_FAILED", e.message)) }
+}
+fn write_exclude(path: String, text: String) throws FileError {
+  on_disk(parent_of(path).or("/")).make_folder()
+  on_disk(path).write_text(text)
+}
+
+type Base = { branch: String, sha: String }
+/// Where a fresh copy started, for what the agent changed since.
+fn fresh_base(top: String, w: Workspace, label: String, env_branch: String): Base? = w.from_head ?> {
+  Some(sha) => Some({ branch: label, sha })
+  None => git_word(top, ["rev-parse", "refs/remotes/origin/${env_branch}"]).map(sha => { branch: env_branch, sha })
+}
+/// A copy that is used again keeps what it took before.
+fn with_taken(w: Workspace): Workspace = if w.from_head != None { w } else { { ...w, from_head: entry_text("worktree_from_head", w.path), source: entry_text("worktree_source", w.path), source_sha: entry_text("worktree_source_sha", w.path) } }
+fn with_worktree(all: Map<String, Json>, w: Workspace, start: Start, base: Base?): Map<String, Json> {
+  let s = with_entry(all, "worktree_from_head", w.path, w.from_head.map(h => json_of(h)))
+  s = with_entry(s, "worktree_source", w.path, w.source.map(h => json_of(h)))
+  s = with_entry(s, "worktree_source_sha", w.path, w.source_sha.map(h => json_of(h)))
+  if start == Resumed {
+    s = with_section(s, "worktree_started", map_of(s, "worktree_started").filter((k, _) => !k.starts_with("${w.path}\n")))
+    s = with_entry(s, "worktree_base", w.path, None)
+  }
+  if start == Fresh {
+    s = with_entry(s, "run_wrote", w.path, None)
+    s = with_section(s, "run_unrecorded", items_of(s, "run_unrecorded").filter(p => p != json_of(w.path)))
+    s = with_entry(s, "worktree_started", "${w.path}\n${w.branch}", Some(json_of(stamp_now())))
+    base ?> { Some(b) => { s = with_entry(s, "worktree_base", w.path, Some([b.branch, b.sha])) }, None => {} }
+  }
+  return s
+}
+
+test "a fresh copy's records" {
+  const w: Workspace = { mode: Worktree, path: "/x-iii-cloud", branch: "iii-cloud/ready-dev", from_head: Some("abc"), source: None, source_sha: None }
+  const s = with_worktree(map(), w, Fresh, Some({ branch: "main", sha: "abc" }))
+  expect map_of(s, "worktree_base").get(w.path) == Some(["main", "abc"]) && worktrees_made(s).contains("/x-iii-cloud")
+  const r = with_worktree(s, { ...w, from_head: None }, Resumed, None)
+  expect worktrees_made(r).is_empty()
+}

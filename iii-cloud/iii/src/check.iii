@@ -1,0 +1,287 @@
+// The check: iii cloud's plan for a commit, and what can be seen on this machine.
+
+const SIGNED_OUT = ["NOT_CONNECTED", "KEY_REJECTED", "NEEDS_BROWSER_SIGN_IN"]
+/// These stop only the run here, not a deploy.
+const RUN_ONLY = ["LOCAL_ENGINE_VERSION", "LOCAL_VARIABLE_UNSET", "UNCOMMITTED_CHANGES"]
+const NOT_COVERED = ["The cloud's build container", "Production's secret values", "Its machine size", "Real traffic"]
+const NO_RUN_HERE = "This version can't run the app here. Check without `run`: the cloud's plan and the checks here still work."
+
+fn blocks_here(problems: Problem[]): Problem[] = problems.filter(p => p.source == Source.CheckHere && p.severity == Severity.Block)
+fn is_ready(c: Check): Bool = c.plan.status == PlanStatus.Clean && blocks_here(c.problems).is_empty() && c.run.map(r => r.status == RunStatus.Passed && r.commit == c.commit).or(false)
+fn is_deployable(c: Check): Bool = c.ready || (c.plan.status == PlanStatus.Clean && blocks_here(c.problems).all(p => RUN_ONLY.contains(p.code)))
+
+fn all_of(items: String[]): String = if items.len() < 2 { items.join("") } else { "${items.take(items.len() - 1).join(", ")} and ${items[items.len() - 1]}" }
+fn report(commit: String, plan: PlanPart): String {
+  const sha = short(commit)
+  const said = plan.status ?> {
+    Clean => "no blocking issue."
+    Blocked => "${plan.blocking} blocking issue${if plan.blocking == 1 { "" } else { "s" }}${if plan.at_least { " at least" } else { "" }}."
+    NotPushed => "not pushed to GitHub yet, so the cloud has no plan for it."
+    CommitNotPlanned => "the cloud can't see this commit in the repository yet (push the branch)."
+    Unavailable => "unavailable."
+  }
+  return "## iii cloud readiness\nCloud plan for ${sha}: ${said}\nNot run here yet.\nNot covered: ${all_of(NOT_COVERED.map(n => "${n.take(1).lower()}${n.slice(1, n.len())}"))}.\n"
+}
+
+fn here(code: String, title: String, detail: String, owner: Owner = Agent, file: String? = None, severity: Severity = Block, variable: String? = None): Problem =
+  { id: problem_id("check_here", code, file, None, title), source: CheckHere, code, cloud_code: None, severity, owner, title, detail: Some(detail), file, line: None, excerpt: None, fix: fix_for(code, true), variable }
+
+/// Check another compose file than the environment's only when it is named, or when the work is on another one.
+type Asked_ = { commit: String?, manifest: String?, handoff_id: String? }
+type Planned = { plan: PlanPart, problems: Problem[], value: Json? }
+
+/// The cloud plan for a commit plus the fast checks here; with run: true, also the run here. Without manifest it checks the file the work is on: the newest check's of this environment if it named one and the environment's file is unchanged since, else the environment's own. manifest checks another worker-compose*.yaml instead, changing nothing in iii cloud. push: true pushes the workspace's fix branch first, never an environment's branch.
+export fn check(
+  /// An agent works on its own hand-off: use that one's environment and worktree.
+  handoff_id: String? = None,
+  /// The selected environment the caller read. When set, refuse a different selection before the check changes or contacts anything.
+  expected_environment_id: String? = None,
+  /// Default: the workspace's `HEAD`.
+  commit: String? = None,
+  /// Also run the app here the way the cloud runs it.
+  run: Bool? = None,
+  /// Check another `worker-compose*.yaml` of the repository (from its root) instead of the environment's. Nothing changes in iii cloud: the environment switches to it only when the person deploys this check. Default: the hand-off's file, else the environment's.
+  manifest: String? = None,
+  /// Push the workspace's fix branch first (`--force-with-lease`), so the cloud can plan its head. `PUSH_REFUSED` for a branch an environment tracks or that is not an `iii-cloud/` fix branch.
+  push: Bool? = None,
+  /// With `run`: run again even when a passed run of the same commit, compose file, engine and run environment exists.
+  force: Bool? = None,
+  /// The page's own: a check the person started on the page. When the hand-off's agent is observing, it hears what is left for it. Agents never send it.
+  from_page: Bool = false,
+): Check throws No misread (why) => invalid(why) execution { unobservable } {
+  refuse_question(handoff_id)
+  if run == Some(true) || (force == Some(true) && run != Some(false)) { throw no(trouble("NOT_IN_THIS_VERSION", NO_RUN_HERE)) }
+  if manifest.map(m => !is_manifest_path(m)).or(false) { throw invalid("manifest must be a worker-compose*.yaml of the repository, from its root, such as api/worker-compose.yaml") }
+  const began = uptime()
+  const t = target_of(handoff_id)
+  if expected_environment_id != None && expected_environment_id != Some(t.env.id) { throw no(trouble("ENVIRONMENT_CHANGED", "Another environment is selected now: read it again.")) }
+  const made_for = checked_for_now(t.env.id)
+  const signed_out_ = sign_in_trouble()
+  const sha = commit_of(t.workspace, commit)
+  if push ?> { Some(p) => p, None => from_page && handoff_id == None && commit == None && in_use().then(p => p.workspace).map(w => w.mode == WorkspaceMode.Worktree).or(false) && is_fix_branch(t) } { push_fix_branch(t, sha) }
+  const fetched = fetch_branch(t.workspace, t.env.branch, sha)
+  const body = if signed_out_ == None { read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")) } else { null }
+  const env_file = if body == null { t.env.manifest } else { text_at(body, "manifest") }
+  const asked = (if manifest != None { manifest } else { work_file(t.env.id, env_file) }).filter(m => Some(m) != env_file)
+  const file = if asked != None { asked } else { env_file }
+  const planned = plan_of(t, sha, asked, signed_out_, commit != None)
+  const base = if fetched { git_word(t.workspace, ["rev-parse", "--verify", "-q", "refs/remotes/origin/${t.env.branch}^{commit}"]) } else { None }
+  const local = local_problems({ t, file, settings: body.get("settings").or(null), plan: planned.value, signed_out: signed_out_ != None }).concat(git_problems(t, sha, base, commit != None))
+  const iii_version = iii_here()
+  const problems = planned.problems.concat(local)
+  const c: Check = {
+    id: uuid(), environment_id: t.env.id, commit: sha, base: base.or(""), checked_at: stamp_now(), duration_ms: uptime() - began, plan: planned.plan,
+    here: { problems: blocks_here(local).len(), iii_version, accepts_cloud_block: iii_version.map(v => is_older("0.26.999", v)).or(false) }, problems, run: None, ready: false, report: report(sha, planned.plan),
+    manifest: file, handoff_id, commits: commits_between(t.workspace, base.or(""), sha),
+  }
+  const done: Check = { ...c, deployable: is_deployable(c) }
+  put_check(done, made_for.map(m => CheckedFor { ...m, compose: env_file }), environment_in_use() == Some(t.env.id))
+  planned.value ?> { Some(p) => save_plan(done.id, p), None => {} }
+  put_variables(t, merged_variables(t, variable_rows()))
+  tell_check(done)
+  return done
+}
+fn save_plan(id: String, plan: Json) { plan_file(id).write_text(plan.text()) ?> { Ok(_) => {}, Err(e) => log.warn("the plan was not kept", { error: e.message }) } }
+fn tell_check(c: Check) {
+  const n = c.problems.len()
+  tell(CheckKind, c.id, true, if c.ready { "check ${short(c.commit)} is ready" } else { "check ${short(c.commit)} is not ready: ${n} ${if n == 1 { "problem" } else { "problems" }}" }, c)
+}
+/// Without a sign-in the checks here still run.
+fn sign_in_trouble(): WorkerError? throws No = credential() ?> {
+  Ok(_) => None
+  Err(e) => if SIGNED_OUT.contains(trouble_in(e).code) { Some(trouble_in(e)) } else { throw e }
+}
+fn commit_of(dir: String, asked: String?): String throws No {
+  const c = asked ?> {
+    Some(c) => c.lower()
+    None => { return git_word(dir, ["rev-parse", "HEAD"]) ?> { Some(h) => h, None => throw no(trouble("NO_COMMITS", "The repository has no commits yet: commit first, then check.")) } }
+  }
+  if !c.matches("^[0-9a-f]{7,40}$") { throw invalid("commit must be 7 to 40 hex characters") }
+  return git_word(dir, ["rev-parse", "--verify", "${c}^{commit}"]).or(c)
+}
+
+fn environment_branches(): String[] = in_use() ?> { Some(p) => p.environments.map(e => e.branch).concat(p.cloud_projects.flat_map(c => c.environments.map(e => e.branch))), None => [] }
+fn fix_branch(t: Target): String throws No {
+  const branch = branch_here(t.workspace)
+  if branch == t.env.branch || environment_branches().contains(branch) { throw no(trouble("PUSH_REFUSED", "An environment deploys ${branch}: only the person's deploy pushes it.")) }
+  if !branch.starts_with("iii-cloud/") { throw no(trouble("PUSH_REFUSED", "${branch} is not a fix branch: the check pushes only an iii-cloud/ branch.")) }
+  return branch
+}
+fn is_fix_branch(t: Target): Bool = fix_branch(t) ?> { Ok(_) => true, Err(_) => false }
+fn push_fix_branch(t: Target, sha: String) throws No {
+  const branch = fix_branch(t)
+  git(t.workspace, ["push", "--force-with-lease", "origin", "${sha}:refs/heads/${branch}"])
+}
+fn has_commit(dir: String, sha: String): Bool = git_ok(dir, ["cat-file", "-e", "${sha}^{commit}"])
+fn fetch_branch(dir: String, branch: String, sha: String): Bool {
+  const known = has_commit(dir, sha)
+  const done = git_ok(dir, ["fetch", "origin", "+refs/heads/${branch}:refs/remotes/origin/${branch}"])
+  if !known { git_ok(dir, ["fetch", "origin", sha]) }
+  return done
+}
+fn is_on_origin(dir: String, sha: String): Bool = git_word(dir, ["branch", "-r", "--contains", sha]) != None
+fn is_pushed(dir: String, sha: String): Bool {
+  if is_on_origin(dir, sha) { return true }
+  git_ok(dir, ["fetch", "origin"])
+  return is_on_origin(dir, sha)
+}
+
+fn plan_of(t: Target, sha: String, manifest: String?, signed_out_: WorkerError?, named: Bool): Planned throws No {
+  if !named && !is_pushed(t.workspace, sha) { return { plan: empty_plan(NotPushed, None), problems: [], value: None } }
+  if signed_out_ != None { return { plan: empty_plan(Unavailable, signed_out_), problems: [], value: None } }
+  const a = plan_again(t, sha, manifest) ?> {
+    Ok(a) => a
+    Err(e) => { if SIGNED_OUT.contains(trouble_in(e).code) { throw e } else { return { plan: empty_plan(Unavailable, Some(trouble_in(e))), problems: [], value: None } } }
+  }
+  if a.status == 404 && text_at(a.body, "message").map(m => m.lower().contains("commit")).or(false) { return { plan: empty_plan(CommitNotPlanned, None), problems: [], value: None } }
+  if a.status != 200 { return { plan: empty_plan(Unavailable, Some(cloud_trouble(a.status, a.body))), problems: [], value: None } }
+  const plan = a.body.get("plan").or(null)
+  const all = issues_of(plan).map(i => problem_of(i, plan))
+  const weighed = all.map(p => with_skipped(p, skipped_names(t.env.id), skipped_codes(t.env.id)))
+  return { plan: plan_part(a.body, all, weighed), problems: weighed, value: Some(plan) }
+}
+/// A commit that was just pushed: iii cloud may need a moment to read it. Asked three times at most.
+fn plan_again(t: Target, sha: String, manifest: String?): Answer throws No {
+  for _ in 0..2 {
+    const a = fetch_plan(t, sha, manifest)
+    const may_come = a.status == 503 && (text_at(a.body, "code") == Some("SOURCE_UNAVAILABLE") || text_at(a.body, "fix").map(f => f.lower().contains("try again")).or(false))
+    if !may_come { return a }
+    sleep(2000)
+  }
+  return fetch_plan(t, sha, manifest)
+}
+fn skipped_in(section: String, env: String): String[] = map_of(records(), section).get(env).or([]).items().flat_map(n => listed(n.string()))
+/// A hand-off that the person has not let change anything.
+fn refuse_question(handoff: String?) throws No {
+  const intent = items_of(records(), "handoffs").find(h => handoff != None && text_at(h, "id") == handoff).then(h => text_in(h, ["agent", "intent"]))
+  if intent.map(i => i != "fix").or(false) { throw no(trouble("NOT_AUTHORIZED", "The person asked a question: nothing is changed, checked or deployed until they authorize a fix on the page (Fix, or words that say to fix it). Answer, and say what you would change.")) }
+}
+fn skipped_names(env: String): String[] = skipped_in("skipped_values", env)
+fn skipped_codes(env: String): String[] = skipped_in("skipped_problems", env)
+
+fn iii_here(): String? = run_program(config.iii_bin, ["--version"], None, "TOOL_MISSING", within: 20000) ?> { Ok(r) => r.out.split_match(r"\s+").map(w => w.replace_match("^v", m => "")).find(w => w.matches("^[0-9]")), Err(_) => None }
+fn support_matrix(): Json? = ask(get("/support-matrix"), None) ?> { Ok(a) => if is_good(a.status) { Some(a.body) } else { None }, Err(_) => None }
+/// The three numbers of a version, as one that can be compared.
+fn rank(version: String): Int = version.match_all("[0-9]+").take(3).map(m => m.text.int().or(0)).concat([0, 0, 0]).take(3).fold(0, (all, n) => all * 100000 + n)
+fn is_older(a: String, than: String): Bool = rank(a) < rank(than)
+
+type Looked = { t: Target, file: String?, settings: Json, plan: Json?, signed_out: Bool }
+/// What can be seen on this machine, without running anything of the project.
+fn local_problems(l: Looked): Problem[] {
+  let out: Problem[] = []
+  const engine = support_matrix().then(m => text_at(m, "engine"))
+  const version = iii_here()
+  if engine != None && version != engine {
+    const wants = engine.or("")
+    out.push(if version == None { here("LOCAL_ENGINE_VERSION", "iii can't be run here", "iii_bin (${config.iii_bin}) can't be run. Install iii ${wants} or set iii_bin in this worker's settings.", owner: Person) } else { here("LOCAL_ENGINE_VERSION", "iii ${version.or("none")} here, the cloud runs ${wants}", "The run here uses the cloud's engine. 0.26 also refuses the cloud: block.", owner: Person) })
+  }
+  if engine == None && version != None { out.push(here("ENGINE_VERSION_NOT_COMPARED", "The iii version here was not compared with the cloud's", "iii cloud's engine version could not be read, so the check did not compare it with the iii on this machine.", owner: Nobody, severity: Info)) }
+  if l.signed_out { out.push(here("SIGN_IN_REQUIRED", "Not signed in to iii cloud", "Only the checks on this machine ran: the cloud's plan was not read.", owner: Person)) }
+  if l.t.env.production && !is_gh_signed_in() { out.push(here("GH_NOT_LOGGED_IN", "GitHub's `gh` is not logged in", "`gh auth status` says you are not logged in. The pull request needs it to merge. Run `gh auth login` in a terminal.", owner: Person)) }
+  const path = l.file.or("worker-compose.yaml")
+  manifest_at(l.t.workspace, l.file) ?> {
+    Some(m) => { out = out.concat(compose_problems(m, l)) }
+    None => { if is_there(join_path(l.t.workspace, path)) { out.push(here("COMPOSE_FILE_NOT_READ", "The compose file was not checked here", "${path} is not a compose file that can be read here. So it isn't checked here, and the run here can't start. iii cloud reads it by itself.", file: Some(path), severity: Warn)) } }
+  }
+  return out
+}
+fn is_gh_signed_in(): Bool = run_program(config.gh_bin, ["auth", "status", "--hostname", "github.com"], None, "GH_FAILED", within: 5000) ?> { Ok(r) => r.code == Some(0) || r.timed_out, Err(_) => false }
+
+const PRINTS = "(^|[;&|]\\s*)(env|printenv|set|export -p)\\s*($|[;&|>])"
+fn compose_problems(m: Manifest, l: Looked): Problem[] {
+  let out: Problem[] = []
+  for c in containers(m) {
+    if c.name == "http" && !is_package(c.it, "http") { out.push(here("HTTP_WORKER_NOT_PACKAGE", "The worker ${c.name} is not package://http", "iii cloud routes traffic only to `package://http`; this path worker would serve nothing in the cloud. Use `package://http` with a pinned version in the cloud manifest.")) }
+    const commands = [["run", text_in(c.it, ["scripts", "run"]).or("")], ["release", release_of(m, c.name).or("")]]
+    for k in commands { if k[1].matches(PRINTS) { out.push(printing("${c.name}'s ${k[0]} command", "Its ${k[0]} command", k[1])) } }
+  }
+  const build = text_in(cloud_block(m), ["build", "command"]) ?> { Some(b) => Some(b), None => text_in(cloud_block(m), ["build"]) }
+  if build.map(b => b.matches(PRINTS)).or(false) { out.push(printing("The build command", "The build command", build.or(""))) }
+  if part(cloud_block(m), ["healthcheck", "path"]) == None && l.settings.get("healthcheck").filter(h => h != null) == None {
+    out.push(here("HEALTHCHECK_MISSING", "No healthcheck", "iii cloud can't tell when your app is up: a deploy shows Ready even when nothing answers. Your agent adds a health path (for example /health) to the compose file."))
+  }
+  return out.concat(value_problems(m, l))
+}
+fn printing(whose: String, its: String, command: String): Problem =
+  here("COMMAND_PRINTS_ENVIRONMENT", "${whose} prints the environment", "This command prints every variable, secrets included, into the log. ${its} is `${without_values(command, hidden_here().values)}`. Take it out; read the whole log of the run with `iii-cloud::check::read` instead.")
+
+/// The names that iii cloud has a value for.
+fn cloud_set(plan: Json?): String[] = plan.then(p => p.get("variables")).or([]).items().filter(v => text_at(v, "status") == Some("set")).flat_map(v => listed(text_at(v, "name"))).concat(variable_rows().filter(r => r.status == "set").map(r => r.name)).unique()
+fn names_here(): String[] = env_paths().flat_map(p => text_of(p).map(t => pairs_of(t).map(x => x.name)).or([])).unique()
+fn value_problems(m: Manifest, l: Looked): Problem[] {
+  const r = read_of(m)
+  const in_cloud_ = cloud_set(l.plan)
+  const have = names_here().concat(skipped_names(l.t.env.id))
+  const empty = empty_defaults(r.uses)
+  const alias = database_aliases(m).first()
+  const unread = hidden_here().unread
+  let out: Problem[] = []
+  for name in r.uses.filter(u => u.vault == None).map(u => u.name).unique().filter(n => !is_bound(m, n) && !n.starts_with("IIICLOUD_") && !n.starts_with("III_")) {
+    const of_name = r.uses.filter(u => u.name == name && u.vault == None)
+    const bare = of_name.find(u => u.default.or("") == "")
+    if is_database_name(name) && !in_cloud_.contains(name) && bare != None {
+      const who = bare.map(b => b.container).or("")
+      out.push({ ...here("DATABASE_NOT_MANAGED", "${name} is not a managed database", "${who} reads ${name} from the environment; iii cloud can create this database."), fix: Some(database_fix(m.path, who, name, alias)) })
+      continue
+    }
+    const must = of_name.any(u => u.default == None)
+    if (must || (in_cloud_.contains(name) && empty.contains(name))) && !have.contains(name) {
+      const why = if must { "The run here needs it: it is not in the run's .env, nor in your folder's .env files." } else { "iii cloud has a value for it, so the run here needs one too: add it to an env file of your folder, or skip it to run it empty." }
+      out.push(unread ?> {
+        Some(f) => here("LOCAL_VARIABLE_UNSET", "${name} can't be read here", "The run here needs it, and `${f}` can't be read. Put it in a plain file, or in another env file of your folder.", owner: Person, variable: Some(name))
+        None => here("LOCAL_VARIABLE_UNSET", "${name} has no value here", why, owner: Person, variable: Some(name))
+      })
+    }
+  }
+  for written in r.odd.map(o => o.written).unique() {
+    const o = r.odd.find(o => o.written == written)
+    out.push({ ...here("VARIABLE_SYNTAX_UNSUPPORTED", "${written} reaches ${o.map(o => o.container).or("")} as text", "iii cloud reads `\${NAME}` and `\${NAME:-default}` (`\${NAME:default}` in config_override); this form is delivered as written.", file: Some(m.path)), line: o.then(o => o.line) })
+  }
+  return out
+}
+const MANAGED = "iii cloud creates a managed Postgres (pgvector included) when you confirm the deploy; the run here starts a local one. Never ask the person for a database URL."
+fn database_fix(file: String, container: String, name: String, alias: String?): String = alias ?> {
+  Some(a) => "Set `${name}: \${${database_binding(a)}}` on ${container} in ${file}: the `database` worker is already declared, and ${MANAGED}"
+  None => "Add the `database` worker (package://database, `version: latest`) to ${file} and set `${name}: \${DATABASE_PRIMARY_URL}` on ${container}. ${MANAGED}"
+}
+
+/// What the branch itself says: the base moved on, or something is not committed.
+fn git_problems(t: Target, sha: String, base: String?, named: Bool): Problem[] {
+  let out: Problem[] = []
+  const branch = t.env.branch
+  base ?> {
+    None => out.push(here("BASE_NOT_IN_HISTORY", "Could not read ${branch} on origin", "The check pins the branch's head; origin did not answer."))
+    Some(b) => { if !is_ancestor(t.workspace, b, sha) { out.push(here("BASE_NOT_IN_HISTORY", "${branch} has commits this branch does not have", "Merge or rebase origin/${branch} into the branch, then check again.")) } }
+  }
+  const files = git(t.workspace, ["status", "--porcelain", "--untracked-files=all"]) ?> { Ok(s) => s.lines().filter(l => l.len() > 3).map(l => l.slice(3, l.len())), Err(_) => [] }
+  if !named && !files.is_empty() {
+    const h = hidden_here().values
+    const list = "${files.take(5).map(f => without_values(f, h)).join(", ")}${if files.len() > 5 { " and more" } else { "" }}. "
+    out.push(here("UNCOMMITTED_CHANGES", "The worktree has changes that are not committed", "${list}Commit your own changes (`git add <paths>`; the files the local run wrote are not yours: do not commit them), then check and run again."))
+  }
+  return out
+}
+
+/// Read one kept check by id (status.checks lists them, a deploy names its check_id), as it was recorded; nothing runs again.
+export fn read_check as "check::get"(
+  /// A check's id: `status.checks[].id`, a deploy's `check_id`.
+  id: String? = None,
+  /// The same as `id`.
+  check_id: String? = None,
+): Check throws No misread (why) => invalid(why) execution { unobservable } {
+  const asked = if id != None { id } else { check_id } ?> { Some(i) => i, None => throw invalid("missing field `id`") }
+  return find_check(asked) ?> { Some(c) => c, None => throw invalid("no such check (only the latest 20 are kept)") }
+}
+
+test "a report in words" {
+  expect report("abcdef0123", { ...empty_plan(Blocked, None), blocking: 2, at_least: true }) == "## iii cloud readiness\nCloud plan for abcdef0: 2 blocking issues at least.\nNot run here yet.\nNot covered: the cloud's build container, production's secret values, its machine size and real traffic.\n"
+}
+test "versions are compared by their numbers" {
+  expect is_older("0.9.1", "0.27.0")
+  expect !is_older("1.0.0", "0.99.0")
+  expect is_older("0.26.999", "0.27.0")
+}
+test "a command that prints the environment" {
+  expect "env".matches(PRINTS) && "cd x && printenv | sort".matches(PRINTS) && "export -p > a".matches(PRINTS)
+  expect !"env NODE_ENV=production node a.js".matches(PRINTS) && !"node set.js".matches(PRINTS)
+}

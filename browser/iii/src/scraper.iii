@@ -1,0 +1,260 @@
+// A browser of its own for scraping: started for one page or for a scraping session, with a profile that goes with it.
+
+type Scraper = {
+  line: String,
+  launch: String,
+  program: Program?,
+  profile: String?,
+  gate: Listener?,
+  /// Of a browser that somebody else started.
+  context: String?,
+  stealth: Bool,
+}
+resource Scrapers = memory<Scraper>() aside
+/// One page of it. `frame`: its main frame, which has the name of the page. Times on the clock of `uptime`.
+type ScrapePage = {
+  to: Target,
+  frame: String,
+  plan: BrowserPlan,
+  loaded: Bool,
+  dom: Bool,
+  open: Set<String>,
+  quiet: Int,
+  /// The request that the document came with, and what was answered to each.
+  document: String?,
+  answers: Map<String, Json>,
+  caught: Bool,
+  refused: String?,
+  logged_in: Set<String>,
+}
+resource ScrapePages = memory<ScrapePage>() aside
+/// The session of each page that the browser told of.
+resource ScrapeSessions = memory<String>() aside
+/// As long as a command may take: a page that hangs never answers.
+const SCRAPE_TIME = 180000
+
+fn scrape_cdp(to: Target, method: String, params: Json = {}): Json throws BrowserError = cdp(to, method, params, SCRAPE_TIME) ?> {
+  Ok(a) => a
+  Err(Refused { code, message }) => throw failed("CDP error ${code}: ${message}")
+  Err(Lost) => throw failed("CDP connection is closed")
+  Err(e) => throw failed(e.message)
+}
+
+// ── starting and ending
+
+fn start_scraper(plan: BrowserPlan, stealth: Bool): Scraper throws BrowserError {
+  allow_plan(plan)
+  if Stopping.get("").or(false) { throw failed("the browser worker is stopping") }
+  const gate = if is_safe() { Some(open_gate()?) } else { None }
+  const launch = new_launch()
+  const s = scraper_up(launch, plan, stealth, gate) ?> {
+    Ok(s) => s
+    Err(e) => {
+      gate ?> { Some(g) => { g.close() }, None => {} }
+      remove_folder(Scratch.at(scrape_folder(launch)))
+      throw e
+    }
+  }
+  Scrapers.set(s.line, s)
+  return ready_scraper(s, plan) ?> { Ok(r) => r, Err(e) => { end_scraper(s); throw e } }
+}
+fn scrape_folder(launch: String): String = "browser-scrapling-${launch}"
+fn scraper_up(launch: String, plan: BrowserPlan, stealth: Bool, gate: Listener?): Scraper throws BrowserError {
+  const line = "scraper ${launch}"
+  plan.cdp_url ?> {
+    Some(url) => {
+      open_line(line, url, own: false) ?> { Ok(_) => {}, Err(e) => throw failed("connecting cdp_url '${url}': ${e.message}") }
+      return { line, launch, program: None, profile: None, gate, context: None, stealth }
+    }
+    None => {}
+  }
+  const path = scrape_chromium()
+  const folder = Scratch.at(scrape_folder(launch))
+  folder.make_folder() ?> { Ok(_) => {}, Err(e) => throw failed("creating browser profile: ${e.message}") }
+  const up = start_chromium(launch, path, scrape_args(plan, stealth, folder.path, gate.map(g => "http://${g.address()}")))
+  open_line(line, up.url, own: true) ?> { Ok(_) => {}, Err(e) => { end_program(launch, up.program); throw failed("failed to launch Chromium: ${e.message}") } }
+  return { line, launch, program: Some(up.program), profile: Some(folder.path), gate, context: None, stealth }
+}
+fn ready_scraper(s: Scraper, plan: BrowserPlan): Scraper throws BrowserError {
+  const top = Target { line: s.line, session: "" }
+  scrape_cdp(top, "Browser.getVersion")
+  scrape_cdp(top, "Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
+  if plan.cdp_url == None { return s }
+  const own = Scraper { ..s, context: Some(scrape_context(s, plan.proxy)) }
+  Scrapers.set(s.line, own)
+  return own
+}
+/// Scraping takes a real Chromium, whatever engine the tabs have.
+fn scrape_chromium(): String throws BrowserError {
+  const own = scraping().chromium_executable.or("")
+  if own != "" { return runs(["file", "configured", own]) ?> { Some(f) => f.path, None => throw failed("configured browser.scrapling.chromium_executable is not a file") } }
+  const path = runs(chromium_places(is_mac())) ?> { Some(f) => f.path, None => throw failed("chromium_missing: no Chromium or Chrome found on this machine. To fix it, ${install_advice()}. (or configure browser.scrapling.chromium_executable)") }
+  if is_safe() { return path }
+  const version = version_of(Chromium, path) ?> { Some(v) => v, None => throw failed("could not read Chromium version from ${path}") }
+  if !version.words().any(w => CERTIFIED.contains(w)) { throw failed("compat mode requires Chrome ${CERTIFIED.join(" or ")}; ${path} reports ${version}") }
+  return path
+}
+const CERTIFIED = ["148.0.7778.96", "148.0.7778.0"]
+
+fn scrape_context(s: Scraper, proxy: String?): String throws BrowserError {
+  const plain: Json = { disposeOnDetach: true }
+  const through: Json = { disposeOnDetach: true, proxyServer: proxy, proxyBypassList: "<-loopback>" }
+  const a = scrape_cdp({ line: s.line, session: "" }, "Target.createBrowserContext", if proxy == None { plain } else { through })
+  return a.get("browserContextId").then(c => c.string()) ?> { Some(c) => c, None => throw failed("Target.createBrowserContext returned no browserContextId") }
+}
+/// Ends the browser, its way out and its profile. Whoever still waits for it hears that it is gone.
+fn end_scraper(s: Scraper) {
+  if Scrapers.get(s.line) == None { return }
+  Scrapers.delete(s.line)
+  s.context ?> { Some(c) => { cdp_try({ line: s.line, session: "" }, "Target.disposeBrowserContext", { browserContextId: c }, 5000) ?> { _ => {} } }, None => {} }
+  drop_line(s.line)
+  s.program ?> { Some(p) => { if Endings.get(s.launch) == None { end_program(s.launch, p); await_exit(s.launch, 5000) } }, None => {} }
+  Endings.delete(s.launch)
+  s.gate ?> { Some(g) => { g.close() }, None => {} }
+  if s.profile != None { remove_folder(Scratch.at(scrape_folder(s.launch))) }
+  for k in ScrapeSessions.keys() { if k.starts_with("${s.line} ") { ScrapeSessions.delete(k) } }
+  for k in ScrapePages.keys() { if k.starts_with("${s.line} ") { ScrapePages.delete(k) } }
+}
+fn end_scrapers() { for s in Scrapers.list() { end_scraper(s) } }
+
+// ── its pages
+
+fn open_scrape(s: Scraper, plan: BrowserPlan, context: String?): String throws BrowserError {
+  const top = Target { line: s.line, session: "" }
+  const plain: Json = { url: "about:blank", newWindow: false }
+  const inside: Json = { url: "about:blank", newWindow: false, browserContextId: context }
+  const made = scrape_cdp(top, "Target.createTarget", if context == None { plain } else { inside })
+  const target = made.get("targetId").then(t => t.string()) ?> { Some(t) => t, None => throw failed("Target.createTarget returned no targetId") }
+  return page_up(s, plan, target) ?> { Ok(id) => id, Err(e) => { cdp_try(top, "Target.closeTarget", { targetId: target }) ?> { _ => {} }; throw e } }
+}
+fn page_up(s: Scraper, plan: BrowserPlan, target: String): String throws BrowserError {
+  const name = "${s.line} ${target}"
+  const end = uptime() + plan.timeout
+  while ScrapeSessions.get(name) == None {
+    if uptime() >= end { throw failed("timed out attaching to browser target ${target}") }
+    const _more = wait_for("attached ${name}", min(end - uptime(), 200))
+  }
+  const to = Target { line: s.line, session: ScrapeSessions.get(name).or("") }
+  const id = session_key(to)
+  ScrapePages.set(id, { to, frame: target, plan, loaded: false, dom: false, open: no_names(), quiet: uptime(), document: None, answers: map(), caught: false, refused: None, logged_in: no_names() })
+  prepare_scrape(to, plan, s.stealth)
+  return id
+}
+fn prepare_scrape(to: Target, p: BrowserPlan, stealth: Bool) throws BrowserError {
+  scrape_cdp(to, "Page.enable")
+  scrape_cdp(to, "Page.getFrameTree")
+  scrape_cdp(to, "Log.enable")
+  scrape_cdp(to, "Page.setLifecycleEventsEnabled", { enabled: true })
+  // A page can see that somebody listens to its scripts.
+  if !stealth { scrape_cdp(to, "Runtime.enable") }
+  scrape_cdp(to, "Page.addScriptToEvaluateOnNewDocument", { source: "", worldName: "__playwright_utility_world__" })
+  const width = if stealth { 1920 } else { 1280 }
+  const height = if stealth { 1080 } else { 720 }
+  scrape_cdp(to, "Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: false, screenWidth: width, screenHeight: height })
+  scrape_cdp(to, "Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] })
+  scrape_cdp(to, "Network.enable")
+  if stops_requests(p) {
+    scrape_cdp(to, "Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }], handleAuthRequests: p.login != None })
+  } else if p.robots != None {
+    scrape_cdp(to, "Fetch.enable", { patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }], handleAuthRequests: false })
+  }
+  scrape_cdp(to, "Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true })
+  const agent = p.user_agent ?> { Some(a) => Some(a), None => if p.headless { Some(SCRAPE_AGENT) } else { None } }
+  if agent != None || p.locale != None {
+    const plain: Json = { userAgent: agent.or(SCRAPE_AGENT) }
+    const spoken: Json = { userAgent: agent.or(SCRAPE_AGENT), acceptLanguage: p.locale }
+    scrape_cdp(to, "Network.setUserAgentOverride", if p.locale == None { plain } else { spoken })
+  }
+  if p.headers.len() > 0 { scrape_cdp(to, "Network.setExtraHTTPHeaders", { headers: p.headers }) }
+  p.timezone ?> { Some(z) => { scrape_cdp(to, "Emulation.setTimezoneOverride", { timezoneId: z })? }, None => {} }
+  if p.cookies.len() > 0 { scrape_cdp(to, "Network.setCookies", { cookies: p.cookies }) }
+  p.locale ?> { Some(l) => { scrape_cdp(to, "Emulation.setLocaleOverride", { locale: l })? }, None => {} }
+  scrape_cdp(to, "Runtime.runIfWaitingForDebugger")
+}
+fn stops_requests(p: BrowserPlan): Bool = p.disable_resources || p.block_ads || p.blocked.len() > 0 || p.login != None
+fn shut_scrape(id: String) {
+  const p = ScrapePages.get(id) ?> { Some(p) => p, None => return }
+  ScrapePages.delete(id)
+  ScrapeSessions.delete("${p.to.line} ${p.frame}")
+  cdp_try({ line: p.to.line, session: "" }, "Target.closeTarget", { targetId: p.frame }) ?> { _ => {} }
+}
+
+// ── what it tells. Nothing here waits.
+
+fn heard_scraper(from: Target, method: String, e: Json) {
+  if method == "Target.attachedToTarget" { heard_attached(from, e); return }
+  const id = session_key(from)
+  const p = ScrapePages.get(id) ?> { Some(p) => p, None => return }
+  const request = words(e, "requestId")
+  const next = method ?> {
+    "Page.loadEventFired" => { ..p, loaded: true }
+    "Page.domContentEventFired" => { ..p, dom: true }
+    "Network.requestWillBeSent" => scrape_sent(p, request, e)
+    "Network.loadingFinished" | "Network.loadingFailed" => { ..p, open: without(p.open, request), quiet: uptime() }
+    "Network.responseReceived" => scrape_answered(p, request, e)
+    "Fetch.requestPaused" => scrape_paused(p, request, e)
+    "Fetch.authRequired" => scrape_login(p, request, e)
+    _ => return
+  }
+  ScrapePages.set(id, next)
+  bring("scrape ${id}", true)
+}
+fn heard_attached(from: Target, e: Json) {
+  const info = e.get("targetInfo").or({})
+  const session = words(e, "sessionId")
+  if session == "" { return }
+  if words(info, "type") == "page" {
+    const name = "${from.line} ${words(info, "targetId")}"
+    ScrapeSessions.set(name, session)
+    bring("attached ${name}", true)
+    return
+  }
+  // Frames and workers wait until they are told to go on.
+  let_go({ line: from.line, session }, Scrapers.get(from.line).map(s => s.stealth).or(false)) with { wait: false }
+}
+fn let_go(to: Target, stealth: Bool) {
+  const _seen = if stealth { cdp_try(to, "Runtime.evaluate", { expression: "globalThis", serializationOptions: { serialization: "idOnly" }, returnByValue: false }) } else { cdp_try(to, "Runtime.enable") }
+  const _on = cdp_try(to, "Runtime.runIfWaitingForDebugger")
+}
+fn with_one(s: Set<String>, x: String): Set<String> { let out = s; out.add(x); return out }
+fn without(s: Set<String>, x: String): Set<String> { let out = s; out.delete(x); return out }
+fn scrape_sent(p: ScrapePage, request: String, e: Json): ScrapePage {
+  const document = words(e, "type") == "Document" && words(e, "frameId") == p.frame
+  return { ..p, open: if request == "" { p.open } else { with_one(p.open, request) }, quiet: uptime(), document: if document { Some(request) } else { p.document } }
+}
+fn scrape_answered(p: ScrapePage, request: String, e: Json): ScrapePage {
+  const kind = words(e, "type")
+  const r = e.get("response").or({})
+  const caught = ["XHR", "Fetch"].contains(kind) && p.plan.capture.map(c => c.fits(words(r, "url"))).or(false)
+  let answers = p.answers
+  if kind == "Document" || p.document == Some(request) { answers.set(request, { status: r.get("status"), headers: r.get("headers") }) }
+  return { ..p, answers, caught: p.caught || caught }
+}
+const HEAVY = ["Font", "Image", "Media", "TextTrack", "WebSocket", "Stylesheet"]
+const AD_DOMAINS = set(embed("texts/ad_domains.txt").lines().filter(l => l != "" && !l.starts_with("#")))
+fn is_listed(host: String, all: Set<String>): Bool {
+  const parts = host.split(".")
+  return (0..parts.len()).any(i => all.has(parts.skip(i).join(".")))
+}
+fn scrape_paused(p: ScrapePage, request: String, e: Json): ScrapePage {
+  const url = words(e.get("request").or({}), "url")
+  const kind = words(e, "resourceType")
+  const host = web_url(url).map(u => bare_host(u)).or("")
+  // Robots is about pages: only the documents of the main frame are asked about.
+  const barred = kind == "Document" && words(e, "frameId") == p.frame && p.plan.robots.map(r => web_url(url).map(u => !hop_allowed(r, u)).or(false)).or(false)
+  const stop = barred || p.plan.disable_resources && HEAVY.contains(kind) || is_listed(host, p.plan.blocked) || p.plan.block_ads && is_listed(host, AD_DOMAINS)
+  if stop { send_on(p.to, "Fetch.failRequest", { requestId: request, errorReason: "BlockedByClient" }) } else { send_on(p.to, "Fetch.continueRequest", { requestId: request }) }
+  return { ..p, refused: if barred && p.refused == None { Some(url) } else { p.refused } }
+}
+/// A proxy that refuses the login asks again, and then it is enough.
+fn scrape_login(p: ScrapePage, request: String, e: Json): ScrapePage {
+  const proxy = words(e.get("authChallenge").or({}), "source") == "Proxy"
+  const first = !p.logged_in.has(request)
+  const answer: Json = p.plan.login ?> {
+    Some(l) if proxy && first => { response: "ProvideCredentials", username: l.user, password: l.password }
+    Some(_) if proxy => { response: "CancelAuth" }
+    _ => { response: "Default" }
+  }
+  send_on(p.to, "Fetch.continueWithAuth", { requestId: request, authChallengeResponse: answer })
+  return { ..p, logged_in: if proxy { with_one(p.logged_in, request) } else { p.logged_in } }
+}

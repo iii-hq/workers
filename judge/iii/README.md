@@ -15,7 +15,4 @@ The same goes for `timeout_ms: 0`. The schemas do not say `additionalProperties:
 or which kinds of JSON a description may be; the handler checks all of it.
 
 ## What is not there yet
-- **The judge that a session chose is not seen.** The original reads `iii.judge.provider` from the baggage of the call. iii can
-  not read baggage, so the default judge answers, and a session's `off` only counts when the caller sends it as `provider`.
-- A harness that refuses an observer with `input` is not asked again without it.
 - Whether the runtime puts payloads into traces is not known. The original turns that off with `III_DISABLE_TRACE_PAYLOADS`.

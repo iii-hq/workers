@@ -5,6 +5,8 @@ type Lineage = { depth: Int, parent: ParentLink?, display_parent_session_id: Str
 fn no_lineage(): Lineage = { depth: 0, dispatch_only_functions: [] }
 fn lineage_of(r: TurnRecord): Lineage = { depth: r.depth, parent: r.parent, display_parent_session_id: r.display_parent_session_id, dispatch_only_functions: r.dispatch_only_functions }
 
+/// How hard the model thinks, and what else its provider is told.
+type Reasoned = { thinking_level: ThinkingLevel?, provider_options: Map<String, Json>? }
 type ModelRoute = { model: String, provider: String? }
 /// The agent profile's model wins, then the send's, then that of the turn before, then the provider's own default.
 fn model_route(agent: ModelRoute?, r: SendRequest, prev: TurnOptions?, provider_default: String?): ModelRoute throws HarnessError = agent ?> {
@@ -34,7 +36,7 @@ fn default_thinking(o: TurnOptions, defaults: ProviderDefaults?): ThinkingLevel?
 /// `identity`: the built-in prompt, for a turn without an agent profile.
 fn built_options(r: SendRequest, route: ModelRoute, agent: ResolvedAgent?, identity: String): TurnOptions {
   const o = opts(r)
-  const own = o.provider_options.map(all => without_account(all)).filter(all => !all.is_empty())
+  const own = without_account(o.provider_options)
   const sent: Reasoned = { thinking_level: o.thinking_level, provider_options: own }
   const reasoned = agent.filter(_ => !names_reasoning_level(o.thinking_level, own, route.provider)).map(a => agent_reasoning(a, route.provider, sent)).or(sent)
   return {
@@ -62,7 +64,7 @@ fn next_turn_options(prev: TurnRecord): TurnOptions throws HarnessError {
     functions: was.functions, response_language: was.response_language, composer_args: was.composer_args, output: was.output,
   }.with_identity_of(was).with_reasoning_of(was)
   const rooted = prepare_root(prev.session_id, with_skills({ ..o, skills_prompt: was.skills_prompt }, Some(was), None, true), Some(prev), None)
-  return { ..rooted, provider_options: rooted.provider_options.map(all => without_account(all)) }
+  return { ..rooted, provider_options: without_account(rooted.provider_options) }
 }
 
 // ── what the turn before gives on

@@ -1,0 +1,230 @@
+// A Chromium that another worker supplies. `<worker>::browser::launch` names a build, switches and environment variables for
+// one launch. Any failure leaves the launch to the browser's own Chromium. What the provider says is never repeated, and the
+// values of headers and of the environment are never logged: they may be a licence key.
+
+enum ArchiveKind { TarGz "tar.gz", ZipFile "zip" }
+type ProvidedBuild = { id: String, url: String, headers: Map<String, String>?, sha256: String, format: ArchiveKind, executable: String }
+type ProviderReply = { build: ProvidedBuild, args: { add: String[]?, drop: String[]? }?, env: Map<String, String>? }
+type Switch = { name: String, value: String? }
+/// What a provider answered for one launch, checked.
+type ProvidedLaunch = { worker: String, build: ProvidedBuild, add: Switch[], drop: String[], env: Map<String, String> }
+type PreparedLaunch = { launch: ProvidedLaunch, path: String }
+/// `code` is fixed, and `why` in the words of this worker.
+enum Refusal { NoUse { code: String, why: String } says "${why}" }
+
+const LATEST_ASK_TIME = 10000
+/// The longest that a launch waits for a build.
+const BUILD_WAIT = 120000
+resource ProviderPart = memory<ProviderStatus>() aside
+fn note_provider(worker: String, state: ProviderState, more: { build: String?, path: String?, code: String?, detail: String?, exit_code: Int? }) {
+  ProviderPart.set("", { worker, state, build: more.build, path: more.path, code: more.code, detail: more.detail, exit_code: more.exit_code, timestamp: now() })
+}
+
+/// What the next launch runs, with its build there. None when it is the browser's own Chromium.
+fn prepared_launch(headless: Bool): PreparedLaunch? {
+  const c = config.chromium_provider ?> { Some(c) => c, None => { ProviderPart.delete(""); return None } }
+  note_provider(c.worker, Asking, {})
+  const launch = asked_provider(c.worker, c.timeout_ms.map(t => int(t)).or(LATEST_ASK_TIME), headless) ?> {
+    Ok(l) => l
+    Err(NoUse { code, why }) => {
+      log.warn("chromium provider not used; launching the browser's own Chromium", { worker: c.worker, code, why })
+      note_provider(c.worker, NotUsed, { code, detail: why })
+      return None
+    }
+  }
+  const build = launch.build.id
+  note_provider(c.worker, Installing, { build })
+  const path = built(c.worker, launch.build, BUILD_WAIT) ?> {
+    Ok(Some(p)) => p
+    Ok(None) => {
+      const detail = "the build ${build} is still downloading after ${BUILD_WAIT / 1000} s; this launch tries the browser's own Chromium instead, and the build is used from the next launch on"
+      log.warn("chromium provider not used yet", { worker: c.worker, build, code: "install_pending", why: detail })
+      note_provider(c.worker, NotUsed, { build, code: "install_pending", detail })
+      return None
+    }
+    Err(e) => {
+      log.warn("chromium provider not used; launching the browser's own Chromium", { worker: c.worker, build, code: "install_failed", why: e.message })
+      note_provider(c.worker, NotUsed, { build, code: "install_failed", detail: e.message })
+      return None
+    }
+  }
+  // The settings may be others by now.
+  if config.engine != Chromium || config.chromium_provider.map(n => n.worker != c.worker).or(true) {
+    log.info("the browser's settings changed while the provider was asked; launching the browser's own Chromium", { worker: c.worker, build, code: "settings_changed" })
+    note_provider(c.worker, NotUsed, { build, path, code: "settings_changed", detail: "the browser's settings changed while the provider was asked; this launch is the browser's own Chromium" })
+    return None
+  }
+  note_provider(c.worker, Ready, { build, path })
+  return Some({ launch, path })
+}
+
+// ── asking
+
+type ServedFunction = { worker_name: String?, .. }
+type ListedWorker = { worker: { name: String?, namespace: String?, .. }?, functions: { function_id: String?, namespace: String?, .. }[]?, .. }
+fn is_gone(code: String): Bool = ["function_not_found", "not_found"].contains(code.lower())
+fn is_late(code: String): Bool = code.lower().contains("timeout")
+enum Lookup { NotSaid { code: String } }
+/// The worker that serves a function, by the engine's own record. When no named worker does, the engine gives the first part of
+/// the id, so the worker that it names must also be listed, with the function among its own.
+fn served_by(id: String, within: Int): String? throws Lookup {
+  const end = uptime() + within
+  const own = env("III_NAMESPACE").filter(n => n.trim() != "").or("default")
+  const served: Json = call("engine::functions::info", { function_id: id, namespace: own }) with { timeout: within } ?> { Ok(v) => v, Err(e) => { if is_gone(e.code) { return None }; throw NotSaid { code: e.code } } }
+  const name = served.read<ServedFunction>().then(s => s.worker_name)?
+  const said: Json = call("engine::workers::info", { name, namespace: own }) with { timeout: max(end - uptime(), 1) } ?> { Ok(v) => v, Err(e) => { if is_gone(e.code) { return None }; throw NotSaid { code: e.code } } }
+  const info = said.read<ListedWorker>()?
+  const listed = info.worker.map(w => w.name == Some(name) && w.namespace == Some(own)).or(false)
+  return if listed && info.functions.or([]).any(f => f.function_id == Some(id) && f.namespace == Some(own)) { Some(name) } else { None }
+}
+fn asked_provider(worker: String, within: Int, headless: Bool): ProvidedLaunch throws Refusal {
+  const id = "${worker}::browser::launch"
+  const end = uptime() + within
+  const nobody = "no worker serves `${id}`; is the `${worker}` worker running?"
+  served_by(id, within) ?> {
+    Ok(Some(host)) if host == worker => {}
+    Ok(Some(_)) => throw NoUse { code: "provider_not_named_worker", why: "`${id}` is served by another worker than `${worker}`: nothing was asked" }
+    Ok(None) => throw unavailable(nobody)
+    Err(NotSaid { code }) => throw unavailable(if is_late(code) { "the engine did not say who serves `${id}` within ${within} ms" } else { "the engine could not say who serves `${id}`" })
+  }
+  const left = end - uptime()
+  if left <= 0 { throw unavailable("`${id}` was not asked: finding who serves it took all its time") }
+  const m = machine()
+  const reply: Json = call(id, { os: m.os, arch: m.arch, headless }) with { timeout: left } ?> {
+    Ok(v) => v
+    Err(e) => {
+      if is_late(e.code) { throw unavailable("`${id}` did not answer within ${within} ms") }
+      // It went away after the engine named it. Another function that the provider misses is its own fault.
+      if e.code.lower() == "function_not_found" && e.message.split_match(r"[\s'\x22`]+").any(w => w.replace_match(r"[.,:;]+$", "") == id) { throw unavailable(nobody) }
+      { error: { code: e.code } }
+    }
+  }
+  return read_reply(worker, reply)
+}
+fn unavailable(why: String): Refusal = NoUse { code: "provider_unavailable", why }
+
+// ── what it may answer
+
+const MOST_SWITCHES = 32
+const PASSED_ON = ["not_configured", "unsupported_platform", "unavailable", "refused"]
+/// They decide from where the browser can be driven, which profile it opens, whether it is sealed in, what it trusts and where
+/// its traffic goes: all that is the browser's own.
+const RESERVED_SWITCHES = [
+  "allow-insecure-localhost", "allow-no-sandbox-job", "allow-running-insecure-content", "allow-sandbox-debugging", "allow-third-party-modules",
+  "allowlisted-extension-id", "browser-subprocess-path", "disable-extensions", "disable-extensions-except", "disable-gpu-sandbox",
+  "disable-namespace-sandbox", "disable-seccomp-filter-sandbox", "disable-setuid-sandbox", "disable-site-isolation-trials", "disable-web-security",
+  "disable-webnn-compiler-sandbox", "disk-cache-dir", "force-device-scale-factor", "force-fieldtrials", "gpu-launcher", "gpu-sandbox-allow-sysv-shm",
+  "guest", "headless", "host-resolver-rules", "host-rules", "ignore-certificate-errors", "ignore-certificate-errors-spki-list", "in-process-gpu",
+  "incognito", "load-extension", "no-proxy-server", "no-sandbox", "no-zygote", "no-zygote-sandbox", "password-store", "profile-directory",
+  "proxy-auto-detect", "proxy-bypass-list", "proxy-pac-url", "proxy-server", "remote-allow-origins", "remote-debugging-address",
+  "remote-debugging-io-pipes", "remote-debugging-pipe", "remote-debugging-port", "renderer-cmd-prefix", "single-process", "ssl-key-log-file",
+  "unsafely-treat-insecure-origin-as-secure", "use-mock-keychain", "user-data-dir", "utility-and-browser", "utility-cmd-prefix", "window-size",
+  "zygote-cmd-prefix",
+]
+/// Their values add up. Any other usual switch with a value can only be replaced by leaving it out too.
+const LIST_SWITCHES = ["disable-features", "enable-blink-features", "enable-features"]
+/// They take a sandbox apart, or the isolation of sites.
+const RESERVED_FEATURES = [
+  "disable-features isolateorigins", "disable-features networkservicefileallowlist", "disable-features networkservicesandbox", "disable-features networkservicesyscallfilter",
+  "disable-features site-per-process", "disable-features siteperprocess", "enable-features networkserviceinprocess2",
+]
+const RESERVED_VARIABLES = ["ALL_PROXY", "GCONV_PATH", "GLIBC_TUNABLES", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSLKEYLOGFILE"]
+/// They keep the saved logins of the profile readable.
+const PROFILE_SWITCHES = ["password-store", "use-mock-keychain"]
+const RESERVED_HEADERS = ["connection", "content-length", "host", "transfer-encoding", "upgrade"]
+
+fn not_valid(part: String, why: String): Refusal = NoUse { code: "provider_invalid_${part}", why: "the provider's answer was not used: ${why}" }
+fn read_reply(worker: String, reply: Json): ProvidedLaunch throws Refusal {
+  reply.get("error").filter(e => e != null) ?> {
+    Some(e) => {
+      const code = PASSED_ON.find(p => p == words(e, "code")).or("unrecognized")
+      throw NoUse { code: "provider_${code}", why: "the `${worker}` worker supplied no Chromium (its code: ${code})" }
+    }
+    None => {}
+  }
+  // What the reader says could quote the reply.
+  // A name that nobody knows is a mistake of the provider, and then nothing of its answer is used.
+  const r = reply.read<ProviderReply>().filter(_r => reply.misread<ProviderReply>() == None) ?> { Some(r) => r, None => throw not_valid("reply", "it is not a build, args and env as documented") }
+  check_build(r.build)
+  const asked = r.args.then(a => a.add).or([])
+  const leave = r.args.then(a => a.drop).or([])
+  if asked.len() > MOST_SWITCHES || leave.len() > MOST_SWITCHES { throw not_valid("args", "more than ${MOST_SWITCHES} switches") }
+  let add: Switch[] = []
+  for a in asked { add.push(read_switch(a)) }
+  let drop: String[] = []
+  for d in leave {
+    const name = d.replace_match("^--", "")
+    if usual_arg(name) == None || PROFILE_SWITCHES.contains(name) { throw not_valid("args", "args.drop may name only switches the browser adds by default, and not the ones that decide how the profile's logins are encrypted") }
+    drop.push(name)
+  }
+  add.find(s => usual_arg(s.name).map(u => u.contains("=")).or(false) && !LIST_SWITCHES.contains(s.name) && !drop.contains(s.name)) ?> {
+    Some(s) => throw not_valid("args", "args.add sets --${s.name}, which the browser passes with a value of its own: drop it too to replace it")
+    None => {}
+  }
+  const variables = r.env.or(map())
+  if variables.len() > 32 { throw not_valid("env", "more than 32 variables") }
+  for v in variables.entries() { check_variable(v.key, v.value) }
+  return { worker, build: r.build, add, drop, env: variables }
+}
+fn usual_arg(name: String): String? = USUAL_ARGS.find(u => u.before("=") == name)
+fn check_build(b: ProvidedBuild) throws Refusal {
+  if !b.id.matches(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$") || ["current", "previous"].contains(b.id) { throw not_valid("build", "build.id must be 1-128 letters, digits, `.`, `_` or `-`, starting with a letter or digit, and not current or previous") }
+  const u = web_url(b.url) ?> { Some(u) => u, None => throw not_valid("build", if b.url.matches(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:") { "build.url must be https (http only on this machine's loopback)" } else { "build.url is not a URL" }) }
+  if u.user != "" || u.password != "" { throw not_valid("build", "build.url carries a user") }
+  if u.scheme != "https" && !is_this_machine(u) { throw not_valid("build", "build.url must be https (http only on this machine's loopback)") }
+  const headers = b.headers.or(map()).entries()
+  if headers.len() > 16 { throw not_valid("build", "more than 16 headers") }
+  if headers.any(h => !h.key.matches(r"^[A-Za-z0-9\-]{1,64}$") || RESERVED_HEADERS.contains(h.key.lower()) || !h.value.matches(r"^[\x20-\x7e]{0,4096}$")) { throw not_valid("build", "a build header is not a plain name and printable value") }
+  if !b.sha256.matches(r"^[0-9a-f]{64}$") { throw not_valid("build", "build.sha256 is not 64 lowercase hex digits") }
+  const inside = b.executable.len() <= 256 && !b.executable.matches(r"[\\:\x00-\x1f\x7f]") && b.executable.split("/").all(p => p != "" && p != "." && p != "..")
+  if !inside { throw not_valid("build", "build.executable must be a relative path inside the archive") }
+}
+fn is_this_machine(u: Web): Bool = u.host.lower() == "localhost" || u.host.matches(r"^127\.[0-9]+\.[0-9]+\.[0-9]+$") || u.host == "[::1]"
+fn read_switch(arg: String): Switch throws Refusal {
+  const m = arg.find_match(r"^--(?<name>[a-z0-9][a-z0-9\-]*)(?:=(?<value>[^\x00-\x1f\x7f]*))?$").filter(_m => arg.len() <= 1024) ?> { Some(m) => m, None => throw not_valid("args", "args.add holds something that is not a `--switch` or `--switch=value`") }
+  const name = m.name
+  if RESERVED_SWITCHES.contains(name) { throw not_valid("args", "args.add may not set --${name}, which the browser owns") }
+  // As Chromium reads it: what comes before `<`, `:` and `.` names the feature, and a star before it only asks for what is usual.
+  const features = m.value.or("").split(",").map(i => i.split_match("[<:.]")[0].trim().replace_match(r"^\*+", "").trim())
+  features.find(f => RESERVED_FEATURES.contains("${name} ${f.lower()}")) ?> { Some(f) => throw not_valid("args", "args.add may not name ${f} in --${name}, which the browser keeps as it is"), None => {} }
+  return { name, value: m.value }
+}
+fn check_variable(name: String, value: String) throws Refusal {
+  if !name.matches(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$") { throw not_valid("env", "an env name is not letters, digits and `_`") }
+  const big = name.upper()
+  if big.starts_with("LD_") || big.starts_with("DYLD_") || RESERVED_VARIABLES.contains(big) { throw not_valid("env", "env may not set the loader's, the C library's, a proxy's or TLS key logging's variables") }
+  if value.len() > 8192 || value.contains("\u{0}") { throw not_valid("env", "an env value is too long or holds a NUL") }
+}
+
+/// The browser's own switches with the provider's. Where both give a list, the provider's values come after.
+fn with_provided(own: String[], p: ProvidedLaunch): String[] {
+  let out = own.filter(a => !p.drop.contains(a.slice(2, a.len()).before("=")))
+  for s in p.add {
+    const at = out.find_index(a => a.slice(2, a.len()).before("=") == s.name)
+    at ?> {
+      Some(i) => { s.value ?> { Some(v) => { out[i] = if out[i].contains("=") { "${out[i]},${v}" } else { "${out[i]}=${v}" } }, None => {} } }
+      None => out.push(s.value ?> { Some(v) => "--${s.name}=${v}", None => "--${s.name}" })
+    }
+  }
+  return out
+}
+
+fn changed_reply(new: Json, old: Json): Json = new.over(old)
+test "what a provider may answer" {
+  const good: Json = {
+    build: { id: "vendor-146.0.1", url: "https://downloads.example.com/146.0.1", headers: { Authorization: "Bearer x" }, sha256: "a".repeat(64), format: "tar.gz", executable: "chrome" },
+    args: { add: ["--fingerprint=12345", "--disable-features=Foo"], drop: ["--enable-automation"] }, env: { VENDOR_LICENSE_KEY: "x" },
+  }
+  const l = read_reply("vendor", good)
+  expect l.build.format == TarGz && l.drop == ["enable-automation"] && l.env.get("VENDOR_LICENSE_KEY") == Some("x")
+  const args = with_provided(chromium_args("/p", true, true), l)
+  expect args.contains("--disable-features=TranslateUI,Foo") && args.contains("--fingerprint=12345") && !args.contains("--enable-automation")
+  expect read_reply("v", changed_reply({ more: 1 }, good)) throws NoUse
+  expect read_reply("v", { error: { code: "refused", message: "secret" } }) throws NoUse
+  for a in ["--no-sandbox", "--remote-debugging-port=1", "--lang=de", "x", "--Upper", "--disable-features=A,*IsolateOrigins<t", "--enable-features=networkserviceinprocess2:a/b"] { expect read_reply("v", changed_reply({ args: { add: [a] } }, good)) throws NoUse }
+  expect read_reply("v", changed_reply({ args: { drop: ["password-store"] } }, good)) throws NoUse
+  for n in ["LD_PRELOAD", "https_proxy", "1A"] { expect check_variable(n, "x") throws NoUse }
+  const b = l.build
+  for w in [{ ..b, id: "current" }, { ..b, url: "http://e.com/x" }, { ..b, url: "https://u:p@e.com/" }, { ..b, sha256: "A".repeat(64) }, { ..b, executable: "../x" }, { ..b, executable: "/x" }] { expect check_build(w) throws NoUse }
+  check_build({ ..b, url: "http://127.0.0.1:9/x" })
+}

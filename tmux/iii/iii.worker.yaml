@@ -1,0 +1,14 @@
+iii: v1
+name: tmux
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [tmux, terminal, multiplexer, sessions, agents, ports, console]
+description: tmux as an iii worker — list, create, rename and kill sessions and windows and move windows between sessions, see which pane runs Claude Code or Codex (working, waiting for you, idle), which runs `iii compose` and every listening port by process and pane, plus a Console page whose terminal is a live tmux client.
+scripts:
+  build: iiic build .
+  start: ./build/tmux
+dependencies:
+  configuration: "latest"
+  ade: "latest"
+  shell: "latest"

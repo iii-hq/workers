@@ -28,8 +28,13 @@ fn scoped(caller: String?, id: String): String? {
   return if id.len() > ID_BYTES || all.len() > SCOPED_ID_BYTES { None } else { Some(all) }
 }
 /// The provider of the calling session, which the harness puts in the OpenTelemetry baggage `iii.judge.provider` of each
-/// turn. A program in iii can not read its baggage yet: see the README.
-fn session_provider(): String? = None
+/// turn. Anybody can write there, so it only says which judge is preferred, and one that can be no name counts for nothing.
+fn session_provider(): String? = baggage("iii.judge.provider").filter(is_provider_name)
+fn is_provider_name(p: String): Bool = Provider.of(p) != None
+test "the judge of a session" {
+  expect is_provider_name("local-2") && is_provider_name("off")
+  for p in ["", "Local", "a b", "a::b", "a\n", "a".repeat(65)] { expect !is_provider_name(p) }
+}
 
 enum Forwarded { Reply(Json), Refused(ErrorCode) }
 /// What the provider says. A failure on the way there stays one, and is no answer of a judge.

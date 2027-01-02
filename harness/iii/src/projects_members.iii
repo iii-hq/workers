@@ -47,9 +47,9 @@ export fn projects_create as "projects::create"(
   bring_existing: Bool?,
   /// The project's Claude Code account: `{mode: "global"}` (the default) or `{mode: "pinned", account_id}`. Anything else is `invalid_account`.
   account: Json?,
-  /// The project's autocompact setting: `{mode: "inherit"}` (the default), `{mode: "off"}` or `{mode: "tokens", tokens}` with 20,000-2,000,000 tokens. Anything else is `bad_setting` or `bad_tokens`.
+  /// The project's autocompact setting (chat-projects phase 3): `{mode: "inherit"}` (the default), `{mode: "off"}` or `{mode: "tokens", tokens}` with 20,000-2,000,000 tokens. Anything else is `bad_setting` or `bad_tokens`.
   autocompact: Json?,
-  /// Whether the project's Claude Code conversations skip permission prompts: `{mode: "inherit"}` (the default: the global Chat setting), `{mode: "on"}` or `{mode: "off"}`. Anything else is `bad_setting`.
+  /// Whether the project's Claude Code conversations skip permission prompts (claude-code-skip-permissions §2): `{mode: "inherit"}` (the default: the global Chat setting), `{mode: "on"}` or `{mode: "off"}`. Anything else is `bad_setting`.
   skip_permissions: Json?,
   ..
 ): ProjectWriteAnswer throws HarnessError metadata { internal: true } {
@@ -68,9 +68,9 @@ export fn projects_update as "projects::update"(
   folders: String[]?,
   /// The project's Claude Code account: `{mode: "global"}` or `{mode: "pinned", account_id}`. Anything else is `invalid_account`.
   account: Json?,
-  /// Its accounts in other families, by family id, each as `account`. A family left out keeps the one it has.
+  /// Its accounts in other families (harness-hub D112), by family id, each as `account`. A family left out keeps the one it has.
   accounts: Map<String, Json>?,
-  /// The project's autocompact setting, checked as on create: `{mode: "inherit" | "off"}` or `{mode: "tokens", tokens}`.
+  /// The project's autocompact setting (chat-projects phase 3), checked as on create: `{mode: "inherit" | "off"}` or `{mode: "tokens", tokens}`.
   autocompact: Json?,
   /// Whether the project's Claude Code conversations skip permission prompts, checked as on create: `{mode: "inherit" | "on" | "off"}`. Left out, the stored value stays.
   skip_permissions: Json?,

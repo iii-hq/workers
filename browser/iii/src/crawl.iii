@@ -1,0 +1,346 @@
+// browser::crawl: page after page of a site, in the order in which the links are found.
+
+/// The answer holds only a few pages; `crawl::items` has them all.
+const MOST_SAMPLE = 10
+const LONGEST_PAUSE = 300000
+const MOST_ROBOTS_SKIPPED = 100
+const MOST_ROBOTS_READ = 50
+const ROBOTS_WITHIN = 10.0
+
+enum Fetcher { PlainFetcher "http", StealthyFetcher "stealthy", DynamicFetcher "dynamic" }
+/// Crawl a site from start_urls (same-domain links), extract per page; all items via browser::crawl::items.
+export fn crawl(
+  start_urls: String[]?,
+  /// single start URL (alternative to start_urls)
+  url: String?,
+  fetcher: Fetcher?,
+  selectors: Selector[]?,
+  /// only follow links on these hosts
+  allowed_domains: String[]?,
+  /// follow only links on the sites of the start URLs (default true); false follows links to any host
+  same_domain: Bool?,
+  /// also follow subdomains of those sites and of allowed_domains (default true); false keeps only the same host, www. ignored
+  include_subdomains: Bool?,
+  /// regexes searched in each link's URL path (percent-encoded, no query); when not empty, only matching links are followed. ^/docs(/|$) keeps a crawl under /docs. Start URLs are always fetched
+  include_paths: String[]?,
+  /// regexes searched in each link's URL path; a matching link is never followed, even if include_paths matches
+  exclude_paths: String[]?,
+  max_pages: Int?,
+  max_depth: Int?,
+  concurrency: Int?,
+  /// seconds to wait between crawl rounds
+  download_delay: Float?,
+  /// do not read robots.txt (default false: obey its User-agent * rules and Crawl-delay; skipped URLs come back in robots_skipped)
+  ignore_robots: Bool?,
+  /// render page body to this format
+  format: TextForm?,
+  /// strip nav/scripts/hidden before rendering
+  main_content_only: Bool?,
+  /// scope the render to this CSS subtree (e.g. a page's content div)
+  css_selector: String?,
+  include_html: Bool?,
+  /// add `metadata`: title, description, language, canonical_url and og:* tags of the page
+  include_metadata: Bool?,
+  /// add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates
+  include_links: Bool?,
+  impersonate: String?,
+  /// id for this crawl (default: random). Observe browser::on-crawl-item with args { crawl_id } before calling to receive items live; must not match a running crawl
+  crawl_id: String?,
+  /// deprecated, ignored (adds a warning): the crawl writes to no stream; use browser::crawl::items or observe browser::on-crawl-item
+  stream_name: Json?,
+  /// older name of `crawl_id`
+  group_id: Json?,
+  /// for the fetcher, as its own function takes it
+  proxy: String?,
+  headless: Bool?,
+  network_idle: Bool?,
+  solve_cloudflare: Bool?,
+  real_chrome: Bool?,
+  wait_selector: String?,
+  timeout: Float?,
+  useragent: String?,
+  ..
+): {
+  stats: CrawlStats,
+  /// a sample (at most 10) of the crawl's items; read all of them with browser::crawl::items
+  items: Json[],
+  /// deprecated echo kept for older callers: stream_name and the crawl id; nothing is written to a stream. Use crawl.id
+  stream: { name: Json, group_id: Json },
+  crawl: {
+    /// pass to browser::crawl::items, or as the crawl_id arg of a browser::on-crawl-item observer
+    id: String,
+    /// browser::crawl::items: paginated read of every retained item
+    items_function: String,
+    /// browser::on-crawl-item: observe it for live per-item events
+    function_id: String,
+    /// items readable with browser::crawl::items (less than stats.crawled when a retention cap was hit)
+    retained: Int,
+    /// item events whose browser::on-crawl-item call failed; read those items back
+    dropped_events: Int,
+  },
+  /// URLs skipped because of robots.txt, never fetched (the first 100, each cut to 500 bytes); present when any was skipped
+  robots_skipped: String[]?,
+  /// present when the request used deprecated input such as stream_name, or when robots.txt skipped an origin, set a Crawl-delay or skipped more URLs than robots_skipped lists, or when a page's links could not be read because its HTML was not parsed
+  warnings: String[]?,
+} throws BrowserError {
+  const starts = start_urls.filter(s => s.len() > 0).or(given(url) ?> { Some(u) => [u], None => throw failed("provide `start_urls`") })
+  const usual = scraping().defaults.or({})
+  const plan = CrawlPlan {
+    starts, hosts: starts.map(s => site_of(s)).compact(), domains: allowed_domains.or([]).map(d => bare_domain(d)), same: same_domain.or(true), wide: include_subdomains.or(true),
+    within: path_patterns(include_paths, "include_paths"), without: path_patterns(exclude_paths, "exclude_paths"),
+    pages: max_pages.or(20), depth: max_depth.or(2), at_once: held(concurrency.or(at_once()), 1, at_once()), pause: crawl_pause(download_delay.or(0.0)), robots: !ignore_robots.or(false),
+    fetcher: fetcher.or(PlainFetcher), http: { impersonate: if impersonate == None { usual.impersonate } else { impersonate }, proxy, timeout },
+    browser: with_defaults({ proxy, headless, network_idle, solve_cloudflare, real_chrome, wait_selector, timeout, useragent }),
+    wanted: { selectors, include_html, include_metadata, include_links, format, main_content_only: if format == None { None } else { main_content_only }, css_selector: if format == None { None } else { css_selector } },
+    room: safe_room(),
+  }
+  const id = crawl_name(crawl_id, group_id)
+  const streamed = stream_name.filter(s => says_yes(s))
+  if streamed != None { log.warn("browser::crawl called with deprecated `stream_name`; it is ignored") }
+  begin_crawl(id.text)
+  const c = walk_crawl(plan, id.text) ?> { Ok(c) => c, Err(e) => { const _kept = finish_crawl(id.text, None); throw e } }
+  const stats = CrawlStats { crawled: c.crawled, items: c.good, errors: c.crawled - c.good, stopped: if c.waiting.is_empty() { "done" } else { "max_pages" } }
+  const retained = finish_crawl(id.text, stats)
+  tell_crawl({ crawl_id: id.text, event: "done", seq: c.crawled + 1, stats: Some(stats), retained: Some(retained), dropped_events: Some(0) })
+  const warnings = (if streamed == None { [] } else { [NO_STREAM] }).concat(c.warnings)
+  return {
+    stats, items: sample_of(c.sample, plan.room), stream: { name: streamed.or("browser::crawl"), group_id: id.given },
+    crawl: { id: id.text, items_function: "browser::crawl::items", function_id: "browser::on-crawl-item", retained, dropped_events: 0 },
+    robots_skipped: Some(c.listed).filter(l => l.len() > 0), warnings: Some(warnings).filter(w => w.len() > 0),
+  }
+}
+const NO_STREAM = "stream_name is deprecated and ignored: browser::crawl writes items to no stream. Read every item with browser::crawl::items using crawl.id, or observe browser::on-crawl-item (args { crawl_id }) before calling for live items."
+
+type CrawlPlan = {
+  starts: String[],
+  /// The sites of the start pages.
+  hosts: String[],
+  domains: String[],
+  same: Bool,
+  wide: Bool,
+  within: Pattern[],
+  without: Pattern[],
+  pages: Int,
+  depth: Int,
+  at_once: Int,
+  pause: Int,
+  robots: Bool,
+  fetcher: Fetcher,
+  http: HttpAsk,
+  browser: BrowserAsk,
+  wanted: Wanted,
+  room: Int?,
+}
+/// What Python takes for true.
+fn says_yes(j: Json): Bool = ["null", "false", "0", "0.0", "\"\"", "[]", "{}"].contains(j.text()) == false
+fn crawl_name(crawl_id: String?, group_id: Json?): { text: String, given: Json } throws BrowserError {
+  given(crawl_id) ?> {
+    Some(id) => {
+      wrong_crawl_id(id) ?> { Some(why) => throw failed(why), None => {} }
+      return { text: id, given: id }
+    }
+    None => {}
+  }
+  const made = uuid().replace("-", "")
+  return group_id.filter(g => says_yes(g)) ?> { Some(g) => { text: g.string().or(python_value(g)), given: g }, None => { text: made, given: made } }
+}
+fn bare_domain(d: String): String = web_url("http://${d}").map(u => u.host.lower()).or(d.lower())
+fn crawl_pause(seconds: Float): Int {
+  const most = if is_safe() { 300.0 } else { 1000000000.0 }
+  return int(max(min(seconds, most), 0.0) * 1000.0)
+}
+fn path_patterns(all: String[]?, name: String): Pattern[] throws BrowserError {
+  let out: Pattern[] = []
+  for p in all.or([]) { out.push(p.pattern() ?> { Some(x) => x, None => throw failed("invalid `${name}`: not a regular expression that this worker knows: ${p}") }) }
+  return out
+}
+
+// ── the walk
+
+/// `instead_of`: the page that led to `url`, and is fetched again once robots.txt allows it.
+type CrawlStep = { url: String, depth: Int, instead_of: String? }
+type CrawlWalk = {
+  waiting: CrawlStep[],
+  seen: Set<String>,
+  sample: PageAnswer[],
+  crawled: Int,
+  good: Int,
+  /// How many were begun.
+  begun: Int,
+  at_once: Int,
+  pause: Int,
+  /// What was read of each robots.txt; where it could not be read, the file is only in `tried`.
+  rules: Map<String, Robots>,
+  tried: Set<String>,
+  skipped: Set<String>,
+  listed: String[],
+  warnings: String[],
+  slowed: Bool,
+  full: Bool,
+  unread: Bool,
+}
+type Crawled = { url: String, depth: Int, page: Fetched?, error: String }
+/// What one step of the queue came to.
+enum NextStep { GoOn, Skipped, NotNow }
+
+fn walk_crawl(plan: CrawlPlan, id: String): CrawlWalk throws BrowserError {
+  let c = CrawlWalk {
+    waiting: plan.starts.map(s => { url: s, depth: 0 }), seen: set(), sample: [], crawled: 0, good: 0, begun: 0, at_once: plan.at_once, pause: plan.pause,
+    rules: map(), tried: set(), skipped: set(), listed: [], warnings: [], slowed: false, full: false, unread: false,
+  }
+  for s in plan.starts { c.seen.add(s) }
+  const box: Mailbox<Crawled> = mailbox("crawl ${uuid()}")
+  let running = 0
+  let round_over = false
+  while true {
+    while running < c.at_once && c.begun < plan.pages && c.waiting.len() > 0 {
+      const step = c.waiting[0]
+      c.waiting = c.waiting.slice(1, c.waiting.len())
+      const next = if plan.robots { asked_robots(mut c, step, running == 0) } else { GoOn }
+      if next == Skipped { continue }
+      if next == NotNow { c.waiting = [step].concat(c.waiting); break }
+      if round_over && c.pause > 0 { sleep(c.pause) }
+      round_over = false
+      c.begun = c.begun + 1
+      running += 1
+      crawl_one(plan, { ..step, url: step.instead_of.or(step.url) }, if plan.robots { Some(c.rules) } else { None }, box) with { wait: false }
+    }
+    if running == 0 { break }
+    // All that are ready count as one round.
+    let ready = box.take(1000)
+    while ready == None { ready = box.take(1000) }
+    while true {
+      const got = ready ?> { Some(g) => g, None => break }
+      running -= 1
+      took_page(mut c, plan, id, got)
+      ready = box.take(0)
+    }
+    round_over = true
+  }
+  if c.skipped.len() > MOST_ROBOTS_SKIPPED { c.warnings.push("robots.txt skipped ${c.skipped.len()} URLs; robots_skipped lists the first ${MOST_ROBOTS_SKIPPED}") }
+  return c
+}
+fn crawl_one(plan: CrawlPlan, step: CrawlStep, rules: Map<String, Robots>?, box: Mailbox<Crawled>) {
+  box.put(crawl_page(plan, step.url, rules) ?> {
+    Ok(p) => { url: step.url, depth: step.depth, page: Some(p), error: "" }
+    Err(e) => { url: step.url, depth: step.depth, page: None, error: e.message }
+  })
+}
+fn crawl_page(plan: CrawlPlan, url: String, rules: Map<String, Robots>?): Fetched throws BrowserError {
+  if plan.fetcher == PlainFetcher {
+    const h = http_plan(plan.http, is_safe())
+    return http_page(url, { ..h, robots: rules })
+  }
+  const p = browser_plan(plan.browser)
+  allow_plan(p)
+  return alone(url, { ..p, robots: rules }, plan.fetcher == StealthyFetcher)
+}
+fn took_page(mut c: CrawlWalk, plan: CrawlPlan, id: String, got: Crawled) {
+  if got.page == None && got.error.starts_with(NOT_LED) {
+    // The page that it leads to is looked up like any other; when robots.txt allows it, this one is fetched again.
+    c.begun = c.begun - 1
+    c.waiting = [CrawlStep { url: got.error.slice(NOT_LED.len(), got.error.len()), depth: got.depth, instead_of: Some(got.url) }].concat(c.waiting)
+    return
+  }
+  const item = got.page ?> { Some(p) => crawl_item(mut c, plan, got, p), None => not_fetched(got.url, got.error) }
+  c.crawled = c.crawled + 1
+  if item.error == None { c.good = c.good + 1 }
+  keep_item(id, item)
+  tell_item(id, c.crawled, item)
+  if c.sample.len() < MOST_SAMPLE { c.sample.push(item) }
+}
+fn crawl_item(mut c: CrawlWalk, plan: CrawlPlan, got: Crawled, p: Fetched): PageAnswer {
+  const a = page_answer(p, plan.wanted, plan.room) ?> { Ok(a) => a, Err(e) => not_fetched(got.url, e.message) }
+  // A page that is too large to write still has links. Any other fault would come back on every page that they lead to.
+  if got.depth < plan.depth && a.error.map(e => e.starts_with("HTML not rendered: ")).or(true) { follow_links(mut c, plan, got, p) }
+  if a.error != None { return a }
+  return { url: got.url, status: a.status, extracted: a.extracted.filter(e => says_yes(e)), content: a.content, html: a.html, metadata: a.metadata, links: a.links }
+}
+fn follow_links(mut c: CrawlWalk, plan: CrawlPlan, got: Crawled, p: Fetched) {
+  const d = read_html(p.html) ?> {
+    Ok(d) => d
+    Err(e) => {
+      if !c.unread { c.unread = true; c.warnings.push("links of ${got.url.take(500)} were not followed: ${e.message}; the same holds for any later page past that limit") }
+      return
+    }
+  }
+  for l in links_of(d, base_of(d, p.url)) {
+    if c.seen.has(l) || !may_follow(plan, l) { continue }
+    c.seen.add(l)
+    c.waiting.push({ url: l, depth: got.depth + 1 })
+  }
+}
+fn may_follow(plan: CrawlPlan, link: String): Bool {
+  const u = web_url(link) ?> { Some(u) => u, None => return false }
+  const host = authority(u).lower()
+  const near = if plan.domains.len() > 0 {
+    plan.domains.any(d => if plan.wide { host == d || host.ends_with(".${d}") } else { is_same_host(host, d) })
+  } else {
+    !plan.same || plan.hosts.any(h => if plan.wide { is_same_site(host, h) } else { is_same_host(host, h) })
+  }
+  return near && !plan.without.any(p => p.fits(u.path)) && (plan.within.is_empty() || plan.within.any(p => p.fits(u.path)))
+}
+fn sample_of(items: PageAnswer[], room: Int?): Json[] = items.map(i => {
+  const j: Json = room ?> { Some(r) => held_to(i, r / max(items.len(), 1)), None => i }
+  return j
+})
+
+// ── robots.txt
+
+/// Reads the robots.txt of a new origin only while no page is on its way, so that the ones after it know its rules.
+fn asked_robots(mut c: CrawlWalk, step: CrawlStep, idle: Bool): NextStep {
+  const u = web_url(step.url) ?> { Some(u) => u, None => return GoOn }
+  const at = robots_place(u)
+  if !c.tried.has(at.file) {
+    if c.tried.len() >= MOST_ROBOTS_READ {
+      if !c.full { c.full = true; c.warnings.push("robots.txt was read for ${MOST_ROBOTS_READ} origins; URLs on further origins were skipped") }
+    } else {
+      if !idle { return NotNow }
+      c.tried.add(at.file)
+      read_robots(at.file) ?> {
+        Ok(r) => { c.rules.set(at.file, r); heed_delay(mut c, at.file, r) }
+        Err(e) => c.warnings.push("robots.txt at ${at.file} is unreachable (${e.message.take(200)}); every URL on that origin was skipped; pass ignore_robots: true to crawl it anyway")
+      }
+    }
+  }
+  if c.rules.get(at.file).map(r => robots_allow(r, at.path)).or(false) { return GoOn }
+  // Many pages can lead to the same address.
+  if !c.skipped.has(step.url) {
+    c.skipped.add(step.url)
+    if c.listed.len() < MOST_ROBOTS_SKIPPED { c.listed.push(step.url.take(500)) }
+  }
+  return Skipped
+}
+fn heed_delay(mut c: CrawlWalk, file: String, r: Robots) {
+  const d = min(r.delay ?> { Some(d) => d, None => return }, LONGEST_PAUSE)
+  if !c.slowed {
+    c.slowed = true
+    const s = seconds_text(d)
+    c.warnings.push("robots.txt at ${file} asks for Crawl-delay ${s} s; the crawl now starts one page at a time, at least ${s} s apart")
+  }
+  c.pause = max(c.pause, d)
+  c.at_once = 1
+}
+fn seconds_text(ms: Int): String = if ms % 1000 == 0 { "${ms / 1000}" } else { "${ms / 1000}.${"${ms % 1000}".pad_start(3, "0").replace_match("0+$", "")}" }
+/// Always as strict as safe mode. A host that must not be reached has no rules: its pages then say so themselves.
+fn read_robots(file: String): Robots throws BrowserError {
+  const u = web_url(file) ?> { Some(u) => u, None => return no_rules() }
+  checked_address(u, loopback_allowed()) ?> { Ok(_) => {}, Err(BlockedHost { why: _ }) => { return no_rules() }, Err(e) => throw failed(e.message) }
+  const p = http_page(file, http_plan({ timeout: ROBOTS_WITHIN }, true))
+  const status = p.status.or(0)
+  if status >= 200 && status < 300 { return robots_of(p.html) }
+  if status >= 300 && status < 500 { return no_rules() }
+  throw failed("HTTP ${status}")
+}
+
+test "which links a crawl follows" {
+  const plan = CrawlPlan {
+    starts: [], hosts: ["www.e.com"], domains: [], same: true, wide: true, within: path_patterns(Some(["^/docs(/|$)"]), "include_paths"), without: path_patterns(Some(["\\.pdf$"]), "exclude_paths"),
+    pages: 20, depth: 2, at_once: 2, pause: 0, robots: false, fetcher: PlainFetcher, http: {}, browser: {}, wanted: {}, room: None,
+  }
+  expect may_follow(plan, "https://e.com/docs/a?x=.pdf") && may_follow(plan, "https://a.e.com/docs") && !may_follow(plan, "https://e.com/docsx") && !may_follow(plan, "https://e.com/docs/a.pdf") && !may_follow(plan, "https://o.com/docs")
+  expect !may_follow({ ..plan, wide: false }, "https://a.e.com/docs") && may_follow({ ..plan, same: false }, "https://o.com/docs") && !may_follow({ ..plan, domains: ["o.com"] }, "https://e.com/docs")
+  expect path_patterns(Some(["("]), "include_paths") throws Failed
+  expect bare_domain("M\u{fc}nchen.example") == "xn--mnchen-3ya.example" && seconds_text(1500) == "1.5" && seconds_text(2000) == "2"
+  expect crawl_name(None, Some(true)).text == "True" && crawl_name(Some("a"), Some("b")).text == "a"
+}

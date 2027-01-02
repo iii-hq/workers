@@ -1,0 +1,20 @@
+// What a code is called on the page.
+
+const TITLES = [
+  ["MISSING_WORKER_DIRECTORY", "A worker directory is missing"], ["LOCK_MISSING", "iii cloud picked the worker versions"], ["WORKER_VERSION_REFUSED", "iii cloud could not use a worker version"],
+  ["INVALID_COMPOSE_FILE", "The compose file is not valid"], ["MANIFEST_NOT_FOUND", "The compose file was not found"], ["INVALID_CLOUD_BLOCK", "The cloud: block is not valid"],
+  ["PLURAL_FILENAME", "The compose file name is plural"], ["PATH_OUTSIDE_BUNDLE", "A path:// folder is outside the repository"], ["RUNTIME_UNSUPPORTED", "The runtime is not supported"],
+  ["LITERAL_CREDENTIAL", "A credential is written in the file"], ["SECRET_MISSING", "A secret has no value"], ["MULTIPLE_HTTP_GROUPS", "More than one group runs http"], ["UNGROUPED_WORKER", "A worker is in no group"],
+  ["SQLITE_UNSUPPORTED", "SQLite is not supported"], ["SQLITE_DEFAULT_REPLACED", "SQLite is replaced by Postgres"], ["ENV_FILE_MISSING", "A referenced .env file is missing"],
+  ["LOCAL_CONFIG_NOT_SET", "The workers' config isn't in iii cloud yet"], ["EMPTY_DEFAULT_VARIABLE", "A variable defaults to empty"], ["HEALTHCHECK_FAILED", "The health check failed"],
+  ["RELEASE_FAILED", "The release command failed"], ["BUILD_FAILED", "The build failed"], ["DATABASE_NOT_MANAGED", "The database is not managed by iii cloud"], ["BASE_NOT_IN_HISTORY", "The base branch moved on"],
+  ["UNCOMMITTED_CHANGES", "There are changes that are not committed"], ["HTTP_WORKER_NOT_PACKAGE", "The http worker is not package://http"], ["OLD_ATTEMPT_COMMITS", "These commits come from an earlier try"],
+  ["RUN_COMMAND_NOT_IN_IMAGE", "A command uses a tool the runtime's image does not have"], ["COMMAND_PRINTS_ENVIRONMENT", "A command prints the whole environment"], ["RUN_LEFT_FILES", "The local run left files changed in the worktree"],
+  ["BROUGHT_FILES", "The worktree holds copies of files from your folder"], ["BROUGHT_FILES_COMMIT", "A commit holds files copied from your folder"], ["GH_NOT_LOGGED_IN", "GitHub's gh is not logged in"],
+  ["ENGINE_VERSION_NOT_COMPARED", "The iii version here was not compared with the cloud's"], ["COMPOSE_FILE_NOT_READ", "The compose file was not checked here"], ["SIGN_IN_REQUIRED", "Not signed in to iii cloud"],
+]
+fn title_for(code: String): String {
+  TITLES.find(t => t[0] == code) ?> { Some(t) => { return t[1] }, None => {} }
+  const words = code.replace("_", " ").lower()
+  return "${words.take(1).upper()}${words.slice(1, words.len())}"
+}

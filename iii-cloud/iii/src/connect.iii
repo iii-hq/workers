@@ -36,7 +36,7 @@ fn summary_of(s: ConnStatus): String = s ?> {
   Failed => "iii cloud sign-in failed"
 }
 fn set_connection(conn: CloudConnection) {
-  const terminal = conn.status != Waiting
+  const terminal = conn.status != ConnStatus.Waiting
   const had = record("check")
   keep(s => {
     let next = s
@@ -73,7 +73,7 @@ export fn connect(
   team_id: String? = None,
   /// Only for an older cloud without `GET /keys/self`: the key's environment.
   environment_id: String? = None,
-): CloudConnection metadata { trace_hidden: true } {
+): CloudConnection metadata { trace_hidden: true } throws No misread (why) => invalid(why) execution { unobservable } {
   if method == Browser {
     if secret != None || team_id != None || environment_id != None { throw invalid("method browser takes no other field") }
     return start_browser()
@@ -82,7 +82,7 @@ export fn connect(
   return connect_key(name, team_id, environment_id)
 }
 /// The page's own: sign out of iii cloud. Stops a sign-in that is waiting for approval and forgets the stored credential; the vault's secret stays. Answers the connection with status signed_out. Agents never call it.
-export fn disconnect(): CloudConnection {
+export fn disconnect(): CloudConnection throws No misread (why) => invalid(why) execution { unobservable } {
   guard("iii-cloud::disconnect")
   forget_sign_in()
   const out = signed_out(config.cloud_url)
@@ -95,7 +95,7 @@ fn device_name(host: String): String {
   const plain = "iii-cloud worker on ${host}".split_match(r"[\p{Cc}\x{AD}\x{600}-\x{605}\x{61C}\x{6DD}\x{70F}\x{180E}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2064}\x{2066}-\x{206F}\x{FEFF}\x{FFF9}-\x{FFFB}\x{E0001}\x{E0020}-\x{E007F}]").join("")
   return plain.chars().take(64).join("")
 }
-fn waits_still(conn: CloudConnection): Bool = conn.status == Waiting && Waits.get("now") != None && conn.device.then(d => d.expires_at.time()).map(t => t > now()).or(false)
+fn waits_still(conn: CloudConnection): Bool = conn.status == ConnStatus.Waiting && Waits.get("now") != None && conn.device.then(d => d.expires_at.time()).map(t => t > now()).or(false)
 fn start_browser(): CloudConnection throws No {
   const waiting = connection()
   if waits_still(waiting) { return waiting }
@@ -194,7 +194,7 @@ fn connect_key(secret: String, team_id: String?, environment_id: String?): Cloud
 /// Goes on with a sign-in that waited when the worker stopped.
 fn resume() {
   const conn = connection()
-  if conn.status != Waiting { return }
+  if conn.status != ConnStatus.Waiting { return }
   const left = conn.device.then(d => d.expires_at.time()).map(t => (t - now()) / 1000).or(0)
   const pending = record("pending_device")
   const code = pending.then(p => p.at(0)).then(c => c.string()) ?> { Some(c) if left > 0 => c, _ => { return set_connection(sign_in_failed(conn.cloud_url, trouble("DEVICE_CODE_EXPIRED", CODE_EXPIRED))) } }

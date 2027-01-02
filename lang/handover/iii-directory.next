@@ -1,0 +1,11 @@
+# iii-directory
+
+Everything is written but what the README names under "Not there yet". `iiic check` is clean, `iiic test`: 63 of 63. Never run with an
+engine, the registry, Compose or `shell`.
+
+Left, in this order:
+1. kits/claude.rs (1636 lines: the skills folders of other coding agents, with their ownership markers and locks), and what plan.rs,
+   apply.rs, service.rs and auto.rs do with them (`claude_*`, `Job::Copies`, repair of the same version). `is_native` in
+   kit_files.iii is where such paths are left out now, `NO_TARGET` in kit_plan.iii is what the answers say.
+2. The reranker of functions/search_semantic.rs: gap 7.
+3. Gap 9, when `observe(..)` is there.

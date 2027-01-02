@@ -84,7 +84,7 @@ fn keep_sent(r: Running, b: Box, sent: SentMessage, o: Out, at: Int) throws WaEr
 
 test "who a message goes to" {
   expect recipient(" +1 (555) 123-4567 ") == "+15551234567" && recipient("US.ENT.ab1") == "US.ENT.ab1" && conversation("group:Ab=") == "group:Ab="
-  for wrong in ["123456", "0123456789", "15551234567@s.whatsapp.net", "us.abc", "+1555123456x", "1234567890123456"] { expect recipient(wrong) throws Plain }
+  for wrong in ["123456", "0123456789", "15551234567@s.whatsapp.net", "us.abc", "+1555123456x", "1234567890123456"] { expect recipient(wrong) throws Uncoded }
   const to = To { chat_id: "15551234567", reply_to_message_id: Some("wamid.1"), recipient_identity_key_hash: None }
   expect addressed(to, { type: "text" }) == { messaging_product: "whatsapp", recipient_type: "individual", to: "+15551234567", type: "text", context: { message_id: "wamid.1" } }
   expect addressed(To { ..to, recipient_identity_key_hash: Some("a b") }, {}) throws Bad

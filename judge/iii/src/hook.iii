@@ -103,7 +103,23 @@ export fn pre_generate as "mentions::pre-generate"(
 }
 // A mention that could not be resolved never stops a turn: `fail_open`. Only what this reads is asked for, not the whole
 // prompt with every schema.
-harness::hook::on-pre-generate { priority: 100, timeout_ms: 3000, on_error: "fail_open", input: ["generate.messages", "generate.tools[].name"] } ~> pre_generate
+fn watch_generations() {
+  if !is_on() { return }
+  observe(uuid(), "harness::hook::on-pre-generate", to: pre_generate, args: { priority: 100, timeout_ms: 3000, on_error: "fail_open", input: ["generate.messages", "generate.tools[].name"] }, capture: [], news: hook_told)
+  log.info("mention resolution observes agent generations")
+}
+/// A harness from before `input` refuses it, and is asked again for everything.
+fn hook_told(id: String, state: ObserverState) {
+  state ?> {
+    Failed { code } => {
+      if code != "INVALID_ARGS" && code != "CONFIG_ERROR" { return }
+      // Leave no refused observer behind to show as an error.
+      unobserve(id)
+      observe(uuid(), "harness::hook::on-pre-generate", to: pre_generate, args: { priority: 100, timeout_ms: 3000, on_error: "fail_open" }, capture: [])
+    }
+    _ => {}
+  }
+}
 
 fn wrote(text: String): Json = { role: "user", content: [{ type: "text", text }] }
 fn told_of(id: String): ResolvedMention = outcome(ticket(id), Some(tickets()), Found(MentionView { id, label: "x", summary: Some("Kanban ticket ${id} \"Fix login\"") }), None)

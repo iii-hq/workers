@@ -1,0 +1,130 @@
+// The history of each series, in memory: a point a second for 2 minutes, one for 10 seconds for 15 minutes, one a minute for an
+// hour, and one a quarter of an hour for a day. A point belongs to a slot of the clock, and is the mean of what fell into it. A
+// closed mean is one value of the next coarser row. The open slot counts too, with the mean so far.
+
+const STEPS = [1000, 10000, 60000, 900000]
+const KEPT = [120, 90, 60, 96]
+/// `points` are the closed means up to the slot `head`, the newest last, and None where nothing was measured.
+type Row = { points: Float?[], head: Int, open: Int, sum: Float, n: Int }
+type Mean = { slot: Int, value: Float }
+
+resource Rows = memory<Row>() aside
+/// When a value last came to a series, and 0 for none yet.
+resource Series = memory<Int>() aside
+/// When the last sample was taken: where each window ends.
+resource Marked = memory<Int>() aside
+
+fn slot_of(at: Int, step: Int): Int = (at - at.mod(step)) / step
+fn empty_row(): Row = { points: [], head: 0, open: 0, sum: 0.0, n: 0 }
+fn row(k: Int, key: String): Row = Rows.get("${k} ${key}").or(empty_row())
+
+/// Puts a value into its slot, and gives the mean of the slot before when that one is over. What comes too late is left out.
+fn add(k: Int, key: String, slot: Int, value: Float): Mean? {
+  const r = row(k, key)
+  if r.n > 0 && slot < r.open { return None }
+  if r.n == 0 || slot == r.open { Rows.set("${k} ${key}", { ..r, open: slot, sum: r.sum + value, n: r.n + 1 }); return None }
+  const mean = r.sum / float(r.n)
+  let points = r.points
+  if !points.is_empty() { for s in 0..min(r.open - r.head - 1, KEPT[k]) { points.push(None) } }
+  points.push(Some(mean))
+  Rows.set("${k} ${key}", { points: points.skip(max(0, points.len() - KEPT[k])), head: r.open, open: slot, sum: value, n: 1 })
+  return Some({ slot: r.open, value: mean })
+}
+/// One value. `fine`: somebody observes, so it is a point of a second too.
+fn push_value(key: String, at: Int, value: Float, fine: Bool) {
+  if !value.is_finite() { return }
+  Series.set(key, at)
+  if fine { const closed = add(0, key, slot_of(at, STEPS[0]), value) }
+  let carry: Mean? = Some({ slot: slot_of(at, STEPS[1]), value })
+  for k in 1..4 {
+    const m = carry ?> { Some(m) => m, None => return }
+    carry = add(k, key, m.slot, m.value).map(c => if k < 3 { Mean { slot: slot_of(c.slot * STEPS[k], STEPS[k + 1]), value: c.value } } else { c })
+  }
+}
+fn point(k: Int, key: String, slot: Int): Float? throws Never {
+  const r = row(k, key)
+  let sum = if r.n > 0 && r.open == slot { r.sum } else { 0.0 }
+  let n = if r.n > 0 && r.open == slot { r.n } else { 0 }
+  if k >= 2 {
+    const below = row(k - 1, key)
+    if below.n > 0 && slot_of(below.open * STEPS[k - 1], STEPS[k]) == slot {
+      point(k - 1, key, below.open) ?> { Some(v) => { sum += v; n += 1 }, None => {} }
+    }
+  }
+  if n > 0 { return Some(sum / float(n)) }
+  const i = r.points.len() - 1 - (r.head - slot)
+  return if slot > r.head || i < 0 { None } else { r.points.get(i).then(p => p) }
+}
+
+/// Makes these series known, and forgets those that no value reached for longer than a day.
+fn keep_series(keys: String[]) {
+  for key in keys { if Series.get(key) == None { Series.set(key, 0) } }
+  for key in Series.keys() {
+    const at = Series.get(key).or(0)
+    if at > 0 && now() - at > (KEPT[3] + 1) * STEPS[3] && !keys.contains(key) {
+      Series.delete(key)
+      for k in 0..4 { Rows.delete("${k} ${key}") }
+    }
+  }
+}
+
+/// The window `system::history` answers.
+enum Window {
+  /// The last minute, a point a second (only while observed).
+  M1 "1m",
+  /// The last 15 minutes, a point every 10 seconds.
+  M15 "15m",
+  /// The last hour, a point a minute.
+  H1 "1h",
+  /// The last 24 hours, a point every 15 minutes.
+  H24 "24h",
+}
+type History = {
+  window: Window,
+  /// Seconds between points.
+  step_s: U32,
+  /// The start of the newest point's slot, ms since the epoch; each earlier point is `step_s` before the next.
+  end_at: Int,
+  /// Each asked series that exists: its points, oldest first, `null` for a gap (nothing sampled then). Every array has the window's length (60, 90, 60 or 96).
+  series: Map<String, Float?[]>,
+}
+
+/// History of the machine's series for a window: 1m (a point a second, only while system::on-sample is observed), 15m (10 s), 1h (1 min) or 24h (15 min). Keys: cpu, ram, swap, gpu, vram, space, psi.cpu, psi.mem, psi.io, battery (%), load, temp (°C), power.gpu (every GPU), power.cpu (W), disk.read, disk.write, net.rx, net.tx (B/s), and <key>:<device> per device (cpu:3, temp:nvme0, temp:gpu:card1, fan:gpu:card1 in RPM, gpu:card1, power.gpu:card1, space:/, net.rx:enp8s0). A series the machine lacks is absent. Empty series: all. Gaps are null; memory only, a restart starts empty.
+export fn history(
+  /// Series keys (`cpu`, `ram`, `gpu:card1`, `net.rx`, `space:/`...). Empty or missing: every series. Unknown keys are left out of the answer.
+  series: String[] = [],
+  window: Window,
+  ..
+): History {
+  const k = window ?> { M1 => 0, M15 => 1, H1 => 2, H24 => 3 }
+  const points = if k == 0 { 60 } else { KEPT[k] }
+  const end = slot_of(Marked.get("").or(0), STEPS[k])
+  const keys = (if series.is_empty() { Series.keys() } else { series.filter(s => Series.get(s).is_some()) }).unique().sorted()
+  let out: Map<String, Float?[]> = map()
+  for key in keys {
+    let line: Float?[] = []
+    for i in 0..points { line.push(rounded(point(k, key, end - (points - 1 - i)), places_of(key))) }
+    out.set(key, line)
+  }
+  return { window, step_s: u32(STEPS[k] / 1000), end_at: end * STEPS[k], series: out }
+}
+/// How many figures after the point a series has: tenths for percents and degrees, hundredths for the load, whole bytes.
+fn places_of(key: String): Int = if key == "load" { 2 } else if key == "battery" || key.matches(r"^(disk\.|net\.|fan:)") { 0 } else { 1 }
+
+test "means go up from row to row" {
+  for i in 0..13 { push_value("cpu", 1200000 + i * 10000, float(i), true) }
+  Marked.set("", 1320000)
+  const h = history(["cpu", "nobody"], H1)
+  expect h.series.keys() == ["cpu"] && h.end_at == 1320000 && h.step_s == 60
+  const line = h.series.get("cpu")?
+  expect line.len() == 60 && line[59] == Some(12.0) && line[58] == Some(8.5) && line[57] == Some(2.5) && line[56] == None
+  const quarter = history(["cpu"], H24).series.get("cpu")?
+  expect quarter[95] == Some(5.5)
+}
+test "a gap stays one" {
+  push_value("ram", 5000, 1.0, true)
+  push_value("ram", 8000, 4.0, true)
+  push_value("ram", 9000, 5.0, true)
+  Marked.set("", 9000)
+  expect history(["ram"], M1).series.get("ram")?.skip(54) == [None, Some(1.0), None, None, Some(4.0), Some(5.0)]
+}

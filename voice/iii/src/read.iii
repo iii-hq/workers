@@ -1,0 +1,208 @@
+// `voice::speak`: a text to sound, which goes back to who asked. Nothing plays on this machine.
+
+enum TextFormat { Markdown "markdown", AsWritten "plain" }
+type Spoken = { backend: String, speech_id: String, played: Bool = false, audio_base64: String?, mime: String?, voice: String?, duration_secs: Float? }
+
+/// Markdown as it is read. Without a parser for it (see README) only a text goes through in which nothing is Markdown, a link or a path.
+fn markdown_text(text: String): String throws VoiceError {
+  const words = text.words()
+  const marked = text.matches(r"[*_~`\[\]<>&|#\\=/@:+]") || text.matches(r"(^|\n)(    |\t|\s*([-]|\d+[.)])(\s|$))") || text.matches(r"(^|\n)\s*-{2,}") || words.any(w => w.matches(r"\w\.\w"))
+  if marked { throw Said { why: "reading Markdown, links and paths is not in this worker yet; pass plain text with text_format=plain" } }
+  return words.join(" ")
+}
+fn clipped(text: String): String throws VoiceError {
+  const t = text.trim()
+  const most = config.tts.max_speak_chars
+  if t == "" { throw Said { why: "text is empty" } }
+  if t.char_count() > most { throw Said { why: "text is ${t.char_count()} characters, over the ${most}-character cap (tts.max_speak_chars)" } }
+  return t
+}
+
+/// Synthesize text and return audio_base64 plus mime to the requesting caller. Every backend (host, piper, openai, router) returns audio for client-side playback; nothing plays on the worker machine. Markdown formatting is omitted by default; set text_format=plain for literal text. host uses say/espeak; piper uses a local neural voice, the one in voice or an installed one of language. duration_secs is the length of the audio.
+export fn speak(
+  /// What to say. Markdown is converted to prose before tts.max_speak_chars is applied.
+  text: String,
+  /// `markdown` (default) removes presentation syntax; `plain` keeps literal symbols.
+  text_format: TextFormat = Markdown,
+  /// Voice name for the backend; empty uses the configured default. On Piper, the id of a voice in `voice::models::list`, refused with that voice to download when it is not installed.
+  voice: String?,
+  /// Speaking rate in words per minute (host backend).
+  rate_wpm: Int?,
+  /// BCP-47 language of the text. Piper keeps the configured voice when it speaks the language, else reads with an installed one that does, and refuses with the voice to download when there is none. On the router backend it reaches the provider, for multilingual voices. The country chosen for the language (voice::choices::set, `accents`) takes the place of its region; without one, a region asks for no accent.
+  language: String?,
+  /// Speaking-rate multiplier from 0.25 to 4.0; 1.0 is the voice's own pace (router backend).
+  speed: Float?,
+  /// Who the person said yes to: the text goes to no other service, and is refused with `not_agreed` and that service. As in `voice::dictation::start`; absent, nothing is refused.
+  agreed: String[]?,
+): Spoken throws VoiceError metadata { title: "Read a text aloud" } execution { unobservable } {
+  refuse_paid_step("voice::speak", Side::Reading)
+  speed.filter(s => !(s >= 0.25 && s <= 4.0)) ?> { Some(s) => throw Said { why: "speed must be between 0.25 and 4, got ${s}" }, None => {} }
+  const who = held(Side::Reading, agreed)
+  const said_ = clipped(if text_format == TextFormat::AsWritten { text } else { markdown_text(text) })
+  const accent = accent_for(language)
+  const tongue = accent ?> { Some(a) => Some(a), None => language }
+  return who.tts ?> {
+    Off => throw refusal(side_off(Side::Reading))
+    Router => router_reads(who, said_, voice, tongue, speed)
+    Openai => server_reads(who.server, said_, voice)
+    Piper => piper_reads(said_, voice, tongue, accent)
+    Host => host_reads(said_, voice, rate_wpm)
+  }
+}
+fn spoken(backend: String, sound: Bytes, mime: String): Spoken = { backend, speech_id: "s_${uuid().replace("-", "")}", audio_base64: sound.base64(), mime, duration_secs: encoded_secs(sound) }
+
+fn router_reads(who: Held, text: String, voice: String?, language: String?, speed: Float?): Spoken throws VoiceError {
+  const named_ = voice.then(v => some_text(v)) ?> { Some(v) => Some(v), None => some_text(tts_router().voice) }
+  let input: Json = { model: or_null(some_text(who.model)), text, voice: or_null(named_), format: some_text(tts_router().format).or("mp3") }
+  language.then(l => some_text(l)) ?> { Some(l) => { input = with_fields(input, { language: l }) }, None => {} }
+  speed ?> { Some(s) => { input = with_fields(input, { speed: s }) }, None => {} }
+  const r = ask_router(Side::Reading, who, "router::speak", input, 120000)
+  const sound = word(r, "audio_base64").trim().from_base64() ?> { Some(b) => b, None => throw Said { why: "router::speak returned audio that is not base64" } }
+  return spoken("router", sound, r.get("mime").then(m => m.string()).or("audio/mpeg"))
+}
+fn server_reads(s: Server, text: String, voice: String?): Spoken throws VoiceError {
+  const body: Json = { model: s.model, input: text, voice: voice.then(v => some_text(v)).or(s.voice), response_format: "mp3" }
+  const settings = "tts.openai.base_url, tts.openai.model (`${s.model}`) and tts.openai.voice"
+  const got = ask_server(s, "/audio/speech", "application/json", body.text().bytes(), text, settings, 120000)
+  if !got.whole { throw Said { why: "synthesized speech exceeds the 64 MiB audio limit" } }
+  if got.body.len() == 0 { throw Said { why: "speech endpoint returned no audio" } }
+  return spoken("openai", got.body, header(got.head, "content-type").or("audio/mpeg"))
+}
+
+// ── the programs of this machine, which the shell worker runs: unobserved, since the text goes through
+
+const HOST_MISSING = "Install espeak-ng on the engine's machine to use the computer's own voice."
+const PIPER_MISSING = "Piper is not installed: install piper-tts on the engine's machine, and set tts.piper.command when it is not on the PATH."
+fn program_missing(why: String): VoiceError = refusal({ code: "program_missing", message: why, for: Side::Reading, ways_out: [WayOut::Choose] })
+/// Where a program is, as a shell finds it.
+fn program_at(name: String): String? {
+  const n = name.trim()
+  if n.contains("/") { return Some(absolute(n)).filter(p => file_at(p).exists()) }
+  return env("PATH").or("").split(":").filter(d => d.starts_with("/")).map(d => "${d}/${n}").find(p => n != "" && file_at(p).exists())
+}
+/// Stands for the file to write among the arguments.
+const OUT = "{out}"
+/// Runs it with the text as its input, and gives the WAV file it wrote. Each call has a folder of its own, which goes away with it.
+fn synthesized(program: String, args: String[], text: String, voice: String, setting: String, within: Int): Bytes throws VoiceError {
+  const dir = file_at("/tmp/voice-${uuid()}")
+  dir.make_folder() ?> { Ok(_) => {}, Err(e) => throw Said { why: "create speech directory: ${e.message}" } }
+  using d = dir then put_away(d)
+  const out = dir.at("speech.wav")
+  const r: Json = call("shell::program::run", { program, args: args.map(a => if a == OUT { out.path } else { a }), stdin: "${text}\n", timeout_ms: within }) with { timeout: within + 5000 } ?> { Ok(r) => r, Err(e) => throw Said { why: "spawn speech synthesizer: ${e.code}" } }
+  if r.get("timed_out") == Some(true) { throw Said { why: "local speech synthesis timed out after ${within / 1000} seconds" } }
+  const code = r.get("exit_code").then(c => c.int()) ?> { Some(c) => c, None => -1 }
+  if code != 0 { throw Said { why: "speech synthesizer failed (exit status: ${code}): ${printed(word(r, "stderr"), [text, voice], program, setting)}" } }
+  const size = out.info() ?> { Ok(Some(i)) => i.size, _ => throw Said { why: "speech output: the file is not there" } }
+  if size > 67108864 { throw Said { why: "synthesized speech exceeds the 64 MiB audio limit" } }
+  const sound = out.read() ?> { Ok(b) => b, Err(e) => throw Said { why: "read speech WAV: ${e.message}" } }
+  const w = wav_in(sound) ?> { Some(w) => w, None => throw Said { why: "invalid speech WAV" } }
+  if w.len == 0 { throw Said { why: "speech command returned an empty WAV" } }
+  return sound
+}
+fn put_away(dir: File) {
+  dir.at("speech.wav").remove() ?> { _ => {} }
+  dir.remove() ?> { _ => {} }
+}
+/// The start of what a program printed, unless a part of what it was given is in it: the trace would keep it.
+fn printed(output: String, given: String[], program: String, setting: String): String {
+  if given.any(g => repeats(output, g)) { return "what it printed may repeat its input, so it is neither here nor in the worker's log. Check ${setting}; to see it, run `${program}` by hand on the worker's computer" }
+  return output.trim().take(600)
+}
+/// By letters alone: a word of four or more, or twelve letters in a row.
+fn repeats(output: String, given: String): Bool {
+  const sent = letters_of(given)
+  if sent == "" { return false }
+  const words = words_of(output)
+  const own = words_of(given)
+  if sent.char_count() < 4 { return " ${words.join(" ")} ".contains(" ${own.join(" ")} ") }
+  const said_ = words.set()
+  if own.any(w => w.char_count() >= 4 && said_.has(w)) { return true }
+  const run = min(sent.char_count(), 12)
+  const parts = runs_of(sent, run).set()
+  return runs_of(letters_of(output), run).any(w => parts.has(w))
+}
+fn runs_of(t: String, n: Int): String[] {
+  const all = t.chars()
+  let out: String[] = []
+  for i in 0..max(all.len() - n + 1, 0) { out.push(all.slice(i, i + n).join("")) }
+  return out
+}
+fn words_of(t: String): String[] = t.lower().split_match(r"[^\p{L}\p{N}]+").filter(w => w != "")
+fn letters_of(t: String): String = words_of(t).join("")
+
+fn host_reads(text: String, asked: String?, rate_wpm: Int?): Spoken throws VoiceError {
+  // `say` is what macOS has, and nothing else has it.
+  const say = program_at("/usr/bin/say")
+  const espeak = program_at("espeak-ng") ?> { Some(p) => Some(p), None => program_at("espeak") }
+  const program = first_of(say, espeak) ?> { Some(p) => p, None => throw program_missing(HOST_MISSING) }
+  const voice = asked.or(config.tts.voice).trim()
+  const rate = rate_wpm.or(config.tts.rate_wpm)
+  const kept = config.tts.voice.trim()
+  const setting = if asked != None { "the `voice` of the request" } else if kept == "" { "tts.voice (not set)" } else { "tts.voice (`${kept}`)" }
+  const with_voice = if voice == "" { [] } else { ["-v", voice] }
+  const first = if say != None { ["--file-format=WAVE", "--data-format=LEI16@22050", "-o", OUT] } else { ["-w", OUT] }
+  const pace = if rate > 0 { [if say != None { "-r" } else { "-s" }, "${rate}"] } else { [] }
+  const args = first.concat(with_voice).concat(pace).concat(if say != None { ["-f", "-"] } else { ["--stdin"] })
+  const sound = synthesized(program, args, text, voice, setting, 60000)
+  return spoken("host", sound, "audio/wav")
+}
+fn piper_reads(text: String, voice: String?, language: String?, accent: String?): Spoken throws VoiceError {
+  const there = installed_models()
+  const tag = tag_of(language)
+  const unnamed = voice.then(v => some_text(v)) == None
+  // A country that was chosen picks the voice, when one of it is there.
+  const from_there = accent.filter(_ => unnamed).then(a => voice_for(a, there).filter(m => there.contains(m.id) && closeness(m.languages, a) == 2))
+  const id = from_there ?> { Some(m) => m.id, None => reader_for(voice, tag, there) }
+  const program = program_at(tts_piper().command) ?> { Some(p) => p, None => throw program_missing(PIPER_MISSING) }
+  const m = piper_voice(id) ?> { Some(m) => m, None => throw refusal({ code: "voice_gone", message: "Choose a Piper voice to read aloud.", ways_out: [WayOut::Voice, WayOut::Choose] }) }
+  if !is_installed(m) { throw refusal(missing(m.languages.first().or("en"), m)) }
+  const model = folder_of(m).at(m.files[0].name).path
+  const setting = "tts.piper.model (`${id}`)"
+  const cpu = tts_piper().device == PiperDevice::Cpu
+  const args = ["--model", model, "--output-file", OUT]
+  const sound = synthesized(program, args.concat(if cpu { [] } else { ["--cuda"] }), text, "", setting, if cpu { 60000 } else { 30000 }) ?> {
+    Ok(s) => s
+    Err(e) if cpu => throw e
+    Err(e) => {
+      log.warn("Piper CUDA-preferred attempt failed; retrying once on CPU")
+      synthesized(program, args, text, "", setting, 30000) ?> {
+        Ok(s) => s
+        Err(c) => throw Said { why: "Piper automatic synthesis failed; CUDA-preferred attempt: ${e.message}; CPU attempt: ${c.message}" }
+      }
+    }
+  }
+  return { ..spoken("piper", sound, "audio/wav"), voice: id }
+}
+
+/// Legacy server-playback stop (returns stopped=0). Audio is now returned to the caller; stop its local audio element to stop browser playback.
+export fn speak_stop as "speak::stop"(
+  /// Legacy playback id; no effect on client-side audio.
+  speech_id: String?,
+): {
+  /// Always zero: playback is now owned by each client.
+  stopped: Int,
+} metadata { title: "Stop reading aloud (does nothing now)" } = { stopped: 0 }
+
+/// Prepare a growing Markdown message as plain speech text without synthesizing audio. Incomplete inline syntax is withheld until complete=true or more text arrives. Returns the configured per-request speech limit for client-side chunking; no state, downloads or playback.
+export fn speech_prepare as "speech::prepare"(
+  text: String,
+  /// Flush incomplete syntax only when the message is no longer growing.
+  complete: Bool = false,
+): { text: String, max_chunk_chars: Int } throws VoiceError metadata { title: "Get a text ready to read aloud" } {
+  if text.len() > 262144 { throw Said { why: "Streaming read aloud supports messages up to 256 KiB" } }
+  const prose = markdown_text(text)
+  // The last word of a growing text may still become a link or a path.
+  const grows = !complete && !text.matches(r"\s$")
+  const held_back = if grows { prose.slice(0, prose.last_index_of(" ").or(0)) } else { prose }
+  return { text: if complete || held_back == "" { held_back } else { "${held_back} " }, max_chunk_chars: min(config.tts.max_speak_chars, 600) }
+}
+
+test "only a text without Markdown goes through" {
+  expect markdown_text("Hello  there,\nit's 5 o'clock.") == "Hello there, it's 5 o'clock."
+  expect markdown_text("a *b*") throws Said
+  expect markdown_text("see iii.dev") throws Said
+  expect markdown_text("- one") throws Said
+}
+test "what a program printed is hidden when it repeats the text" {
+  expect repeats("cannot say: GOODBYE", "goodbye moon") && !repeats("no such device", "goodbye moon") && repeats("bad: hi", "hi")
+}

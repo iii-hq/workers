@@ -27,7 +27,17 @@ type HookResultDetails = { error: HookResultError?, .. }
 type HookResult = { function_call_id: String?, function_id: String?, content: TextBlock[]?, is_error: Bool?, details: HookResultDetails?, .. }
 enum HookOutput by "decision" { GoOn "continue", Deny "deny" { reason: String }, Hold "hold" }
 
-harness::hook::on-pre-call { functions: ["*"], timeout_ms: 5000, on_error: "fail_closed" } ~> approval::gate
+/// A gate that the harness did not take guards nothing, so it says in the log what became of it.
+fn stand_at_the_gate() {
+  observe(uuid(), "harness::hook::on-pre-call", to: gate, args: { functions: ["*"], timeout_ms: 5000, on_error: "fail_closed" }, capture: [], news: gate_told)
+}
+fn gate_told(id: String, state: ObserverState) {
+  state ?> {
+    Observing => log.info("hook observer active", { hook: "harness::hook::on-pre-call", function_id: "approval::gate" })
+    Failed { code, message } => log.warn("the harness refused the hook observer", { hook: "harness::hook::on-pre-call", function_id: "approval::gate", code, error: message })
+    _ => {}
+  }
+}
 
 /// pre_call hook (observer of harness::hook::on-pre-call): evaluate the permission model and answer continue / deny / hold; writes the pending inbox record on hold. Called by the harness only.
 export fn gate(

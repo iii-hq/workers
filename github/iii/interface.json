@@ -17,7 +17,7 @@
     "src/gh.iii": "sha256:dd0de830b531363d3616bc982fbec72289a82f93005988840a87908f11debf73",
     "src/hookapi.iii": "sha256:f6a26873d47f539aff4ad5053e79a0b0a2fd5c79c12aacfaa67cdf339dca307e",
     "src/hookjobs.iii": "sha256:2b89d5e99e69609a267774c963dee4b4d705f1396bea0d66c9831eef507cc7c0",
-    "src/hooks.iii": "sha256:95dac51247ad30195cc08e2c422c141abd7e50d5bb43667ab5b82d7c9efcb5a4",
+    "src/hooks.iii": "sha256:645793f794a4d2ddcdf9d1acef30876e8640843b113136724c12e615d2c2fffb",
     "src/hooksetup.iii": "sha256:d810ebcd9405abb86bcd4853ba1b2f920af9bb3c8fffa79100690f87fc9409d4",
     "src/hookstore.iii": "sha256:8032a08b90b0540e50e38602b9e79b4e6af8ab345eca26de800b40e4461d0b29",
     "src/hooktypes.iii": "sha256:304fcd74866c8f74f9ecf6004c8982c939c1e7d21a6eefdf9a7158836e6efed9",
@@ -2817,6 +2817,160 @@
             "required": [
               "message"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "github::hand_in",
+      "description": "`observe` takes no function that reads a stream, so the route goes through this one.",
+      "request": null,
+      "response": {},
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "only the run says which namespace the call of `*` goes to"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "github::webhooks::receive",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:Open_",
+          "place": {
+            "memory": "Open_"
+          },
+          "from": {
+            "function": "github::webhooks::receive",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "github:Stored_",
+          "place": {
+            "memory": "Stored_"
+          },
+          "from": {
+            "function": "github::webhooks::receive",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "github:Open_",
+          "place": {
+            "memory": "Open_"
+          },
+          "from": {
+            "function": "github::webhooks::receive",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "github:Stored_",
+          "place": {
+            "memory": "Stored_"
+          },
+          "from": {
+            "function": "github::webhooks::receive",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "*",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "from": {
+            "function": "github::webhooks::receive",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "github::webhooks::receive",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "github:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "github::webhooks::receive",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "github:Good",
+          "place": {
+            "memory": "Good"
+          },
+          "from": {
+            "function": "github::webhooks::receive",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "github:Good",
+          "place": {
+            "memory": "Good"
+          },
+          "from": {
+            "function": "github::webhooks::receive",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "github:HookFolder",
+          "place": {
+            "folder": "./data/github-webhooks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
           }
         }
       ]
@@ -50455,18 +50609,10 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "github:Stored_",
+          "kind": "write",
+          "name": "github:Sources",
           "place": {
-            "memory": "Stored_"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "github:Open_",
-          "place": {
-            "memory": "Open_"
+            "memory": "Sources"
           },
           "evidence": "in code"
         },
@@ -50491,6 +50637,42 @@
           "name": "github:env.III_WORKER_NAME",
           "place": {
             "variable": "III_WORKER_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "http::on-request",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "queue::on-message",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "tunnel::on-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:Stored_",
+          "place": {
+            "memory": "Stored_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "github:Open_",
+          "place": {
+            "memory": "Open_"
           },
           "evidence": "in code"
         },

@@ -1,0 +1,12 @@
+iii: v1
+name: system
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [system, monitor, metrics, cpu, memory, gpu, disk, network, temperature, battery, processes, containers, native-ui]
+description: The machine the engine runs on — CPU and each core, memory and swap, load, temperatures, fans, power, pressure, the battery, GPUs, disk I/O and space, SSD health, and network, now (system::snapshot) and over 24 hours (system::history), sampled every second only while someone observes system::on-sample; the busiest processes, each worker's usage and each container's while observed; plus the System page of the iii app.
+scripts:
+  build: iiic build .
+  start: ./build/system
+dependencies:
+  ui-runtime: "latest"

@@ -3,20 +3,23 @@
   "worker": "provider-antigravity",
   "source": {
     "iii.worker.yaml": "sha256:ffe284d71838736d50bad83253b22ad46b4930594108728ea3e18febbe91aa8e",
-    "src/accounts.iii": "sha256:a69a8484160f25b98ace9c6c144c3f8ff5e52ddd403ee0c373836eb89e3afb34",
+    "src/accounts.iii": "sha256:f6488e8f055a149de4dd10642dd00d45f9e73028d339e814c0f945c38302adcf",
     "src/agy.iii": "sha256:4a913b7b54c0655f8ad9ab58ac4af96cb1be46bea51f164c3a92f6ef8d8c7dd7",
     "src/chat.iii": "sha256:596bf3ac28a0d8adc5a6d73c5e08c9737ef69d1ef5bf332f1c280e038f5c2842",
     "src/frames.iii": "sha256:1ea8478a167cab22692972ed91494adf6678d826212187028cdffedf94601539",
+    "src/hidden.iii": "sha256:cd0ae78a9732332adf6e7d75a5c8751b1fa0917a14f4de02b182b1ccda75567e",
     "src/models.iii": "sha256:700a30b22cd0928b362c96ec299e0fc2ff2789bcac3e84ec422265fd3922fb29",
-    "src/programs.iii": "sha256:2968ec6fc3b2f663be0b45caa710bff705cd29ffb82271c127f6c0fe9cff5579",
+    "src/printed.iii": "sha256:09dc347e40f5aedbb8065ac845c9f812787d9a5432a627616d26f2ac97bd83dc",
+    "src/programs.iii": "sha256:c9a25880bfd5825dc6de452f555d6d552c35012dd2a20ecaee6c4fb781576041",
     "src/prompt.iii": "sha256:c0febe0068e73fa62aae9a4e7b1f36c789b719ba893538a01c3bc7ab01872a04",
     "src/quota.iii": "sha256:25a70b641311c549428e6fa9196bbf7bfc18d2e054e8984f7cc046453f287c14",
     "src/salvage.iii": "sha256:d5c71e18f53c9c1ab5b9d97eec7cbb709f99c155eca546a8ba863ffbe9d3ace7",
     "src/screens.iii": "sha256:bd78d4b8bd17b351cc9625d04ba31e646e005bfbf7901665506027bf44d2a4f0",
+    "src/sign_in.iii": "sha256:908aa56a8924d0643837c874108c35b8af579dce13f0d2f49f6d988d2614845a",
     "src/status.iii": "sha256:8989477b9d60f7e110aaad064e6f34e4937832b0980beeae59a6734cefbae308",
     "src/stream.iii": "sha256:452bdcd07c1d0f6c52518bbdb48eedfb867059763fc3a111586780adff6a16d0",
     "src/turn.iii": "sha256:575867cf15bf90782ebfa53afa16272bdeefcfcf02c7ffec69823e87063585c1",
-    "src/who.iii": "sha256:6ed4ecf1945ac6c7c4af9a431a561ef25597058c60706e8a6986490d58fb0e5f",
+    "src/who.iii": "sha256:8f7a1d803a7884bc0d6cb5cc2f367b91ac3bd4fe677c7d4b5a90f44d625ddedd",
     "dist/page.js": "sha256:295a2c318d304bf50643e52c1e0b8567e8ee15320cdf78485e169d46bf362cb5",
     "dist/styles.css": "sha256:adab90e83fecfd94cf7b19967db8427da0781e83ae50ddec2055343e3e60666d",
     "hooks.json": "sha256:e4cf5a5f61155d8b8579f983a1f7d7f38e0ea36f27ba4fe8869422b9b2048f1d",
@@ -1440,6 +1443,26 @@
           "payload": {
             "type": "object",
             "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
               "why": {
                 "type": "string"
               }
@@ -2025,14 +2048,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-antigravity:env.PATH",
-          "place": {
-            "variable": "PATH"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "shell::program::run",
           "evidence": "in code"
@@ -2082,6 +2097,14 @@
           "name": "provider-antigravity:Revision",
           "place": {
             "memory": "Revision"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
           },
           "evidence": "in code"
         },
@@ -2162,6 +2185,14 @@
           "name": "provider-antigravity:LastTurn",
           "place": {
             "memory": "LastTurn"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.PATH",
+          "place": {
+            "variable": "PATH"
           },
           "evidence": "in code"
         },
@@ -2496,6 +2527,26 @@
           "payload": {
             "type": "object",
             "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
               "why": {
                 "type": "string"
               }
@@ -2700,6 +2751,14 @@
         },
         {
           "kind": "read",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
           "name": "provider-antigravity:Iii_config",
           "place": {
             "memory": "Iii_config"
@@ -2731,14 +2790,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-antigravity:env.PATH",
-          "place": {
-            "variable": "PATH"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "shell::program::run",
           "evidence": "in code"
@@ -2756,6 +2807,14 @@
           "name": "provider-antigravity:env.HOME",
           "place": {
             "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.PATH",
+          "place": {
+            "variable": "PATH"
           },
           "evidence": "in code"
         },
@@ -3262,6 +3321,26 @@
           "payload": {
             "type": "object",
             "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
               "why": {
                 "type": "string"
               }
@@ -3388,6 +3467,26 @@
           "payload": {
             "type": "object",
             "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
               "why": {
                 "type": "string"
               }
@@ -3450,11 +3549,20 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
-        "varies": false
+        "varies": true
       },
       "grade": "confirmed",
       "laws": [],
-      "effects": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
+          },
+          "evidence": "in code"
+        }
+      ],
       "error_codes": [
         {
           "code": "invocation_failed",
@@ -3471,6 +3579,26 @@
             "required": [
               "code",
               "message"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
             ]
           }
         },
@@ -3675,7 +3803,8 @@
               "code",
               "message",
               "retry"
-            ]
+            ],
+            "title": "Problem"
           },
           "result": {
             "type": "object",
@@ -3708,6 +3837,7 @@
               "default",
               "name"
             ],
+            "title": "SignedInAs",
             "description": "State `done`: the account signed in."
           }
         },
@@ -3728,11 +3858,28 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
-        "varies": false
+        "varies": true
       },
       "grade": "confirmed",
       "laws": [],
-      "effects": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
+          },
+          "evidence": "in code"
+        }
+      ],
       "error_codes": [
         {
           "code": "invocation_failed",
@@ -3749,6 +3896,26 @@
             "required": [
               "code",
               "message"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
             ]
           }
         },
@@ -3976,7 +4143,8 @@
               "code",
               "message",
               "retry"
-            ]
+            ],
+            "title": "Problem"
           },
           "result": {
             "type": "object",
@@ -4009,6 +4177,7 @@
               "default",
               "name"
             ],
+            "title": "SignedInAs",
             "description": "State `done`: the account signed in."
           }
         },
@@ -4028,12 +4197,694 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `router::provider::register` does",
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::run` does",
+          "nobody says what `shell::program::status` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does",
+          "`Home` is every file of the machine"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
-      "effects": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.AGY_BIN",
+          "place": {
+            "variable": "AGY_BIN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::run",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.HOSTNAME",
+          "place": {
+            "variable": "HOSTNAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:LastIdentity",
+          "place": {
+            "memory": "LastIdentity"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:LastIdentity",
+          "place": {
+            "memory": "LastIdentity"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "provider-antigravity:UsageRead",
+          "place": {
+            "memory": "UsageRead"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.HOME",
+          "place": {
+            "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.PATH",
+          "place": {
+            "variable": "PATH"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.USER",
+          "place": {
+            "variable": "USER"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.LOGNAME",
+          "place": {
+            "variable": "LOGNAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.LANG",
+          "place": {
+            "variable": "LANG"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.LC_ALL",
+          "place": {
+            "variable": "LC_ALL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.LC_CTYPE",
+          "place": {
+            "variable": "LC_CTYPE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.TERM",
+          "place": {
+            "variable": "TERM"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.TMPDIR",
+          "place": {
+            "variable": "TMPDIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.SHELL",
+          "place": {
+            "variable": "SHELL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.XDG_CONFIG_HOME",
+          "place": {
+            "variable": "XDG_CONFIG_HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.XDG_CACHE_HOME",
+          "place": {
+            "variable": "XDG_CACHE_HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.XDG_DATA_HOME",
+          "place": {
+            "variable": "XDG_DATA_HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.XDG_RUNTIME_DIR",
+          "place": {
+            "variable": "XDG_RUNTIME_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.DBUS_SESSION_BUS_ADDRESS",
+          "place": {
+            "variable": "DBUS_SESSION_BUS_ADDRESS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.GOOGLE_GEMINI_BASE_URL",
+          "place": {
+            "variable": "GOOGLE_GEMINI_BASE_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.AGY_ADC_AUTH",
+          "place": {
+            "variable": "AGY_ADC_AUTH"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.GOOGLE_CLOUD_PROJECT",
+          "place": {
+            "variable": "GOOGLE_CLOUD_PROJECT"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.GOOGLE_CLOUD_LOCATION",
+          "place": {
+            "variable": "GOOGLE_CLOUD_LOCATION"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.GOOGLE_CLOUD_QUOTA_PROJECT",
+          "place": {
+            "variable": "GOOGLE_CLOUD_QUOTA_PROJECT"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.GOOGLE_APPLICATION_CREDENTIALS",
+          "place": {
+            "variable": "GOOGLE_APPLICATION_CREDENTIALS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.SSL_CERT_FILE",
+          "place": {
+            "variable": "SSL_CERT_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.SSL_CERT_DIR",
+          "place": {
+            "variable": "SSL_CERT_DIR"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.NODE_EXTRA_CA_CERTS",
+          "place": {
+            "variable": "NODE_EXTRA_CA_CERTS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.CURL_CA_BUNDLE",
+          "place": {
+            "variable": "CURL_CA_BUNDLE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.REQUESTS_CA_BUNDLE",
+          "place": {
+            "variable": "REQUESTS_CA_BUNDLE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Revision",
+          "place": {
+            "memory": "Revision"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Revision",
+          "place": {
+            "memory": "Revision"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "provider-antigravity::provider::antigravity::accounts::on-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Account_",
+          "place": {
+            "memory": "Account_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Account_",
+          "place": {
+            "memory": "Account_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Versions",
+          "place": {
+            "memory": "Versions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Versions",
+          "place": {
+            "memory": "Versions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Talks",
+          "place": {
+            "memory": "Talks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Talks",
+          "place": {
+            "memory": "Talks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "provider-antigravity:Talks",
+          "place": {
+            "memory": "Talks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Quota",
+          "place": {
+            "memory": "Quota"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Quota",
+          "place": {
+            "memory": "Quota"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Rounds",
+          "place": {
+            "memory": "Rounds"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Rounds",
+          "place": {
+            "memory": "Rounds"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:LastListing",
+          "place": {
+            "memory": "LastListing"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:LastTurn",
+          "place": {
+            "memory": "LastTurn"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Families",
+          "place": {
+            "memory": "Families"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Known",
+          "place": {
+            "memory": "Known"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Known",
+          "place": {
+            "memory": "Known"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:LastListing",
+          "place": {
+            "memory": "LastListing"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::register",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:System",
+          "place": {
+            "folder": "/proc/sys/kernel"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "router::provider::register",
+          "from": {
+            "function": "router::provider::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::run",
+          "from": {
+            "function": "shell::program::run",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::status",
+          "from": {
+            "function": "shell::program::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ],
       "error_codes": [
         {
           "code": "invocation_failed",
@@ -4050,6 +4901,26 @@
             "required": [
               "code",
               "message"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
             ]
           }
         },
@@ -4246,7 +5117,8 @@
               "code",
               "message",
               "retry"
-            ]
+            ],
+            "title": "Problem"
           },
           "result": {
             "type": "object",
@@ -4279,6 +5151,7 @@
               "default",
               "name"
             ],
+            "title": "SignedInAs",
             "description": "State `done`: the account signed in."
           }
         },
@@ -4299,11 +5172,20 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
-        "varies": false
+        "varies": true
       },
       "grade": "confirmed",
       "laws": [],
-      "effects": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
+          },
+          "evidence": "in code"
+        }
+      ],
       "error_codes": [
         {
           "code": "invocation_failed",
@@ -4320,6 +5202,26 @@
             "required": [
               "code",
               "message"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
             ]
           }
         },
@@ -4564,6 +5466,26 @@
             "required": [
               "code",
               "message"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
             ]
           }
         },
@@ -5219,6 +6141,26 @@
             "required": [
               "code",
               "message"
+            ]
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "retry": {}
+            },
+            "required": [
+              "code",
+              "message",
+              "retry"
             ]
           }
         },
@@ -8209,7 +9151,7 @@
           "evidence": "in code"
         },
         {
-          "kind": "write",
+          "kind": "read",
           "name": "provider-antigravity:Talks",
           "place": {
             "memory": "Talks"
@@ -8225,19 +9167,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "shell::program::open",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-antigravity:Talks",
-          "place": {
-            "memory": "Talks"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "delete",
           "name": "provider-antigravity:Talks",
           "place": {
@@ -8248,6 +9177,19 @@
         {
           "kind": "call",
           "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "provider-antigravity:Talks",
+          "place": {
+            "memory": "Talks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
           "evidence": "in code"
         },
         {
@@ -8519,14 +9461,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-antigravity:env.PATH",
-          "place": {
-            "variable": "PATH"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "shell::program::run",
           "evidence": "in code"
@@ -8565,9 +9499,25 @@
         },
         {
           "kind": "read",
+          "name": "provider-antigravity:SignIns",
+          "place": {
+            "memory": "SignIns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
           "name": "provider-antigravity:env.HOME",
           "place": {
             "variable": "HOME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-antigravity:env.PATH",
+          "place": {
+            "variable": "PATH"
           },
           "evidence": "in code"
         },

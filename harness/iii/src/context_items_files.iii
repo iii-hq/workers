@@ -1,0 +1,232 @@
+// The files of `harness::context-items`: what the calls of a conversation and of its sub-agents touched, what the shell's turn log
+// names, and the lines that each change added and removed.
+
+const FILES_SHOWN = 200
+/// Changes read in one call, the newest first, and how long the call waits for them.
+const CHANGE_READS = 50
+const READ_BUDGET = 3000
+const CHANGES_KEPT = 10000
+/// Cells of the comparison of two texts: a larger block counts as replaced whole.
+const DIFF_CELLS = 4000000
+
+/// A subagent that touched a file.
+type FileBy = { session_id: String, name: String? }
+type FileItem = {
+  /// Absolute path on the engine's computer.
+  path: String,
+  /// `path` relative to the conversation's folder, when inside it.
+  rel_path: String?,
+  /// `read`, `created`, `edited`, `deleted` or `moved`: distinct, in the order first seen.
+  actions: String[],
+  /// The subagents that touched it (empty when only this conversation did).
+  by: FileBy[],
+  /// This conversation itself touched it.
+  own: Bool,
+  /// The newest entry of this conversation that touched it (for a file only a subagent touched: the subagent's result in this conversation).
+  entry_id: String,
+  last_at_ms: Int,
+  /// When it was last read.
+  read_at_ms: Int?,
+  /// Calls that touched it.
+  count: Whole,
+  /// Lines added and removed by the edits and creations, when every one of their changes is still in the ide's journal.
+  added: Whole?,
+  removed: Whole?,
+  /// For a moved file: where it came from (the newest move).
+  from: String?,
+  /// It changed since the agent last read it.
+  stale: Bool?,
+  /// Who changed it, when another conversation of this harness did.
+  changed_by: FileChangedBy?,
+}
+/// The conversation that changed a file the agent had read.
+type FileChangedBy = { session_id: String, title: String? }
+/// `by`: None for the conversation itself. `entry_id`: an entry of the conversation, also for what a sub-agent did.
+type FileHit = { touch: FileTouch, at: Int, entry_id: String, by: FileBy? }
+type TurnFile = { path: String, action: FileAction, by: FileBy?, at: Int, entry_id: String }
+/// `changes`: its change ids, the oldest first. `logged`: only the turn log names it.
+type FileRow = { item: FileItem, changes: String[], logged: Bool }
+type FileTable = { rows: FileRow[], left: Int }
+
+// ── the rows
+
+fn file_table(hits: FileHit[], turn_files: TurnFile[], root: String?, stale: Map<String, Json>): FileTable {
+  let rows: Map<String, FileRow> = map()
+  for h in hits.sorted_by(h => h.at) {
+    const path = absolute_path(h.touch.path, root)
+    const row = rows.get(path).or(new_row(path, root, h.entry_id, h.at))
+    rows.set(path, with_hit(row, h, root))
+  }
+  for f in turn_files {
+    const path = absolute_path(f.path, root)
+    rows.set(path, with_logged_file(rows.get(path).or({ ..new_row(path, root, f.entry_id, f.at), logged: true }), f))
+  }
+  const all = rows.values().sorted_by(r => 0 - r.item.last_at_ms)
+  return { rows: all.take(FILES_SHOWN).map(r => marked_stale(r, stale)), left: max(all.len() - FILES_SHOWN, 0) }
+}
+fn new_row(path: String, root: String?, entry_id: String, at: Int): FileRow =
+  { item: { path, rel_path: relative_path(path, root), actions: [], by: [], own: false, entry_id, last_at_ms: at, count: 0 }, changes: [], logged: false }
+fn with_toucher(x: FileItem, action: FileAction, by: FileBy?): FileItem {
+  const word = action_word(action)
+  const actions = if x.actions.contains(word) { x.actions } else { x.actions.concat([word]) }
+  return by ?> {
+    None => { ..x, actions, own: true }
+    Some(b) => { ..x, actions, by: if x.by.any(k => k.session_id == b.session_id) { x.by } else { x.by.concat([b]) } }
+  }
+}
+fn with_hit(r: FileRow, h: FileHit, root: String?): FileRow {
+  const x = with_toucher(r.item, h.touch.action, h.by)
+  return {
+    ..r, changes: r.changes.concat([h.touch.change_id].compact()),
+    item: {
+      ..x, count: Whole(x.count + 1), last_at_ms: h.at, entry_id: h.entry_id, read_at_ms: if h.touch.action == FileRead { Some(h.at) } else { x.read_at_ms },
+      from: h.touch.from ?> { Some(f) => Some(absolute_path(f, root)), None => x.from },
+    },
+  }
+}
+/// A file that the transcript names too is not counted twice.
+fn with_logged_file(r: FileRow, f: TurnFile): FileRow {
+  const x = with_toucher(r.item, f.action, f.by)
+  if !r.logged { return { ..r, item: x } }
+  const newer = f.at >= x.last_at_ms
+  return { ..r, item: { ..x, count: Whole(x.count + 1), last_at_ms: if newer { f.at } else { x.last_at_ms }, entry_id: if newer { f.entry_id } else { x.entry_id } } }
+}
+fn marked_stale(r: FileRow, stale: Map<String, Json>): FileRow = stale.get(r.item.path) ?> {
+  Some(by) => { ..r, item: { ..r.item, stale: Some(true), changed_by: by.text_at("session_id").map(id => FileChangedBy { session_id: id, title: by.text_at("title") }) } }
+  None => r
+}
+
+// ── the shell's turn log
+
+/// None without the shell worker, or when it does not answer in time.
+fn read_turn_files(session_id: String): TurnFile[]? {
+  if function_known_absent("shell::turns::list") { return None }
+  return call("shell::turns::list", { session_id }) with { timeout: READ_BUDGET } ?> {
+    Ok(v) => Some(turn_files_in(unwrapped(v), session_id))
+    Err(e) => {
+      log.debug("could not read the shell's turn log", { session_id, error: e.message })
+      None
+    }
+  }
+}
+fn unwrapped(v: Json): Json = v.get("value").filter(x => x != null).or(v)
+fn turn_files_in(answer: Json, session_id: String): TurnFile[] = answer.items_at("turns").flat_map(t => {
+  const at = t.int_at("ended_at").or(t.int_at("started_at").or(0))
+  const entry_id = assistant_entry_id(t.text_at("turn_id").or(""), 0)
+  t.items_at("files").map(f => turn_file(f, at, entry_id, session_id)).compact()
+})
+fn turn_file(f: Json, at: Int, entry_id: String, session_id: String): TurnFile? {
+  const path = f.text_at("path").filter(p => p != "")?
+  const action = (f.text_at("kind").or("") ?> { "created" => Some(FileCreated), "modified" => Some(FileEdited), "deleted" => Some(FileDeleted), "moved" => Some(FileMoved), _ => None })?
+  const by = f.text_at("agent.session_id").filter(id => id != "" && id != session_id).map(id => FileBy { session_id: id, name: f.text_at("agent.name").filter(n => n != "") })
+  return Some({ path, action, by, at, entry_id })
+}
+
+// ── how many lines
+
+/// `Lost`: the ide no longer has the change, or it is binary. The row then has no numbers.
+enum LineCount { Lost, Lines { added: Int, removed: Int } }
+resource ChangeCounts = memory<LineCount>() aside
+fn keep_count(change_id: String, c: LineCount) {
+  ChangeCounts.set(change_id, c)
+  if ChangeCounts.len() > CHANGES_KEPT { ChangeCounts.keys().first() ?> { Some(oldest) => { ChangeCounts.delete(oldest) }, None => {} } }
+}
+/// What comes too late serves the next call.
+fn with_line_counts(t: FileTable): FileItem[] execution { in_order } {
+  const missing = missing_changes(t.rows).take(CHANGE_READS)
+  if !missing.is_empty() && !function_known_absent("coder::change-diff") {
+    using bell = hung_up("changes ${short_uuid()}") then put_away(bell)
+    read_changes(missing, bell) with { wait: false }
+    nap_short(bell, uptime() + READ_BUDGET)
+  }
+  return t.rows.map(r => counted_row(r))
+}
+/// The newest row first, and in it the newest change. A row with a lost change needs none.
+fn missing_changes(rows: FileRow[]): String[] =
+  rows.filter(r => !r.changes.any(id => ChangeCounts.get(id) == Some(Lost))).flat_map(r => r.changes.reverse()).filter(id => ChangeCounts.get(id) == None).unique()
+fn counted_row(r: FileRow): FileItem {
+  if r.changes.is_empty() { return r.item }
+  let added = 0
+  let removed = 0
+  for id in r.changes {
+    ChangeCounts.get(id) ?> {
+      Some(Lines { added: a, removed: d }) => {
+        added += a
+        removed += d
+      }
+      _ => { return r.item }
+    }
+  }
+  return { ..r.item, added: Some(Whole(added)), removed: Some(Whole(removed)) }
+}
+fn read_changes(ids: String[], bell: String) {
+  const _read = ids.at_once(id => read_change(id))
+  ring(bell)
+}
+fn read_change(change_id: String): Bool = call("coder::change-diff", { change_id }) with { timeout: 10000 } ?> {
+  Ok(v) => {
+    keep_count(change_id, diff_count(unwrapped(v)))
+    true
+  }
+  Err(e) => {
+    if e.message.contains("no longer available") { keep_count(change_id, Lost) } else { log.debug("could not read a change diff", { change_id, error: e.message }) }
+    false
+  }
+}
+fn diff_count(answer: Json): LineCount {
+  if answer.bool_at("is_binary") == Some(true) { return Lost }
+  const old = answer.text_at("old_contents") ?> { Some(t) => t, None => { return Lost } }
+  const new_ = answer.text_at("new_contents") ?> { Some(t) => t, None => { return Lost } }
+  return line_count(old.lines(), new_.lines())
+}
+/// What both begin and end with is set aside. Of the rest, all lines count that are not in the longest common row of lines.
+fn line_count(old: String[], new_: String[]): LineCount {
+  const head = same_at_start(old, new_)
+  const a = old.skip(head)
+  const b = new_.skip(head)
+  const tail = same_at_start(a.reverse(), b.reverse())
+  const left = a.take(a.len() - tail)
+  const right = b.take(b.len() - tail)
+  const common = if left.is_empty() || right.is_empty() || left.len() * right.len() > DIFF_CELLS { 0 } else { longest_common(left, right) }
+  return Lines { added: right.len() - common, removed: left.len() - common }
+}
+fn same_at_start(a: String[], b: String[]): Int {
+  const most = min(a.len(), b.len())
+  let n = 0
+  while n < most && a[n] == b[n] { n += 1 }
+  return n
+}
+fn longest_common(a: String[], b: String[]): Int {
+  let row = b.map(_ => 0)
+  for x in a {
+    let diagonal = 0
+    let before = 0
+    let next: Int[] = []
+    for j in 0..b.len() {
+      const above = row[j]
+      const here = if b[j] == x { diagonal + 1 } else { max(above, before) }
+      next.push(here)
+      diagonal = above
+      before = here
+    }
+    row = next
+  }
+  return row.last().or(0)
+}
+
+test "the files of a conversation, with who touched them and what changed since" {
+  const own = FileHit { touch: { ..touched("a.rs", FileRead) }, at: 1, entry_id: "e1" }
+  const sub = FileHit { touch: { ..touched("/w/a.rs", FileEdited), change_id: Some("c1") }, at: 3, entry_id: "e2", by: Some({ session_id: "s2", name: Some("Explore") }) }
+  const logged_: TurnFile = { path: "/x/b.rs", action: FileCreated, at: 2, entry_id: "e9" }
+  let stale: Map<String, Json> = map()
+  stale.set("/w/a.rs", { session_id: "s3" })
+  const t = file_table([sub, own], [logged_], Some("/w"), stale)
+  const first = t.rows[0].item
+  expect t.rows.map(r => r.item.path) == ["/w/a.rs", "/x/b.rs"] && first.rel_path == Some("a.rs") && first.actions == ["read", "edited"]
+  expect first.own && first.by.len() == 1 && first.count == 2 && first.entry_id == "e2" && first.read_at_ms == Some(1) && first.stale == Some(true)
+  expect missing_changes(t.rows) == ["c1"]
+}
+test "the lines of a change" {
+  expect line_count(["a", "b", "c"], ["a", "x", "c", "d"]) == Lines { added: 2, removed: 1 } && line_count([], ["a"]) == Lines { added: 1, removed: 0 }
+  expect line_count(["a", "b", "c", "d"], ["b", "x", "d", "a"]) == Lines { added: 2, removed: 2 }
+}

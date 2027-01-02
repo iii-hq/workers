@@ -1,0 +1,310 @@
+// The files of a person's message. An agent reads a file with its own tools, so each file is written to a folder of this turn on the
+// machine of the agents, `<cache>/iii/acp/uploads/<UTC time>-<8 hex>/<name>`, and the prompt names its path. Every folder is the
+// user's own, 0700, and none is reached through a link. Uploads older than 7 days go, and the oldest past 1 GiB. The transcript
+// keeps the message as it was sent.
+
+const ATTACHED = "Attached files:"
+const GET_FILE = "session::get-attachment"
+const FILE_MS = 30000
+/// The most that the session manager answers at a time.
+const FILE_PIECE = 8388608
+const FILE_TRIES = 3
+/// So long may it be silent, and so long may all the files of a message take.
+const FILE_SILENT = 60000
+const ALL_FILES_MS = 900000
+const MOST_NAME = 200
+const TEMP_FILE = ".upload-"
+
+/// Goes to `<cache>/iii/acp/uploads` as `$r`, and checks each level on the way: a folder of this user, no link, and not for others
+/// to write.
+const UPLOAD_ROOT = "umask 077; export LC_ALL=C; die() { printf '%s' \"$1\" >&2; exit 3; }; if [ \"$(uname -s)\" = Darwin ]; then c=$HOME/Library/Caches; else case \${XDG_CACHE_HOME:-} in /*) c=$XDG_CACHE_HOME ;; *) c=$HOME/.cache ;; esac; fi; case $c in /*) ;; *) die 'this user has no cache folder' ;; esac; [ -e \"$c\" ] || mkdir -p -- \"$c\" || exit 3; [ -d \"$c\" ] || die 'the cache folder is not a folder'; [ -z \"$(find -H \"$c\" -prune -perm -0002 ! -perm -1000)\" ] || die 'any user can change the cache folder'; r=$c; for l in iii acp uploads; do r=$r/$l; [ -e \"$r\" ] || [ -L \"$r\" ] || mkdir -- \"$r\" 2>/dev/null; [ ! -L \"$r\" ] || die \"$l is a symbolic link\"; [ -d \"$r\" ] || die \"$l is not a folder\"; [ -O \"$r\" ] || die \"$l belongs to another user\"; if [ $l = uploads ]; then chmod 700 \"$r\" || exit 3; elif [ -n \"$(find \"$r\" -prune \\( -perm -0020 -o -perm -0002 \\))\" ]; then chmod go-w \"$r\" || exit 3; fi; done; "
+/// The uploads that are there, as `$u` one after the other, the oldest first. Only folders of this user with a name of this worker.
+const UPLOADS = "h='[0-9a-f]'; d='[0-9]'; ours() { case $1 in $d$d$d$d$d$d$d$d-$d$d$d$d$d$d-$h$h$h$h$h$h$h$h) [ ! -L \"$1\" ] && [ -d \"$1\" ] && [ -O \"$1\" ] ;; *) false ;; esac; }; older() { [ -n \"$(find \"$1\" -prune -mmin +$2)\" ]; }; "
+const NEW_FOLDER = "cd -- \"$r\" || exit 3; for u in $(ls -1tr); do ours \"$u\" || continue; if [ -n \"$(find \"$u\" -type f ! -name '.upload-*' | head -n 1)\" ]; then older \"$u\" 10080 && rm -rf -- \"$u\"; else older \"$u\" 60 && rm -rf -- \"$u\"; fi; done; f=$(date -u +%Y%m%d-%H%M%S)-$1; mkdir -- \"$f\" || exit 3; printf '%s\\n%s' \"$r\" \"$f\"; exit 0"
+const TRIM = "cd -- \"$r\" || exit 3; all=0; for u in $(ls -1tr); do ours \"$u\" || continue; for x in \"$u\"/* \"$u\"/.upload-*; do [ -f \"$x\" ] && [ ! -L \"$x\" ] && all=$((all + $(wc -c < \"$x\"))); done; done; for u in $(ls -1tr); do [ $all -gt 1073741824 ] || break; ours \"$u\" && [ \"$u\" != \"$1\" ] && older \"$u\" 1440 || continue; n=0; for x in \"$u\"/* \"$u\"/.upload-*; do [ -f \"$x\" ] && [ ! -L \"$x\" ] && n=$((n + $(wc -c < \"$x\"))); done; rm -rf -- \"$u\" && all=$((all - n)); done; exit 0"
+/// Adds to a file the bytes that come in as base64. The first time the file must be new.
+const ADD_BYTES = "umask 077; export LC_ALL=C; t=$1; if [ \"$2\" = new ]; then (set -C; : > \"$t\") || exit 3; fi; if printf '' | base64 -d >/dev/null 2>&1; then base64 -d >> \"$t\"; else base64 -D >> \"$t\"; fi || { rm -f -- \"$t\"; exit 3; }; exit 0"
+/// Its SHA-256, and its first 12 bytes.
+const LOOK_AT = "export LC_ALL=C; sync \"$1\" 2>/dev/null; (sha256sum < \"$1\" 2>/dev/null || shasum -a 256 < \"$1\") | cut -d ' ' -f 1; head -c 12 \"$1\" | od -An -tx1 | tr -d ' \\n'; exit 0"
+const KEEP_AS = "export LC_ALL=C; t=$1; shift; for p in \"$@\"; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then continue; fi; if ln -- \"$t\" \"$p\"; then rm -f -- \"$t\"; printf '%s' \"$p\"; exit 0; fi; [ -e \"$p\" ] || [ -L \"$p\" ] || exit 3; done; echo 'no free name for the file' >&2; exit 3"
+
+enum NotSaved { DiskFull says "the disk is full", NoSuchFile says "session-manager does not have it", SaveFailed { why: String } says "${why}" }
+/// Runs on the machine of the agents, and sees when its disk is full.
+fn file_script(text: String, args: String[], stdin: String, within: Int): String throws NotSaved {
+  const r = ask("shell::program::run", { program: "/bin/sh", args: ["-c", text, "sh"].concat(args), stdin, timeout_ms: within }, within + 15000) ?> { Ok(r) => r, Err(e) => throw SaveFailed { why: e.message } }
+  const error = words(r, "stderr").or("")
+  if r.get("exit_code").then(c => c.int()) == Some(0) { return words(r, "stdout").or("") }
+  if error.contains("No space left") || error.lower().contains("quota exceeded") { throw DiskFull }
+  throw SaveFailed { why: if error.trim() == "" { "the shell could not do it" } else { single_line(error, 300) } }
+}
+/// The folder that holds all uploads, made when it is missing: an agent is told that it may read there. None when it can't be used.
+fn uploads_root(): String? = file_script("${UPLOAD_ROOT}printf '%s' \"$r\"; exit 0", [], "", 15000) ?> { Ok(r) => Some(r), Err(e) => { log.warn("the folder for uploaded files can't be used", { why: e.message }); None } }
+
+/// A name that is safe in the folder: the last part of it, without control characters, at most 200 bytes with its ending.
+fn safe_name(name: String): String {
+  const clean = name.split_match("[/\\\\]").last().or("").replace_match("[\\x00-\\x1f\\x7f-\\x{9f}]", m => "").trim()
+  if ["", ".", ".."].contains(clean) { return "file" }
+  const own = if clean.starts_with(TEMP_FILE) { clean.slice(1, clean.len()) } else { clean }
+  if own.len() <= MOST_NAME { return own }
+  const dot = own.last_index_of(".").filter(i => i > 0 && own.len() - i - 1 <= 16)
+  return dot ?> { Some(i) => { const end = own.slice(i, own.len()); "${own.slice(0, i).take(MOST_NAME - end.len())}${end}" }, None => own.take(MOST_NAME) }
+}
+/// `a.png`, `a (2).png`, `a (3).png`.
+fn numbered(name: String, n: Int): String {
+  if n <= 1 { return name }
+  return name.last_index_of(".").filter(i => i > 0) ?> { Some(i) => "${name.slice(0, i)} (${n})${name.slice(i, name.len())}", None => "${name} (${n})" }
+}
+
+// ── one file
+
+/// What is left of the time for the files of a message, for all of them together.
+type FileTime = { heard: Int, end: Int }
+fn time_left(l: FileTime): Int = min(l.end, l.heard + FILE_SILENT) - uptime()
+/// A file on the disk, which has no name yet. `holds`: the ending of the picture that is in it.
+type SavedFile = { temp: String, about: Json, start: String, holds: String? }
+type Uploads = { session: String, root: String, folder: String, time: FileTime, unnamed: Int }
+fn upload_folder(mut u: Uploads): String throws NotSaved {
+  if u.folder == "" {
+    const made = file_script("${UPLOAD_ROOT}${UPLOADS}${NEW_FOLDER}", [uuid().replace("-", "").slice(0, 8)], "", 60000)
+    u.root = made.before("\n")
+    u.folder = made.after("\n")
+  }
+  return "${u.root}/${u.folder}"
+}
+fn temp_name(mut u: Uploads): String throws NotSaved = "${upload_folder(mut u)}/${TEMP_FILE}${uuid().replace("-", "")}"
+type PieceOf = { about: Json, data: String, end: Int, size: Int }
+/// An answer of the session manager, when it is the piece from `offset` on.
+fn piece_of(answer: Json, offset: Int): PieceOf throws NotSaved {
+  const at = answer.get("offset").then(n => n.int()).or(0)
+  const data = words(answer, "data") ?> { Some(d) => d, None => throw SaveFailed { why: "the answer has no bytes" } }
+  const len = data.from_base64() ?> { Some(b) => b.len(), None => throw SaveFailed { why: "the answer is not base64" } }
+  const about = answer.get("attachment").or(null)
+  const end = at + len
+  const size = about.get("size").then(n => n.int()).or(end)
+  if at != offset || end > size || (len == 0 && end < size) { throw SaveFailed { why: "asked for the bytes from ${offset} on, got ${at} to ${end} of ${size}" } }
+  return { about, data, end, size }
+}
+fn next_piece(mut u: Uploads, id: String, offset: Int): PieceOf throws NotSaved {
+  let tries = 1
+  while true {
+    const left = time_left(u.time)
+    if left <= 0 { throw SaveFailed { why: "session-manager took too long" } }
+    let why = ""
+    const answer = ask(GET_FILE, { session_id: u.session, attachment_id: id, offset, length: FILE_PIECE }, min(FILE_MS, left)) ?> { Ok(a) => { u.time.heard = uptime(); Some(a) }, Err(e) => { why = e.message; None } }
+    if answer == Some(null) { throw NoSuchFile }
+    answer ?> { Some(a) => { piece_of(a, offset) ?> { Ok(p) => { return p }, Err(e) => { why = e.message } } }, None => {} }
+    if tries == FILE_TRIES { throw SaveFailed { why } }
+    sleep(1000 * tries)
+    tries += 1
+  }
+}
+/// A stored file, a piece after the other, and checked against what the session manager says of it.
+fn download(mut u: Uploads, id: String): SavedFile throws NotSaved {
+  let p = next_piece(mut u, id, 0)
+  const temp = temp_name(mut u)
+  file_script(ADD_BYTES, [temp, "new"], p.data, 60000)
+  while p.end < p.size {
+    p = next_piece(mut u, id, p.end) ?> { Ok(p) => p, Err(e) => { drop_file(temp); throw SaveFailed { why: e.message } } }
+    file_script(ADD_BYTES, [temp, "more"], p.data, 60000)
+  }
+  const seen = look_at(temp) ?> { Ok(s) => s, Err(e) => { drop_file(temp); throw SaveFailed { why: e.message } } }
+  if words(p.about, "sha256").map(s => s != seen.hash).or(false) { drop_file(temp); throw SaveFailed { why: "its bytes are not the ones session-manager stored" } }
+  return { temp, about: p.about, start: seen.start, holds: None }
+}
+fn drop_file(temp: String) { file_script("rm -f -- \"$1\"; exit 0", [temp], "", 15000) ?> { Ok(_) => {}, Err(_) => {} } }
+type Seen = { hash: String, start: String }
+fn look_at(temp: String): Seen throws NotSaved {
+  const l = file_script(LOOK_AT, [temp], "", 120000)
+  return { hash: l.before("\n"), start: l.after("\n") }
+}
+/// The ending of a picture that every agent opens, by its first bytes in hex.
+fn opens_as(start: String): String? = if start.starts_with("89504e470d0a1a0a") { Some("png") } else if start.starts_with("ffd8ff") { Some("jpg") } else if start.starts_with("474946383761") || start.starts_with("474946383961") { Some("gif") } else if start.matches("^52494646.{8}57454250") { Some("webp") } else { None }
+const PICTURE_ENDINGS = ["png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "heic", "heif", "hif", "avif", "bmp", "dib", "tif", "tiff", "jxl"]
+fn ending_of(name: String): String? = name.last_index_of(".").filter(i => i > 0).map(i => name.slice(i + 1, name.len()).lower())
+fn is_picture(name: String?, types: String[]): Bool {
+  if types.any(t => t.lower().starts_with("image/")) { return true }
+  return name.then(n => ending_of(n)) ?> { Some(e) => PICTURE_ENDINGS.contains(e), None => types.all(t => t == "" || t.lower() == "application/octet-stream") }
+}
+/// The name with the ending of what the file really holds.
+fn name_for(s: SavedFile, name: String): String {
+  const holds = s.holds ?> { Some(h) => h, None => { return name } }
+  const known = ending_of(name) ?> { Some(k) => k, None => { return "${name}.${holds}" } }
+  if known == holds || (holds == "jpg" && known == "jpeg") { return name }
+  return if PICTURE_ENDINGS.contains(known) { "${name.slice(0, name.last_index_of(".").or(name.len()))}.${holds}" } else { "${name}.${holds}" }
+}
+fn keep_file(mut u: Uploads, name: String, s: SavedFile): String throws NotSaved {
+  const folder = upload_folder(mut u)
+  const safe = safe_name(name)
+  return file_script(KEEP_AS, [s.temp].concat((1..1001).map(n => "${folder}/${numbered(safe, n)}")), "", 30000) ?> {
+    Ok(p) => p
+    Err(DiskFull) => { drop_file(s.temp); throw DiskFull }
+    Err(e) => { drop_file(s.temp); throw SaveFailed { why: e.message } }
+  }
+}
+
+// ── the message
+
+type Sent = { id: String?, name: String, path: String?, full: Bool }
+fn sent_line(s: Sent, files: Named[], named: Bool): String {
+  const name = if named { Some(name_written(files, s.id, s.name, true)) } else { None }
+  const missing = name.or(safe_name(s.name))
+  return s.path ?> {
+    Some(p) => name ?> { Some(n) => "${n}: ${p}", None => p }
+    None => if s.full { "${missing} (couldn't be saved: the disk of the computer the agent runs on is full)" } else { "${missing} (couldn't be read)" }
+  }
+}
+fn file_about(mut u: Uploads, id: String): Json {
+  const left = time_left(u.time)
+  if left <= 0 { return null }
+  return ask(GET_FILE, { session_id: u.session, attachment_id: id, include_data: false }, min(FILE_MS, left)) ?> {
+    Ok(a) => { u.time.heard = uptime(); a.get("attachment").or(null) }
+    Err(e) => { log.warn("could not fetch an attachment for the agent", { session_id: u.session, attachment_id: id, why: e.message }); null }
+  }
+}
+/// The stored file, and for a picture that no agent opens, or that is not to be had, the copy that the message carries.
+fn original_or_copy(mut u: Uploads, stored: String?, block: Json, copy: String?): SavedFile throws NotSaved {
+  let original: SavedFile? = None
+  let full = false
+  let why = "the message has no bytes of it"
+  stored ?> {
+    Some(id) => { download(mut u, id) ?> { Ok(s) => { original = Some(s) }, Err(DiskFull) => { full = true }, Err(e) => { why = e.message } } }
+    None => {}
+  }
+  const bytes = copy.then(c => c.from_base64()).filter(b => b.len() > 0)
+  if bytes != None {
+    const about = original.map(s => s.about).or(null)
+    const picture = is_picture(filled(block, "name") ?> { Some(n) => Some(n), None => words(about, "name") }, [words(block, "mime"), words(about, "mime")].compact())
+    const copied = if picture { opens_as(bytes.map(b => b.slice(0, min(b.len(), 12)).hex()).or("")) } else { None }
+    const holds = original.then(s => opens_as(s.start)).filter(_ => picture)
+    original ?> { Some(s) => { if holds != None || copied == None { return { ..s, holds } } }, None => {} }
+    const saved = save_copy(mut u, copy.or("")) ?> {
+      Ok(temp) => Some(SavedFile { temp, about, start: "", holds: copied })
+      Err(DiskFull) => { full = original == None; None }
+      Err(e) => { why = e.message; None }
+    }
+    saved ?> { Some(s) => { original ?> { Some(o) => drop_file(o.temp), None => {} }; return s }, None => {} }
+  }
+  original ?> { Some(s) => { return s }, None => {} }
+  if full { throw DiskFull }
+  throw SaveFailed { why }
+}
+fn save_copy(mut u: Uploads, data: String): String throws NotSaved {
+  const temp = temp_name(mut u)
+  file_script(ADD_BYTES, [temp, "new"], data, 60000)
+  return temp
+}
+fn ending_for(mime: String): String = mime.before(";").trim().lower() ?> { "image/png" => "png", "image/jpeg" | "image/jpg" | "image/pjpeg" => "jpg", "image/gif" => "gif", "image/webp" => "webp", "image/heic" | "image/heif" | "image/heic-sequence" | "image/heif-sequence" => "heic", _ => "bin" }
+/// The file of one `file` or `image` block. `twin`: the bytes of the picture that came beside a stored file.
+fn block_file(mut u: Uploads, block: Json, stored: String?, twin: String?, named: Bool): Sent {
+  const id = file_id(block)
+  const copy = own_bytes(block) ?> { Some(d) => Some(d), None => twin }
+  let full = false
+  let why = ""
+  const saved = original_or_copy(mut u, stored, block, copy) ?> { Ok(s) => Some(s), Err(DiskFull) => { full = true; why = "the disk is full"; None }, Err(e) => { why = e.message; None } }
+  const about = saved.map(s => s.about).filter(a => a != null) ?> { Some(a) => a, None => id ?> { Some(i) => if stored == None { file_about(mut u, i) } else { null }, None => null } }
+  const known = filled(block, "name") ?> { Some(n) => Some(n), None => filled(about, "name") }
+  if known == None { u.unnamed += 1 }
+  const name = known.or("image-${u.unnamed}.${ending_for(words(block, "mime").or(""))}")
+  let path: String? = None
+  saved ?> {
+    Some(s) => { keep_file(mut u, name_for(s, if named { for_path(name) } else { name }), s) ?> { Ok(p) => { path = Some(p) }, Err(DiskFull) => { full = true; why = "the disk is full" }, Err(e) => { why = e.message } } }
+    None => {}
+  }
+  if path == None { log.warn("could not save an attached file for the agent", { session_id: u.session, why }) }
+  return { id, name, path, full }
+}
+fn file_id(b: Json): String? = words(b, "attachment_id").filter(i => i != "")
+fn own_bytes(b: Json): String? = words(b, "data").filter(d => d != "")
+/// A file that only the text names. None when nobody knows it: the person may write of the token itself.
+fn mentioned_file(mut u: Uploads, id: String): Sent? {
+  let why = ""
+  let full = false
+  const saved = download(mut u, id) ?> { Ok(s) => Some(s), Err(NoSuchFile) => { return None }, Err(DiskFull) => { full = true; why = "the disk is full"; None }, Err(e) => { why = e.message; None } }
+  const about = saved ?> { Some(s) => s.about, None => file_about(mut u, id) }
+  const name = filled(about, "name").or("file")
+  let path: String? = None
+  saved ?> { Some(s) => { keep_file(mut u, for_path(name), s) ?> { Ok(p) => { path = Some(p) }, Err(DiskFull) => { full = true; why = "the disk is full" }, Err(e) => { why = e.message } } }, None => {} }
+  if path == None { log.warn("could not save a mentioned file for the agent", { session_id: u.session, attachment_id: id, why }) }
+  return Some({ id, name, path, full })
+}
+/// A picture of a block that came without its bytes, as the session manager answers it whole.
+fn stored_picture(mut u: Uploads, id: String): String? {
+  const left = time_left(u.time)
+  if left <= 0 { return None }
+  return ask(GET_FILE, { session_id: u.session, attachment_id: id }, min(FILE_MS, left)) ?> { Ok(a) => { u.time.heard = uptime(); words(a, "data") }, Err(_) => None }
+}
+/// A message as the prompt of an agent: its text with the names of its files, the list of their paths, and the pictures, when the
+/// agent takes them. Several pictures of a text with names come each behind its own.
+fn message_blocks(session: String, message: Json, images: Bool): Json[] {
+  const blocks = content_of(message)
+  const files = blocks.filter(b => is(b, "type", "file") || is(b, "type", "image"))
+  const tokens = blocks.filter(b => is(b, "type", "text")).flat_map(b => attachment_mentions(words(b, "text").or(""))).map(m => m.id)
+  if files.is_empty() && tokens.is_empty() { return plain_blocks(message, images) }
+  const named = !tokens.is_empty()
+  let u = Uploads { session, root: "", folder: "", time: { heard: uptime(), end: uptime() + ALL_FILES_MS }, unnamed: 0 }
+  let sent: Sent[] = []
+  let names: Named[] = []
+  let pictures: Pic[] = []
+  for b in files {
+    const id = file_id(b)
+    let at = sent.find_index(s => id != None && s.id == id).or(-1)
+    if at < 0 {
+      // The apps send a picture as a stored file and a twin with its bytes: one file, from the original when it can be had.
+      const original = files.find(f => id != None && is(f, "type", "file") && file_id(f) == id)
+      const twin = files.filter(f => id != None && is(f, "type", "image") && file_id(f) == id).map(f => own_bytes(f)).compact().last()
+      const s = block_file(mut u, original.or(b), if twin == None || original != None { id } else { None }, twin, named)
+      names.push({ id, name: s.name })
+      at = sent.len()
+      sent.push(s)
+    }
+    if images && is(b, "type", "image") {
+      const data = own_bytes(b) ?> { Some(d) => Some(d), None => id ?> { Some(i) => stored_picture(mut u, i), None => None } }
+      data ?> { Some(d) => pictures.push({ at, mime: words(b, "mime").or(""), data: d }), None => {} }
+    }
+  }
+  for token in tokens {
+    if sent.any(s => s.id == Some(token)) { continue }
+    mentioned_file(mut u, token) ?> {
+      Some(s) => {
+        // Without a name the token stays as it is written.
+        if s.path != None || s.name != "file" { names.push({ id: token, name: s.name }) }
+        sent.push(s)
+      }
+      None => {}
+    }
+  }
+  const shown_names = names
+  let out = blocks.filter(b => is(b, "type", "text")).map(b => names_in_text(shown_names, words(b, "text").or(""))).filter(t => t != "").map(t => text_block(t))
+  if !sent.is_empty() { out.push(text_block("${ATTACHED}\n${sent.map(s => sent_line(s, shown_names, named)).join("\n")}")) }
+  if u.folder != "" { file_script("${UPLOAD_ROOT}${UPLOADS}${TRIM}", [u.folder], "", 60000) ?> { Ok(_) => {}, Err(e) => log.warn("old uploads could not be removed", { why: e.message }) } }
+  for p in pictures {
+    if named && pictures.len() > 1 { out.push(text_block("${name_written(shown_names, sent[p.at].id, sent[p.at].name, true)}:")) }
+    out.push({ type: "image", mimeType: p.mime, data: p.data })
+  }
+  return if out.is_empty() { [text_block("")] } else { out }
+}
+type Pic = { at: Int, mime: String, data: String }
+
+test "names on the disk" {
+  expect safe_name("a/b\\c.png") == "c.png" && safe_name(" .. ") == "file" && safe_name("a\nb") == "ab" && safe_name(".upload-x") == "upload-x"
+  const long = safe_name("${"é".repeat(150)}.pdf")
+  expect long.len() <= 200 && long.ends_with("é.pdf") && numbered("a.b.png", 2) == "a.b (2).png" && numbered(".env", 3) == ".env (3)"
+  expect opens_as("ffd8ffe0") == Some("jpg") && opens_as("25504446") == None && is_picture("x.PNG", []) && !is_picture("x.pdf", ["application/pdf"])
+  expect name_for({ temp: "", about: null, start: "", holds: "jpg" }, "a.heic") == "a.jpg" && name_for({ temp: "", about: null, start: "", holds: "jpg" }, "a.JPEG") == "a.JPEG" && name_for({ temp: "", about: null, start: "", holds: "png" }, "a.txt") == "a.txt.png"
+}
+test "pieces of a file" {
+  expect piece_of({ offset: 3, data: "QUJD", attachment: { size: 9 } }, 3) == { about: { size: 9 }, data: "QUJD", end: 6, size: 9 }
+  expect piece_of({ data: "QUJD", attachment: { size: 9 } }, 3) throws SaveFailed
+  expect piece_of({ offset: 3, data: "", attachment: { size: 9 } }, 3) throws SaveFailed
+}
+test "a message with a file and its name in the text" {
+  with session::get-attachment = (attachment_id: String) => ({ offset: 0, data: "QUJD", attachment: { name: "r.txt", size: 3, sha256: "h" } })
+  with shell::program::run = (args: String[]) => {
+    const s = args[1]
+    const stdout = if s.contains("date -u") { "/c/uploads\nf" } else if s.contains("sha256sum") { "h\n414243" } else if s.contains("no free name") { args[4] } else { "" }
+    { stdout, stderr: "", exit_code: 0 }
+  }
+  const m: Json = { content: [{ type: "text", text: "Read @attachment(id=\"a_1\")." }, { type: "file", attachment_id: "a_1", name: "r.txt" }] }
+  expect message_blocks("s", m, false) == [text_block("Read r.txt."), text_block("Attached files:\nr.txt: /c/uploads/f/r.txt")]
+  expect message_blocks("s", { content: [{ type: "text", text: "x" }] }, false) == [text_block("x")]
+}

@@ -1,0 +1,132 @@
+// What the Messages API side promises, rule by rule.
+
+fn conversation(all: Json): Message[] = all.read<Message[]>().or([])
+fn says(text: String): Json = { type: "text", text }
+fn calls(id: String): Json = { type: "function_call", id, function_id: "state::get", arguments: { key: "a" } }
+fn user(content: Json): Json = { role: "user", content, timestamp: 1 }
+fn model(content: Json): Json = { role: "assistant", content, provider: "claude-code", timestamp: 1 }
+fn result(id: String, text: String): Json = { role: "function_result", function_call_id: id, function_id: "state::get", content: [says(text)], details: null, is_error: false, timestamp: 1 }
+/// As it goes over the line.
+fn as_sent(all: Json): String {
+  const j: Json = turns_of(conversation(all))
+  return j.text()
+}
+
+test "a result stands right after its call, whatever came between" {
+  expect as_sent([model([calls("a")]), user([says("wait")]), result("a", "1")]) == as_sent([model([calls("a")]), result("a", "1"), user([says("wait")])])
+  expect as_sent([model([calls("a")]), result("a", "1"), user([says("go")])]) == "[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"state__get\",\"input\":{\"key\":\"a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"content\":\"1\",\"is_error\":false},{\"type\":\"text\",\"text\":\"go\"}]}]"
+}
+test "each call has one result" {
+  const none = turns_of(conversation([model([calls("a")]), user([says("go")])]))
+  expect none[1].content[0].content == Some(INTERRUPTED)
+  const two = turns_of(conversation([model([calls("a")]), result("a", "1"), result("a", "2")]))
+  expect two[1].content.map(p => p.content) == [Some("2")]
+  // One whose call was taken out of the conversation goes too.
+  expect turns_of(conversation([user([says("hi")]), result("gone", "1")])).len() == 1
+}
+test "thinking goes back signed, from who can sign it, and never last" {
+  const signed: Json = { type: "thinking", text: "hm", signature: "s" }
+  expect turns_of(conversation([model([signed, calls("a")])]))[0].content.map(p => p.type) == ["thinking", "tool_use"]
+  expect turns_of(conversation([model([{ type: "thinking", text: "hm" }, says("a")])]))[0].content.map(p => p.type) == ["text"]
+  expect turns_of(conversation([model([says("a"), signed])]))[0].content.map(p => p.type) == ["text"]
+  expect turns_of(conversation([{ role: "assistant", content: [signed, says("a")], provider: "openai", timestamp: 1 }]))[0].content.map(p => p.type) == ["text"]
+}
+test "a function that was not allowed to run says so in front" {
+  const denied: Json = { role: "function_result", function_call_id: "a", content: [says("no")], details: { status: "denied", reason: "policy" }, is_error: true }
+  expect turns_of(conversation([model([calls("a")]), denied]))[1].content[0].content == Some("[PERMISSION_DENIED]\n{\"status\":\"denied\",\"reason\":\"policy\"}\n\nno")
+}
+test "a conversation does not end with the model" {
+  let all = turns_of(conversation([user([says("hi")]), model([says("half an ans")])]))
+  expect without_last_reply(mut all)
+  expect all.map(t => t.role) == ["user"]
+  expect !without_last_reply(mut all)
+}
+
+test "the cache is marked where the conversation stays as it is" {
+  let all = turns_of(conversation([user([says("hi")]), model([calls("a")]), result("a", "1")]))
+  mark_turns(mut all, true, None)
+  expect all.map(t => t.content.map(p => p.cache_control != None)) == [[false], [false], [true]]
+  let early = turns_of(conversation([user([says("hi")]), model([says("yes")]), user([says("and?")])]))
+  mark_turns(mut early, true, Some("1h"))
+  expect early[1].content[0].cache_control == Some(mark(Some("1h")))
+  let off = early
+  off[1].content[0].cache_control = None
+  mark_turns(mut off, false, None)
+  expect off.all(t => t.content.all(p => p.cache_control == None))
+}
+test "an hour only behind an hour, and only what is worth a write" {
+  expect own_ttl(None, Some("1h")) == None
+  expect own_ttl(Some("1h"), Some("1h")) == Some("1h")
+  let small = tools_of([Callable { name: "a::b", description: "c", parameters: {} }])
+  mark_tools(mut small, true, None)
+  expect small[0].cache_control == None
+  let large = tools_of([Callable { name: "a::b", description: "long ".repeat(1000), parameters: {} }])
+  mark_tools(mut large, true, Some("1h"))
+  expect large[0].cache_control == Some(mark(Some("1h")))
+  // Three boundaries, and Anthropic has room for two of them.
+  const s = ["a", "", "b", "c"].map(text => Section { text, cache_boundary: Some(true) })
+  expect system_in_sections(s, true, None).map(p => p.cache_control != None) == [false, true, true, false]
+}
+
+test "a call comes together from its pieces" {
+  let a = answering("claude-code/claude-opus-5", [])
+  let all: Frame[] = []
+  for e in [starts(0, { type: "tool_use", id: "t", name: "state__get" }), adds(0, { type: "input_json_delta", partial_json: "{\"key\":" }), adds(0, { type: "input_json_delta", partial_json: "\"a\"}" }), { type: "content_block_stop", index: 0 }] {
+    for f in on_event(mut a, "data: ${e}") { all.push(f) }
+  }
+  expect all.len() == 4
+  expect content(a) == [Calls { id: "t", function_id: "state::get", arguments: { key: "a" } }]
+  expect cut_short(a, "")?.contains("no_terminator")
+}
+test "what was cut off says where" {
+  let a = answering("claude-code/claude-opus-5", [])
+  expect cut_short(a, "")?.contains("reason=empty")
+  expect cut_short(a, "data: {")?.contains("7 undecoded bytes")
+  on_event(mut a, "data: ${starts(0, { type: "tool_use", id: "t", name: "x" })}")
+  on_event(mut a, "data: ${adds(0, { type: "input_json_delta", partial_json: "{\"a\":1" })}")
+  expect cut_short(a, "")?.contains("open_function_call")
+  on_event(mut a, "data: {\"type\":\"message_stop\"}")
+  expect cut_short(a, "") == None
+}
+test "a count is the sum so far, and no index makes room for itself" {
+  let a = answering("claude-code/claude-opus-5", [])
+  on_event(mut a, "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}")
+  on_event(mut a, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":7}}")
+  expect a.usage.input == Some(5)
+  expect a.usage.output == Some(7)
+  expect said(a).stop_reason == Length
+  on_event(mut a, "data: ${starts(4000000000, { type: "text" })}")
+  expect a.parts.is_empty()
+}
+test "a cut character waits for its rest" {
+  const b = "a🙂".bytes()
+  expect (1..6).map(n => whole_characters(b.slice(0, n))) == [1, 1, 1, 1, 5]
+  expect whole_characters("".bytes()) == 0
+}
+test "every prompt starts as Claude Code's" {
+  expect system_of("", true).map(p => p.text) == [CLAUDE_CODE_SYSTEM]
+  expect system_of("be good", true).map(p => p.cache_control) == [None, None]
+  expect system_of("x".repeat(4096), true).map(p => p.cache_control != None) == [false, true] && system_of("x".repeat(4096), false)[1].cache_control == None
+}
+test "a 429 is the account's limit only when it says so, and a refusal says what happened" {
+  const at = Head { status: 429, reason: "", headers: [{ name: "anthropic-ratelimit-unified-status", value: "rejected" }, { name: "anthropic-ratelimit-unified-representative-claim", value: "seven_day_opus" }, { name: "anthropic-ratelimit-unified-7d-reset", value: "1798800000.5" }] }
+  expect limit_reached(at) == Some({ usage_limit: true, window: Some("week"), resets_at_ms: Some(1798800000500) })
+  expect limit_reached(Head { ..at, headers: [] }) == None
+  const why = "{\"error\":{\"type\":\"permission_error\",\"message\":\"no\"}}"
+  expect error_in(failed("m", at, limit_reached(at), why, "T")) == "${USAGE_LIMIT_REACHED} (no)"
+  expect error_in(failed("m", Head { ..at, status: 401 }, None, why, "T")) == "T (no)"
+  expect error_in(failed("m", Head { ..at, status: 403 }, None, why, "T")) == "${REQUEST_REFUSED} (no)"
+  expect error_in(failed("m", Head { ..at, status: 500, reason: "Oops" }, None, "", "T")) == "claude-code http 500 Oops"
+}
+fn error_in(f: Frame): String = f ?> { Broke { error } => error.error_message.or(""), _ => "" }
+test "the speed that was served" {
+  let a = Answering { ..answering("m", []), asked_speed: Some("fast") }
+  for _ in 0..2 { on_event(mut a, "data: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":7,\"speed\":\"standard\"}}") }
+  expect a.warnings == ["speed \"fast\" was requested but Anthropic served \"standard\""]
+  let w: String[] = []
+  expect speed_for({ speed: "fast" }, "claude-opus-4-8", None, mut w) == None && w == ["speed \"fast\" is not available for claude-opus-4-8; ran at standard speed"]
+  expect speed_for({ speed: "fast" }, "claude-opus-5-20270101", None, mut w) == Some("fast")
+  expect headers_of("t", "claude-opus-5", Some("fast"))[2].value == "oauth-2025-04-20,fast-mode-2026-02-01" && headers_of("t", "claude-opus-5", None)[2].value == "oauth-2025-04-20"
+}
+fn starts(index: Int, block: Json): Json = { type: "content_block_start", index, content_block: block }
+fn adds(index: Int, delta: Json): Json = { type: "content_block_delta", index, delta }

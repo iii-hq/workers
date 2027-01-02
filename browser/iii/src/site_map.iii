@@ -1,0 +1,229 @@
+// browser::map: the addresses of a site from its start page, its robots.txt and its sitemaps.
+
+const MOST_LOCATIONS = 5000
+/// sitemaps.org allows 50 MB in one file. Here it is also what one call reads of them all.
+const MOST_SITEMAPS_SIZE = 52428800
+/// Only this much of one file is looked at.
+const MOST_PARSED = 4194304
+const LONGEST_LOCATION = 2048
+const MOST_SITEMAPS = 20
+const SITEMAP_HOPS = 5
+const MAP_MOST = 120000
+const DEEPEST_ENTRY = 64
+
+/// What ended the walk.
+enum MapStop {
+  AllRead "done"
+  Enough "limit"
+  /// The answer of safe mode is full.
+  Filled "budget"
+  TooManySitemaps "max_sitemaps"
+  TooMuchRead "max_bytes"
+  TimeOver "max_time"
+}
+/// List a site's URLs from its start page, robots.txt and sitemaps (index and .xml.gz) without fetching each page.
+export fn map_site as "map"(
+  /// start page; the site it lands on after redirects is mapped
+  url: String,
+  /// keep only URLs containing this text, case-insensitive
+  search: String?,
+  /// most URLs returned, 1-5000 (default 1000)
+  limit: Int?,
+  /// default true: also subdomains and parent domains of the start host; false: the start host only (www. folded)
+  include_subdomains: Bool?,
+  ..
+): {
+  /// the start page and its links, then sitemap URLs; on the start site, no fragments, no duplicates
+  urls: String[],
+  /// sitemap files read
+  sitemaps: String[],
+  /// done, limit, budget (safe-mode 64 KiB result cap), max_sitemaps (20 files), max_bytes (no new file after 50 MiB read) or max_time (120 s)
+  stopped: MapStop,
+} throws BrowserError {
+  if url == "" { throw failed("provide `url`") }
+  const ask = HttpAsk { impersonate: scraping().defaults.or({}).impersonate, timeout: 15.0, retries: 1 }
+  const first = http_plan(ask, is_safe())
+  const files = http_plan({ ..ask, follow_redirects: false }, is_safe())
+  const end = uptime() + MAP_MOST
+  const start = http_page(url, first)
+  let w = SiteWalk {
+    search: search.map(s => s.lower()).filter(s => s != ""), limit: held(limit.or(1000), 1, MOST_LOCATIONS), wide: include_subdomains.or(true), room: safe_room(), host: site_of(start.url).or(""),
+    seen: set(), queue: [], listed: set(), used: 1, urls: [], sitemaps: [], end, files: 0, size: 0, full: false,
+  }
+  const stopped = walk_site(mut w, start, files)
+  return { urls: w.urls, sitemaps: w.sitemaps, stopped }
+}
+
+type SiteWalk = {
+  search: String?,
+  limit: Int,
+  wide: Bool,
+  room: Int?,
+  host: String,
+  /// Every file that was ever waiting, or led to.
+  seen: Set<String>,
+  queue: String[],
+  listed: Set<String>,
+  /// How long `urls` is as JSON.
+  used: Int,
+  urls: String[],
+  sitemaps: String[],
+  /// Nothing is asked for after this.
+  end: Int,
+  files: Int,
+  size: Int,
+  /// A file was left out only because there were too many.
+  full: Bool,
+}
+fn walk_site(mut w: SiteWalk, start: Fetched, plan: HttpPlan): MapStop throws BrowserError {
+  if went_well(start) {
+    const d = read_html(start.html)
+    let found = links_of(d, base_of(d, start.url))
+    link_in(start.url, start.url) ?> { Some(own) => { found = [own].concat(found) }, None => {} }
+    for l in found { list_location(mut w, l) ?> { Some(stop) => { return stop }, None => {} } }
+  }
+  link_in(start.url, "/robots.txt") ?> {
+    Some(place) => {
+      const got = site_file(mut w, place, plan)
+      if got.late { return TimeOver }
+      got.page ?> { Some(p) if went_well(p) => { for s in robots_of(p.html).sitemaps { await_sitemap(mut w, link_in(p.url, s)) } }, _ => {} }
+    }
+    None => {}
+  }
+  await_sitemap(mut w, link_in(start.url, "/sitemap.xml"))
+  while w.queue.len() > 0 {
+    if w.size >= MOST_SITEMAPS_SIZE { return TooMuchRead }
+    const place = w.queue[0]
+    w.queue = w.queue.slice(1, w.queue.len())
+    w.files = w.files + 1
+    const got = site_file(mut w, place, plan)
+    if got.late { return TimeOver }
+    const page = got.page.filter(p => went_well(p)) ?> { Some(p) => p, None => continue }
+    const read = sitemap_in(page)
+    w.size = w.size + read.size
+    const found = read.map ?> { Some(m) => m, None => continue }
+    w.sitemaps.push(place)
+    for loc in found.locs {
+      const link = link_in(page.url, loc)
+      if found.of_files { await_sitemap(mut w, link) } else { link.then(l => list_location(mut w, l)) ?> { Some(stop) => { return stop }, None => {} } }
+    }
+  }
+  return if w.full { TooManySitemaps } else { AllRead }
+}
+fn went_well(p: Fetched): Bool = p.status.map(s => s >= 200 && s < 300).or(false)
+fn is_on(w: SiteWalk, url: String): Bool = w.host != "" && site_of(url).map(h => if w.wide { is_same_site(h, w.host) } else { is_same_host(h, w.host) }).or(false)
+fn is_new_file(w: SiteWalk, url: String): Bool = url.len() <= LONGEST_LOCATION && is_on(w, url) && !w.seen.has(url)
+fn await_sitemap(mut w: SiteWalk, url: String?) {
+  const u = url.filter(u => is_new_file(w, u)) ?> { Some(u) => u, None => return }
+  if w.files + w.queue.len() >= MOST_SITEMAPS { w.full = true; return }
+  w.seen.add(u)
+  w.queue.push(u)
+}
+/// Says why the walk is over, when this address ends it.
+fn list_location(mut w: SiteWalk, url: String): MapStop? {
+  if url.len() > LONGEST_LOCATION || !is_on(w, url) || w.search.map(s => !url.lower().contains(s)).or(false) || w.listed.has(url) { return None }
+  if w.urls.len() == w.limit { return Some(Enough) }
+  const text: Json = url
+  const size = text.text().len() + 1
+  if w.room.map(r => w.used + size > r).or(false) { return Some(Filled) }
+  w.used = w.used + size
+  w.listed.add(url)
+  w.urls.push(url)
+  return None
+}
+/// Redirects are followed here, one by one, because they must not leave the site.
+fn site_file(mut w: SiteWalk, url: String, plan: HttpPlan): { page: Fetched?, late: Bool } {
+  let next = url
+  let hops = 0
+  while true {
+    const left = w.end - uptime()
+    if left <= 0 { return { page: None, late: true } }
+    const page = http_page(next, { ..plan, timeout: min(plan.timeout, left), strict: true }) ?> { Ok(p) => p, Err(_) => return { page: None, late: uptime() >= w.end } }
+    const status = page.status.or(0)
+    const to = if status >= 300 && status < 400 && hops < SITEMAP_HOPS { page.headers.get("location") } else { None } ?> { Some(l) => l, None => return { page: Some(page), late: false } }
+    hops += 1
+    next = link_in(page.url, to).filter(u => is_new_file(w, u)) ?> { Some(u) => u, None => return { page: None, late: false } }
+    w.seen.add(next)
+  }
+}
+
+// ── reading a sitemap
+
+/// The texts of its `<loc>`, as they stand there. `of_files`: they lead to more sitemaps.
+type Sitemap = { of_files: Bool, locs: String[] }
+/// What was read counts also when it is no sitemap.
+fn sitemap_in(p: Fetched): { size: Int, map: Sitemap? } {
+  const raw = p.raw.filter(r => r.at(0) == 31 && r.at(1) == 139) ?> { Some(r) => r, None => return { size: p.html.len(), map: sitemap_of(p.html) } }
+  const out = raw.gunzip(MOST_SITEMAPS_SIZE) ?> { Some(o) => o, None => return { size: raw.len(), map: None } }
+  return { size: out.len(), map: sitemap_of(decoded_body(out.slice(0, min(out.len(), MOST_PARSED + 4)), None) ?> { Ok(t) => t, Err(_) => "" }) }
+}
+fn sitemap_of(text: String): Sitemap? {
+  if text.len() <= MOST_PARSED { return entries_of(text, true) }
+  // Back to the last `<`, so that no entry is read in part.
+  const head = text.take(MOST_PARSED)
+  return entries_of(head.replace_match(r"<[^<]*\z", ""), false)
+}
+/// `whole`: the text ends by itself, so everything that opens in it must also close.
+fn entries_of(given_text: String, whole: Bool): Sitemap? {
+  const text = given_text.replace_match("^\u{feff}", "").trim()
+  // With these a small text grows to gigabytes.
+  if text.contains("<!ENTITY") || text.contains("<!ATTLIST") { return None }
+  let of_files: Bool? = None
+  let open: String[] = []
+  let locs: String[] = []
+  let loc: String? = None
+  let had = false
+  let from = 0
+  for m in text.match_all(r"(?s)<!--.*?(?:-->|\z)|<!\[CDATA\[(?<plain>.*?)(?:\]\]>|\z)|<\?.*?(?:\?>|\z)|<!(?:[^>\[]|\[.*?\])*>|<(?<shut>/)?(?<name>[^\s/>!?]+)(?:[^>\x22']|\x22[^\x22]*\x22|'[^']*')*>|(?<words>[^<]+)") {
+    if m.words != None || m.plain != None {
+      loc = loc.map(t => "${t}${m.words.map(x => plain_xml(x)).or(m.plain.or(""))}")
+      continue
+    }
+    const name = m.name ?> { Some(n) => n, None => continue }
+    if m.shut != None {
+      // A wrong end closes what is open, as the original reads it.
+      const _closed = open.pop()
+      if open.len() == 2 { loc.map(t => t.trim()).filter(t => t != "") ?> { Some(t) => locs.push(t), None => {} }; loc = None }
+      if open.is_empty() { break }
+      continue
+    }
+    if open.is_empty() { of_files = Some(name ?> { "urlset" => false, "sitemapindex" => true, _ => { return None } }) }
+    const entry = if of_files == Some(true) { "sitemap" } else { "url" }
+    if open.len() == 1 { had = false }
+    const empty = m.text.ends_with("/>")
+    if open.len() == 2 && name == "loc" && open[1] == entry && !had { had = true; if !empty { loc = Some("") } }
+    if !empty { open.push(name) }
+    if open.len() > DEEPEST_ENTRY { return None }
+    if empty && open.is_empty() { break }
+  }
+  if whole && open.len() > 0 { return None }
+  return of_files.map(f => { of_files: f, locs })
+}
+fn plain_xml(text: String): String = text.replace_match(r"&(?:(?<name>amp|lt|gt|quot|apos)|#[xX](?<hex>[0-9a-fA-F]+)|#(?<number>[0-9]+));", m => m.name ?> {
+  Some("amp") => "&"
+  Some("lt") => "<"
+  Some("gt") => ">"
+  Some("quot") => "\""
+  Some(_) => "'"
+  None => numbered(if m.hex != None { m.hex.then(h => h.int_of(16)) } else { m.number.then(n => n.int()) }).or("")
+})
+
+test "sitemaps: entries, files, and what is refused" {
+  expect sitemap_of("\u{feff} <?xml version=\"1.0\"?><urlset xmlns=\"x\"><!-- <url><loc>no</loc></url> --><url><loc> https://e.com/a?x=1&amp;y=2 </loc><image:image><image:loc>i</image:loc></image:image><loc>second</loc></url><loc>stray</loc><url><loc/></url><url><loc><![CDATA[https://e.com/b]]></loc></url></urlset>") == Some({ of_files: false, locs: ["https://e.com/a?x=1&y=2", "https://e.com/b"] })
+  expect sitemap_of("<sitemapindex><sitemap><loc>/s.xml</loc></sitemap><url><loc>no</loc></url></sitemapindex>") == Some({ of_files: true, locs: ["/s.xml"] })
+  expect sitemap_of("<urlset/>") == Some({ of_files: false, locs: [] })
+  expect sitemap_of("<html><url><loc>x</loc></url></html>") == None && sitemap_of("") == None && sitemap_of("<urlset><url><loc>x</loc></url>") == None
+  expect sitemap_of("<!DOCTYPE urlset [<!ENTITY a \"b\">]><urlset/>") == None
+  expect sitemap_of("<urlset>${"<a>".repeat(70)}${"</a>".repeat(70)}</urlset>") == None
+}
+test "what a map lists" {
+  let w = SiteWalk { search: Some("docs"), limit: 2, wide: false, room: None, host: "www.e.com", seen: set(), queue: [], listed: set(), used: 1, urls: [], sitemaps: [], end: 0, files: 0, size: 0, full: false }
+  for u in ["https://e.com/Docs/1", "https://e.com/Docs/1", "https://a.e.com/docs", "https://e.com/x"] { expect list_location(mut w, u) == None }
+  expect w.urls == ["https://e.com/Docs/1"]
+  w.room = Some(30)
+  expect list_location(mut w, "https://e.com/docs/2") == Some(Filled)
+  w.room = None
+  expect list_location(mut w, "https://e.com/docs/2") == None && list_location(mut w, "https://e.com/docs/3") == Some(Enough)
+  for i in 0..22 { await_sitemap(mut w, Some("https://e.com/${i}.xml")) }
+  expect w.queue.len() == 20 && w.full
+}

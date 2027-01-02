@@ -124,7 +124,7 @@ type NewTicket = {
   release: String?,
   milestones: String[]?,
   due_at: String?,
-  criteria: Json[]?,
+  criteria: CriterionSaid[]?,
   after: String[]?,
   actor: String?,
 }
@@ -195,7 +195,7 @@ type Patch = {
   remove_milestones: String[]?,
   add_subtasks: Bool?,
   due_at: String??,
-  criteria: Json[]?,
+  criteria: CriterionSaid[]?,
   after: String[]?,
   add_after: String[]?,
   remove_after: String[]?,

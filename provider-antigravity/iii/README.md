@@ -12,12 +12,14 @@ iiic test .     # its own tests
 
 What is NOT there yet:
 
-- Signing in through `accounts::sign_in::*`, in a hidden terminal: that part is not written. `sign_in` is empty in
-  `accounts::describe` and `accounts::list`, `start` answers `not_supported`, and the other three answer `gone`.
 - A turn that is going on when the worker stops is not ended with `antigravity provider is shutting down`.
 
 What differs:
 
+- The hidden terminal of a sign-in comes from the program `script` (Linux with util-linux, macOS), in calls that nobody can observe.
+  Without `script` a sign-in fails. A second process of this worker on the same computer is not seen, so two sign-ins there can
+  get in each other's way.
+- `PATH` and `HOME` are those of the `shell` worker, which lets nobody else set them.
 - `agy` runs in the `shell` worker, in calls that nobody can observe. `/bin/sh` takes away every variable that it may not see.
 - The MCP server that names the functions of the caller is a small script (`src/mcp-stub.sh`) for `sh` and `awk`, and not this
   program. So it does not run on Windows.

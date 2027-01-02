@@ -42,7 +42,7 @@ config "Slack" metadata { ui_form: "slack" } {
   workspaces: Map<String, WorkspaceConfig> = map(),
   /// Names the entry of `workspaces` that is the default workspace (used when a call names none, and by the bridge) instead of the top-level tokens, which must then be empty.
   default_workspace: String?,
-}
+} changed (_) => { follow_settings() }
 type Natural = Int where it >= 0
 /// Provider + model id pair forwarded to `harness::send`. Provider-agnostic: validated against `router::models::list`, never a baked-in default.
 type ModelRef = { provider: String, id: String }

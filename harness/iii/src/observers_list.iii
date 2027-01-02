@@ -51,16 +51,18 @@ export fn observers_list as "observers::list"(
   return { observers: bindings_of(owner_named(session_id)).sorted_by(b => b.created_at).map(b => row_of(b)) }
 }
 
+type ObserverDisposed = {
+  /// False when no record existed (already removed) — honest, not an error.
+  removed: Bool,
+}
+
 /// Remove one observer a session created, by observer id (the engine observer and the durable record); removing an active observer that notifies its parked owner tells the owner. `session_id` must name the owner; in-turn calls may omit it.
 export fn observers_dispose as "observers::dispose"(
   /// The observer to remove (`id` is accepted as an alias).
   observer_id: String also "id",
   /// The observer's owner session; in-turn calls may omit it (the calling session is injected).
   session_id: String?, ..
-): {
-  /// False when no record existed (already removed) — honest, not an error.
-  removed: Bool,
-} throws HarnessError {
+): ObserverDisposed throws HarnessError {
   const owner = owner_named(session_id)
   const b = get_binding(observer_id)? ?> { Some(b) => b, None => return { removed: false } }
   if b.owner.session_id != owner { throw InvalidRequest { why: "observer ${b.id} belongs to session ${b.owner.session_id}, not ${owner}" } }

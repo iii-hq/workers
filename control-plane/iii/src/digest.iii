@@ -1,0 +1,96 @@
+// A view of a scope in a few KB, for an agent: a large board is too big to list.
+
+const MOST_CARDS = 40
+const MOST_ACTIVITY = 60
+const MOST_RUNS = 20
+const MOST_NEEDS = 30
+const MOST_PULLS = 30
+const MOST_EVIDENCE = 15
+
+fn cut_to(s: String, most: Int): String = if s.char_count() > most { "${s.chars().take(most - 1).join("")}…" } else { s }
+/// The first line with something in it.
+fn clip(s: String, most: Int): String = cut_to(s.split("\n").map(l => l.trim()).find(l => l != "").or(""), most)
+/// All lines as one.
+fn excerpt(s: String, most: Int): String = cut_to(s.replace_match(r"\s+", " ").trim(), most)
+fn short(value: Json): String = if value == null { "" } else { clip(value.string().or(value.text()), 60) }
+
+type DigestNeed = {
+  id: String, kind: ItemKind, urgency: Urgency, class: String?, question: String?, why: String?, marks: String[]?, options: String[]?,
+  description: String?, recent_comments: { author: String?, at: String?, text: String }[]?, last_message: String?,
+  card: String??, session: String??, title: String,
+}
+/// What kanban has of the cards that wait for a person, by the id of the item.
+type Evidence = Map<String, Json>
+
+fn scope_digest(p: Portrait, scope: String): Json {
+  const since = now() - DAY
+  const activity = call("kanban::activity::list", { since: since.iso(), limit: 200 }) ?> { Ok(a) => items_of(a, "activity"), Err(_) => [] }
+  const marked = p.items.filter(i => i.kind == Marked && i.card.is_some()).take(MOST_EVIDENCE)
+  const found = marked.at_once(i => card_detail(i.card.map(c => word(c, "key")).or("")))
+  let evidence: Evidence = map()
+  for x in marked.zip(found) { evidence.set(x.left.id, x.right) }
+  return digest_of(p, scope_name(p, scope), since, activity, evidence)
+}
+fn card_detail(key: String): Json = call("kanban::ticket::get", { id: key }) ?> { Ok(c) => c, Err(_) => null }
+fn scope_name(p: Portrait, scope: String): String = if scope == ALL { "All projects" } else { p.projects.find(x => word(x, "id") == scope).map(x => word(x, "name")).or(scope) }
+
+fn digest_of(p: Portrait, name: String, since: Int, activity: Json[], evidence: Evidence): Json {
+  const newest = p.tickets.sorted_by(t => word(t, "updated_at")).reverse()
+  const active = newest.filter(t => ["in_progress", "in_review"].contains(word(t, "status")) || words_of(t, "labels").contains("blocked"))
+  const changed = newest.filter(t => time_of(t, "updated_at") > since)
+  const own = activity.filter(a => p.tickets.any(t => word(t, "id") == word(a, "ticket_id")))
+  const prs: Json = if p.repositories.is_empty() { null } else { p.prs.take(MOST_PULLS).map(digest_pull) }
+  return {
+    scope: name,
+    board: {
+      done: with_status(p.tickets, p.board.doneStatus).len(), total: p.tickets.len(),
+      columns: p.board.columns.map(c => fields_of(c, ["id", "label", "total"])),
+    },
+    releases: p.releases.map(r => fields_of(r, ["name", "status", "done", "total", "open_questions"])),
+    active_cards: active.take(MOST_CARDS).map(digest_card),
+    changed_cards: changed.take(MOST_CARDS).map(digest_card),
+    activity: own.take(MOST_ACTIVITY).map(a => digest_activity(a, p.tickets)),
+    runs: p.runs.take(MOST_RUNS).map(digest_run),
+    needs_you: p.items.take(MOST_NEEDS).map(i => digest_need(i, evidence.get(i.id).or(null))),
+    // Null: they were not read this time.
+    prs,
+  }
+}
+fn fields_of(j: Json, names: String[]): Json {
+  let m: Map<String, Json> = map()
+  for n in names {
+    j.get(n) ?> { Some(v) => { m.set(n, v) }, None => {} }
+  }
+  return m
+}
+fn digest_card(t: Json): Json = {
+  key: word(t, "key"), title: clip(word(t, "title"), 120), status: word(t, "status"), labels: words_of(t, "labels"),
+  pills: items_of(t, "pills").map(p => word(p, "text")), updated_at: word(t, "updated_at"),
+}
+fn digest_activity(a: Json, tickets: Json[]): Json = {
+  at: word(a, "at"), card: tickets.find(t => word(t, "id") == word(a, "ticket_id")).map(t => word(t, "key")), kind: word(a, "kind"), actor: word(a, "actor"),
+  changes: items_of(a, "changes").take(3).map(c => "${word(c, "field")}: ${short(part(c, "from"))} → ${short(part(c, "to"))}"),
+}
+fn digest_run(r: Run): Json = {
+  ref: run_ref(r), title: clip(r.session.title, 120), card: r.card.map(c => word(c, "key")), state: r.state, last_progress: r.lastProgress.iso(), last_message: clip(r.lastAssistant, 300),
+}
+fn digest_pull(x: Pull): Json = { ref: pull_ref(x), title: clip(x.title, 120), card: x.card.map(c => word(c, "key")), checks: x.checks, draft: x.isDraft, wait: x.waitReason.then(w => w) }
+fn digest_need(i: Item, detail: Json): DigestNeed {
+  const comments = items_of(detail, "comments").reverse().take(2).reverse().map(c => { author: maybe(c, "author"), at: maybe(c, "created_at"), text: excerpt(word(c, "body"), 300) })
+  const options = i.entry.then(e => part(e, "questions").at(0)).map(q => items_of(q, "options").map(option_text))
+  return {
+    id: i.id, kind: i.kind, urgency: i.urgency, class: i.questionClass, question: i.question.map(q => clip(q, 300)), why: i.why.filter(w => w != "").map(w => clip(w, 300)),
+    marks: i.marks, options,
+    description: maybe(detail, "description").filter(d => d != "").map(d => excerpt(d, 700)),
+    recent_comments: Some(comments).filter(c => !c.is_empty()),
+    // The end of the message, where the question is.
+    last_message: i.lastMessage.map(m => last_chars(m, 400)),
+    card: or_null(i.card.map(c => word(c, "key"))), session: or_null(Some(i.sessionId).filter(s => s != "").map(s => "session:${s}")), title: clip(i.title, 200),
+  }
+}
+fn option_text(o: Json): String = "${word(o, "label")}${if filled(o, "recommended") { " (recommended)" } else { "" }}"
+
+test "text for the digest" {
+  expect clip("\n  one line \ntwo", 20) == "one line" && clip("abcdef", 4) == "abc…" && excerpt("a\n b", 9) == "a b"
+  expect short(null) == "" && short(["x"]) == "[\"x\"]" && option_text({ label: "A", recommended: true }) == "A (recommended)"
+}

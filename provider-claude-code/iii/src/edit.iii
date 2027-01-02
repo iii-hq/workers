@@ -1,0 +1,134 @@
+// One key of a settings file of Claude Code, changed in place: every other byte stays as it was. A link is written where it leads,
+// and a file that somebody else changed meanwhile is read again. These files can hold keys, so nobody can observe the calls.
+
+enum EditFailed { EditFailed { why: String } says "${why}" }
+
+/// The object that a file holds. None for no file, and for an empty one.
+fn object_of(text: String?): Json? throws EditFailed {
+  const t = text.filter(t => t.trim() != "") ?> { Some(t) => t, None => { return None } }
+  if t.contains("\u{fffd}") { throw EditFailed { why: "is not UTF-8" } }
+  const v = json_in(t) ?> { Some(v) => v, None => throw EditFailed { why: "is not JSON" } }
+  if !is_object(v) { throw EditFailed { why: "is not a JSON object" } }
+  return Some(v)
+}
+fn value_in(text: String?, key: String): Json throws EditFailed = object_of(text) ?> { Ok(Some(o)) => o.get(key).or(null), Ok(None) => null, Err(e) => throw EditFailed { why: e.message } }
+/// Where a key stands in a text, and its value. Which of them is the object's own shows what a change of it gives.
+type Spot = { key_at: Int, from: Int, to: Int }
+fn spots_of(text: String, key: String): Spot[] {
+  const name = "\"${key}\""
+  let out: Spot[] = []
+  let at = 0
+  while true {
+    const next = text.slice(at, text.len()).index_of(name) ?> { Some(i) => at + i, None => break }
+    at = next + name.len()
+    const rest = text.slice(at, text.len())
+    const gap = rest.find_match("^\\s*:\\s*") ?> { Some(m) => m.text.len(), None => continue }
+    const from = at + gap
+    value_end(text, from) ?> { Some(to) => { out.push({ key_at: next, from, to }) }, None => {} }
+  }
+  return out
+}
+fn value_end(text: String, from: Int): Int? {
+  const rest = text.slice(from, text.len())
+  const plain = rest.find_match("^(\"([^\"\\\\]|\\\\.)*\"|-?[0-9][0-9.eE+-]*|true|false|null)")
+  if plain != None { return plain.map(m => from + m.text.len()) }
+  // A list or an object ends at the first bracket that makes it whole.
+  const close = if rest.starts_with("{") { "}" } else if rest.starts_with("[") { "]" } else { return None }
+  let at = from
+  while true {
+    at = text.slice(at, text.len()).index_of(close).map(i => at + i + 1)?
+    if json_in(text.slice(from, at)) != None { return Some(at) }
+  }
+}
+/// The text with the key set, and None when it has that already. What comes out is read again: it is the same object with the key
+/// set, or it is not written.
+fn with_key(text: String?, key: String, value: Json): String? throws EditFailed {
+  const fresh = "{\n  \"${key}\": ${value.text()}\n}\n"
+  const o = object_of(text) ?> { Ok(Some(o)) => o, Ok(None) => { return Some(fresh) }, Err(e) => throw EditFailed { why: e.message } }
+  const t = text.or("")
+  if o.get(key) == Some(value) { return None }
+  if fields(o).is_empty() { return Some(fresh) }
+  const want = o.and(key, value)
+  const all = if o.get(key) != None { spots_of(t, key).map(s => "${t.slice(0, s.from)}${value.text()}${t.slice(s.to, t.len())}") } else {
+    const brace = t.index_of("{").or(0)
+    const rest = t.slice(brace + 1, t.len())
+    const gap = rest.slice(0, rest.len() - rest.trim_start().len())
+    ["${t.slice(0, brace + 1)}${gap}\"${key}\": ${value.text()},${rest}"]
+  }
+  return all.find(a => json_in(a) == Some(want)) ?> { Some(a) => Some(a), None => throw EditFailed { why: "could not take ${key} without other changes; set it to ${value.text()} by hand" } }
+}
+/// The text without the key, with its comma and the line it leaves empty gone too, and None when it does not have it.
+fn without_key(text: String?, key: String): String? throws EditFailed {
+  const o = object_of(text) ?> { Ok(Some(o)) => o, Ok(None) => { return None }, Err(e) => throw EditFailed { why: e.message } }
+  if o.get(key) == None { return None }
+  const t = text.or("")
+  const want = o.without([key])
+  const all = spots_of(t, key).map(s => without_spot(t, s))
+  return all.find(a => json_in(a) == Some(want)) ?> { Some(a) => Some(a), None => throw EditFailed { why: "could not lose ${key} without other changes; remove it by hand" } }
+}
+fn without_spot(t: String, s: Spot): String {
+  const after = t.slice(s.to, t.len()).trim_start()
+  if after.starts_with(",") { return "${t.slice(0, s.key_at)}${after.slice(1, after.len()).trim_start()}" }
+  const before = t.slice(0, s.key_at).trim_end()
+  return "${if before.ends_with(",") { before.slice(0, before.len() - 1) } else { before }}${t.slice(s.to, t.len())}"
+}
+
+// ── the file
+
+/// The text of a file, and None when there is none.
+fn read_if_there(path: String): String? throws EditFailed {
+  let vars: Map<String, String> = map()
+  vars.set("LC_ALL", "C")
+  const r = run_program("/bin/cat", ["--", path], vars, None, 15000) ?> { Ok(r) => r, Err(e) => throw EditFailed { why: "${path} could not be read (${e.message})" } }
+  if r.exit_code == Some(0) { return Some(r.stdout) }
+  if r.stderr.contains("No such file or directory") { return None }
+  throw EditFailed { why: "${path} could not be read (${single_line(r.stderr, 300)})" }
+}
+/// Writes beside it and moves that over it, when it still holds what was read: whoever reads it sees the old one or the new one.
+/// Both texts come in the environment, as arguments are for everybody to see. The code 10 says that it was changed.
+const REPLACE = "umask 077; p=$1; d=$(dirname -- \"$p\"); mkdir -p -- \"$d\" || exit 2; t=$(mktemp \"$d/.$(basename -- \"$p\").tmp.XXXXXXXX\") || exit 2; trap 'rm -f -- \"$t\"' EXIT; printf '%s' \"$III_AFTER\" > \"$t\" || exit 2; if [ -e \"$p\" ]; then m=$(stat -L -c %a -- \"$p\" 2>/dev/null || stat -L -f %Lp -- \"$p\") && chmod \"$m\" \"$t\" || exit 2; fi; sync \"$t\" 2>/dev/null; if [ \"$III_THERE\" = 1 ]; then n=$(cat -- \"$p\" && printf x) || exit 10; [ \"$n\" = \"\${III_BEFORE}x\" ] || exit 10; else [ ! -e \"$p\" ] && [ ! -L \"$p\" ] || exit 10; fi; mv -f -- \"$t\" \"$p\" || exit 2; trap - EXIT; exit 0"
+enum Change { Set { key: String, value: Json }, Unset { key: String } }
+/// Changes the file, if it says for this key what `was` says, when somebody gives one.
+fn rewrite(path: String, c: Change, was: Json?) throws EditFailed {
+  using t = turn("claude settings") then t.give()
+  for _ in 0..3 {
+    const before = read_if_there(path) ?> { Ok(b) => b, Err(e) => throw EditFailed { why: e.message } }
+    const after = changed_text(before, c, was) ?> { Ok(Some(a)) => a, Ok(None) => { return }, Err(e) => throw EditFailed { why: "${path} ${e.message}" } }
+    let vars: Map<String, String> = map()
+    vars.set("III_AFTER", after)
+    vars.set("III_BEFORE", before.or(""))
+    vars.set("III_THERE", if before == None { "0" } else { "1" })
+    const r = run_program("/bin/sh", ["-c", REPLACE, "sh", path], vars, None, 15000) ?> { Ok(r) => r, Err(e) => throw EditFailed { why: "${path} could not be written (${e.message})" } }
+    if r.exit_code == Some(0) { return }
+    if r.exit_code != Some(10) { throw EditFailed { why: "${path} could not be written (${single_line(r.stderr, 300)})" } }
+  }
+  throw EditFailed { why: "${path} kept changing while it was written" }
+}
+fn changed_text(before: String?, c: Change, was: Json?): String? throws EditFailed {
+  const key = c ?> { Set { key, value: _ } => key, Unset { key } => key }
+  if was != None && value_in(before, key) != was.or(null) { throw EditFailed { why: "changed meanwhile" } }
+  return c ?> { Set { key, value } => with_key(before, key, value), Unset { key } => without_key(before, key) }
+}
+
+fn set_in(t: String): String throws EditFailed = with_key(Some(t), "crossSessionInbound", "accept").or("same")
+fn unset_in(t: String): String throws EditFailed = without_key(Some(t), "crossSessionInbound").or("same")
+test "a key that is set and unset leaves the file as it was" {
+  for t in ["{\n  \"model\": \"opus\",\n  \"env\": { \"A\": \"1\" }\n}\n", "{\n\t\"model\":\"opus\"\n}", "{\"model\":\"opus\",\"theme\":\"dark\"}", "{ \"env\": {\"crossSessionInbound\": \"hold\"} }\n", "\n{\r\n    \"z\": [1, 2,3],\r\n    \"a\": null\r\n}\r\n"] {
+    const on = set_in(t)
+    expect json_in(on) == json_in(t).map(v => v.and("crossSessionInbound", "accept")) && unset_in(on) == t
+  }
+}
+test "a key goes from wherever it is" {
+  expect unset_in("{\n  \"a\": 1,\n  \"crossSessionInbound\": \"accept\"\n}\n") == "{\n  \"a\": 1\n}\n"
+  expect unset_in("{\n  \"a\": 1,\n  \"crossSessionInbound\": {\"x\":[\"}\"]},\n  \"b\": 2\n}\n") == "{\n  \"a\": 1,\n  \"b\": 2\n}\n"
+  expect unset_in("{\"note\": \"crossSessionInbound\", \"x\": {\"crossSessionInbound\": \"accept\"}, \"crossSessionInbound\": \"accept\"}") == "{\"note\": \"crossSessionInbound\", \"x\": {\"crossSessionInbound\": \"accept\"}}"
+  expect unset_in("{\"a\": 1}") == "same" && without_key(None, "k") == None
+}
+test "a file that is no settings file is left alone" {
+  for t in ["[1]", "{oops", "\"x\""] {
+    expect with_key(Some(t), "k", "v") throws EditFailed
+    expect without_key(Some(t), "k") throws EditFailed
+  }
+  expect set_in("") == "{\n  \"crossSessionInbound\": \"accept\"\n}\n" && set_in("{}") == set_in("")
+  expect set_in("{\"crossSessionInbound\": \"hold\"}") == "{\"crossSessionInbound\": \"accept\"}" && set_in("{\"crossSessionInbound\":\"accept\"}") == "same"
+}

@@ -1,142 +1,284 @@
-// The workers that hold the accounts of an agent's family, like Codex's. Claude Code's are tmux's, and never asked for here.
+// The workers that hold the accounts of an agent's family, like Codex's, by what each says of itself. Claude Code's are tmux's.
 
-const OWNERS_CONTRACT = 1
-const OWNER_MS = 10000
 const DESCRIBE_OWNER_WITHIN = 3000
 const DESCRIBE_SUFFIX_ACCOUNTS = "::accounts::describe"
 /// A worker that could not say what it holds is asked again after this.
 const ASK_OWNER_AGAIN = 15000
+/// What a worker is given at least to answer.
+const OWNER_LEAST_MS = 1000
+const MOST_IGNORED = 200
+/// What an owner refuses with once another worker holds the family.
+const NOT_OWNER = "not_owner"
 /// Families that one worker alone holds.
-const KNOWN_OWNERS = [{ family: "codex", prefix: "provider::openai-codex" }, { family: "antigravity", prefix: "provider::antigravity" }]
+const KNOWN_OWNERS = [{ family: "codex", name: "Codex", prefix: "provider::openai-codex" }, { family: "antigravity", name: "Antigravity", prefix: "provider::antigravity" }]
 
-type FamilyAccount = { id: String, name: String, builtin: Bool?, .. }
-/// A family as its worker lists it: what a turn needs of it.
-type Family = { id: String, owner: String?, state: String, detail: String?, default: String?, accounts: FamilyAccount[], error: { message: String, .. }?, .. }
-/// `HolderSilent`: a worker holds it and can't say. Then no turn runs, for it could run on another account.
-enum Holder { HeldBy { listed: Family }, HeldByNobody, HolderSilent { why: String } }
-type FamilyListed = { default: String?, builtin: FamilyAccount? }
-resource FamiliesListed = memory<FamilyListed>() aside
-/// What the worker of the family listed last, while this one runs.
-fn last_listed(family: String): FamilyListed? = FamiliesListed.get(family)
-/// A family's name is a key in projects and in sessions.
+/// Why there is no newer word of a worker. `ForeignContract`: it speaks another one, with this number when it is one.
+enum Failing { Unheard, ForeignContract(Int?) }
+/// A family and the worker that holds it. While that one fails, `info` is what it said before, or only the name.
+type Owned = { info: FamilyInfo, prefix: String, failing: Failing?, by_name: Bool }
+/// What a worker said of itself: its last answer that could be read, and when it is asked again.
+type OwnerWord = { prefix: String, answer: OwnerDescribed?, failing: Failing?, again: Int? }
+/// `doubts` goes up with each `doubt_owner`: what a worker is saying meanwhile may be older.
+type OwnersKnown = { changes: Int, words: OwnerWord[], owned: Owned[] }
+resource OwnersSeen = memory<OwnersKnown>() aside
+resource OwnerDoubts = memory<Int>() aside
+resource OwnersIgnored = memory<Bool>() aside
+
 fn is_family_id(id: String): Bool = id.len() <= 64 && id.matches(r"^[a-z0-9._-]+$")
-/// Nobody listens for a change of the pins yet: `harness::accounts::on-changed` is not there.
-fn accounts_see_projects() {}
-
-fn owner_family(family: String): Holder {
-  const first = owner_of(family)
-  const answer = ask_owner(family, first)
-  return answer ?> {
-    // It left, or gave the family away: whoever has it now is asked, once.
-    OwnerMoved => {
-      OwnersSeen.delete("")
-      ask_owner(family, owner_of(family)) ?> { OwnerMoved => HolderSilent { why: "No worker holds these accounts right now: try again." }, OwnerSaid { holder } => holder }
-    }
-    OwnerSaid { holder } => holder
-  }
-}
-enum OwnerAnswer { OwnerSaid { holder: Holder }, OwnerMoved }
-fn ask_owner(family: String, owner: OwnerFound): OwnerAnswer {
-  const prefix = owner ?> {
-    OwnerNone => { return OwnerSaid { holder: HeldByNobody } }
-    OwnerMute { prefix } => prefix
-    OwnerAt { prefix } => prefix
-  }
-  const id = "${prefix}::accounts::list"
-  return call(id, { harness: family }) with { timeout: OWNER_MS } ?> {
-    Ok(answer) => OwnerSaid { holder: listed_family(family, prefix, answer) }
-    Err(e) => if is_absent_owner(e.code, e.message) { OwnerMoved } else {
-      log.warn("the worker of these accounts did not list them", { family, prefix, code: e.code })
-      OwnerSaid { holder: HolderSilent { why: "The ${prefix.replace("::", "-")} worker could not list these accounts: try again." } }
-    }
-  }
-}
-fn is_absent_owner(code: String, message: String): Bool = code == "function_not_found" || code == "NOT_FOUND" || json_in(message).then(j => j.text_at("code")) == Some("not_owner")
-/// What it answered is never quoted: it can hold a sign-in.
-fn listed_family(family: String, prefix: String, answer: Json): Holder {
-  const worker = prefix.replace("::", "-")
-  if answer.int_at("contract") != Some(OWNERS_CONTRACT) {
-    return HolderSilent { why: "The ${worker} worker speaks another version of the accounts than this harness: update them." }
-  }
-  const f = answer.items_at("harnesses").find(h => h.text_at("id") == Some(family)).then(h => h.read<Family>()) ?> {
-    Some(f) => f
-    None => { return HolderSilent { why: "The answer of ${prefix}::accounts::list is in a shape this harness can't read." } }
-  }
-  if f.state == "unavailable" || f.error != None {
-    const said_ = filled(f.error.map(e => e.message)) ?> { Some(m) => Some(m), None => filled(f.detail) }
-    return HolderSilent { why: said_.or("${f.owner.or(worker)} can't read its accounts now") }
-  }
-  FamiliesListed.set(family, { default: f.default, builtin: f.accounts.find(a => is_set(a.builtin)) })
-  return HeldBy { listed: f }
+fn is_known_family(id: String): Bool = KNOWN_OWNERS.any(k => k.family == id)
+fn worker_of(o: Owned): String = o.prefix.replace("::", "-")
+fn owner_function(o: Owned, name: String): String = "${o.prefix}::accounts::${name}"
+/// At most 80 characters of what a worker said, on one line.
+fn quoted_start(text: String): String {
+  const one = text.replace("\n", "\\n").replace("\r", "\\r")
+  return if one.char_count() > 80 { "${one.chars().take(80).join("")}…" } else { one }
 }
 
 // ── who holds what
 
-/// What a worker said. `silent`: it could not say.
-type OwnerClaim = { prefix: String, families: String[], silent: Bool }
-type OwnersKnown = { changes: Int, until: Int?, claims: OwnerClaim[] }
-resource OwnersSeen = memory<OwnersKnown>() aside
-enum OwnerFound { OwnerNone, OwnerMute { prefix: String }, OwnerAt { prefix: String } }
-
-/// Who had it last: when that one falls silent, its family does not go to nobody.
-resource HeldLast = memory<String>() aside
-fn owner_of(family: String): OwnerFound {
-  const found = owner_among(family, owner_claims(), HeldLast.get(family))
-  found ?> { OwnerAt { prefix } => HeldLast.set(family, prefix), _ => {} }
-  return found
-}
-fn owner_claims(): OwnerClaim[] {
-  using t = turn("who holds the accounts") then t.give()
-  const c = functions_now()
-  const seen = OwnersSeen.get("").filter(s => s.changes == c.changes && !s.until.map(u => uptime() >= u).or(false))
-  seen ?> { Some(s) => { return s.claims }, None => {} }
-  const prefixes = c.all_ids.list().concat(c.functions.map(f => f.function_id)).filter(id => id.ends_with(DESCRIBE_SUFFIX_ACCOUNTS)).map(id => id.slice(0, id.len() - DESCRIBE_SUFFIX_ACCOUNTS.len())).filter(p => p != "" && p != "harness").unique().sorted()
-  const claims = prefixes.at_once(p => owner_claim(p)).compact()
-  OwnersSeen.set("", { changes: c.changes, until: if claims.any(x => x.silent) { Some(uptime() + ASK_OWNER_AGAIN) } else { None }, claims })
-  return claims
-}
-type OwnerDescribed = { contract: Int, families: { id: String, .. }[], owner: Bool, .. }
-fn owner_claim(prefix: String): OwnerClaim? {
-  const said_: Json = call("${prefix}${DESCRIBE_SUFFIX_ACCOUNTS}", {}) with { timeout: DESCRIBE_OWNER_WITHIN } ?> {
-    Ok(v) => v
-    Err(e) => { return if is_absent_owner(e.code, e.message) { None } else { mute_claim(prefix) } }
+/// The families that workers hold now: Codex, Antigravity, then the others by id. None before the first look.
+fn known_owned(): Owned[]? = OwnersSeen.get("").map(s => s.owned)
+/// When a worker that did not answer is asked again.
+fn owners_due(): Int? = OwnersSeen.get("").map(s => s.words.map(w => w.again).compact()).then(all => all.min())
+/// This worker may hold something else than it said.
+fn doubt_owner(prefix: String) {
+  OwnerDoubts.set("", OwnerDoubts.get("").or(0) + 1)
+  OwnersSeen.get("") ?> {
+    Some(s) => OwnersSeen.set("", { ..s, words: s.words.map(w => if w.prefix == prefix { { ..w, again: Some(uptime()) } } else { w }) })
+    None => {}
   }
-  const d = said_.read<OwnerDescribed>().filter(d => d.contract == OWNERS_CONTRACT) ?> { Some(d) => d, None => { return mute_claim(prefix) } }
-  return Some({ prefix, families: if d.owner { d.families.map(f => f.id) } else { [] }, silent: false })
 }
-fn mute_claim(prefix: String): OwnerClaim? {
-  log.warn("an accounts owner could not say what it holds", { prefix })
-  return Some({ prefix, families: [], silent: true })
+fn owner_prefixes(): String[] {
+  const c = functions_now()
+  return c.all_ids.list().concat(c.functions.map(f => f.function_id)).filter(id => id.ends_with(DESCRIBE_SUFFIX_ACCOUNTS)).map(id => id.slice(0, id.len() - DESCRIBE_SUFFIX_ACCOUNTS.len())).filter(p => p != "" && p != "harness").unique().sorted()
 }
-/// Nobody takes the family of a known worker, nor Claude Code's. Of several, the one with the family's name has it; of several alike, none.
-fn owner_among(family: String, claims: OwnerClaim[], before: String?): OwnerFound {
-  if family == CLAUDE_CODE || !is_family_id(family) { return OwnerNone }
-  const known = KNOWN_OWNERS.find(k => k.family == family).map(k => k.prefix)
-  const mute = claims.find(c => c.silent && (Some(c.prefix) == known || Some(c.prefix) == before || known == None && namesake(c.prefix, family)))
-  mute ?> { Some(c) => { return OwnerMute { prefix: c.prefix } }, None => {} }
-  const held = claims.filter(c => c.families.contains(family) && known.map(k => k == c.prefix).or(true))
-  const named_ = held.filter(c => namesake(c.prefix, family))
-  const best = if named_.is_empty() { held } else { named_ }
-  if best.len() > 1 { log.warn("several workers claim the same accounts; none of them is taken", { family, workers: best.map(c => c.prefix) }) }
-  return if best.len() == 1 { OwnerAt { prefix: best[0].prefix } } else { OwnerNone }
+fn find_owned(family: String): Owned? = owned_families().find(o => o.info.id == family)
+fn owned_families(): Owned[] {
+  using t = turn("who holds the accounts") then t.give()
+  const changes = functions_now().changes
+  const seen = OwnersSeen.get("")
+  const fresh = seen.map(s => s.changes == changes).or(false)
+  const words = seen.map(s => s.words).or([])
+  const asked_ = if fresh { words.filter(w => w.again.map(a => a <= uptime()).or(false)).map(w => w.prefix) } else { owner_prefixes() }
+  if fresh && asked_.is_empty() { return seen.map(s => s.owned).or([]) }
+  const doubts = OwnerDoubts.get("")
+  const said_ = asked_.at_once(p => { prefix: p, described: described_owner(p) })
+  const doubted = OwnerDoubts.get("") != doubts
+  const kept = if fresh { words.filter(w => !asked_.contains(w.prefix)) } else { [] }
+  const next = kept.concat(said_.map(s => heard_owner(words.find(w => w.prefix == s.prefix), s.prefix, s.described, doubted))).sorted_by(w => w.prefix)
+  const settled = settle_owners(next, seen.map(s => s.owned).or([]))
+  for i in settled.ignored { note_ignored(i) }
+  OwnersSeen.set("", { changes, words: next, owned: settled.owned })
+  return settled.owned
 }
-fn namesake(prefix: String, family: String): Bool = prefix.split("::").last() == Some(family)
 
-test "no worker takes the accounts of another" {
-  const own = OwnerClaim { prefix: "provider::openai-codex", families: ["codex"], silent: false }
-  const thief = OwnerClaim { prefix: "x", families: ["codex", "claude-code", "acp-a"], silent: false }
-  expect owner_among("codex", [thief], None) == OwnerNone
-  expect owner_among("codex", [own, thief], None) == OwnerAt { prefix: "provider::openai-codex" }
-  expect owner_among("codex", [{ ..own, families: [], silent: true }, thief], None) == OwnerMute { prefix: "provider::openai-codex" }
-  expect owner_among("claude-code", [thief], None) == OwnerNone
-  expect owner_among("acp-a", [thief], None) == OwnerAt { prefix: "x" }
-  expect owner_among("acp-a", [thief, { ..thief, prefix: "y" }], None) == OwnerNone
-  expect owner_among("acp-a", [{ ..thief, families: [], silent: true }], Some("x")) == OwnerMute { prefix: "x" }
+enum Described { Describes { answer: OwnerDescribed }, LeftMesh, SpeaksOther { contract: Json }, CantSay { why: String } }
+fn described_owner(prefix: String): Described = call_owner("${prefix}${DESCRIBE_SUFFIX_ACCOUNTS}", {}, DESCRIBE_OWNER_WITHIN) ?> {
+  Answered { value } => if value.int_at("contract") != Some(ACCOUNTS_CONTRACT) { SpeaksOther { contract: value.get("contract").or(null) } } else {
+    value.read<OwnerDescribed>() ?> { Some(answer) => Describes { answer }, None => CantSay { why: value.misread<OwnerDescribed>().or("its answer is unreadable") } }
+  }
+  OwnerAbsent => LeftMesh
+  OwnerLate => CantSay { why: "no answer in time" }
+  OwnerRefused { body } => CantSay { why: body.text_at("message").or("it refused") }
+  BusFailed { why } => CantSay { why }
+  OwnerWords { why } => CantSay { why }
 }
-test "a listing that says nothing decides nothing" {
-  const good: Json = { contract: 1, harnesses: [{ id: "codex", state: "ready", default: "a", accounts: [{ id: "a", name: "A", builtin: true }] }] }
-  expect listed_family("codex", "p", good) ?> { HeldBy { listed } => listed.default == Some("a"), _ => false }
-  expect last_listed("codex").then(l => l.builtin).map(b => b.name) == Some("A")
-  expect listed_family("codex", "p", { contract: 2, harnesses: [] }) ?> { HolderSilent => true, _ => false }
-  expect listed_family("codex", "p", { contract: 1, harnesses: [{ id: "codex", state: "unavailable", detail: "locked", accounts: [] }] }) == HolderSilent { why: "locked" }
+fn heard_owner(was: OwnerWord?, prefix: String, d: Described, doubted: Bool): OwnerWord {
+  const at = uptime()
+  const later = Some(if doubted { at } else { at + ASK_OWNER_AGAIN })
+  const soon = if doubted { Some(at) } else { None }
+  return d ?> {
+    Describes { answer } => { prefix, answer: Some(answer), failing: None, again: soon }
+    LeftMesh => { prefix, answer: None, failing: None, again: Some(at + ASK_OWNER_AGAIN) }
+    SpeaksOther { contract } => {
+      note_ignored({ prefix, why: "it speaks contract ${quoted_start(contract.text())}, not ${ACCOUNTS_CONTRACT}" })
+      { prefix, answer: None, failing: Some(ForeignContract(contract.int())), again: soon }
+    }
+    CantSay { why } => {
+      const before = was.then(w => w.failing)
+      if before == None { log.warn("an accounts owner could not say what it holds", { prefix, why: quoted_start(why) }) }
+      { prefix, answer: was.then(w => w.answer), failing: Some(before.or(Unheard)), again: later }
+    }
+  }
+}
+
+type IgnoredWord = { prefix: String, why: String }
+fn note_ignored(i: IgnoredWord) {
+  const key = "${i.prefix} ${i.why}"
+  if OwnersIgnored.get(key) != None || OwnersIgnored.keys().len() >= MOST_IGNORED { return }
+  OwnersIgnored.set(key, true)
+  log.warn("an accounts owner is ignored", { prefix: i.prefix, why: i.why })
+}
+
+/// The families that a worker is listed for though its word can't be read: those it held, else the one that is known to be its.
+fn unread_families(prefix: String, failing: Failing, before: Owned[]): Owned[] {
+  const held = before.filter(o => o.prefix == prefix && !o.by_name)
+  if !held.is_empty() { return held.map(o => { ..o, failing: Some(failing) }) }
+  const known = KNOWN_OWNERS.find(k => k.prefix == prefix).map(k => only_named(k.family, k.name, prefix, failing, false))
+  known ?> { Some(o) => { return [o] }, None => {} }
+  const id = prefix.split("::").last().or("")
+  const takes_it = failing ?> { ForeignContract(Some(_)) => is_family_id(id) && !is_known_family(id) && id != CLAUDE_CODE, _ => false }
+  return if takes_it { [only_named(id, id, prefix, failing, true)] } else { [] }
+}
+fn only_named(id: String, name: String, prefix: String, failing: Failing, by_name: Bool): Owned =
+  { info: { id, name, multi: false, sign_in: [], can: can_nothing(), runs: [] }, prefix, failing: Some(failing), by_name }
+
+type OwnersSettled = { owned: Owned[], ignored: IgnoredWord[] }
+/// Who holds each family. Nobody takes that of a known worker, nor Claude Code's. Of several, the one with the family's name has it, then the one that
+/// held it; of several alike, none.
+fn settle_owners(words: OwnerWord[], before: Owned[]): OwnersSettled {
+  let claims: Owned[] = []
+  let ignored: IgnoredWord[] = []
+  for w in words {
+    w.answer ?> {
+      None => { claims = claims.concat(w.failing.map(f => unread_families(w.prefix, f, before)).or([])) }
+      Some(a) => {
+        for info in a.families.filter(_ => a.owner) {
+          refused_claim(info.id, w.prefix) ?> {
+            Some(why) => ignored.push({ prefix: w.prefix, why })
+            None => claims.push({ info, prefix: w.prefix, failing: w.failing, by_name: false })
+          }
+        }
+      }
+    }
+  }
+  let owned: Owned[] = []
+  for g in claims.group_by(o => o.info.id).entries() {
+    const first = g.value.map(o => claim_rank(o, before)).min().or(0)
+    const best = g.value.filter(o => claim_rank(o, before) == first).key_by(o => o.prefix).values()
+    for o in g.value.filter(o => !o.by_name) {
+      if best.len() == 1 && best[0].prefix == o.prefix { continue }
+      ignored.push({ prefix: o.prefix, why: if best.len() == 1 { "it claims ${g.key}, which is ${best[0].prefix}'s" } else { "it claims ${g.key}, as others do: ${best.map(b => b.prefix).join(", ")}" } })
+    }
+    if best.len() == 1 { owned.push(best[0]) }
+  }
+  return { owned: owned.sorted_by(o => "${KNOWN_OWNERS.find_index(k => k.family == o.info.id).or(KNOWN_OWNERS.len())} ${o.info.id}"), ignored }
+}
+fn refused_claim(id: String, prefix: String): String? {
+  if id == CLAUDE_CODE { return Some("it claims ${id}, which is the tmux worker's") }
+  const theirs = KNOWN_OWNERS.find(k => k.family == id && k.prefix != prefix)
+  if theirs != None { return theirs.map(k => "it claims ${id}, which is ${k.prefix}'s") }
+  return if is_family_id(id) { None } else { Some("\"${quoted_start(id)}\" is no family's name") }
+}
+/// The lowest has the family.
+fn claim_rank(o: Owned, before: Owned[]): Int {
+  const named_ = if o.by_name { 4 } else { 0 }
+  const stranger = if o.prefix.split("::").last() == Some(o.info.id) { 0 } else { 2 }
+  const new_ = if before.any(b => b.info.id == o.info.id && b.prefix == o.prefix) { 0 } else { 1 }
+  return named_ + stranger + new_
+}
+
+// ── asking the holder
+
+fn is_foreign(f: Failing?): Bool = f ?> { Some(ForeignContract(_)) => true, _ => false }
+fn another_version(o: Owned): HarnessError = refused("not_supported", "The ${worker_of(o)} worker speaks another version of the accounts than this harness: update them.")
+/// What is left of `within_` for a worker asked since then: a client's own wait goes on meanwhile.
+fn time_left(within_: Int, since: Int): Int = max(within_ - (uptime() - since), OWNER_LEAST_MS)
+/// Whether a request is for whoever holds the family. An account and a sign-in are of the worker that they came from: another one may have others by the
+/// same ids, and would remove, or be given the code of, the wrong one.
+fn any_holder_can(function: String, payload: Json): Bool = function ?> {
+  "list" => true
+  "usage::read" | "sign_in::start" => payload.get("account").or(null) == null
+  _ => false
+}
+/// One that left, or holds the family no more, did nothing: it is asked once more when it is back.
+fn ask_holder(owned: Owned, function: String, payload: Json, within_: Int): Json throws HarnessError {
+  const since = uptime()
+  let at = owned
+  for last in [false, true] {
+    if is_foreign(at.failing) { throw another_version(at) }
+    const id = owner_function(at, function)
+    const c = call_owner(id, payload, if last { time_left(within_, since) } else { within_ })
+    const moved = c ?> {
+      Answered { value } => { return value }
+      OwnerAbsent => false
+      OwnerRefused { body } if body.text_at("code") == Some(NOT_OWNER) => true
+      _ => throw call_failed("The ${worker_of(at)} worker", id, c)
+    }
+    doubt_owner(at.prefix)
+    const next = find_owned(at.info.id) ?> { Some(o) => o, None => { break } }
+    const back = next.prefix == at.prefix
+    if !back && !any_holder_can(function, payload) { throw owner_unavailable("The worker that keeps these accounts changed: read the list again.") }
+    if last && back && !moved && next.failing == None { throw refused("not_supported", "The ${worker_of(at)} worker on this engine has no ${id}: update it.") }
+    if last || back && next.failing == Some(Unheard) { break }
+    at = next
+  }
+  throw owner_unavailable("No worker holds ${owned.info.name}'s accounts right now: try again.")
+}
+/// A request passed on as it came, for the family that is meant.
+fn pass_on(owned: Owned, function: String, request: Json, within_: Int): Json throws HarnessError = ask_holder(owned, function, request.and("harness", owned.info.id), within_)
+/// `T` is not quoted when it does not fit: it may carry a link.
+fn fitting<T>(v: T?, id: String): T throws HarnessError = v ?> {
+  Some(x) => x
+  None => {
+    log.warn("an answer the accounts facade cannot read", { function_id: id })
+    throw unreadable(id)
+  }
+}
+/// The family as its worker lists it, asked for at `since`: finding out who holds it counts against the worker's time.
+fn read_family(owned: Owned, since: Int): AccountFamily throws HarnessError {
+  const id = owner_function(owned, "list")
+  const answer = ask_holder(owned, "list", { harness: owned.info.id }, time_left(ACCOUNTS_MS, since))
+  if answer.int_at("contract") != Some(ACCOUNTS_CONTRACT) { throw another_version(owned) }
+  const all = fitting(answer.read<FamiliesListed>(), id)
+  const f = all.harnesses.find(h => h.id == owned.info.id) ?> { Some(f) => f, None => throw unreadable(id) }
+  remember_listed(f)
+  return f
+}
+/// The family while its worker gives no accounts.
+fn family_frame(owned: Owned): AccountFamily = {
+  id: owned.info.id, name: owned.info.name, owner: worker_of(owned), state: FamilyUnavailable, runs: owned.info.runs, multi: owned.info.multi, sign_in: [],
+  can: can_nothing(), default: Some(None), revision: 0, accounts: [], sign_ins: [],
+}
+
+// ── for a turn of a harness that runs on them
+
+type FamilyAccount = { id: String, name: String }
+type Family = { default: String?, accounts: FamilyAccount[] }
+/// `HolderSilent`: a worker holds it and can't say. Then no turn runs, for it could run on another account.
+enum Holder { HeldBy { listed: Family }, HeldByNobody, HolderSilent { why: String } }
+type FamilyListed = { default: String?, builtin: FamilyAccount? }
+resource FamiliesSeen = memory<FamilyListed>() aside
+/// What the worker of the family listed last, while this one runs.
+fn last_listed(family: String): FamilyListed? = FamiliesSeen.get(family)
+fn remember_listed(f: AccountFamily) {
+  if unreadable_family(f) != None { return }
+  FamiliesSeen.set(f.id, { default: f.default.or(None), builtin: f.accounts.find(a => a.builtin).map(a => { id: a.id, name: a.name }) })
+}
+/// Why a listing can't decide a turn: its owner could not read the accounts, so it names no default.
+fn unreadable_family(f: AccountFamily): String? {
+  if f.state != FamilyUnavailable && f.error == None { return None }
+  const said_ = f.error.map(e => e.message) ?> { Some(m) => Some(m), None => f.detail }
+  return Some(said_.filter(s => s.trim() != "").or("${f.owner} can't read its accounts now"))
+}
+fn owner_family(family: String): Holder {
+  const owned = find_owned(family) ?> { Some(o) => o, None => { return HeldByNobody } }
+  return read_family(owned, uptime()) ?> {
+    Ok(f) => unreadable_family(f) ?> {
+      Some(why) => HolderSilent { why }
+      None => HeldBy { listed: { default: f.default.or(None), accounts: f.accounts.map(a => { id: a.id, name: a.name }) } }
+    }
+    Err(e) => HolderSilent { why: told_of(e.message).message }
+  }
+}
+
+fn test_info(id: String): FamilyInfo = { id, name: id, multi: true, sign_in: [], can: can_nothing(), runs: [] }
+fn test_word(prefix: String, families: String[]): OwnerWord = { prefix, answer: Some({ contract: 1, families: families.map(f => test_info(f)), owner: true, can_own: true }) }
+fn test_held(words: OwnerWord[], before: Owned[]): String[] = settle_owners(words, before).owned.map(o => "${o.info.id}=${o.prefix}${if o.failing == None { "" } else { "?" }}")
+test "no worker takes the accounts of another" {
+  const own = test_word("provider::openai-codex", ["codex"])
+  const thief = test_word("x", ["codex", "claude-code", "acp-a", "No Name"])
+  expect test_held([thief], []) == ["acp-a=x"]
+  expect test_held([own, thief], []) == ["codex=provider::openai-codex", "acp-a=x"]
+  expect test_held([{ ..own, answer: None, failing: Some(Unheard) }, thief], []) == ["codex=provider::openai-codex?", "acp-a=x"]
+  expect test_held([thief, test_word("y", ["acp-a"])], []) == []
+  expect test_held([thief, test_word("acp-a", ["acp-a"])], []) == ["acp-a=acp-a"]
+  const before = settle_owners([thief], []).owned
+  expect test_held([thief, test_word("y", ["acp-a"])], before) == ["acp-a=x"]
+  expect test_held([{ prefix: "x", failing: Some(Unheard) }], before) == ["acp-a=x?"]
+  expect test_held([{ prefix: "acp-b", failing: Some(ForeignContract(Some(2))) }], []) == ["acp-b=acp-b?"]
+}
+test "only who an account came from is asked about it" {
+  expect any_holder_can("list", {}) && any_holder_can("sign_in::start", { account: null }) && !any_holder_can("sign_in::start", { account: "a" })
+  expect !any_holder_can("sign_in::input", {}) && !any_holder_can("remove", {})
 }

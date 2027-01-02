@@ -4,8 +4,8 @@ enum Dialect { Sqlite, Postgres, Mysql }
 type Box = { prefix: String, dialect: Dialect, db: String, namespace: String, within: Int }
 /// The archives whose tables were looked at since the start, by prefix.
 resource Boxes = memory<Box>() aside
-/// Where the files of an older version may still lie.
-resource Legacy = folder(env "WHATSAPP_DATA", "data/whatsapp-go") read
+/// The sessions, each in a folder of its own, and the files of an older version.
+resource Data = folder(setting "data_dir", "data/whatsapp-go")
 
 const SECRET_FAULT = "database worker request failed; details suppressed to protect stored data"
 /// Errors of the database may hold SQL, rows or keys, so nothing of them is told.
@@ -48,7 +48,7 @@ export fn database_connections as "database-connections"(): { namespace: String,
 // ── names and statements
 
 /// The same after each start, whatever folder the worker runs in.
-fn prefix_of(scope: String): String = "wa_${"${own_namespace()}\u{0}${config_id()}\u{0}${scope}\u{0}inbox".sha256().slice(0, 16).hex()}_"
+fn prefix_of(scope: String, kind: String = "inbox"): String = "wa_${"${own_namespace()}\u{0}${config_id()}\u{0}${scope}\u{0}${kind}".sha256().slice(0, 16).hex()}_"
 /// Servers cut long names, so those are a digest of the whole.
 fn physical(b: Box, name: String): String {
   const all = "${b.prefix}${name}"
@@ -150,17 +150,67 @@ fn prepare_index(b: Box, i: Index) throws WaError {
   if there.first().then(r => number_at(r, "n")).or(0) == 0 { run(b, "", "CREATE INDEX ${i.name} ON inbox_messages(${i.on})", []) }
 }
 
-/// The archive of a scope such as `cloud:123` or `session:support`. `folder`: where an older version had its file.
-fn opened(r: Running, scope: String, folder: String): Box throws WaError {
+/// A folder of the worker that only its own user can look into.
+fn private_folder(name: String) throws WaError {
+  const wrong = plain("inbox directory must not contain symlinks or non-directories")
+  let at = Data
+  for part in name.split("/") {
+    at = at.at(part)
+    at.info() ?> { Ok(Some(i)) => { if i.kind != Folder { throw wrong } }, Ok(None) => {}, Err(_) => throw wrong }
+  }
+  at.make_folder() ?> { Ok(_) => {}, Err(e) => throw plain(e.message) }
+  at.allow(448) ?> { Ok(_) => {}, Err(e) => throw plain(e.message) }
+}
+/// The SHA-256 of an older version's SQLite file, or None when there is no such file or nothing in it.
+fn fingerprint(f: File): String? throws WaError {
+  const info = f.info() ?> { Ok(Some(i)) => i, Ok(None) => { return None }, Err(_) => throw plain("cannot inspect legacy storage") }
+  if info.kind != Plain { throw plain("legacy storage must be a regular file") }
+  if info.size == 0 { return None }
+  for ending in ["-wal", "-journal"] {
+    const size = File { path: "${f.path}${ending}" }.info() ?> { Ok(i) => i.map(x => x.size).or(0), Err(_) => throw plain("cannot inspect legacy journal") }
+    if size > 0 { throw plain("legacy storage has an active journal; stop the old worker and checkpoint before migrating") }
+  }
+  let steps = sha256_steps()
+  let at = 0
+  while at < info.size {
+    const piece = f.read_part(at, 1048576) ?> { Ok(b) if b.len() > 0 => b, _ => throw plain("cannot fingerprint legacy storage") }
+    steps.add(piece)
+    at += piece.len()
+  }
+  return Some(steps.done().hex())
+}
+/// An empty store must not take the place of paired keys and kept messages. `whatsapp-migrate` writes down which file it moved.
+fn check_legacy(b: Box, f: File) throws WaError {
+  const hash = fingerprint(f) ?> { Ok(Some(h)) => h, Ok(None) => { return }, Err(e) => throw e }
+  if b.dialect != Sqlite { throw plain("nonempty legacy SQLite storage cannot be opened on a non-SQLite connection") }
+  const table = physical(b, "storage_migration")
+  const there = rows(b, "", "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND tbl_name=?", [table]).first().then(r => number_at(r, "n")).or(0)
+  if there == 0 { throw plain("legacy SQLite data requires the whatsapp-migrate command before starting this worker") }
+  const saved = rows(b, "", "SELECT source_sha256 FROM ${table} WHERE id=1", []) ?> { Ok(all) if all.len() > 0 => text_at(all[0], "source_sha256"), _ => throw plain("legacy storage migration was not confirmed") }
+  if saved != hash { throw plain("legacy SQLite data changed after migration; stop and reconcile the stores before starting") }
+}
+/// One worker for one folder. The lock ends with the program.
+fn lock_data() throws WaError {
+  private_folder(".")
+  const f = Data.at(".worker.lock")
+  f.info() ?> { Ok(Some(i)) => { if i.kind != Plain { throw plain("worker lock must be a regular file") } }, _ => {} }
+  const l = f.lock(0) ?> { Ok(l) => l, Err(e) => throw plain("unable to lock data_dir: ${e}") }
+  if l == None { throw plain("data_dir is already in use by another WhatsApp Go worker") }
+}
+
+/// The archive of a scope such as `cloud:123` or `session:support`. `folder`: where an older version had its file. `past_legacy`:
+/// to clear what is on a server although such a file is there, which then stays as it is.
+fn opened(r: Running, scope: String, folder: String, past_legacy: Bool = false): Box throws WaError {
   const prefix = prefix_of(scope)
   using t = turn("open ${prefix}") then t.give()
   Boxes.get(prefix) ?> { Some(b) => { return Box { ..b, within: patience(r) } }, None => {} }
-  if Legacy.at("${folder}/inbox.db").exists() { throw plain("legacy SQLite data requires the whatsapp-migrate command before starting this worker") }
+  private_folder(folder)
   const bare_ = box_for(r, prefix)
   const b = Box { ..bare_, dialect: discovered(bare_) }
+  if !(past_legacy && b.dialect != Sqlite) { check_legacy(b, Data.at("${folder}/inbox.db")) }
   prepare(b)
   together(b, tx => { trim_archive(b, tx, r.max_inbox_messages); return true })
-  Boxes.set(prefix, b)
+  if !past_legacy { Boxes.set(prefix, b) }
   return b
 }
 /// The archive of the configured number, as long as the settings are still the ones that the caller read.
@@ -194,4 +244,17 @@ test "names and places in statements" {
   expect written(p, "x=? AND y=?") == "x=$1 AND y=$2"
   expect physical(p, "inbox_cloud_event_markers") == "wa_0123456789abcdef0123456789abcdef_inbox_cloud_event_markers"
   expect physical(p, "inbox_cloud_event_markers_long").starts_with("wa_h_")
+}
+test "an older version's file is not passed over" {
+  const f = Data.at("old/inbox.db")
+  Data.at("old").make_folder()
+  const b = Box { prefix: "wa_x_", dialect: Sqlite, db: "x", namespace: "default", within: 1000 }
+  check_legacy(b, f)
+  f.write("SQLite".bytes())
+  expect fingerprint(f) == Some("SQLite".sha256().hex())
+  with database::query = (db: String, sql: String, params: Json) => { rows: [{ n: 1, source_sha256: "SQLite".sha256().hex() }] }
+  check_legacy(b, f)
+  f.write("SQLite2".bytes())
+  expect check_legacy(b, f) throws Uncoded
+  expect check_legacy(Box { ..b, dialect: Postgres }, f) throws Uncoded
 }

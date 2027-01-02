@@ -1,0 +1,41 @@
+// A page that is a PDF, an Office file, an EPUB or RTF is turned into text by the `document` worker.
+
+const OFFICE_KINDS = ["officedocument", "msword", "ms-excel", "ms-powerpoint", "opendocument"]
+const OFFICE_ENDS = [".doc", ".docx", ".docm", ".odt", ".rtf", ".epub", ".xls", ".xlsx", ".xlsm", ".xlsb", ".ods", ".ppt", ".pptx", ".pptm", ".pps", ".ppsx", ".ppsm", ".pot", ".odp"]
+
+fn starts_so(b: Bytes, hex: String): Bool = b.slice(0, min(hex.len() / 2, b.len())).hex() == hex
+/// `%PDF-` after blanks and the mark of UTF-8, in the first 32 bytes.
+fn is_pdf(b: Bytes): Bool = b.slice(0, min(32, b.len())).hex().matches("^(?:09|0a|0c|0d|20|ef|bb|bf)*255044462d")
+fn is_packed(b: Bytes): Bool = starts_so(b, "1f8b")
+fn is_container(b: Bytes): Bool = starts_so(b, "504b0304") || starts_so(b, "d0cf11e0a1b11ae1")
+fn is_rtf(b: Bytes): Bool = starts_so(b, "7b5c727466")
+fn has_signature(b: Bytes): Bool = is_pdf(b) || is_container(b) || is_rtf(b) || is_packed(b)
+/// A ZIP is a document only when its type or its name says so.
+fn is_document(p: Fetched): Bool {
+  const raw = p.raw ?> { Some(r) => r, None => return false }
+  if is_pdf(raw) || is_rtf(raw) { return true }
+  if !is_container(raw) { return false }
+  const kind = media_type(p.headers.get("content-type"))
+  if OFFICE_KINDS.any(k => kind.contains(k)) || ["application/rtf", "text/rtf", "application/epub+zip"].contains(kind) { return true }
+  const name = last_part(p.url).or("").lower()
+  return OFFICE_ENDS.any(e => name.ends_with(e))
+}
+fn last_part(url: String): String? = web_url(url).map(u => u.path.slice(u.path.last_index_of("/").or(-1) + 1, u.path.len())).filter(n => n != "")
+
+type DocumentAsk = { bytes_base64: String, max_chars: Int, file_name: String? }
+fn converted_document(p: Fetched): Fetched throws BrowserError {
+  const file = DocumentAsk { bytes_base64: p.raw.or("".bytes()).base64(), max_chars: SAFE_ROOM + 1, file_name: last_part(p.url) }
+  const lead = "${p.url} is a document (PDF, Office, EPUB or RTF) and"
+  const a: Json = call("document::to-markdown", file) with { timeout: int(config.max_timeout_ms) } ?> {
+    Ok(a) => a
+    Err(e) => throw failed(if e.code.lower() == "function_not_found" { "${lead} converting it needs the document worker, which is not installed; install it with: iii call compose::add worker=document" } else { "${lead} document::to-markdown failed: ${e.message}" })
+  }
+  const text = a.get("body").then(b => b.get("text")).then(t => t.string()) ?> { Some(t) => t, None => throw failed("${p.url}: document::to-markdown returned no body.text") }
+  return { ..p, html: "", raw: None, document: Some(text) }
+}
+
+test "which bytes are a document" {
+  const page = Fetched { status: Some(200), url: "https://e.com/a/Report.DOCX?x=1", headers: map(), cookies: map(), encoding: None, html: "", raw: Some("PK\u{3}\u{4}x".bytes()), document: None, caught: false }
+  expect is_document(page) && !is_document({ ..page, url: "https://e.com/a.zip" })
+  expect is_document({ ..page, url: "https://e.com/", raw: Some(" \n%PDF-1.7".bytes()) }) && !is_document({ ..page, raw: None })
+}

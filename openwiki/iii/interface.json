@@ -5,15 +5,15 @@
     "iii.worker.yaml": "sha256:d37c48b165d4185136cf47943fc812311a3c666b0506e77af26996589e8f33c4",
     "src/agents.iii": "sha256:90a52b3bd68656977fedb4a5efbbbe2e1d76c6cf1d81029c20a3648cd921f59c",
     "src/answers.iii": "sha256:4df9640232499f022fc6b78300f9260c4cdb4dbf7dfdc9f018338faea0adcf9d",
-    "src/build.iii": "sha256:61cc986af83c963b4ea3ca08027edff8b2a47e431ae93435e4dc3dab413929e0",
+    "src/build.iii": "sha256:0931350b58a9c48252f4f638640a52b0d038063aa208a04b52dc5b960e59237f",
     "src/docs.iii": "sha256:4abcd2ca8ef6193f90fa4c128272ae6f347f5f34948d5a44a4b51e024e0403c1",
-    "src/functions.iii": "sha256:8318b6d4f9a35416dd91eb4916f38d1d3bb4340ac0a7bf60d293dbf97536c79f",
+    "src/functions.iii": "sha256:080377f37007a19ba022183cd77f674d14cb8888c00156c7fb1e8a0fde0f5318",
     "src/git.iii": "sha256:4d51254d02aa3604b6a4ce15317f75c96d6aa06f4ee9ed3c7437c13fa1c1c5ae",
     "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
     "src/models.iii": "sha256:75ac7c2d06e523e1b2040db48c7a2c2c9bdf3165e39ef1ce405a4b7d358cef14",
     "src/plan.iii": "sha256:96029ea54d6a89e23fd8d659feca5a3bcdf6e206dd9738430f295ab5a9b3c2ec",
     "src/quality.iii": "sha256:683b6e8ed7c8e6e5b72818d86a380075faf37fb98eaba134bb87925f94a4fe14",
-    "src/schedule.iii": "sha256:df767ba411d7108b79c0c940914d6642dcc58f37f21a95e6efc9323cc121ca47",
+    "src/schedule.iii": "sha256:f44ebe31349de792d4dfc2fb32b0d8816ed9294556ef08f09bb4f6ca205c3eba",
     "src/settings.iii": "sha256:59a92199e14866fc5ec4ada770fffa1cfb469fe526922a82ef3ba5501e56aeac",
     "src/source.iii": "sha256:deeed9778430d7d8522c0f05102305a7cf0f6ca7608cbbc0530a8b67664c2853",
     "src/store.iii": "sha256:ff77f4e71af78003349fc40a7b103db08c4145ad6ffcc824ccad9fbb37afc95e",
@@ -569,14 +569,8 @@
     },
     {
       "id": "openwiki::cron::refresh-due",
-      "description": "Cron: refresh every wiki whose auto-refresh interval has elapsed.",
-      "request": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "title": "refresh_due input",
-        "x-iii-args": []
-      },
+      "description": "Cron: refresh every wiki whose auto-refresh interval has elapsed.\nWhichever schedule called, each wiki is looked at.",
+      "request": {},
       "response": {
         "type": "object",
         "properties": {
@@ -731,6 +725,35 @@
           "place": {
             "memory": "Resolved"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
           "evidence": "in code"
         },
         {
@@ -1000,6 +1023,35 @@
           "place": {
             "memory": "Counted"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
           "evidence": "in code"
         },
         {
@@ -1891,6 +1943,35 @@
           "place": {
             "memory": "Resolved"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
           "evidence": "in code"
         },
         {
@@ -3163,6 +3244,35 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "web::fetch",
           "evidence": "in code"
@@ -3415,6 +3525,35 @@
       "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
         {
           "kind": "call",
           "function": "*",
@@ -3827,6 +3966,35 @@
           "place": {
             "memory": "Counted"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
           "evidence": "in code"
         },
         {
@@ -4470,6 +4638,35 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "web::fetch",
           "evidence": "in code"
@@ -5110,254 +5307,6 @@
       ]
     },
     {
-      "id": "openwiki::observer-1",
-      "description": "Runs after cron::on-tick",
-      "request": null,
-      "response": {
-        "type": "null"
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `*` does",
-          "nobody says what `harness::send` does",
-          "nobody says what `harness::status` does",
-          "nobody says what `harness::stop` does",
-          "nobody says what `router::complete` does",
-          "nobody says what `router::models::list` does",
-          "nobody says what `shell::exec` does",
-          "nobody says what `web::fetch` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::exec",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Counted",
-          "place": {
-            "memory": "Counted"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::send",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::stop",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "web::fetch",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::complete",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "*",
-          "from": {
-            "function": "*",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::send",
-          "from": {
-            "function": "harness::send",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::status",
-          "from": {
-            "function": "harness::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::stop",
-          "from": {
-            "function": "harness::stop",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::complete",
-          "from": {
-            "function": "router::complete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::models::list",
-          "from": {
-            "function": "router::models::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "shell::exec",
-          "from": {
-            "function": "shell::exec",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "web::fetch",
-          "from": {
-            "function": "web::fetch",
-            "grade": "unknown"
-          }
-        }
-      ]
-    },
-    {
       "id": "openwiki::observer-10",
       "description": "Runs after http::on-request",
       "request": null,
@@ -5369,7 +5318,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::list` does"
+          "nobody says what `*` does"
         ],
         "varies": true
       },
@@ -5378,23 +5327,117 @@
       "effects": [
         {
           "kind": "call",
-          "function": "router::models::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
+          "function": "*",
           "evidence": "in code"
         },
         {
           "kind": "unknown",
-          "function": "router::models::list",
+          "function": "*",
           "from": {
-            "function": "router::models::list",
+            "function": "*",
             "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "openwiki/bad_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/repo_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/wiki_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/page_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/not_generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/thin_page",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "slug": {
+                "type": "string"
+              },
+              "chars": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "slug",
+              "chars"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/path_escape",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
           }
         }
       ]
@@ -5411,14 +5454,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does",
-          "nobody says what `harness::send` does",
-          "nobody says what `harness::status` does",
-          "nobody says what `harness::stop` does",
-          "nobody says what `router::complete` does",
-          "nobody says what `router::models::list` does",
-          "nobody says what `shell::exec` does",
-          "nobody says what `web::fetch` does"
+          "nobody says what `*` does"
         ],
         "varies": true
       },
@@ -5426,151 +5462,8 @@
       "laws": [],
       "effects": [
         {
-          "kind": "write",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Counted",
-          "place": {
-            "memory": "Counted"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::send",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::stop",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::exec",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "web::fetch",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::complete",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
           "evidence": "in code"
         },
         {
@@ -5578,62 +5471,6 @@
           "function": "*",
           "from": {
             "function": "*",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::send",
-          "from": {
-            "function": "harness::send",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::status",
-          "from": {
-            "function": "harness::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::stop",
-          "from": {
-            "function": "harness::stop",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::complete",
-          "from": {
-            "function": "router::complete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::models::list",
-          "from": {
-            "function": "router::models::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "shell::exec",
-          "from": {
-            "function": "shell::exec",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "web::fetch",
-          "from": {
-            "function": "web::fetch",
             "grade": "unknown"
           }
         }
@@ -5889,7 +5726,14 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `*` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `harness::stop` does",
+          "nobody says what `router::complete` does",
+          "nobody says what `router::models::list` does",
+          "nobody says what `shell::exec` does",
+          "nobody says what `web::fetch` does"
         ],
         "varies": true
       },
@@ -5897,8 +5741,188 @@
       "laws": [],
       "effects": [
         {
+          "kind": "read",
+          "name": "openwiki:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Found",
+          "place": {
+            "memory": "Found"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::exec",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Counted",
+          "place": {
+            "memory": "Counted"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Stored",
+          "place": {
+            "memory": "Stored"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Stored",
+          "place": {
+            "memory": "Stored"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Found",
+          "place": {
+            "memory": "Found"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Found",
+          "place": {
+            "memory": "Found"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Resolved",
+          "place": {
+            "memory": "Resolved"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::models::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Resolved",
+          "place": {
+            "memory": "Resolved"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "web::fetch",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Data",
+          "place": {
+            "folder": null,
+            "env": "OPENWIKI_DATA",
+            "default": "/tmp/openwiki-data"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Data",
+          "place": {
+            "folder": null,
+            "env": "OPENWIKI_DATA",
+            "default": "/tmp/openwiki-data"
+          },
           "evidence": "in code"
         },
         {
@@ -5906,6 +5930,62 @@
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::stop",
+          "from": {
+            "function": "harness::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::models::list",
+          "from": {
+            "function": "router::models::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::exec",
+          "from": {
+            "function": "shell::exec",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "web::fetch",
+          "from": {
+            "function": "web::fetch",
             "grade": "unknown"
           }
         }
@@ -6034,41 +6114,36 @@
       "effects": [
         {
           "kind": "read",
-          "name": "openwiki:Running",
+          "name": "openwiki:Clocks",
           "place": {
-            "memory": "Running"
+            "memory": "Clocks"
           },
           "evidence": "in code"
         },
         {
           "kind": "delete",
-          "name": "openwiki:Found",
+          "name": "openwiki:Clocks",
           "place": {
-            "memory": "Found"
+            "memory": "Clocks"
           },
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "openwiki:Counted",
+          "kind": "write",
+          "name": "openwiki:Clocks",
           "place": {
-            "memory": "Counted"
+            "memory": "Clocks"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
           "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
           "evidence": "in code"
         },
         {
@@ -6194,130 +6269,12 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `*` does"
-        ],
-        "varies": true
+        "gaps": [],
+        "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
-      "effects": [
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "*",
-          "from": {
-            "function": "*",
-            "grade": "unknown"
-          }
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "openwiki/bad_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/repo_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/wiki_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/page_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/not_generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/thin_page",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "slug": {
-                "type": "string"
-              },
-              "chars": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "slug",
-              "chars"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/path_escape",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        }
-      ]
+      "effects": []
     },
     {
       "id": "openwiki::observer-16",
@@ -6331,7 +6288,11 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `*` does",
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::status` does",
+          "nobody says what `harness::stop` does",
+          "nobody says what `router::complete` does"
         ],
         "varies": true
       },
@@ -6344,10 +6305,70 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "openwiki:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::complete",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "harness::stop",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::status",
+          "from": {
+            "function": "harness::status",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::stop",
+          "from": {
+            "function": "harness::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::complete",
+          "from": {
+            "function": "router::complete",
             "grade": "unknown"
           }
         }
@@ -6467,150 +6488,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "*",
-          "from": {
-            "function": "*",
-            "grade": "unknown"
-          }
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "openwiki/bad_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/repo_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/wiki_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/page_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/not_generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/thin_page",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "slug": {
-                "type": "string"
-              },
-              "chars": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "slug",
-              "chars"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/path_escape",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "id": "openwiki::observer-18",
-      "description": "Runs after http::on-request",
-      "request": null,
-      "response": {
-        "type": "null"
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
           "nobody says what `*` does",
-          "nobody says what `harness::send` does",
-          "nobody says what `harness::status` does",
-          "nobody says what `harness::stop` does",
-          "nobody says what `router::complete` does",
-          "nobody says what `router::models::list` does",
-          "nobody says what `shell::exec` does",
-          "nobody says what `web::fetch` does"
+          "nobody says what `router::complete` does"
         ],
         "varies": true
       },
@@ -6618,84 +6497,13 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "*",
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "shell::exec",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Counted",
-          "place": {
-            "memory": "Counted"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::send",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::stop",
+          "function": "router::complete",
           "evidence": "in code"
         },
         {
@@ -6707,101 +6515,10 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "web::fetch",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::complete",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
           "function": "*",
           "from": {
             "function": "*",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::send",
-          "from": {
-            "function": "harness::send",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::status",
-          "from": {
-            "function": "harness::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::stop",
-          "from": {
-            "function": "harness::stop",
             "grade": "unknown"
           }
         },
@@ -6810,166 +6527,6 @@
           "function": "router::complete",
           "from": {
             "function": "router::complete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::models::list",
-          "from": {
-            "function": "router::models::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "shell::exec",
-          "from": {
-            "function": "shell::exec",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "web::fetch",
-          "from": {
-            "function": "web::fetch",
-            "grade": "unknown"
-          }
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "openwiki/bad_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/repo_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/wiki_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/page_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/not_generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/thin_page",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "slug": {
-                "type": "string"
-              },
-              "chars": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "slug",
-              "chars"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/path_escape",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "id": "openwiki::observer-19",
-      "description": "Runs after http::on-request",
-      "request": null,
-      "response": {
-        "type": "null"
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `*` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "*",
-          "from": {
-            "function": "*",
             "grade": "unknown"
           }
         }
@@ -7079,254 +6636,6 @@
     },
     {
       "id": "openwiki::observer-2",
-      "description": "Runs after cron::on-tick",
-      "request": null,
-      "response": {
-        "type": "null"
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `*` does",
-          "nobody says what `harness::send` does",
-          "nobody says what `harness::status` does",
-          "nobody says what `harness::stop` does",
-          "nobody says what `router::complete` does",
-          "nobody says what `router::models::list` does",
-          "nobody says what `shell::exec` does",
-          "nobody says what `web::fetch` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::exec",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Counted",
-          "place": {
-            "memory": "Counted"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::send",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::stop",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "web::fetch",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::complete",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "*",
-          "from": {
-            "function": "*",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::send",
-          "from": {
-            "function": "harness::send",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::status",
-          "from": {
-            "function": "harness::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::stop",
-          "from": {
-            "function": "harness::stop",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::complete",
-          "from": {
-            "function": "router::complete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::models::list",
-          "from": {
-            "function": "router::models::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "shell::exec",
-          "from": {
-            "function": "shell::exec",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "web::fetch",
-          "from": {
-            "function": "web::fetch",
-            "grade": "unknown"
-          }
-        }
-      ]
-    },
-    {
-      "id": "openwiki::observer-20",
       "description": "Runs after http::on-request",
       "request": null,
       "response": {
@@ -7344,366 +6653,8 @@
       "effects": []
     },
     {
-      "id": "openwiki::observer-21",
-      "description": "Runs after http::on-request",
-      "request": null,
-      "response": {
-        "type": "null"
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `*` does",
-          "nobody says what `harness::send` does",
-          "nobody says what `harness::status` does",
-          "nobody says what `harness::stop` does",
-          "nobody says what `router::complete` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::complete",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::send",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::stop",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "*",
-          "from": {
-            "function": "*",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::send",
-          "from": {
-            "function": "harness::send",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::status",
-          "from": {
-            "function": "harness::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::stop",
-          "from": {
-            "function": "harness::stop",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::complete",
-          "from": {
-            "function": "router::complete",
-            "grade": "unknown"
-          }
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "openwiki/bad_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/repo_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/wiki_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/page_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/not_generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/thin_page",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "slug": {
-                "type": "string"
-              },
-              "chars": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "slug",
-              "chars"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/path_escape",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "id": "openwiki::observer-22",
-      "description": "Runs after http::on-request",
-      "request": null,
-      "response": {
-        "type": "null"
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `*` does",
-          "nobody says what `router::complete` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::complete",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "*",
-          "from": {
-            "function": "*",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::complete",
-          "from": {
-            "function": "router::complete",
-            "grade": "unknown"
-          }
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "openwiki/bad_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/repo_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/wiki_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/page_not_found",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/not_generating",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "openwiki/thin_page",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "slug": {
-                "type": "string"
-              },
-              "chars": {
-                "type": "integer"
-              }
-            },
-            "required": [
-              "slug",
-              "chars"
-            ]
-          }
-        },
-        {
-          "code": "openwiki/path_escape",
-          "payload": {
-            "type": "object",
-            "properties": {},
-            "required": []
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        }
-      ]
-    },
-    {
       "id": "openwiki::observer-3",
-      "description": "Runs after cron::on-tick",
+      "description": "Runs after http::on-request",
       "request": null,
       "response": {
         "type": "null"
@@ -7712,246 +6663,16 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [
-          "nobody says what `*` does",
-          "nobody says what `harness::send` does",
-          "nobody says what `harness::status` does",
-          "nobody says what `harness::stop` does",
-          "nobody says what `router::complete` does",
-          "nobody says what `router::models::list` does",
-          "nobody says what `shell::exec` does",
-          "nobody says what `web::fetch` does"
-        ],
-        "varies": true
+        "gaps": [],
+        "varies": false
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::exec",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Counted",
-          "place": {
-            "memory": "Counted"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::send",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::stop",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "web::fetch",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::complete",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "*",
-          "from": {
-            "function": "*",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::send",
-          "from": {
-            "function": "harness::send",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::status",
-          "from": {
-            "function": "harness::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "harness::stop",
-          "from": {
-            "function": "harness::stop",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::complete",
-          "from": {
-            "function": "router::complete",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::models::list",
-          "from": {
-            "function": "router::models::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "shell::exec",
-          "from": {
-            "function": "shell::exec",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "web::fetch",
-          "from": {
-            "function": "web::fetch",
-            "grade": "unknown"
-          }
-        }
-      ]
+      "effects": []
     },
     {
       "id": "openwiki::observer-4",
-      "description": "Runs after cron::on-tick",
+      "description": "Runs after http::on-request",
       "request": null,
       "response": {
         "type": "null"
@@ -7961,14 +6682,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does",
-          "nobody says what `harness::send` does",
-          "nobody says what `harness::status` does",
-          "nobody says what `harness::stop` does",
-          "nobody says what `router::complete` does",
-          "nobody says what `router::models::list` does",
-          "nobody says what `shell::exec` does",
-          "nobody says what `web::fetch` does"
+          "nobody says what `*` does"
         ],
         "varies": true
       },
@@ -7976,159 +6690,8 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::exec",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Counted",
-          "place": {
-            "memory": "Counted"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Stored",
-          "place": {
-            "memory": "Stored"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::send",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "harness::stop",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::list",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "openwiki:Resolved",
-          "place": {
-            "memory": "Resolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "web::fetch",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::complete",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "openwiki:Data",
-          "place": {
-            "folder": null,
-            "env": "OPENWIKI_DATA",
-            "default": "/tmp/openwiki-data"
-          },
           "evidence": "in code"
         },
         {
@@ -8138,68 +6701,156 @@
             "function": "*",
             "grade": "unknown"
           }
-        },
+        }
+      ],
+      "error_codes": [
         {
-          "kind": "unknown",
-          "function": "harness::send",
-          "from": {
-            "function": "harness::send",
-            "grade": "unknown"
+          "code": "openwiki/bad_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
           }
         },
         {
-          "kind": "unknown",
-          "function": "harness::status",
-          "from": {
-            "function": "harness::status",
-            "grade": "unknown"
+          "code": "openwiki/repo_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
           }
         },
         {
-          "kind": "unknown",
-          "function": "harness::stop",
-          "from": {
-            "function": "harness::stop",
-            "grade": "unknown"
+          "code": "openwiki/wiki_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
           }
         },
         {
-          "kind": "unknown",
-          "function": "router::complete",
-          "from": {
-            "function": "router::complete",
-            "grade": "unknown"
+          "code": "openwiki/page_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
           }
         },
         {
-          "kind": "unknown",
-          "function": "router::models::list",
-          "from": {
-            "function": "router::models::list",
-            "grade": "unknown"
+          "code": "openwiki/generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
           }
         },
         {
-          "kind": "unknown",
-          "function": "shell::exec",
-          "from": {
-            "function": "shell::exec",
-            "grade": "unknown"
+          "code": "openwiki/not_generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
           }
         },
         {
-          "kind": "unknown",
-          "function": "web::fetch",
-          "from": {
-            "function": "web::fetch",
-            "grade": "unknown"
+          "code": "openwiki/thin_page",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "slug": {
+                "type": "string"
+              },
+              "chars": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "slug",
+              "chars"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/path_escape",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
           }
         }
       ]
     },
     {
       "id": "openwiki::observer-5",
-      "description": "Runs after cron::on-tick",
+      "description": "Runs after http::on-request",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `router::models::list` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "router::models::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "router::models::list",
+          "from": {
+            "function": "router::models::list",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "openwiki::observer-6",
+      "description": "Runs after http::on-request",
       "request": null,
       "response": {
         "type": "null"
@@ -8224,14 +6875,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "openwiki:Running",
-          "place": {
-            "memory": "Running"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "openwiki:Running",
           "place": {
@@ -8240,29 +6883,16 @@
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "openwiki:Running",
+          "kind": "read",
+          "name": "openwiki:Iii_config",
           "place": {
-            "memory": "Running"
+            "memory": "Iii_config"
           },
           "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "openwiki:Found",
-          "place": {
-            "memory": "Found"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "shell::exec",
           "evidence": "in code"
         },
         {
@@ -8283,9 +6913,25 @@
         },
         {
           "kind": "delete",
+          "name": "openwiki:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
           "name": "openwiki:Stored",
           "place": {
             "memory": "Stored"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Found",
+          "place": {
+            "memory": "Found"
           },
           "evidence": "in code"
         },
@@ -8305,11 +6951,8 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "openwiki:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
+          "kind": "call",
+          "function": "shell::exec",
           "evidence": "in code"
         },
         {
@@ -8347,6 +6990,35 @@
           "place": {
             "memory": "Resolved"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
           "evidence": "in code"
         },
         {
@@ -8441,6 +7113,108 @@
           "from": {
             "function": "web::fetch",
             "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "openwiki/bad_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/repo_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/wiki_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/page_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/not_generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/thin_page",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "slug": {
+                "type": "string"
+              },
+              "chars": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "slug",
+              "chars"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/path_escape",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
           }
         }
       ]
@@ -8456,12 +7230,130 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `*` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "openwiki/bad_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/repo_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/wiki_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/page_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/not_generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/thin_page",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "slug": {
+                "type": "string"
+              },
+              "chars": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "slug",
+              "chars"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/path_escape",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
     },
     {
       "id": "openwiki::observer-8",
@@ -8474,12 +7366,130 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `*` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "openwiki/bad_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/repo_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/wiki_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/page_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/not_generating",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "openwiki/thin_page",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "slug": {
+                "type": "string"
+              },
+              "chars": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "slug",
+              "chars"
+            ]
+          }
+        },
+        {
+          "code": "openwiki/path_escape",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
     },
     {
       "id": "openwiki::observer-9",
@@ -8501,8 +7511,71 @@
       "laws": [],
       "effects": [
         {
+          "kind": "read",
+          "name": "openwiki:Running",
+          "place": {
+            "memory": "Running"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Found",
+          "place": {
+            "memory": "Found"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Counted",
+          "place": {
+            "memory": "Counted"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Data",
+          "place": {
+            "folder": null,
+            "env": "OPENWIKI_DATA",
+            "default": "/tmp/openwiki-data"
+          },
           "evidence": "in code"
         },
         {
@@ -9793,6 +8866,35 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "web::fetch",
           "evidence": "in code"
@@ -10251,6 +9353,35 @@
       "grade": "declared",
       "laws": [],
       "effects": [
+        {
+          "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
         {
           "kind": "call",
           "function": "*",
@@ -11958,6 +11089,14 @@
       "effects": [
         {
           "kind": "read",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
           "name": "openwiki:Running",
           "place": {
             "memory": "Running"
@@ -11975,6 +11114,27 @@
         {
           "kind": "call",
           "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "openwiki:Clocks",
+          "place": {
+            "memory": "Clocks"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
           "evidence": "in code"
         },
         {
@@ -12000,7 +11160,6 @@
   },
   "observes": [
     "configuration::on-updated",
-    "cron::on-tick",
     "http::on-request"
   ]
 }

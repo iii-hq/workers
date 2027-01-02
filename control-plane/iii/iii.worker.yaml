@@ -1,0 +1,21 @@
+iii: v1
+name: control-plane
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [control-plane, summaries, kanban, github, console]
+description: Read-only project control plane, management-by-exception view, and referenced summary scheduler.
+
+scripts:
+  build: iiic build .
+  start: ./build/control-plane
+
+# ADE hosts the optional page and GitHub provides optional PR data. Neither is
+# a direct startup dependency; only declare workers the backend relies on here.
+dependencies:
+  configuration: "latest"
+  harness: "latest"
+  session-manager: "latest"
+  kanban: "latest"
+  state: "latest"
+  iii-directory: "latest"

@@ -1,0 +1,3 @@
+Done: settings, built-in agents, probes, known agents, ACP v1 and v2 line, describe/models/commands, chat options, transcript, writer, cards, forms, edits level, limits cards, accounts, turns, between turns, steer, release, adopt with the earlier messages (history.rs), sessions, preview (preview.rs), attached files (uploads.rs, names of files), task, sweep.
+Checked: `check` is clean, 38 of 38 tests. No engine, no real agent.
+Left: rules.rs (Codex's own rules, needed before a conversation with limits may run), media.rs (pictures of a reply), subagents.rs (cards of the agent's own sub-agents), sign_in.rs and terminal.rs (sign-in, sign-out).

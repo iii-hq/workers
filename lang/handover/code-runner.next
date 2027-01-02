@@ -1,0 +1,3 @@
+Done: everything but what README lists. Round 3: `iii.observe` and `dispose` in src/guest.iii. Never run against an engine.
+Left: code-engine in Rust (code-runner.md, 1); `all input` at `published` in src/runner.iii when `given` can go beside it (3);
+the hooks and calls to an observer (4); the same `all` in sandbox-code-runner (`invoke` and `can_publish` in its src/runner.iii).

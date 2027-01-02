@@ -1,0 +1,127 @@
+// The account that is made for a new sign-in. It goes again when the sign-in ends without being done, and tmux may refuse that for a while.
+
+const TMUX_ADD = "tmux::accounts::add"
+const TMUX_LOGIN_CANCEL = "tmux::accounts::login_cancel"
+/// The colours an account can have, in the order in which a new one takes them.
+const ACCOUNT_COLORS = ["blue", "green", "violet", "orange", "pink"]
+/// After a removal that did not work out.
+const REMOVAL_RETRIES = [2000, 15000, 60000]
+const MAYBE_MADE = "The new account may be in the list all the same, signed out: look there before you try again."
+
+fn make_account(name: String?, color: String?, available: Bool): String throws HarnessError {
+  if !available { throw refused("failed", "Claude Code is not installed on the engine's computer.") }
+  // One at a time, or two would get the same name.
+  using t = turn("a new account") then t.give()
+  const s = read_claude()
+  const c = call_owner(TMUX_ADD, { name: filled(name).or(next_account_name(s)), color: filled(color).or(next_account_color(s)) }, ACCOUNTS_MS)
+  const value = c ?> {
+    Answered { value } => value
+    OwnerLate | BusFailed => throw owner_unavailable("The tmux worker did not answer ${TMUX_ADD}. ${MAYBE_MADE}")
+    _ => throw tmux_refused(TMUX_ADD, c)
+  }
+  const id = value.text_at("account.id") ?> { Some(id) => id, None => throw refused("failed", "The tmux worker answered ${TMUX_ADD} in a shape this harness can't read. ${MAYBE_MADE}") }
+  Provisionals.set(id, { made: uptime(), removal: 0 })
+  return id
+}
+fn next_account_name(s: ClaudeSnapshot): String {
+  let n = s.accounts.len() + 1
+  while s.accounts.any(a => a.name.lower() == "account ${n}") { n += 1 }
+  return "Account ${n}"
+}
+/// The first colour that the fewest accounts have.
+fn next_account_color(s: ClaudeSnapshot): String = ACCOUNT_COLORS.min_by(c => s.accounts.count(a => a.color == c)).or("blue")
+
+/// tmux is stopping a Claude Code that signed the account in.
+fn stopping_sign_in(account: String, checking: Bool) {
+  const until = uptime() + (if checking { CHECK_GRACE_MS } else { STOP_GRACE_MS })
+  Provisionals.get(account) ?> { Some(p) => Provisionals.set(account, { ..p, settles: Some(max(p.settles.or(0), until)) }), None => {} }
+}
+/// A new account whose sign-in could not start: whatever sign-in tmux may still have started for it is stopped first.
+fn forsake(account: String) {
+  const logins = read_claude() ?> { Ok(s) => s.logins.filter(l => l.account == account), Err(_) => [] }
+  for l in logins { call_owner(TMUX_LOGIN_CANCEL, { login_id: l.login_id }, ACCOUNTS_MS) }
+  stopping_sign_in(account, false)
+  remove_later(account, 0)
+}
+/// A sign-in ended without signing the account in. One that was made for it goes, unless another sign-in of it starts before ("Get a new link").
+fn ended_without_account(account: String) { if Provisionals.get(account) != None { remove_later(account, ENDED_KEPT_MS) } }
+/// The person removed it: what comes to have its id isn't ours.
+fn forget_made(account: String) { Provisionals.delete(account) }
+
+/// After a while, not before its Claude Code is gone, and then after each of `REMOVAL_RETRIES`. Then it stays, signed out, for the person to remove.
+fn remove_later(account: String, wait: Int) {
+  const p = Provisionals.get(account) ?> { Some(p) => { ..p, removal: p.removal + 1 }, None => { return } }
+  Provisionals.set(account, p)
+  remove_in_a_while(account, p.removal, max(wait, p.settles.or(0) - uptime())) with { wait: false }
+}
+fn remove_in_a_while(account: String, removal: Int, wait: Int) {
+  for pause in [wait].concat(REMOVAL_RETRIES) {
+    sleep(pause)
+    if remove_provisional(account, removal) { return }
+  }
+  Provisionals.delete(account)
+  log.info("the account of a sign-in that ended could not be removed; it stays signed out", { account })
+}
+/// Whether this removal still stands: no later one, and no sign-in of it.
+fn removal_stands(account: String, removal: Int): Bool =
+  Provisionals.get(account).map(p => p.removal == removal).or(false) && !all_tracked().any(t => is_sign_in_live(t) && t.shown.account == account)
+/// True: it is gone, or no longer to be removed. False: tmux refused for now, or did not answer.
+fn remove_provisional(account: String, removal: Int): Bool {
+  using t = alone_at(account) then t.give()
+  if !removal_stands(account, removal) { return true }
+  tmux_takes(TMUX_REMOVE, "only_if_signed_out") ?> {
+    Some(true) => {}
+    Some(false) => {
+      forget_made(account)
+      log.info("tmux can't keep a sign-in on removal; the account stays signed out", { account })
+      return true
+    }
+    None => { return false }
+  }
+  if reserve_account(account) != None { return false }
+  const settled = why_not_removed(account, removal)
+  if settled != None {
+    release_account(account, false)
+    return settled.or(false)
+  }
+  const c = remove_with_files(account, true)
+  const over = c ?> { Answered => true, OwnerRefused { body } => body.text_at("code") == Some("signed_in"), _ => false }
+  if over { forget_made(account) } else { log.debug("the account of a sign-in that ended is not removed yet", { account }) }
+  return over
+}
+/// None: remove it. Else what `remove_provisional` answers.
+fn why_not_removed(account: String, removal: Int): Bool? {
+  const s = look_at_tmux() ?> { Ok(s) => s, Err(_) => { return Some(false) } }
+  if !removal_stands(account, removal) { return Some(true) }
+  const signed_out = claude_account(s, account).map(a => !a.signed_in).or(false)
+  if !signed_out || s.global == account {
+    Provisionals.delete(account)
+    return Some(true)
+  }
+  return if has_unreadable(s) { Some(false) } else { None }
+}
+
+// ── the starts on an account go beside each other, and its removal goes alone
+
+resource StartsOn = memory<Int>() aside
+fn starts_key(account: String): String = "starts on ${account}"
+fn start_on(account: String): String {
+  const t = turn(starts_key(account))
+  StartsOn.set(account, StartsOn.get(account).or(0) + 1)
+  t.give()
+  return account
+}
+fn started_on(account: String) {
+  one_less(StartsOn.get(account)) ?> { Some(n) => StartsOn.set(account, n), None => { StartsOn.delete(account) } }
+  wake_waiting(starts_key(account))
+}
+fn alone_at(account: String): Turn {
+  const t = turn(starts_key(account))
+  while !wait_until(starts_key(account), uptime() + WATCH_MS, () => StartsOn.get(account) == None) {}
+  return t
+}
+
+test "the name and the colour of a new account" {
+  const s: ClaudeSnapshot = { accounts: [{ id: "a", name: "Work", color: "blue" }, { id: "b", name: "ACCOUNT 3", color: "green" }] }
+  expect next_account_name(s) == "Account 4" && next_account_color(s) == "violet"
+}

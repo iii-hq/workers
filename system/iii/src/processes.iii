@@ -1,0 +1,108 @@
+// The processes of the machine, read only while somebody observes what they use. Two scans give the share of the processor that
+// each had in between, in percent of one core. A number that comes back with another start time is another process.
+
+type Proc_ = { pid: Int, ppid: Int, start_ms: Int, ticks: Int, rss: Int, name: String }
+type Table = { at: Int, procs: Proc_[], cpu: Map<String, Float>, measured: Bool }
+resource Scan = memory<Table>() aside
+
+/// Ticks in a second, and bytes in a page, as the kernel tells each program in its `auxv`.
+type Units = { tick: Int, page: Int }
+fn units(): Units = Proc.at("self/auxv").read() ?> { Ok(b) => units_in(b), Err(e) => { tick: 100, page: 4096 } }
+fn units_in(b: Bytes): Units {
+  let u = Units { tick: 100, page: 4096 }
+  for i in 0..b.len() / 16 {
+    const value = little(b, i * 16 + 8)
+    if value <= 0 { continue }
+    little(b, i * 16) ?> { 6 => { u.page = value }, 17 => { u.tick = value }, _ => {} }
+  }
+  return u
+}
+/// Eight bytes as a number, the lowest first. Large ones are of no interest here.
+fn little(b: Bytes, from: Int): Int {
+  if b.at(from + 7) > 127 { return -1 }
+  let n = 0
+  for i in 0..8 { n = n * 256 + b.at(from + 7 - i) }
+  return n
+}
+
+type Stat = { name: String, state: String, ppid: Int, ticks: Int, start: Int, pages: Int }
+/// `pid (name) state ppid ..`. The name can hold blanks and brackets, so it ends at the last one.
+fn stat_line(text: String): Stat? {
+  const open = text.index_of("(")?
+  const close = text.last_index_of(")")?
+  const f = text.slice(close + 1, text.len()).words()
+  if f.len() < 22 { return None }
+  return Some({
+    name: text.slice(open + 1, close), state: f[0], ppid: count(f[1])?, ticks: count(f[11])? + count(f[12])?,
+    start: count(f[19])?, pages: count(f[21]).or(0),
+  })
+}
+
+/// Reads all processes, and measures them against the scan before.
+fn scan_processes() {
+  const u = units()
+  const boot = text_of(Proc.at("stat")).or("").lines().find(l => l.starts_with("btime ")).then(l => count(l.after(" "))).or(0) * 1000
+  const before = Scan.get("")
+  const was = before.map(b => b.procs.key_by(p => p.pid)).or(map())
+  const at = uptime()
+  const secs = float(before.map(b => at - b.at).or(0)) / 1000.0
+  let procs: Proc_[] = []
+  let cpu: Map<String, Float> = map()
+  for pid in names_in(Proc).map(n => count(n)).compact() {
+    const s = text_of(Proc.at("${pid}/stat")).then(t => stat_line(t)) ?> { Some(s) => s, None => continue }
+    if s.state == "Z" { continue }
+    const p = Proc_ { pid, ppid: s.ppid, start_ms: boot + s.start * 1000 / u.tick, ticks: s.ticks, rss: s.pages * u.page, name: s.name }
+    procs.push(p)
+    const old = was.get(pid).filter(o => o.start_ms == p.start_ms && secs > 0.0)
+    cpu.fill("${pid}", old.map(o => float(max(0, p.ticks - o.ticks)) / float(u.tick) / secs * 100.0))
+  }
+  Scan.set("", { at, procs, cpu, measured: secs > 0.0 })
+}
+fn share(t: Table, pid: Int): Float = t.cpu.get("${pid}").or(0.0)
+fn busiest_first(t: Table, procs: Proc_[]): Proc_[] = procs.sorted_by(p => -p.rss).sorted_by(p => -share(t, p.pid))
+
+const TOP = 10
+/// Those that use the most of the processor and those that use the most memory, each once.
+fn top_processes(t: Table): Proc_[] {
+  const by_cpu = busiest_first(t, t.procs).take(TOP)
+  const by_rss = t.procs.sorted_by(p => -p.rss).take(TOP)
+  return busiest_first(t, by_cpu.concat(by_rss.filter(p => !by_cpu.contains(p))))
+}
+/// The kernel cuts a name after 15 bytes. Then the program in the command line says all of it, when it starts like that.
+fn full_name(name: String, cmdline: String): String {
+  const base = cmdline.before(0.char()).split("/").last().or("")
+  return if name.len() >= 15 && base.len() > name.len() && base.starts_with(name) { base } else { name }
+}
+fn process_name(p: Proc_): String = if p.name.len() < 15 { p.name } else { full_name(p.name, text_of(Proc.at("${p.pid}/cmdline")).or("")) }
+
+type Tree = { pids: Int[], cpu: Float, rss: Int }
+/// A process with all that it started. What is a root itself is not counted here, so that each process counts once.
+fn tree(t: Table, root: Int, roots: Int[]): Tree? {
+  const first = t.procs.find(p => p.pid == root)?
+  const children = t.procs.filter(p => p.ppid != p.pid && !roots.contains(p.pid)).group_by(p => p.ppid)
+  let stack = [first]
+  let out = Tree { pids: [], cpu: 0.0, rss: 0 }
+  while !stack.is_empty() {
+    const p = stack.pop()?
+    out.pids.push(p.pid)
+    out.cpu += share(t, p.pid)
+    out.rss += p.rss
+    for k in children.get(p.pid).or([]).reverse() { stack.push(k) }
+  }
+  return Some(out)
+}
+
+test "a line of a process" {
+  const s = stat_line("3002 (qemu (x) y) S 1 3002 3002 0 -1 4194560 100 0 0 0 40000 20000 0 0 20 0 1 0 700000 29392896 1048576 1844674407370955161")?
+  expect s == { name: "qemu (x) y", state: "S", ppid: 1, ticks: 60000, start: 700000, pages: 1048576 }
+  expect full_name("qemu-system-x86", "/usr/bin/qemu-system-x86_64${0.char()}-m") == "qemu-system-x86_64" && full_name("sh", "/bin/shell") == "sh"
+  expect units_in([u8(6), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(64), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0)].bytes()) == { tick: 100, page: 16384 }
+}
+fn named(pid: Int, ppid: Int, rss: Int): Proc_ = { pid, ppid, start_ms: 0, ticks: 0, rss, name: "p${pid}" }
+test "each process counts once" {
+  const t = Table { at: 0, procs: [named(1, 0, 1), named(2, 1, 10), named(3, 2, 100), named(4, 2, 1000), named(5, 4, 10000)], cpu: { "3": 5.0, "5": 7.0 }, measured: true }
+  expect tree(t, 2, [2, 4]) == Some({ pids: [2, 3], cpu: 5.0, rss: 110 })
+  expect tree(t, 4, [2, 4]) == Some({ pids: [4, 5], cpu: 7.0, rss: 11000 })
+  expect tree(t, 9, [9]) == None
+  expect top_processes(t).map(p => p.pid) == [5, 3, 4, 2, 1]
+}

@@ -3,7 +3,7 @@
   "worker": "storage",
   "source": {
     "iii.worker.yaml": "sha256:e03a23a6bb0f40ce1be3d3bd91f03b716316bd3b4e3b422a57cfdd6e8d369510",
-    "src/applied.iii": "sha256:e29d5fab2fa4b3436116fed2b0b4f692b43161f847b43411f374ada2ff092466",
+    "src/applied.iii": "sha256:af0c05c5c9d2d0e94f5a69afb9d2a266ce9b50b5e3319b4655945b10503be703",
     "src/at_worker.iii": "sha256:46b0760f7a80f0caf0b761cc9cdf8cdcf4140344f2217aafd214f9bf6c270d74",
     "src/aws_keys.iii": "sha256:765eb6df4d8b857f41eea2ee636129a762193d275cd9c8fff44052295a48b2cb",
     "src/binding.iii": "sha256:5868b0c0c7a1709a78c8f9789f4e1075c74003abed9b1f96e0e15b627d499a30",
@@ -11,7 +11,7 @@
     "src/check.iii": "sha256:14edcac84f13a3a7bfa13d053430d0b9f0f80f298c9328b24ff98f75c174e58b",
     "src/copies.iii": "sha256:2367c1547dd058c1939d8290cc3a714f7b5f8fc60f2f2d6a0cb76eac7c91d672",
     "src/errors.iii": "sha256:653a66688d658553f7a358e5fe7cbbb07bbf5e5deb275c92b75dcf33fa967e71",
-    "src/events.iii": "sha256:714fe694093d07dc817e81b7cd6a07c6a6c918d3f88314628fb24c8d3b1a018d",
+    "src/events.iii": "sha256:b6ac89cc93fde1c84755431118083fff65d5c098abcafd6f8fe9a67d662a4d88",
     "src/gcs.iii": "sha256:cc6778269e3c46e8507d358124344fdbc13a9097012d04ecbd1a93a99e8ba720",
     "src/gcs_login.iii": "sha256:27f36756e5a216d5f07727d9d010739197f40f8d50796e04b8e2f7023a1fbe59",
     "src/http.iii": "sha256:387f1328cc611a71ee77e29cfad76260c0ce5ab81f6653ebee1db89f80d9ecc6",
@@ -1943,6 +1943,14 @@
         },
         {
           "kind": "read",
+          "name": "storage:Watchers",
+          "place": {
+            "memory": "Watchers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
           "name": "storage:Watchers",
           "place": {
             "memory": "Watchers"
@@ -6430,6 +6438,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "storage:Watchers",
+          "place": {
+            "memory": "Watchers"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "storage:Settlements",
           "place": {
@@ -7169,6 +7185,14 @@
         },
         {
           "kind": "read",
+          "name": "storage:Watchers",
+          "place": {
+            "memory": "Watchers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
           "name": "storage:Watchers",
           "place": {
             "memory": "Watchers"
@@ -9846,6 +9870,14 @@
         },
         {
           "kind": "read",
+          "name": "storage:Watchers",
+          "place": {
+            "memory": "Watchers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
           "name": "storage:Watchers",
           "place": {
             "memory": "Watchers"
@@ -12983,6 +13015,14 @@
         },
         {
           "kind": "read",
+          "name": "storage:Watchers",
+          "place": {
+            "memory": "Watchers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
           "name": "storage:Watchers",
           "place": {
             "memory": "Watchers"

@@ -1,0 +1,258 @@
+// Starting a turn in the worker of another harness, and ending it. Whoever calls these holds the turn of the session.
+
+const TURN_START_WITHIN = 10000
+const STOP_DEADLINE = 15000
+const CANCEL_WITHIN = 10000
+const STEER_WITHIN = 3000
+
+/// How a turn there ends.
+type ForeignEnd = {
+  status: TurnStatus,
+  reason: String?,
+  result_error: String?,
+  /// The code of the error that the harness writes into the conversation, for an end that the worker wrote no message for.
+  error_notice: String?,
+  context: ReportedContext?,
+  /// Without a word of the worker: a start that failed, a stop whose time was up, a worker that is gone.
+  harness_ended: Bool,
+  failure: TurnFailure?,
+  /// Of a failure that the harness decided before the worker ran: then the error has all that one of the own loop has.
+  phase: String?,
+  detail: String?,
+  /// The worker never got the message: a retry hands it over.
+  undelivered: Bool,
+}
+fn end_by_harness(status: TurnStatus, reason: String?): ForeignEnd = { status, reason, harness_ended: true, undelivered: false }
+/// Refused before the worker ran: an account that it can't use, or limits that nothing holds it to.
+fn refused_end(message: String, failure: TurnFailure, detail: String?): ForeignEnd = {
+  ..end_by_harness(TurnStatus::Failed, Some(message)), result_error: Some(message), error_notice: Some(failure.code), failure: Some(failure), phase: Some("pre_turn"), detail, undelivered: true,
+}
+/// The worker is away, or answered with an error. After a timeout too: a message sent twice is better than "continue" typed into a session
+/// that never got it.
+fn not_started(t: ForeignTarget, error: String): ForeignEnd = { ..end_by_harness(TurnStatus::Failed, Some("${t.name} did not start the turn: ${error}")), error_notice: Some("harness_start_failed"), undelivered: true }
+
+// ── its account
+
+/// Old records only have `accounts`, for Claude Code's.
+fn family_there(t: ForeignTarget): String? = if t.account_family != None { t.account_family } else if t.accounts { Some(CLAUDE_CODE) } else { None }
+type ForeignAccount = { account: TurnAccount?, refused: ForeignEnd? }
+fn foreign_account(t: ForeignTarget, session_id: String): ForeignAccount {
+  const family = family_there(t) ?> { Some(f) => f, None => { return {} } }
+  return resolve_foreign(session_id, family) ?> {
+    NoAccount => ForeignAccount {}
+    OnAccount { account } => { account: Some(account) }
+    GoneAccount { account } => {
+      account: Some(account),
+      refused: Some(refused_end(unknown_account_message(family, account.id), { code: UNKNOWN_ACCOUNT_CODE, retryable: false, details: Some({ account: Some(account.id) }) }, None)),
+    }
+    Undecided { why } => { refused: Some(accounts_undecided(why, family)) }
+  }
+}
+fn accounts_undecided(detail: String, family: String): ForeignEnd = refused_end(accounts_unavailable_message(family), { code: ACCOUNTS_UNAVAILABLE_CODE, retryable: true }, Some(detail))
+
+// ── its start
+
+type ForeignMessage = { message: Message, entry_id: String }
+type Launched = { turn_id: String, failed: ForeignEnd? }
+/// What the conversation keeps of its last turn where this one names nothing new. One that a sub-agent runs in stays that: what a person
+/// writes there reports to its parent all the same.
+fn kept_opts(o: TurnOpts, last: ExternalRecord?): TurnOpts = last ?> {
+  Some(r) => {
+    ..o, parent_session_id: if o.parent_session_id == None { r.parent_session_id } else { o.parent_session_id },
+    instructions: if o.instructions == None { r.instructions } else { o.instructions }, limits: limits_in_force(r.limits, o.limits),
+  }
+  None => o
+}
+/// As the worker gets them. It asks `harness::limits::check` when it is told `limited`.
+fn opts_out(o: TurnOpts): Json {
+  const own: Json = { ..o, limits: None, already_runs: None, person: flag(is_set(o.person) && o.limits != None) }
+  return o.limits ?> { Some(l) => own.and("limited", true).also("unheld", flag(is_set(l.unheld))), None => own }
+}
+fn append_there(session_id: String, m: Message, entry_id: String, origin: Json?) throws HarnessError execution { in_order } {
+  using t = turn(TOPOLOGY) then t.give()
+  ensure_live(session_id)
+  append_message(session_id, m, Some(entry_id), None, origin)
+}
+/// Writes the running record, marks the session, tells of the turn and hands it over: with a message, or without one for a retry. One that the
+/// worker did not take comes back with how it ends.
+fn launch_there(t: ForeignTarget, session_id: String, given_: ForeignMessage?, asked_: TurnOpts): Launched throws HarnessError execution { in_order } {
+  const turn_id = new_turn_id()
+  const since = moment_now()
+  const on = foreign_account(t, session_id)
+  const previous = get_external(session_id)
+  const o = kept_opts(asked_, previous)
+  // Decided when the turn starts, as its account is.
+  const skip: Json? = if t.harness == CLAUDE_CODE && on.refused == None { Some(skipping_for(session_id, o.parent_session_id)) } else { None }
+  const entry_id = given_.map(g => g.entry_id)
+  const record = ExternalRecord {
+    session_id, turn_id, harness: t.harness, namespace: t.namespace, name: t.name, worker: t.worker, status: TurnStatus::Running, started_at: now(),
+    // Until this turn tells its own, the last one is shown.
+    context: previous.then(p => p.context),
+    model: o.model, provider: o.provider, thinking_level: o.thinking_level, cwd: o.cwd, accounts: Some(t.accounts), account_family: family_there(t).filter(f => f != CLAUDE_CODE),
+    retry: Some(t.retry), steer: Some(t.steer), said: Some(t.said), account: on.account, skip_permissions: skip, undelivered_entry_id: entry_id,
+    parent_session_id: o.parent_session_id, user_entry_id: if entry_id == None { previous.then(p => p.user_entry_id) } else { entry_id },
+    instructions: o.instructions, limits: o.limits, person: o.person,
+  }
+  const refused = if on.refused == None && !is_set(o.already_runs) { unheld_end(t, o.limits) } else { on.refused }
+  previous.then(p => external_send(p)) ?> { Some(s) => note_sends([s]), None => {} }
+  if !swap_external(previous, Some(record)) { throw external_changed(session_id, "while a turn started") }
+  const gone = if refused == None { on.account.then(a => account_leaving(since, a)) } else { refused }
+  set_session_status(session_id, "working", Some("waiting for ${t.name}")) ?> { Ok(_) => {}, Err(e) => log.warn("could not mark the foreign session working", { session_id, error: e.message }) }
+  emit_started({ session_id, turn_id, depth: 0, preview: given_.then(g => message_preview(g.message)), entry_id, account: on.account })
+  kick_foreign_turns()
+  if gone != None { return { turn_id, failed: gone } }
+  return { turn_id, failed: hand_over(t, record, given_, o) }
+}
+/// Only Claude Code's folders are removed through the harness.
+fn account_leaving(since: Int, a: TurnAccount): ForeignEnd? =
+  if a.family.or(CLAUDE_CODE) != CLAUDE_CODE { None } else { removal_since(since, a.id).map(r => accounts_undecided(being_removed(r), CLAUDE_CODE)) }
+/// None: the worker took it.
+fn hand_over(t: ForeignTarget, r: ExternalRecord, given_: ForeignMessage?, o: TurnOpts): ForeignEnd? execution { in_order } {
+  const ids: Json = { session_id: r.session_id, turn_id: r.turn_id, harness: t.harness }
+  const told = given_ ?> {
+    Some(g) => with_said(r.session_id, g.message, t.said, ids.and("user_entry_id", g.entry_id))
+    None => { payload: ids.and("retry", true), told: false }
+  }
+  // `skip_permissions` is there for Claude Code even when it is off: that tells "ask" from a harness that knows nothing of it.
+  const payload = told.payload.over(opts_out(o)).also("account", r.account.map(a => account_ref(a))).also("skip_permissions", r.skip_permissions)
+  const why = call("${t.namespace}::harness::turn", payload) with { timeout: TURN_START_WITHIN } ?> {
+    Ok(a) if a.get("accepted") == Some(true) => None
+    Ok(a) => Some(a.text_at("reason").or("it answered ${a.text()}"))
+    Err(e) if is_timeout(e.message) || is_timeout(e.code) => Some("it did not answer within ${TURN_START_WITHIN / 1000} s")
+    Err(e) => Some(e.message)
+  }
+  if why == None && told.told { said_was_told(r.session_id) }
+  return why.map(w => not_started(t, w))
+}
+/// A turn that the worker did not take ends as failed, and its id is answered all the same.
+fn start_there(t: ForeignTarget, session_id: String, m: Message, entry_id: String, o: TurnOpts, origin: Json?): String throws HarnessError execution { in_order } {
+  append_there(session_id, m, entry_id, origin)
+  const l = launch_there(t, session_id, Some({ message: m, entry_id }), o)
+  l.failed ?> { Some(end) => { end_there(session_id, l.turn_id, end) }, None => {} }
+  return l.turn_id
+}
+
+// ── its end
+
+/// Ends the turn once, then starts the message that waits next, one for each turn. False when it is not the running one.
+fn end_there(session_id: String, turn_id: String, end: ForeignEnd): Bool throws HarnessError execution { in_order } {
+  const first = settle_there(session_id, turn_id, end) ?> { Ok(Some(s)) => s, Ok(None) => { return false }, Err(e) => throw e }
+  const t = external_target(first.record)
+  let waiting = first.waiting
+  while true {
+    const q = waiting.first() ?> { Some(q) => q, None => { return true } }
+    // In the conversation before its row goes, so nothing is lost when that fails.
+    append_there(session_id, q.message, q.entry_id, q.origin)
+    delete_queued(session_id, q.id)
+    const l = launch_there(t, session_id, Some({ message: q.message, entry_id: q.entry_id }), q.turn_opts.or(external_opts(first.record)))
+    if q.channel == Some(Notification) { mark_launched(session_id, q.entry_id, l.turn_id) }
+    const failed = l.failed ?> { Some(f) => f, None => { return true } }
+    const next = settle_there(session_id, l.turn_id, failed)
+    waiting = next ?> { Some(s) => s.waiting, None => { return true } }
+  }
+}
+/// `waiting`: the messages to start now, the oldest first.
+type SettledThere = { record: ExternalRecord, waiting: QueuedMessage[] }
+fn settle_there(session_id: String, turn_id: String, end: ForeignEnd): SettledThere? throws HarnessError execution { in_order } {
+  const found = get_external(session_id)
+  const live = found.filter(r => r.turn_id == turn_id && r.status == TurnStatus::Running) ?> { Some(r) => r, None => { return None } }
+  const failed = end.status == TurnStatus::Failed
+  const done = {
+    ..live, status: end.status, ended_at: Some(now()), reason: end.reason, result_error: end.result_error, failure: if failed { end.failure } else { None },
+    context: if end.context == None { live.context } else { end.context }, undelivered_entry_id: if end.undelivered && failed { live.undelivered_entry_id } else { None },
+  }
+  if !swap_external(Some(live), Some(done)) { throw external_changed(session_id, "while turn ${turn_id} ended") }
+  if end.context != None { store_external_context(done) }
+  ForeignStops.delete(session_id)
+  status_for(end.status, end.reason, false) ?> {
+    Some(s) => set_session_status(session_id, s.status, s.reason) ?> { Ok(_) => {}, Err(e) => log.warn("could not write the foreign session's status", { session_id, error: e.message }) }
+    None => {}
+  }
+  const origin: Json = { turn_id }
+  if end.status == TurnStatus::Cancelled {
+    append_custom(session_id, "notice", { reason: "stopped", message: "stopped by user." }, "e_${turn_id}_stopped", Some(origin)) ?> { _ => {} }
+  }
+  end.error_notice ?> { Some(code) => append_custom(session_id, "error", foreign_error(code, end, done), "e_${turn_id}_error", Some(origin)) ?> { _ => {} }, None => {} }
+  if end.harness_ended { withdraw_there(session_id, turn_id, if end.error_notice == Some("harness_worker_gone") { HookGone } else { TurnStopped }) }
+  const waiting = if holds_queue(done) { [] } else { waiting_there(session_id) }
+  const open = open_asks(session_id) ?> {
+    Ok(n) => n
+    Err(e) => {
+      // Not 0: that would let a reader of the event move on from a turn that ended on a question.
+      log.warn("could not count the session's open questions", { session_id, error: e.message })
+      1
+    }
+  }
+  const terminal = !holds_queue(done) && waiting.is_empty()
+  emit_completed({ session_id, turn_id, status: end.status, terminal, open_asks: open, result_error: end.result_error, reason: end.reason, context: foreign_snapshot(done) })
+  external_child_completed(done, terminal)
+  return Some({ record: done, waiting })
+}
+/// The record says already that the turn is over, so an error here must not leave its end untold.
+fn waiting_there(session_id: String): QueuedMessage[] = list_queued(session_id) ?> {
+  Ok(all) => all
+  Err(e) => {
+    log.warn("could not read the queue of an ended turn; its messages wait for the session's next turn to end", { session_id, error: e.message })
+    []
+  }
+}
+/// The Chat reads the details of an account's failure for its cards.
+fn foreign_error(code: String, end: ForeignEnd, done: ExternalRecord): Json {
+  const text = end.reason.or("")
+  const retryable = end.failure.map(f => f.retryable).or(false)
+  const plain_: Json = { status: "error", summary: text, reason: text, message: text, code, retryable, timestamp: now() }
+  const own = plain_.also("details", end.failure.then(f => f.details))
+  const phase = end.phase ?> { Some(p) => p, None => { return own } }
+  const detail = end.detail.or(text)
+  const failed: Json = {
+    phase, detail, reason: detail, class: if retryable { "llm.transient" } else { "llm.unknown" },
+    next_actions: ["Inspect the failure details.", "Retry only after correcting the dependency or request."],
+  }
+  return failed.over(own).also("provider", done.provider).also("model", done.model)
+}
+/// The worker can't take its cards back any more. Those of another turn stay.
+fn withdraw_there(session_id: String, turn_id: String, reason: WithdrawReason) {
+  const all = all_asks() ?> {
+    Ok(all) => all
+    Err(e) => {
+      log.warn("could not list the open questions of an ended foreign turn", { session_id, error: e.message })
+      return
+    }
+  }
+  for e in all.filter(x => x.session_id == session_id && x.turn_id == turn_id && x.deliver_to != None && is_open(x)) {
+    withdraw_ask(session_id, e.question_id, Some(reason), None) ?> { Ok(_) => {}, Err(x) => log.warn("could not withdraw an ended foreign turn's question", { session_id, error: x.message }) }
+  }
+}
+
+// ── how full its context is
+
+/// The three numbers that the meter reads. Its agent counted them.
+fn foreign_snapshot(r: ExternalRecord): ContextSnapshot? = r.context.map(c => ContextSnapshot {
+  session_id: r.session_id, turn_id: r.turn_id, step: 0, model: r.model.or(r.harness), provider: Some(r.harness), estimator: Some("agent"),
+  usable: int(c.size), effective_max_output_tokens: 0, total: int(c.used), free: max(int(c.size) - int(c.used), 0),
+  categories: { system_prompt: 0, tools: 0, messages: { user: 0, assistant: 0, function_result: 0, custom: 0 }, overhead: 0 },
+  compacted: false, timestamp: if r.ended_at != None { r.ended_at.or(0) } else { r.last_report_at.or(r.started_at) },
+})
+/// What the own turns of the conversation counted stays. The next report writes it again.
+fn store_external_context(r: ExternalRecord) {
+  const s = foreign_snapshot(r) ?> { Some(s) => s, None => return }
+  write_context_there(s) ?> { Ok(_) => {}, Err(e) => log.warn("could not store a foreign turn's context", { session_id: r.session_id, error: e.message }) }
+}
+fn write_context_there(s: ContextSnapshot) throws HarnessError {
+  const prior = session_snapshot(s.session_id)
+  put_snapshot({ ..carried_forward(s, prior), session_cost_usd: prior.then(p => p.session_cost_usd) })
+}
+
+test "the error of a refused turn says what its own would" {
+  const r = { ..bare_external("s", "t"), model: Some("m") }
+  const end = refused_end("gone", { code: UNKNOWN_ACCOUNT_CODE, retryable: false, details: Some({ account: Some("a") }) }, None)
+  const e = foreign_error(UNKNOWN_ACCOUNT_CODE, end, r)
+  expect e.text_at("class") == Some("llm.unknown") && e.text_at("details.account") == Some("a") && e.text_at("phase") == Some("pre_turn") && e.text_at("model") == Some("m")
+  expect foreign_error("harness_start_failed", not_started(external_target(r), "x"), r).get("phase") == None
+}
+test "a worker is told of limits, and of a person only with them" {
+  const o = TurnOpts { model: Some("m"), person: Some(true), already_runs: Some(true) }
+  expect opts_out(o) == { model: "m" }
+  expect opts_out({ ..o, limits: Some({ ask: Some(["*"]), unheld: Some(true) }) }) == { model: "m", person: true, limited: true, unheld: true }
+  expect kept_opts(o, Some({ ..bare_external("s", "t"), parent_session_id: Some("p") })).parent_session_id == Some("p")
+}

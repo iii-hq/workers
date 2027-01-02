@@ -1,0 +1,235 @@
+// What the worker keeps of a project and its environments, as `state.json` has it.
+
+type FolderRow = {
+  name: String,
+  /// Absolute.
+  path: String,
+  /// The top folder of a git repository.
+  git: Bool,
+  /// A linked worktree (its `.git` is a file): a copy of another folder's repository, such as the
+  /// agent's copies this worker makes.
+  worktree: Bool,
+  /// `owner/repo` when its origin remote is on GitHub (iii cloud builds only from GitHub).
+  repository: String?,
+  /// The branch checked out; null when detached or not git.
+  branch: String?,
+}
+/// The folders of one folder on this machine, to pick a project from.
+type Folders = {
+  /// Absolute.
+  path: String,
+  /// The folder above, absolute; null at the home folder (nothing above it is listed).
+  parent: String?,
+  /// Sorted by name, hidden ones left out, at most 300.
+  folders: FolderRow[],
+}
+/// The folder `iii-cloud::clone` made.
+type Cloned = {
+  /// Absolute.
+  path: String,
+  /// The repository was there already: nothing was cloned, and nothing in it changed.
+  already_there: Bool = false,
+}
+enum WorkspaceMode {
+  Worktree "worktree"
+  Checkout "checkout"
+}
+enum UseFrom {
+  Environment "environment"
+  Checkout "checkout"
+}
+type TeamRef = {
+  id: String,
+  name: String,
+  slug: String,
+}
+type CloudProject = {
+  id: String,
+  name: String,
+  /// The console's `$project` URL segment (`endpoint_slug`).
+  slug: String,
+  /// When the project was made (for choosing between several).
+  created_at: String?,
+  /// Its newest deployment, when more than one project uses the repository.
+  last_deployment_at: String?,
+}
+/// A live cloud project of the person's teams that deploys another repository:
+/// it can't be used with this folder.
+type OtherCloudProject = {
+  id: String,
+  name: String,
+  team: TeamName,
+  repository: String,
+}
+type TeamName = {
+  id: String,
+  name: String,
+}
+type EnvironmentFull = {
+  id: String,
+  name: String,
+  branch: String,
+  manifest: String?,
+  production: Bool,
+  /// Its branch's head on origin, read on refresh. Null before the first
+  /// refresh, or when origin did not answer or has no such branch.
+  head: String?,
+}
+/// A cloud project of the repository, for the page's project and environment selectors.
+type CloudProjectInfo = {
+  id: String,
+  name: String,
+  slug: String,
+  team: TeamName,
+  environments: EnvironmentFull[],
+  created_at: String?,
+  last_deployment_at: String?,
+}
+type EnvironmentInfo = {
+  id: String,
+  name: String,
+  production: Bool,
+  branch: String,
+  manifest: String?,
+  url: String?,
+}
+type EnvironmentBrief = {
+  id: String,
+  name: String,
+  production: Bool,
+  branch: String,
+}
+type Checkout = {
+  branch: String?,
+  head: String,
+  changed_files: String[],
+  ahead: Int,
+  /// The checkout's commits the selected environment does not serve
+  /// (`<served>..HEAD`, newest first, at most 50), read on refresh. Null when
+  /// nothing is served yet or the served commit could not be fetched.
+  not_served: CommitLine[]?,
+  /// Local branches and origin's, newest commit first, at most 30; a local
+  /// branch hides its origin twin. Read on refresh, from the refs as they are.
+  branches: BranchRef[],
+}
+type CommitLine = {
+  sha: String,
+  /// The subject line.
+  message: String,
+}
+/// A branch `project::use {from: checkout, source: name}` can take.
+type BranchRef = {
+  /// `main`, or `origin/feature-x` for a branch only on origin.
+  name: String,
+  remote: Bool,
+  sha: String,
+  committed_at: String,
+  /// Commits the selected environment's branch (`origin/<branch>`) does not
+  /// have; null when that branch is not on origin.
+  ahead: Int?,
+  /// The selected environment deploys this branch.
+  is_env_branch: Bool,
+}
+type ImportableManifest = {
+  path: String,
+  choosable: Bool,
+  suggested_environment: String?,
+  issue: String?,
+  /// Its containers, as the file on this machine says (else as iii cloud
+  /// lists them); null when neither knows.
+  workers: Int?,
+  /// The file on this machine has a `cloud:` section.
+  has_cloud_block: Bool,
+}
+type Importable = {
+  team_id: String,
+  repository_id: Int,
+  manifests: ImportableManifest[],
+}
+type Workspace = {
+  mode: WorkspaceMode,
+  path: String,
+  branch: String,
+  /// The last commit the worktree took from the person's checkout
+  /// (`from: checkout`): commits after it are the agent's. Null for a worktree made from the environment's branch.
+  from_head: String?,
+  /// The branch `use {from: checkout, source}` took; null: the checkout's HEAD.
+  source: String?,
+  /// The commit `source` (else the checkout's HEAD) pointed at when the
+  /// worktree was prepared: "moved since" compares the source's tip with it.
+  source_sha: String?,
+}
+type Project = {
+  path: String,
+  /// `owner/name`.
+  repository: String,
+  checkout: Checkout,
+  team: TeamRef?,
+  teams: TeamRef[],
+  cloud_project: CloudProject?,
+  /// Every cloud project that uses this repository, across the person's
+  /// teams, with its environments. The chosen one is `cloud_project`;
+  /// `project::use {cloud_project_id}` picks another.
+  cloud_projects: CloudProjectInfo[],
+  /// Live projects of the person's teams that deploy another repository.
+  other_cloud_projects: OtherCloudProject[],
+  /// The repository's default branch.
+  default_branch: String?,
+  environment: EnvironmentInfo?,
+  environments: EnvironmentBrief[],
+  importable: Importable?,
+  github_access: Bool?,
+  workspace: Workspace?,
+  /// Only in `project::use`'s answer: the `environment_id` asked for, which
+  /// the cloud project no longer lists, so its default environment was taken.
+  fell_back_from: String?,
+}
+/// A project the person used before, to switch back with `project::use {path,
+/// cloud_project_id, environment_id, mode}` (no `resolve` needed first).
+type RecentProject = {
+  /// The repository's root on this machine.
+  path: String,
+  /// `owner/name`.
+  repository: String,
+  cloud_project_id: String,
+  cloud_project_name: String,
+  team_id: String?,
+  team_name: String?,
+  environment_id: String?,
+  environment_name: String?,
+  mode: WorkspaceMode,
+  used_at: String,
+  /// The folder is no longer at `path` (moved or deleted): kept so the page can say so; the person removes it.
+  missing: Bool = false,
+}
+/// The answer of `project::create` and `project::create_environment`: the cloud
+/// projects read fresh, the new ids, and what is selected now.
+type CreateResponse = {
+  cloud_projects: CloudProjectInfo[],
+  project_id: String?,
+  environment_id: String?,
+  /// The project as selected after `project::use`; while another project
+  /// with a workspace is selected, the new one as `Status.candidate`, not selected.
+  project: Project,
+}
+/// `iii-cloud::project::forget` answer.
+type ProjectForgotten = {
+  /// true: it was deleted. false: nothing was (no `confirm`, or the list had no such row).
+  removed: Bool,
+  /// The worktrees this worker made of the folder.
+  worktrees: String[],
+  /// Its `iii-cloud/` branches.
+  branches: String[],
+  /// What only this machine holds and is lost with them.
+  unsaved: UnsavedWork[],
+  /// An agent is still working on the project: it is stopped.
+  agent_working: Bool,
+}
+/// Work found only on this machine: in a worktree (`place` is its folder) or on a branch with none.
+type UnsavedWork = {
+  place: String,
+  /// Files changed and not committed.
+  files: Int,
+  /// Commits on no remote.
+  commits: Int,
+}

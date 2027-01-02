@@ -1,0 +1,196 @@
+// The sign-ins of Claude Code's accounts, followed here from their start to their end. tmux runs them. They carry the page's link, so none is ever logged.
+
+/// An ended sign-in is told for so long.
+const ENDED_KEPT_MS = 60000
+/// How long a sign-in's link works.
+const LINK_MS = 600000
+/// How long after its cancel a sign-in may still be saved: with a code being checked, and without.
+const CHECK_GRACE_MS = 20000
+const STOP_GRACE_MS = 4000
+
+/// One sign-in. `asked`: the account that its start named. `finishing`: tmux says that it is done, and its answer is being completed. `refused`: the last
+/// code was refused, and nothing more comes of it. `given_up`: the person cancelled it while a code was checked, which may still be saved. `watched`:
+/// something here follows it to its end. `shown` has no `browser_url`: only `start` gives it.
+type SignInTracked = {
+  shown: SignIn, client_ref: String?, asked: String?, make_default: Bool, started: Int, ended: Int?,
+  finishing: Bool, refused: Bool, given_up: Bool, watched: Bool, before: SignInBefore,
+}
+resource SignIns = memory<SignInTracked>() aside
+/// An account made for a sign-in that isn't done. `removal`: its latest one, an earlier one stands down. `settles`: until then a Claude Code that is being
+/// stopped may still save a sign-in there.
+type Provisional = { made: Int, removal: Int, settles: Int? }
+resource Provisionals = memory<Provisional>() aside
+
+fn tracked_as(shown: SignIn, before: SignInBefore): SignInTracked =
+  { shown, before, make_default: false, started: uptime(), finishing: false, refused: false, given_up: false, watched: false }
+fn is_sign_in_live(t: SignInTracked): Bool = t.ended == None
+/// Neither over nor being completed.
+fn is_sign_in_open(t: SignInTracked): Bool = is_sign_in_live(t) && !t.finishing
+fn about_sign_in(s: SignIn): ChangeAbout = { account: Some(s.account), login_id: Some(s.login_id), state: Some(s.state) }
+fn sign_in_changed(s: SignIn) { accounts_changed(CLAUDE_CODE, SignInChanged, about_sign_in(s)) }
+fn keep_sign_in(t: SignInTracked) {
+  const before = SignIns.get(t.shown.login_id)
+  SignIns.set(t.shown.login_id, t)
+  if before.map(b => b.shown.version != t.shown.version).or(true) { wake_waiting(sign_in_key(t.shown.login_id)) }
+}
+fn sign_in_key(login_id: String): String = "sign-in ${login_id}"
+fn sign_in_moved(t: SignInTracked, state: SignInState, problem: SignInProblem?): SignInTracked {
+  if t.shown.state == state && t.shown.problem == problem { return t }
+  const over = has_ended(state)
+  return {
+    ..t, ended: if over { Some(uptime()) } else { t.ended },
+    shown: { ..t.shown, state, problem, url: if over { None } else { t.shown.url }, version: Whole(t.shown.version + 1) },
+  }
+}
+/// tmux has the sign-in, and the caller its completing: told as still checking until `done` can say what came of it. One that the person gave up is not made
+/// the default account any more.
+fn taken_on(t: SignInTracked, cancelling: Bool): SignInTracked =
+  sign_in_moved({ ..t, finishing: true, make_default: t.make_default && !cancelling && !t.given_up }, SignChecking, None)
+/// How it ended, for one that is no longer open.
+fn sign_in_outcome(t: SignInTracked): SignInState = if t.finishing { SignDone } else { t.shown.state }
+
+fn purge_sign_ins() {
+  for id in SignIns.keys() { if SignIns.get(id).then(t => t.ended).map(e => uptime() - e >= ENDED_KEPT_MS).or(false) { SignIns.delete(id) } }
+}
+fn known_sign_in(login_id: String): SignIn? {
+  purge_sign_ins()
+  return SignIns.get(login_id).map(t => t.shown)
+}
+fn all_tracked(): SignInTracked[] = SignIns.keys().sorted().map(id => SignIns.get(id)).compact()
+/// The sign-ins as `list` shows them: ours, then those that only tmux knows.
+fn sign_in_summaries(s: ClaudeSnapshot): SignInSummary[] {
+  const ours = all_tracked().map(t => SignInSummary { login_id: t.shown.login_id, account: t.shown.account, shape: t.shown.shape, state: t.shown.state, expires_at_ms: t.shown.expires_at_ms })
+  return ours.concat(s.logins.filter(l => SignIns.get(l.login_id) == None).map(l => login_summary(l)))
+}
+
+// ── problems, and refusals that say how to go on
+
+fn sign_in_problem(code: String, message: String): SignInProblem = { code, message, retry: if code == "invalid_code" { RetryInput } else { RetryNewLink } }
+fn sign_in_gone(message: String): HarnessError = refused("gone", message)
+fn sign_in_cancelled(): HarnessError = sign_in_gone("The sign-in was cancelled.")
+fn no_such_sign_in(): HarnessError = sign_in_gone("This sign-in is over: start it again.")
+fn refused_value(p: SignInProblem): HarnessError = rejected(p.code, p.message, { retry: p.retry })
+/// An ended sign-in as `input` answers it: signed in, or why not.
+fn sign_in_answer(s: SignIn): SignIn throws HarnessError = s.state ?> {
+  SignCancelled => throw sign_in_cancelled()
+  SignFailed | SignExpired => s.problem ?> { Some(p) => throw refused_value(p), None => s }
+  _ => s
+}
+
+// ── what is under way
+
+/// What is under way, with whom it is about: the start of another sign-in of an account, which ends the one before it; a code that is not answered yet; the
+/// cancel of a sign-in, by which whatever ends it now is meant.
+enum SignInMark { MarkStarting "starting", MarkChecking "checking", MarkCancelling "cancelling" }
+resource SignInMarks = memory<Int>() aside
+fn mark_key(m: SignInMark, of: String): String = "${m} ${of}"
+fn is_under_way(m: SignInMark, of: String): Bool = SignInMarks.get(mark_key(m, of)) != None
+/// `using mark = marked(..) then unmark(mark)`.
+fn marked(m: SignInMark, of: String): String {
+  const key = mark_key(m, of)
+  SignInMarks.set(key, SignInMarks.get(key).or(0) + 1)
+  return key
+}
+fn unmark(key: String) {
+  one_less(SignInMarks.get(key)) ?> { Some(n) => SignInMarks.set(key, n), None => { SignInMarks.delete(key) } }
+  wake_waiting(key)
+}
+/// Whether the person is ending this sign-in, by a cancel or by starting another in its place.
+fn is_being_ended(t: SignInTracked): Bool = is_under_way(MarkCancelling, t.shown.login_id) || is_under_way(MarkStarting, t.shown.account)
+
+/// Who waits for something that happens in this process, by what they wait for.
+resource WaitingFor = memory<String[]>() aside
+fn wake_waiting(key: String) {
+  for w in WaitingFor.get(key).or([]) {
+    const box: Mailbox<Bool> = mailbox(w)
+    box.put(true)
+  }
+}
+/// Waits until `done`, which is looked at after each `wake_waiting(key)`. False: it was not by `until`.
+fn wait_until(key: String, until: Int, done: () => Bool): Bool {
+  while !done() {
+    const left = until - uptime()
+    if left <= 0 { return false }
+    const me = "waiting ${uuid()}"
+    const box: Mailbox<Bool> = mailbox(me)
+    WaitingFor.set(key, WaitingFor.get(key).or([]).concat([me]))
+    if !done() { box.take(left) }
+    const others = WaitingFor.get(key).or([]).filter(w => w != me)
+    if others.is_empty() { WaitingFor.delete(key) } else { WaitingFor.set(key, others) }
+  }
+  return true
+}
+
+// ── which account a sign-in landed on
+
+/// tmux's side of an account before a sign-in of it. `account` is None for one made for it. `default`: the default account, whose sign-in lands on whoever
+/// signs in there; any other's stays in its own folder. `began_ms`: by tmux's clock, a switch before it is no part of it.
+type SignInBefore = { account: ClaudeAccount?, default: String, last_switch: Json?, changed_at_ms: Int, began_ms: Int }
+fn at_of(change: Json): Int = change.int_at("at_ms").or(0)
+/// tmux changes a switch after the fact, so only these two fields tell one from another.
+fn same_switch(a: Json?, b: Json?): Bool = a.then(x => x.get("at_ms")) == b.then(x => x.get("at_ms")) && a.then(x => x.get("to")) == b.then(x => x.get("to")) && (a == None) == (b == None)
+fn began_at(expires_at_ms: Int): Int = max(expires_at_ms - LINK_MS, 0)
+fn before_sign_in(s: ClaudeSnapshot, account: String, expires_at_ms: Int?): SignInBefore = {
+  account: claude_account(s, account), default: s.global, last_switch: s.last_switch, changed_at_ms: s.global_history.last().map(h => at_of(h)).or(0),
+  began_ms: expires_at_ms.map(e => began_at(e)).or(0),
+}
+/// For one that is only seen now, and began a while ago: what tmux changed since is no part of it.
+fn before_earlier(s: ClaudeSnapshot, l: ClaudeLogin): SignInBefore {
+  const began = began_at(l.expires_at_ms)
+  const earlier = s.global_history.filter(h => at_of(h) <= began).last()
+  return {
+    account: claude_account(s, l.account), default: earlier.then(h => h.text_at("account")).or(s.global), changed_at_ms: earlier.map(h => at_of(h)).or(0),
+    last_switch: s.last_switch.filter(w => at_of(w) <= began), began_ms: began,
+  }
+}
+/// The account that a sign-in on the default account's folder, as another person, made the default.
+fn became_default(b: SignInBefore, account: String, s: ClaudeSnapshot): String? {
+  const last = s.last_switch.filter(w => at_of(w) > b.began_ms)?
+  const by_sign_in = ["login", "login_new"].contains(last.text_at("reason").or(""))
+  return if by_sign_in && last.text_at("from") == Some(account) && !same_switch(b.last_switch, Some(last)) { last.text_at("to") } else { None }
+}
+/// Whether tmux's accounts show that a sign-in of `account` landed. False proves nothing: the same person signed in again looks the same.
+fn has_landed(b: SignInBefore, account: String, s: ClaudeSnapshot): Bool {
+  if became_default(b, account, s) != None { return true }
+  const after_ = claude_account(s, account).filter(a => a.signed_in) ?> { Some(a) => a, None => { return false } }
+  const was = b.account ?> { Some(a) => a, None => { return true } }
+  return !was.signed_in || was.sign_in_refused && !after_.sign_in_refused || is_another(was.email, after_.email) || is_another(was.organization, after_.organization)
+}
+fn is_another(before: String?, after_: String?): Bool = before != None && after_ != None && before != after_
+/// The account that a finished sign-in of `account` is in. None: nothing tells, as after another change of the default account.
+fn holder_of(b: SignInBefore, account: String, s: ClaudeSnapshot): String? {
+  const landed = became_default(b, account, s)
+  if landed != None { return landed }
+  const since = s.global_history.filter(h => at_of(h) > b.changed_at_ms)
+  if b.default != "" && b.default != account {
+    const made_default = s.global == account || since.any(h => h.text_at("account") == Some(account))
+    return if made_default { None } else { Some(account) }
+  }
+  const stayed = same_switch(s.last_switch, b.last_switch) || s.last_switch.then(w => w.text_at("from")) == Some(account) && since.len() < 2
+  return if stayed { Some(account) } else { None }
+}
+
+fn test_sign_in(login_id: String, account: String): SignIn =
+  { login_id, harness: CLAUDE_CODE, account, new: false, shape: PasteCode, state: SignWaiting, version: 1, expires_at_ms: 0, url: Some("https://x") }
+test "where a sign-in landed" {
+  const a: ClaudeAccount = { id: "a", signed_in: true, email: Some("x@y") }
+  const s: ClaudeSnapshot = { global: "a", accounts: [a, { id: "b" }] }
+  const on_default = before_sign_in(s, "a", Some(LINK_MS + 100))
+  expect holder_of(on_default, "a", s) == Some("a") && !has_landed(on_default, "a", s)
+  const other: ClaudeSnapshot = { ..s, global: "c", last_switch: Some({ at_ms: 200, from: "a", to: "c", reason: "login_new" }), global_history: [{ at_ms: 200, account: "c" }] }
+  expect holder_of(on_default, "a", other) == Some("c") && has_landed(on_default, "a", other)
+  const by_person: ClaudeSnapshot = { ..other, last_switch: Some({ at_ms: 200, from: "x", to: "c", reason: "person" }) }
+  expect holder_of(on_default, "a", by_person) == None
+  const on_b = before_sign_in(s, "b", Some(LINK_MS + 100))
+  expect holder_of(on_b, "b", other) == Some("b") && holder_of(on_b, "b", { ..s, global: "b" }) == None
+  expect has_landed(on_b, "b", { ..s, accounts: [{ id: "b", signed_in: true }] })
+}
+test "a sign-in that ends loses its link" {
+  const t = tracked_as(test_sign_in("l", "a"), before_sign_in({ global: "a" }, "a", None))
+  const done = sign_in_moved(t, SignFailed, Some(sign_in_problem("failed", "no")))
+  expect done.shown.url == None && done.shown.version == 2 && !is_sign_in_live(done) && is_sign_in_live(sign_in_moved(t, SignChecking, None))
+  expect sign_in_moved(t, SignWaiting, None) == t
+  expect taken_on({ ..t, make_default: true }, true).make_default == false
+  expect sign_in_answer(done.shown) throws Rejected
+  expect sign_in_outcome(taken_on(t, false)) == SignDone
+}

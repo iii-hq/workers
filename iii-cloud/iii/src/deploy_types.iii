@@ -1,0 +1,149 @@
+// Deployments and pull requests.
+
+enum PrState {
+  Open "OPEN"
+  Merged "MERGED"
+  Closed "CLOSED"
+}
+enum PrChecks {
+  NoChecks "none"
+  Pending "pending"
+  Passing "passing"
+  Failing "failing"
+}
+type PullRequest = {
+  number: Int,
+  url: String,
+  title: String,
+  state: PrState,
+  head: String,
+  head_sha: String,
+  base: String,
+  body: String,
+  checks: PrChecks,
+  mergeable: String?,
+  main_moved: Bool,
+}
+type DeployCommit = {
+  sha: String,
+  message: String?,
+}
+type DeployStage = {
+  name: String,
+  status: String,
+  detail: String?,
+  started_at: String?,
+  finished_at: String?,
+}
+enum ReleaseRowStatus {
+  Pending "pending"
+  Running "running"
+  Passed "passed"
+  Failed "failed"
+}
+type ReleaseRow = {
+  status: ReleaseRowStatus,
+  duration_ms: Int?,
+}
+enum Outcome {
+  Running "running"
+  Ready "ready"
+  Failed "failed"
+  NoRoute "no_route"
+  Canceled "canceled"
+  Replaced "replaced"
+}
+type DeployError = {
+  stage: String,
+  worker: String?,
+  code: String,
+  hint: String,
+  action: String?,
+}
+/// A failed deploy in plain words (spec: readable failures).
+type DeployFailure = {
+  code: String,
+  stage: String,
+  worker: String?,
+  /// Plain, per code: "The release command failed: `pnpm migrate`".
+  title: String,
+  hint: String,
+  /// Up to 40 diagnostic lines from the failing stage, oldest first and redacted.
+  log_tail: String[],
+  /// The log shows an exit status but no error text.
+  silent: Bool = false,
+  /// The release command from the manifest, for a release failure.
+  release_command: String?,
+  /// iii cloud's diagnosis of the failure, when it has a likely cause.
+  diagnosis: Diagnosis?,
+}
+/// Who made a deployment, when it was an agent.
+type DeployBy = {
+  /// The hand-off's id.
+  agent: String,
+}
+type Deploy = {
+  id: String,
+  number: Int,
+  environment_id: String,
+  commit: DeployCommit,
+  type: String,
+  status: String,
+  status_detail: String?,
+  stages: DeployStage[],
+  release_row: ReleaseRow?,
+  outcome: Outcome,
+  error: DeployError?,
+  log_tail: String[],
+  /// A `.env` of the project couldn't be read, so a value of it may be in a line of the log: which, in plain words. An
+  /// agent gets no lines then.
+  unhidden: String?,
+  /// For a failed deploy: what failed, in plain words, with the failing stage's log.
+  failure: DeployFailure?,
+  pr: Int?,
+  approved_by_worker: Bool,
+  checked_ready: Bool,
+  created_at: String,
+  finished_at: String?,
+  /// The deployment that replaced this one, when it is `replaced`.
+  replaced_by: String?,
+  console_url: String,
+  /// This worker did not create it: made in the console (the cloud's `type` is
+  /// `manual` for both).
+  from_console: Bool = false,
+  /// The check this worker deployed (`deploy {check_id}`); null for a
+  /// deployment made elsewhere.
+  check_id: String?,
+  /// An agent made it, in this hand-off. Absent: a person did.
+  by: DeployBy?,
+}
+/// Where a deploy was made from: kept by deploy id, so it is still found and
+/// followed after the person switches to another project or environment.
+type DeployOrigin = {
+  team_id: String,
+  team_slug: String?,
+  cloud_project_id: String?,
+  project_slug: String?,
+  project_name: String?,
+  repository: String,
+  environment_name: String,
+  path: String,
+}
+/// A deploy still moving, with where it was made from. A field is null when
+/// the worker never knew it.
+type RunningDeploy = {
+  deploy: Deploy,
+  cloud_project_id: String?,
+  project_name: String?,
+  repository: String?,
+  environment_name: String?,
+  /// The local folder it was made from: `project::use {path}` goes back to it.
+  path: String?,
+}
+/// iii cloud's read-only diagnosis of a failed deployment: a lead, not proof.
+type Diagnosis = {
+  cause: String,
+  next_step: String,
+  /// What it rests on, one line each (a log line, a file and its lines), redacted.
+  evidence: String[],
+}

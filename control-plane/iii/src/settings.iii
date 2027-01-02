@@ -1,0 +1,36 @@
+/// Control plane read model and summary writer.
+config strict "Control plane" {
+  stall_after_min: Positive = 30.0,
+  summary: SummarySettings = SummarySettings {},
+  /// The project controller chat: its own model and effort; unset falls back to the summary's.
+  controller: ControllerSettings = ControllerSettings {},
+  prs: PullSettings = PullSettings {},
+  escalate: Map<String, AskClass[]> = {},
+  needs_you: NeedSettings = NeedSettings {},
+  /// Retired 2026-11-23 with the at-risk rule; still accepted so a saved value keeps validating. Ignored.
+  at_risk_days: Float?,
+} changed (was) => { settings_changed() }
+
+type Positive = Float where it > 0.0
+type ModelName = String where it.matches("^[^:]+::.+$")
+type Word = String where it != ""
+type Guidance = String where it.char_count() <= 4000
+enum AskClass { Security "security", Publish "publish", ExternalCost "external_cost", Data "data", Scope "scope", RunHealth "run_health", Routine "routine" }
+type SummarySettings = {
+  model: ModelName?,
+  /// The reasoning effort picked with the model, as the chat stores it (`default`, `lowest`, or a model effort).
+  reasoning: Word?,
+  /// The person's guidance for the prose: focus, tone, emphasis. The profile's rules still win.
+  guidance: Guidance?,
+  interval_min: Positive = 10.0,
+  language: Word = "English",
+}
+type ControllerSettings = { model: ModelName?, reasoning: Word? }
+type PullSettings = { watched_interval_min: Positive = 5.0, idle_interval_min: Positive = 30.0 }
+type NeedSettings = {
+  /// Open cards with one of these labels wait on a person; the "needs you" pill always counts.
+  card_labels: Word[] = ["human-only", "só humano", "decisão"],
+}
+
+fn minutes(m: Float): Int = int(m * 60000.0)
+fn settings_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("control-plane")

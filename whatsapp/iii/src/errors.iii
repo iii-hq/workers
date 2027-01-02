@@ -17,14 +17,15 @@ enum WaError {
   UnsafeUrl "cloud_unsafe_media_url" { why: String } says "${why}"
   NoDownload "cloud_download_error" { why: String } says "${why}"
   NoSuchThing "cloud_resource_not_found" { why: String } says "${why}"
+  NotOurs "cloud_resource_forbidden" { why: String } says "${why}"
   NoSuchGroup "cloud_group_not_found" says "The group is not active under the configured Cloud API phone number"
   Unavailable "unavailable" { why: String } says "${why}"
   /// The original gives these no code of their own.
-  Plain "invocation_failed" { why: String } says "${why}"
+  Uncoded "invocation_failed" { why: String } says "${why}"
 }
 const MISFIT = "Request does not match the function schema"
 fn bad(why: String): WaError = Bad { why }
-fn plain(why: String): WaError = Plain { why }
+fn plain(why: String): WaError = Uncoded { why }
 /// What a rule of a type cannot say, such as how long a list may be.
 fn fit(ok: Bool) throws WaError { if !ok { throw bad(MISFIT) } }
 

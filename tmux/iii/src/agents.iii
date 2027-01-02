@@ -1,0 +1,66 @@
+// The agent that runs in a pane, and what it does: read from the bottom of its screen.
+
+const DEEP = 6
+const TAIL_LINES = 12
+/// The nearest process under that of the pane which the settings know as an agent.
+fn agent_in(t: Table, pane_pid: Int, all: AgentMatcher[]): { agent: AgentMatcher, pid: Int }? {
+  for pid in subtree(t, pane_pid, DEEP) {
+    const p = t.procs.get(pid) ?> { Some(p) => p, None => continue }
+    const names = names_of(p)
+    all.find(a => a.process.any(n => n.trim() != "" && names.contains(n.trim()))) ?> { Some(agent) => return Some({ agent, pid }), None => {} }
+  }
+  return None
+}
+fn fits_any(patterns: String[], lines: String[]): Bool = patterns.map(p => loose(p)).compact().any(p => lines.any(l => p.fits(l)))
+fn state_of(a: AgentMatcher, screen: String, changed: Bool): AgentState {
+  const full = screen.lines().filter(l => l.trim() != "")
+  const lines = full.skip(max(0, full.len() - TAIL_LINES))
+  if fits_any(a.waiting_patterns, lines) { return Waiting }
+  return if fits_any(a.working_patterns, lines) || a.working_patterns.is_empty() && changed { Working } else { Idle }
+}
+
+/// What was seen in a pane the last time: whether its screen changes, and since when its agent does what it does.
+type Track = { agent: String, pid: Int, screen: String, changed_at: Int, state: AgentState, since: Int }
+resource Tracks = memory<Track>() aside
+fn track(pane: String, a: AgentMatcher, pid: Int, screen: String?, at: Int): Track {
+  const was = Tracks.get(pane).filter(t => t.agent == a.id && t.pid == pid)
+  // A screen that could not be read says nothing new.
+  const text = screen ?> { Some(s) => s, None => return was.or(Track { agent: a.id, pid, screen: "", changed_at: 0, state: Working, since: at }) }
+  const mark = text.bytes().sha256().hex()
+  const changed_at = was ?> { Some(t) => if t.screen == mark { t.changed_at } else { at }, None => 0 }
+  const state = state_of(a, text, changed_at != 0 && at - changed_at < use_now().busy_window_ms)
+  const next = Track { agent: a.id, pid, screen: mark, changed_at, state, since: was.filter(t => t.state == state).map(t => t.since).or(at) }
+  Tracks.set(pane, next)
+  return next
+}
+
+/// Claude Code's ✳ or spinner, or any other sign before the title.
+fn is_sign(c: String): Bool = c.trim() == "" || c == "*" || c.code() > 127 && !c.matches(r"^[\p{L}\p{N}]$")
+/// None when it is only what tmux puts there by itself, the name of the machine, or the name of the agent.
+fn title_in(a: AgentMatcher, raw: String, host: String): String? {
+  const all = raw.chars()
+  const title = all.skip(all.find_index(c => !is_sign(c)).or(all.len())).join("").trim_end()
+  const same = [a.id, a.label, host, host.before(".")].concat(a.process).map(n => n.trim().lower())
+  return if title == "" || same.contains(title.lower()) { None } else { Some(title) }
+}
+
+test "what an agent does" {
+  const claude = default_agents()[0]
+  expect state_of(claude, "text\n✻ Harmonizing… (16m 46s\n\n", false) == Working
+  expect state_of(claude, "✻ Thinking… (3s · esc to interrupt)\nDo you want to proceed?\n❯ 1. Yes", false) == Waiting
+  expect state_of(claude, "esc to interrupt\n" + "x\n".repeat(12), true) == Idle
+  expect state_of({ ..claude, working_patterns: [] }, "x", true) == Working
+}
+test "since when" {
+  const a = default_agents()[0]
+  expect track("%1", a, 7, Some("esc to interrupt"), 100).since == 100
+  expect track("%1", a, 7, Some("esc to interrupt."), 200).since == 100
+  expect track("%1", a, 7, None, 300).state == Working
+  expect track("%1", a, 7, Some("> "), 400).since == 400
+  expect track("%1", a, 8, Some("> "), 500).since == 500
+}
+test "a title" {
+  const a = default_agents()[0]
+  expect title_in(a, "✳ Fix the build ", "box.lan") == Some("Fix the build") && title_in(a, "⠂ Élan", "box") == Some("Élan")
+  expect title_in(a, "✳ Claude Code", "box") == None && title_in(a, "BOX", "box.lan") == None && title_in(a, "", "") == None
+}

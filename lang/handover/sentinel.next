@@ -1,0 +1,2 @@
+Done. Left: only what sentinel.md says the language lacks.
+Needs the compiler whose library has `Pattern.places` (built in lang/iiic/target/release on 2 January 04:21, not yet in lang/bin): with it, check is clean and 34 of 34 tests pass.

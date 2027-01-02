@@ -1,0 +1,121 @@
+// `voice::models::*`.
+
+type CustomModel = {
+  path: String, name: String,
+  /// Null when the saved path is unavailable or has an invalid header.
+  size_bytes: Int??,
+}
+type ModelEntry = {
+  id: String, name: String,
+  /// `streaming_transducer` (live partials), `offline_nemo_transducer` (second pass), `whisper_ggml` (Whisper weights), or `piper_onnx` (neural TTS).
+  kind: ModelKind,
+  languages: String[],
+  /// SPDX id of the model weights' license.
+  license: String,
+  /// Who trained the model; CC-BY weights must carry this when redistributed.
+  author: String,
+  /// Model card with the license text and the files' origin.
+  source: String,
+  size_bytes: Int,
+  installed: Bool,
+  /// What a download brings besides, for this computer's graphics card, in bytes. Absent when there is nothing more to bring.
+  faster_bytes: Int?,
+  /// What a download brings now, as `size` of voice::models::download repeats it. Absent when there is nothing to bring.
+  download_size: String?,
+}
+type ModelList = {
+  /// The model the configuration names.
+  active: String,
+  models_dir: String,
+  models: ModelEntry[],
+  whisper_languages: String[],
+  custom_models: CustomModel[],
+}
+fn entry_of(m: ModelSpec): ModelEntry {
+  const installed = is_installed(m)
+  return {
+    id: m.id, name: m.name, kind: m.kind, languages: m.languages, license: m.license, author: m.author, source: m.source, size_bytes: size_of(m), installed,
+    download_size: if installed { None } else { Some(said(size_of(m))) },
+  }
+}
+/// The bytes of a Whisper file of the person's own. An error does not repeat the path that came with the call.
+fn custom_size(path: String): Int throws VoiceError {
+  if path == "" || find_model(path) != None { throw Said { why: "Enter the path to a Whisper GGML model file on the worker" } }
+  const f = file_at(path)
+  const i = f.info() ?> { Ok(Some(i)) if i.kind == FileKind::Plain => i, _ => throw bad_model("is missing or is not a file") }
+  const head = f.read_part(0, 4) ?> { Ok(b) => b, Err(e) => throw bad_model("cannot be read (${e.code})") }
+  if head.hex() != "6c6d6767" { throw bad_model("has an invalid GGML header") }
+  return i.size
+}
+fn bad_model(problem: String): VoiceError = Said { why: "whisper.cpp model `path` ${problem}; download the model again on the Voice page or set stt.whisper_cpp.model to a readable Whisper GGML file" }
+fn custom_of(path: String): CustomModel {
+  const size = custom_size(path) ?> { Ok(n) => Some(n), Err(_) => None }
+  return { path, name: path.split("/").last().or(path), size_bytes: Some(size) }
+}
+
+/// List the speech models the local backend can run, which one is active, and whether each is installed under models_dir.
+export fn models_list as "models::list"(): ModelList metadata { title: "List the speech models and voices" } = {
+  active: config.stt.model, models_dir: absolute(config.models_dir), models: catalog().map(m => entry_of(m)),
+  whisper_languages: whisper_codes(), custom_models: stt_whisper_cpp().custom_models.map(p => custom_of(p)),
+}
+
+/// Check that a custom Whisper model path points to a readable GGML file on the worker and return its name and size.
+export fn inspect_custom as "models::inspect_custom"(
+  /// Absolute path or path relative to the Compose project directory.
+  path: String,
+): CustomModel throws VoiceError metadata { title: "Check a Whisper model file of your own" } {
+  const p = path.trim()
+  return { ..custom_of(p), size_bytes: Some(Some(custom_size(p))) }
+}
+
+const UNKNOWN_MODEL = "`id` is not a model; voice::models::list names the choices"
+/// An error unless `size` is that of the bytes a download brings: it is in the question the person is asked about the call.
+fn size_was_said(size: String?, m: ModelSpec) throws VoiceError {
+  const whole = said(size_of(m))
+  if size.map(s => s.replace(" ", "").lower()) == Some(whole.replace(" ", "").lower()) { return }
+  throw refusal({
+    code: "size_not_said", size_bytes: size_of(m), model: { id: m.id, name: m.name, size_bytes: size_of(m) },
+    message: "${m.name} takes a download of ${whole}. Call again with id \"${m.id}\" and size \"${whole}\", so that who allows the call sees it. Nothing was downloaded.",
+  })
+}
+/// Download a local speech model (the active one when id is omitted), verifying every file's checksum, with the program that runs it on this computer's graphics card, when there is one (faster_bytes in voice::models::list). An agent, `iii call` and other workers say id and size, as voice::models::list has it in download_size: it is what the person is asked to allow. Progress arrives as calls of voice::on-model-progress.
+export fn models_download as "models::download"(
+  /// Model id from voice::models::list. Only the person's own screens omit it, for the active one.
+  id: String?,
+  /// The size of the download, as `78 MB`: download_size of voice::models::list. Everybody but the person's own screens says it, and another size is refused.
+  size: String?,
+): {
+  id: String, installed: Bool,
+  /// Bytes written for catalog model files (0 when those files were already present). Optional accelerator runtimes and alternate weights are excluded.
+  bytes: Int,
+} throws VoiceError metadata { title: "Download a speech model or voice" } {
+  refuse_step("voice::models::download")
+  const m = find_model(id.or(config.stt.model)) ?> { Some(m) => m, None => throw Said { why: UNKNOWN_MODEL } }
+  // Without the id the question would not name the model.
+  if !is_from_a_screen() && !is_installed(m) { size_was_said(if id == None { None } else { size }, m) }
+  // One download of a model at a time.
+  using t = turn("install ${m.id}") then t.give()
+  const bytes = install(m)
+  return { id: m.id, installed: is_installed(m), bytes }
+}
+
+/// Delete a downloaded local model from models_dir. Nothing downloads it again by itself: voice::models::download or voice::choices::set does, when somebody asks.
+export fn models_remove as "models::remove"(
+  /// Model id from voice::models::list.
+  id: String,
+): { id: String, removed: Bool } throws VoiceError metadata { title: "Remove a downloaded model" } {
+  refuse_step("voice::models::remove")
+  const m = find_model(id) ?> { Some(m) => m, None => throw Said { why: UNKNOWN_MODEL } }
+  const removed = is_installed(m)
+  const dir = folder_of(m)
+  dir.list() ?> {
+    Ok(files) => { for f in files { f.remove() ?> { Ok(_) => {}, Err(e) => throw Said { why: "remove ${dir.path}: ${e.message}" } } } }
+    Err(NoFile) => {}
+    Err(e) => throw Said { why: "remove ${dir.path}: ${e.message}" }
+  }
+  dir.remove() ?> { Ok(_) => {}, Err(NoFile) => {}, Err(e) => throw Said { why: "remove ${dir.path}: ${e.message}" } }
+  forget_models()
+  // Another screen still draws it as there.
+  if removed { on_choice(state: ChoiceState::Options, timestamp_ms: now()) }
+  return { id: m.id, removed }
+}

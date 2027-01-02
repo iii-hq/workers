@@ -23,6 +23,17 @@ fn verified(c: Cloud, q: Map<String, String>): WebAnswer {
 fn header_in(headers: Map<String, String>, name: String): String = headers.entries().find(e => e.key.lower() == name).map(e => e.value).or("")
 fn signature_in(headers: Map<String, String>): Bytes? = header_in(headers, "x-hub-signature-256").find_match("^sha256=(?<hex>[0-9a-fA-F]{64})$").then(m => m.hex.lower().from_hex())
 
+/// All of a body, or None when it is longer.
+fn read_up_to(body: Stream<String>, most: Int): Bytes? {
+  let parts: String[] = []
+  let size = 0
+  for p in body {
+    size += p.len()
+    if size > most { return None }
+    parts.push(p)
+  }
+  return Some(parts.join("").bytes())
+}
 fn is_signed(secret: String, body: Bytes, signature: Bytes): Bool = body.hmac(secret.bytes()).same(signature)
 
 /// Takes one delivery of Meta's. It is answered when it is in the archive, and not before.
@@ -35,14 +46,7 @@ export fn receive_webhook as "cloud::webhook::receive"(headers: Map<String, Stri
   if !r.cloud.enabled || r.cloud.app_secret.trim() == "" { return web_answer(503, "Webhook delivery is not configured") }
   const signature = signature_in(headers) ?> { Some(s) => s, None => { return web_answer(403, "Invalid signature") } }
   if header_in(headers, "content-length").int().or(0) > MOST_BODY { return web_answer(413, "Payload too large") }
-  let parts: String[] = []
-  let size = 0
-  for p in request_body {
-    size += p.len()
-    if size > MOST_BODY { return web_answer(413, "Payload too large") }
-    parts.push(p)
-  }
-  const body = parts.join("").bytes()
+  const body = read_up_to(request_body, MOST_BODY) ?> { Some(b) => b, None => { return web_answer(413, "Payload too large") } }
   if !is_signed(r.cloud.app_secret, body, signature) { return web_answer(403, "Invalid signature") }
   const d = delivery_in(r.cloud, body) ?> { Ok(d) => d, Err(_) => { return web_answer(400, "Invalid webhook delivery") } }
   if d.messages.len() + d.receipts.len() + d.events.len() == 0 { return web_answer(200, "Accepted") }

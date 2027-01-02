@@ -1,0 +1,260 @@
+// What an agent and a log never see: a value is told as a secret by its name or by its look.
+
+/// The last words of a name that is about a secret and holds none: `TOKEN_TTL`, `AUTH_URL`.
+const ABOUT = " addr address alg algorithm arn at audience backend branch bucket class column cost count days dir domain driver enabled endpoint engine env expires expiry field file format header host hostname hours id ids image interval issuer label length level limit locale max method min minutes mode model name path port prefix provider queue realm ref region required rounds samesite scope scopes seconds secure size source stage store strategy table tag timeout ttl type uri url user username var version zone "
+const SECRET_WORDS = " accesskey apikey authtoken cred credential credentials creds dsn masterauth otp pass passcode passphrase passwd password passwords pat pepper pin privatekey pw pwd requirepass salt secret secretkey secrets token "
+/// `..._KEY` is a secret after one of these.
+const KEYS_OF = " access account admin api app auth client cookie deploy encryption jwt license master private secret service shared signing storage webhook "
+const PERHAPS = " auth authorization cookie hook jwt key license login seed session webhook "
+const IDS = " checksum commit cursor digest etag fingerprint h1 hash id integrity md5 revision sha sha1 sha256 sha512 uuid "
+/// What nobody keeps secret, whatever its name.
+const COMMON = " aes-256-gcm apple argon2 argon2id auth0 auto basic bcrypt bearer bytes cognito cookie cookies database db debug default dev development digest disabled ed25519 eddsa enabled error es256 es384 es512 facebook false file files github gitlab google hs256 hs384 hs512 include info inherit integer jwks jwt kafka keycloak lax local localhost md5 memcached memory microsoft mongodb mysql nil no none null number oauth oauth2 off oidc ok okta omit on optional pbkdf2 postgres postgresql prod production rabbitmq read redis required rs256 rs384 rs512 s3 same-origin saml scrypt session sha1 sha256 sha384 sha512 smtp sqlite stage staging str strict string test testing text trace true undefined unknown warn write yes ~ "
+const SWITCHES = " true false on off yes no null none "
+/// The words of `secret_key` of console.rs, and those of `secret_name`.
+const NAME_SIGNS = ["SECRET", "TOKEN", "KEY", "PASSWORD", "PRIVATE", "CREDENTIAL"]
+const NAME_WORDS = " CERT COOKIE CRED CREDS HASH JWT LOGIN NONCE OTP PAT PEM PEPPER PIN PW SEED SESSION SIGNATURE "
+const KNOWN_TOKEN = r"(^|[^A-Za-z0-9])(AGE-SECRET-KEY-1|AIza|AKIA|ASIA|GOCSPX-|dckr_pat_|dop_v1_|gh[oprsu]_|github_pat_|glpat-|hf_|npm_|pypi-|rk_live_|shpat_|sk-|sk_live_|sk_test_|tskey-|whsec_|xapp-|xox[bp]-|iiia?_)[A-Za-z0-9_-]{12,}"
+
+fn in_list(list: String, word: String): Bool = list.contains(" ${word} ") || list.contains(" ${singular(word)} ")
+fn singular(word: String): String = if word.ends_with("s") { word.slice(0, word.len() - 1) } else { word }
+/// `dbPassword2` is `db` and `password`.
+fn words_of(name: String): String[] = name.match_all(r"\p{Lu}*[\p{Ll}\p{Lt}\p{Lm}\p{Lo}\p{N}]+|\p{Lu}+").map(m => without_number(m.text.lower()))
+fn without_number(word: String): String {
+  const bare = word.replace_match("[0-9]+$", m => "")
+  return if bare == "" || in_list(IDS, word) { word } else { bare }
+}
+fn about_one(name: String): Bool = words_of(name).last().map(w => ABOUT.contains(" ${w} ")).or(false)
+
+enum Says { ASecret, Maybe, Nothing }
+fn says_of(name: String): Says {
+  const words = words_of(name)
+  const last = words.last().or("")
+  const before = if words.len() > 1 { words[words.len() - 2] } else { "" }
+  const inner = name.contains(".")
+  if about_one(name) {
+    const outer = name.split(".").take(name.split(".").len() - 1).join(".")
+    const of_secret = inner && !words.any(w => in_list(IDS, w)) && says_word(outer)
+    return if last == "header" && in_list(PERHAPS, before) || of_secret { Maybe } else { Says.Nothing }
+  }
+  if last == "key" && before == "token" || words.first() == Some("existing") { return Maybe }
+  if says_word(name) { return ASecret }
+  return if words.any(w => in_list(PERHAPS, w)) { Maybe } else { Says.Nothing }
+}
+fn says_word(name: String): Bool {
+  const words = words_of(name)
+  for i in 0..words.len() {
+    const w = words[i]
+    const one = singular(w)
+    if in_list(SECRET_WORDS, w) || one.matches("(password|passwd|secret|token|apikey|passphrase)$") { return true }
+    if one == "key" && i > 0 && in_list(KEYS_OF, words[i - 1]) { return true }
+    if one.ends_with("key") && one != "key" && in_list(KEYS_OF, one.slice(0, one.len() - 3)) { return true }
+  }
+  return name == "_auth" || words.len() > 1 && words.last() == Some("data") && words[words.len() - 2] == "key"
+}
+/// A number with such a name is how many there are: `MAX_TOKENS`.
+fn counted(name: String): Bool {
+  const words = words_of(name)
+  return words.contains("tokens") || words.last().or("").matches("keys$|^(secrets|creds|credentials|in|on|loaded|sent|total)$")
+}
+fn secret_name(name: String): Bool {
+  const plain = name.upper().replace("AUTHORIZ", "AUTH").replace("AUTHOR", "")
+  const last = plain.split(".").last().or(plain)
+  return NAME_SIGNS.any(s => last.contains(s)) || ["PASS", "PWD", "AUTH", "DSN", "SALT"].any(s => plain.contains(s)) || plain.split_match("[^A-Za-z0-9]").any(w => w != "" && NAME_WORDS.contains(" ${w} "))
+}
+
+/// Nobody wrote it as a word: letters, cases and digits change too often.
+fn is_random(text: String): Bool = text.split_match("[^A-Za-z0-9]+").any(part => random_part(part))
+fn random_part(part: String): Bool {
+  const digits = part.matches("[0-9]")
+  const turns = part.match_all("[0-9]+|[^0-9]+").len() - 1
+  if part.len() >= 8 && digits && !part.matches("^[0-9]+$") && (turns >= 3 || part.len() >= 16 && part.matches("^[0-9a-fA-F]+$")) { return true }
+  if part.len() < (if digits { 10 } else { 16 }) { return false }
+  // `Order` is one run: a capital begins its word.
+  const runs = part.match_all("[0-9]+|[A-Z]+[a-z]*|[a-z]+").len() + part.match_all("[A-Z]{2,}[a-z]").len()
+  return float(part.len()) / float(runs) < (if digits { 3.2 } else { 2.5 })
+}
+fn is_common(value: String): Bool {
+  const v = value.trim()
+  const version = v.replace_match("^[\\^~><=v ]+", m => "")
+  return version.matches(r"^[0-9.]*\.[0-9.]*$") || v.matches("^[0-9]{0,5}$") || v.len() <= 12 && COMMON.contains(" ${v.lower()} ") && !v.contains(" ")
+}
+fn plain_address(value: String): Bool {
+  const rest = value.find_match(r"^[A-Za-z0-9+]*://(?<rest>.*)$").map(m => m.rest)
+  const at = rest ?> { Some(r) => r, None => if value.matches(r"^(/|\./|\.\./|~/)") { value } else { return false } }
+  return !at.matches("[@?# ]") && !at.split("/").any(p => is_random(p))
+}
+fn credential_like(s: String): Bool {
+  if s.matches(r"^[^:]*://[^/?#]*:[^/?#]*@") || s.matches("^(sk-|sk_live_|rk_live_|gh[pos]_|github_pat_|glpat-|xox[bp]-|AKIA|eyJ|-----BEGIN)") { return true }
+  return s.matches("^[A-Za-z0-9_+=-]{32,}$") && s.matches("[0-9]") && s.matches("[A-Za-z]") && !s.matches(UUID)
+}
+/// A secret somewhere in a longer text: a key, a token of a known kind, a signed link, or a value after a secret's name. What only
+/// looks like one counts, so more is hidden here than the original hides.
+fn holds_secret(text: String): Bool {
+  if text.contains("PRIVATE KEY") || text.matches(KNOWN_TOKEN) || text.matches(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9+/=._~-]{8,}") { return true }
+  if text.matches(r"(?i)[?&#;][a-z0-9_.-]*(sig|signature|token|key|code|auth|jwt|hmac)=[^&#)\s]+") { return true }
+  return text.match_all(r"(?<name>[A-Za-z_][A-Za-z0-9_.-]*)\\?[\x22']?\s*[:=]\s*\\?[\x22']?(?<value>[^\s,;\x22'&}\\]+)").any(m => says_of(m.name) == ASecret && !is_switch(m.value) && !is_reference(m.value))
+}
+fn is_switch(v: String): Bool = SWITCHES.contains(" ${v.lower()} ")
+/// `${NAME}`: a reference to the vault.
+fn is_reference(v: String): Bool = v.matches(r"^\$\{[A-Za-z0-9_]+\}$")
+/// A value that may be shown with this name.
+fn is_ordinary(name: String, value: String): Bool {
+  const v = value.trim()
+  if is_common(v) { return true }
+  if credential_like(v) || holds_secret(v) { return false }
+  return (!secret_name(name) || about_one(name) || plain_address(v)) && !is_random(v)
+}
+
+/// The value as an agent sees it. None: as it is.
+fn shown_value(name: String, text: String): String? throws Never {
+  const bare = text.trim()
+  if bare == "" || is_switch(bare) || is_reference(bare) { return None }
+  const own = if bare.matches("^[0-9.]+$") { says_of(name) == ASecret && !counted(name) } else { !about_one(name) && (says_of(name) == ASecret || secret_name(name)) }
+  const closed = own || is_hook(name)
+  const parts = addresses(text)
+  let out = ""
+  let rest = ""
+  for p in parts {
+    if !p.is_address { out = "${out}${p.text}"; rest = "${rest}${p.text}"; continue }
+    const shown = shown_address(p.text, closed) ?> { Some(s) => s, None => { return Some(HIDDEN) } }
+    out = "${out}${shown}"
+  }
+  const words = rest.replace_match(r"^[\s,;\x22']+|[\s,;\x22']+$", m => "")
+  if words != "" && (own || !is_ordinary(name, words)) { return Some(HIDDEN) }
+  return if out == text { None } else { Some(out) }
+}
+fn is_hook(text: String): Bool = text.lower().contains("hook")
+type Piece = { text: String, is_address: Bool }
+/// A text cut into its addresses and what is between them. `,` ends an address only before another one.
+fn addresses(text: String): Piece[] {
+  let out: Piece[] = []
+  let left = text
+  while true {
+    const m = left.find_match(r"^(?<before>.*?)(?<address>[A-Za-z0-9+.-]*://[^\s\x22'`]*)(?<after>(.|\n)*)$") ?> { Some(m) => m, None => { break } }
+    const second = m.address.find_match(r"^(?<one>.*?://.*?),(?<more>[A-Za-z0-9+.-]+://.*)$")
+    out.push({ text: m.before, is_address: false })
+    out.push({ text: second.map(s => s.one).or(m.address), is_address: true })
+    left = "${second.map(s => ",${s.more}").or("")}${m.after}"
+  }
+  out.push({ text: left, is_address: false })
+  return out
+}
+/// An address keeps its machine. None: nobody can say where the secret in it ends.
+fn shown_address(text: String, closed_: Bool): String? throws Never {
+  const scheme = text.before("://")
+  const all = text.slice(scheme.len() + 3, text.len())
+  const first = all.split_match("[/?#]").first().or("")
+  let who = ""
+  let rest = all
+  if first.contains("@") || first.contains(":") && all.contains("@") || !first.split(",").all(h => h.matches(r"^(\[[^\]]*\]|[^:\]]*)(:[0-9]+)?$")) {
+    const at = all.last_index_of("@")?
+    const user = all.slice(0, at).before(":")
+    const password = all.slice(0, at).contains(":") && all.slice(user.len() + 1, at) != ""
+    who = "${if is_ordinary("", user) { user } else { HIDDEN }}${if password { ":${HIDDEN}" } else { "" }}@"
+    rest = all.slice(at + 1, all.len())
+  }
+  const closed = closed_ || is_hook(rest)
+  const m = rest.find_match(r"^(?<host>[^/?#]*)(?<path>[^?#]*)(\?(?<query>[^#]*))?(#(?<fragment>(.|\n)*))?$")?
+  const path = m.path.split("/").map(p => shown_part("", p, closed)).join("/")
+  const query = m.query.map(q => "?${q.split("&").map(pair => pair.split_once("=") ?> { Some(s) => "${s.before}=${shown_part(s.before, s.after, closed)}", None => shown_part("", pair, closed) }).join("&")}").or("")
+  return Some("${scheme}://${who}${m.host}${path}${query}${m.fragment.map(f => "#${shown_part("", f, closed)}").or("")}")
+}
+fn shown_part(name: String, part: String, closed: Bool): String throws Never {
+  if part == "" { return part }
+  const plain = part.url_decode().or("")
+  const named_ = name.url_decode().or(name)
+  const safe = if plain.contains("://") { plain_address(plain) } else { plain != "" && is_ordinary("", plain) && (named_ == "" || shown_value(named_, plain) == None) }
+  return if safe && !closed { part } else { HIDDEN }
+}
+
+type Hiding = { body: Json, hidden: Int }
+const VALUE_FIELDS = ["value", "default", "draft", "before", "after"]
+/// An answer about variables or configuration, without what is a secret in it.
+fn hide_settings(j: Json): Hiding throws Never = j ?> {
+  List(all) => gathered(all.map(x => hide_settings(x)))
+  Object(entry) => {
+    const name = label_of(j).or("")
+    let out: Map<String, Json> = map()
+    let hidden = 0
+    for e in entry.entries() {
+      const h = if VALUE_FIELDS.contains(e.key) { hide_value(name, e.value) } else { hide_settings(e.value) }
+      out.set(e.key, h.body)
+      hidden += h.hidden
+    }
+    return { body: out, hidden }
+  }
+  _ => { body: j, hidden: 0 }
+}
+fn gathered(all: Hiding[]): Hiding = { body: all.map(h => h.body), hidden: all.map(h => h.hidden).sum() }
+fn label_of(j: Json): String? = text_at(j, "name").or_else_some(text_at(j, "key"))
+fn or_else_some(a: String?, b: String?): String? = if a == None { b } else { a }
+fn hide_value(name: String, j: Json): Hiding throws Never = j ?> {
+  Text(s) => shown_value(name, s) ?> { Some(t) => { body: t, hidden: 1 }, None => { body: j, hidden: 0 } }
+  Int(_) => hide_number(name, j)
+  Float(_) => hide_number(name, j)
+  List(all) => gathered(all.map(x => hide_value(name, x)))
+  Object(inner) => {
+    const own = label_of(j)
+    let out: Map<String, Json> = map()
+    let hidden = 0
+    for e in inner.entries() {
+      const part = if VALUE_FIELDS.contains(e.key) { own.or(e.key) } else { e.key }
+      const h = hide_value("${name}.${part}", e.value)
+      out.set(e.key, h.body)
+      hidden += h.hidden
+    }
+    return { body: out, hidden }
+  }
+  _ => { body: j, hidden: 0 }
+}
+fn hide_number(name: String, j: Json): Hiding = if says_of(name) == ASecret && !counted(name) { { body: HIDDEN, hidden: 1 } } else { { body: j, hidden: 0 } }
+
+/// A text without the password of any address, and without these values, however JSON, YAML or an address writes them.
+fn without_values(text: String, values: String[]): String {
+  let forms: Set<String> = set()
+  for v in values.filter(v => v.len() >= 3) { for f in forms_of(v) { if f.len() >= 3 { forms.add(f) } } }
+  let all = forms.list()
+  all.sort_by(f => -f.len())
+  return all.fold(without_passwords(text), (t, f) => t.replace(f, HIDDEN))
+}
+fn without_passwords(text: String): String = text.replace_match(r"(?<before>://[^\s/\x22':]*:)[^\s/\x22']*@", m => "${m.before}${HIDDEN}@")
+fn forms_of(v: String): String[] {
+  const quoted = json_of(v).text()
+  const json = quoted.slice(1, quoted.len() - 1)
+  const coded = v.url_encode()
+  const lines = if v.contains("\n") { v.lines().map(l => l.trim()).filter(l => l.len() >= 8) } else { [] }
+  return [v, json, json.replace("/", "\\/"), json.replace("/", "\\u002f"), json.replace("/", "%2F"), v.replace("'", "''"), coded, coded.replace("%20", "+"), coded.lower(), json_of(json).text().slice(1, json_of(json).text().len() - 1)].concat(lines)
+}
+
+test "a secret is told by its name or its look, and an address keeps its machine" {
+  const told = [
+    ["DATABASE_URL", "postgres://ana:natal@db.acme.test:5432/shop?sslmode=require", "postgres://ana:[redacted]@db.acme.test:5432/shop?sslmode=require"],
+    ["MAIN_DB", "mongodb+srv://ana:na/t@l@a.acme.test,b.acme.test/shop", "mongodb+srv://ana:[redacted]@a.acme.test,b.acme.test/shop"],
+    ["CACHE", "redis://:natal@cache:6379", "redis://:[redacted]@cache:6379"],
+    ["QUEUES", "amqp://a:natal@h1,amqp://b:natal@h2:5672", "amqp://a:[redacted]@h1,amqp://b:[redacted]@h2:5672"],
+    ["ERRORS_TO", "https://57ab9c03de4f1122@o1.acme.test/2", "https://[redacted]@o1.acme.test/2"],
+    ["MAPS", "https://maps.acme.test/v1?key=natal&lang=pt#top", "https://maps.acme.test/v1?key=[redacted]&lang=pt#top"],
+    ["BACK", "https://acme.test/in?next=https%3A%2F%2Fana%3Anatal%40db.acme.test", "https://acme.test/in?next=[redacted]"],
+    ["CHAT", "https://hooks.acme.test/services/T00/natal", "https://hooks.acme.test/[redacted]/[redacted]/[redacted]"],
+    ["SEND_WITH", "k3y5f9c2ab17d8", "[redacted]"], ["PAYMENTS", "sk_live_51HnatalNATAL0099xyz", "[redacted]"], ["CONN", "host=db user=ana password=natal", "[redacted]"],
+    ["SETTINGS", "{\"smtp\":{\"password\":\"natal\"}}", "[redacted]"], ["DATABASE_URL", "postgres://ana:na tal@db/shop", "[redacted]"], ["DB_PASSWORD", "postgres", "[redacted]"],
+    ["ADMIN_PIN", "1234", "[redacted]"], ["STRIPE_KEY", "natal", "[redacted]"], ["API_TOKEN", "\${OTHER:-natal}", "[redacted]"],
+  ]
+  for t in told { expect shown_value(t[0], t[1]) == Some(t[2]) }
+}
+test "what is no secret stays" {
+  const plain = [
+    ["LOG_LEVEL", "info"], ["POOL_SIZE", "10"], ["MAX_TOKENS", "4096"], ["API_KEYS_TOTAL", "3"], ["TOKEN_TTL", "3600"], ["AUTH", "true"], ["API_TOKEN", "\${API_TOKEN}"],
+    ["SESSION_DRIVER", "redis"], ["PUBLIC_URL", "https://courier.acme.test/orders?page=2"], ["AUTH_URL", "http://auth:3000/login"], ["DATABASE_URL", "postgres://db.acme.test/shop"],
+    ["REPO", "ssh://git@github.com/acme/courier"], ["LOCAL_DB", "postgres://[::1]:5432/shop"], ["BLOG", "https://acme.test/@ana"], ["ORIGINS", "https://acme.test,https://courier.acme.test"],
+    ["GREETING", "Hello, your order is on its way"],
+  ]
+  for p in plain { expect shown_value(p[0], p[1]) == None }
+}
+test "an answer about variables says how many it hides" {
+  const body: Json = { variables: [{ name: "DB_PASSWORD", type: "variable", value: "natal" }, { name: "LOG_LEVEL", value: "info" }] }
+  const h = hide_settings(body)
+  const after: Json = { variables: [{ name: "DB_PASSWORD", type: "variable", value: "[redacted]" }, { name: "LOG_LEVEL", value: "info" }] }
+  expect h.hidden == 1 && h.body == after
+  expect without_values("a q8Z/7tR%3D b q8Z/7tR= c pg://u:pw@h", ["q8Z/7tR="]).contains("7tR=") == false
+}

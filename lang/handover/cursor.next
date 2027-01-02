@@ -1,0 +1,3 @@
+Done: all of cursor/src is written: run.ts, state.ts (run, cloud, control, session), cli.ts (acp), bridge.ts (bridge, http), map.ts (gather),
+provider.ts (provider), agent-feed.ts (feeds), config.ts and configuration.ts (settings).
+Left: III_CONFIG_NAME; tests/*.ts are ported only in part (the races of two workers over a claim are not); a run with real programs.

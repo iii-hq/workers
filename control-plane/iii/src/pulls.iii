@@ -1,0 +1,55 @@
+// Open pull requests, through the GitHub worker.
+
+type Pull = {
+  repo: String, number: Int, title: String, url: String, headRefName: String, isDraft: Bool, createdAt: String, updatedAt: String,
+  checks: Checks, failing: Int, reviewDecision: String??, mergeable: String??, card: Json?, waitReason: String??, as_of: String,
+}
+enum Checks { Passing "passing", Failing "failing", Running "running", NoChecks "none" }
+type Checked = { checks: Checks, failing: Int }
+
+fn checked(rows: Json[]): Checked {
+  if rows.is_empty() { return { checks: NoChecks, failing: 0 } }
+  const failing = rows.count(r => word(r, "bucket") == "fail" || word(r, "state").matches("(?i)fail|error|cancel"))
+  if failing > 0 { return { checks: Failing, failing } }
+  const runs = rows.any(r => word(r, "bucket") == "pending" || word(r, "state").matches("(?i)pending|queued|progress"))
+  return { checks: if runs { Running } else { Passing }, failing: 0 }
+}
+fn wait_reason(draft: Bool, checks: Checks, review: String?, mergeable: String?, merge_state: String?): String? {
+  if draft { return Some("Draft") }
+  if checks == Failing { return Some("CI failing") }
+  if review == Some("REVIEW_REQUIRED") { return Some("Review requested") }
+  if mergeable == Some("CONFLICTING") || merge_state == Some("DIRTY") { return Some("Merge conflict") }
+  return None
+}
+fn read_pulls(repo: String): Pull[] {
+  const list: Json = call("github::pr::list", { repo, state: "open", limit: 1000 })
+  const pulls = items_of(list, "value").at_once(row => read_pull(repo, row))
+  const as_of = now().iso()
+  return pulls.map(p => Pull { ..p, as_of })
+}
+fn read_pull(repo: String, row: Json): Pull {
+  const n = number(row, "number")
+  const checks_asked = spawn call("github::pr::checks", { repo, number: n })
+  const view_asked: Json = call("github::pr::view", { repo, number: n })
+  const view = object_of(view_asked, "value")
+  const c = checked(items_of(checks_asked.join(), "value"))
+  const draft = filled(row, "isDraft")
+  return {
+    repo, number: n, title: word(row, "title"), url: word(row, "url"), headRefName: word(row, "headRefName"), isDraft: draft,
+    createdAt: word(row, "createdAt"), updatedAt: word(row, "updatedAt"),
+    checks: c.checks, failing: c.failing,
+    reviewDecision: or_null(maybe(view, "reviewDecision")), mergeable: or_null(maybe(view, "mergeable")), card: None,
+    waitReason: or_null(wait_reason(draft, c.checks, maybe(view, "reviewDecision"), maybe(view, "mergeable"), maybe(view, "mergeStateStatus"))),
+    as_of: "",
+  }
+}
+
+test "no checks are not checks that passed" {
+  expect checked([]).checks == NoChecks
+  expect checked([{ bucket: "pass" }, { state: "CANCELLED" }]) == { checks: Failing, failing: 1 }
+  expect checked([{ bucket: "pass" }, { state: "IN_PROGRESS" }]).checks == Running && checked([{ bucket: "pass" }]).checks == Passing
+}
+test "why a pull request waits" {
+  expect wait_reason(true, Failing, Some("REVIEW_REQUIRED"), Some("CONFLICTING"), None) == Some("Draft")
+  expect wait_reason(false, Passing, None, None, Some("DIRTY")) == Some("Merge conflict") && wait_reason(false, Passing, None, None, None) == None
+}

@@ -1,0 +1,6 @@
+Folder: /home/user/wfx/ade/iii. `iiic check` clean, 48 of 48 tests pass. Never run against an engine.
+Every function id of the original is there.
+
+Left: `--manifest` (manifest.rs), `injectable_ui: false`, a run against an engine, a browser and a real iii Cloud.
+schema.iii was made by a script from configuration.rs: compare its descriptions with the original once more.
+tests/*.rs of the original were not ported.

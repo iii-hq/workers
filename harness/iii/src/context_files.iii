@@ -1,0 +1,139 @@
+// Which files a call touched: from the rows of its result when they say it, else from its arguments. The read ledger and the list of
+// what is in the context both read it here.
+
+enum FileAction { FileRead, FileCreated, FileEdited, FileDeleted, FileMoved }
+fn action_word(a: FileAction): String = a ?> { FileRead => "read", FileCreated => "created", FileEdited => "edited", FileDeleted => "deleted", FileMoved => "moved" }
+/// `from`: where a moved file was. `change_id` is for `coder::change-diff`. `mtime_ms` only for a read whose result says it.
+type FileTouch = { path: String, action: FileAction, writes: Bool, from: String?, change_id: String?, mtime_ms: Int? }
+/// `ByAgent` is a tool of an agent that another worker runs, which says only the kind of what it did.
+enum FileFunction { ReadsFiles, CreatesFiles, UpdatesFiles, DeletesFiles, MovesFiles, WritesHost, ByAgent { action: FileAction } }
+
+fn file_function(id: String): FileFunction? = id ?> {
+  "coder::read-file" => Some(ReadsFiles)
+  "coder::create-file" => Some(CreatesFiles)
+  "coder::update-file" => Some(UpdatesFiles)
+  "coder::delete-file" => Some(DeletesFiles)
+  "coder::move" => Some(MovesFiles)
+  "coder::move-file" => Some(MovesFiles)
+  "shell::fs::write" => Some(WritesHost)
+  "fs::write" => Some(WritesHost)
+  "agent::read" => Some(ByAgent { action: FileRead })
+  "agent::edit" => Some(ByAgent { action: FileEdited })
+  "agent::delete" => Some(ByAgent { action: FileDeleted })
+  "agent::move" => Some(ByAgent { action: FileMoved })
+  _ => None
+}
+fn touched(path: String, action: FileAction): FileTouch = { path, action, writes: action != FileRead }
+fn named_at(j: Json, key: String): String? = filled(j.text_at(key))
+
+/// The names that agents give a file in their input, without case and underscores.
+const AGENT_PATH_KEYS = ["filepath", "path", "absolutepath", "targetfile", "notebookpath"]
+fn agent_touches(action: FileAction, args: Json): FileTouch[] {
+  const paths = args.items_at("locations").map(l => named_at(l, "path")).compact().unique()
+  if action == FileMoved {
+    // Where it went is the last one.
+    return paths.last() ?> { Some(to) => [{ ..touched(to, action), from: if paths.len() > 1 { paths.first() } else { None } }], None => [] }
+  }
+  if !paths.is_empty() { return paths.map(p => touched(p, action)) }
+  const input = args.get("input") ?> { Some(i) => i, None => { return [] } }
+  const named = fields_of(input).entries().filter(e => AGENT_PATH_KEYS.contains(e.key.replace("_", "").lower())).map(e => filled(e.value.string())).compact()
+  return named.take(1).map(p => touched(p, action))
+}
+/// An edit of an agent has a line `Edited <path>` for each file in its result.
+fn edited_in(text: String): FileTouch[] = text.lines().filter(l => l.starts_with("Edited /")).map(l => touched(l.slice(7, l.len()), FileEdited))
+
+/// What the arguments name. A read with `stat: true` only asks about the file.
+fn named_touches(f: FileFunction, args: Json): FileTouch[] {
+  const files = args.items_at("files")
+  return f ?> {
+    ReadsFiles => {
+      const one = if args.bool_at("stat") == Some(true) { None } else { named_at(args, "path") }
+      const more = args.items_at("paths").map(p => filled(p.string()) ?> {
+        Some(t) => Some(t)
+        None => if p.bool_at("stat") == Some(true) { None } else { named_at(p, "path") }
+      })
+      [one].concat(more).compact().map(p => touched(p, FileRead))
+    }
+    CreatesFiles => files.map(x => named_at(x, "path")).compact().map(p => touched(p, FileCreated))
+    UpdatesFiles => files.map(x => named_at(x, "path")).compact().map(p => touched(p, FileEdited))
+    DeletesFiles => args.items_at("paths").map(p => filled(p.string())).concat([named_at(args, "path")]).compact().map(p => touched(p, FileDeleted))
+    MovesFiles => moves_in(if args.get("to") == None { files } else { files.concat([args]) })
+    WritesHost => (if files.is_empty() { [args] } else { files }).map(x => named_at(x, "path")).compact().map(p => touched(p, FileEdited))
+    ByAgent { action } => agent_touches(action, args)
+  }
+}
+fn moves_in(rows: Json[]): FileTouch[] = rows.map(x => named_at(x, "to").map(to => FileTouch { ..touched(to, FileMoved), from: named_at(x, "from") })).compact()
+
+/// None when the result has no rows of its own, as one that was cut, or a write on the host.
+fn reported_touches(f: FileFunction, details: Json): FileTouch[]? {
+  const rows = details.get("results").filter(r => is_list(r)).map(l => l.items().filter(r => r.bool_at("success") != Some(false)))
+  return f ?> {
+    ReadsFiles => rows ?> {
+      Some(l) => Some(l.map(r => read_row(r)).compact())
+      None => named_at(details, "path").map(_ => [read_row(details)].compact())
+    }
+    CreatesFiles => rows.map(l => changed_rows(l, FileCreated))
+    UpdatesFiles => rows.map(l => changed_rows(l, FileEdited))
+    DeletesFiles => rows.map(l => changed_rows(l, FileDeleted))
+    MovesFiles => rows.map(l => moves_in(l.filter(r => r.bool_at("moved") != Some(false))))
+    WritesHost => None
+    ByAgent { action: _ } => None
+  }
+}
+/// Without `content` it was only asked about.
+fn read_row(r: Json): FileTouch? = if r.text_at("content") == None { None } else { named_at(r, "path").map(p => FileTouch { ..touched(p, FileRead), mtime_ms: r.int_at("mtime").map(s => s * 1000) }) }
+fn changed_rows(rows: Json[], action: FileAction): FileTouch[] =
+  rows.filter(r => r.bool_at("removed") != Some(false)).map(r => named_at(r, "path").map(p => FileTouch { ..touched(p, action), change_id: named_at(r, "change_id") })).compact()
+
+/// The files that a finished call touched. None for one that failed.
+fn file_touches(function_id: String, arguments: Json, details: Json, is_error: Bool): FileTouch[] {
+  const f = file_function(function_id) ?> { Some(f) => f, None => { return [] } }
+  if is_error { return [] }
+  return reported_touches(f, details).or(named_touches(f, arguments))
+}
+/// The files that `coder::update-file` is about to change.
+fn edited_paths(arguments: Json): String[] = named_touches(UpdatesFiles, arguments).map(t => t.path)
+
+/// One file, one text: without empty parts and `.`, and with each `..` taken together with the part before it. Links are not followed.
+fn normal_path(path: String): String {
+  if path == "" { return "" }
+  const rooted = path.starts_with("/")
+  let parts: String[] = []
+  for part in path.split("/") {
+    if part == "" || part == "." { continue }
+    if part != ".." {
+      parts.push(part)
+      continue
+    }
+    if parts.last().map(l => l != "..").or(false) { parts = parts.take(parts.len() - 1) } else if !rooted { parts.push("..") }
+  }
+  const joined = parts.join("/")
+  return if rooted { "/${joined}" } else if joined == "" { "." } else { joined }
+}
+fn absolute_path(path: String, root: String?): String =
+  if path == "" || path.starts_with("/") { normal_path(path) } else { normal_path(filled(root).map(r => "${r}/${path}").or(path)) }
+/// None for the folder itself, and for what is outside of it.
+fn relative_path(path: String, root: String?): String? {
+  const base = normal_path(filled(root)?)
+  const whole = normal_path(path)
+  const start = if base == "/" { "/" } else { "${base}/" }
+  if !whole.starts_with(start) { return None }
+  const rest = whole.slice(start.len(), whole.len())
+  return if rest == "" || rest.split("/").contains("..") { None } else { Some(rest) }
+}
+
+test "what a call touched comes from its result, and else from its arguments" {
+  const rows: Json = { results: [{ path: "/w/a", success: true, content: "x", mtime: 5 }, { path: "/w/b", success: true }, { path: "/w/c", success: false, content: "" }] }
+  const read = file_touches("coder::read-file", { paths: ["a"] }, rows, false)
+  expect read.map(t => t.path) == ["/w/a"] && read.first().then(t => t.mtime_ms) == Some(5000)
+  expect file_touches("coder::read-file", { paths: ["a", { path: "b", stat: true }, { path: "c" }] }, {}, false).map(t => t.path) == ["a", "c"]
+  expect file_touches("coder::move", { from: "a", to: "b" }, {}, false).map(t => t.from) == [Some("a")]
+  expect file_touches("agent::move", { locations: [{ path: "/a" }, { path: "/b" }] }, {}, false).map(t => t.path) == ["/b"]
+  expect file_touches("agent::edit", { input: { TargetFile: "/z" } }, {}, false).map(t => t.path) == ["/z"]
+  expect file_touches("fs::write", { path: "/a" }, {}, true).is_empty() && file_touches("x::y", { path: "/a" }, {}, false).is_empty()
+}
+test "one file has one path" {
+  expect normal_path("/a//./b/../c") == "/a/c" && normal_path("/../a") == "/a" && normal_path("../a/..") == ".." && normal_path("./") == "."
+  expect absolute_path("b", Some("/w/")) == "/w/b" && absolute_path("/b", Some("/w")) == "/b" && absolute_path("b", None) == "b"
+  expect relative_path("/w/a/b", Some("/w")) == Some("a/b") && relative_path("/w", Some("/w")) == None && relative_path("/wx/a", Some("/w")) == None && relative_path("/a", Some("/")) == Some("a")
+}

@@ -1,0 +1,133 @@
+// What a command line wrote in its hidden terminal, made readable: the page to open, a question, and how it ended.
+
+/// `answer`: what came after the last value was typed, and everything before the first one. `exit`: how it ended, `0` when it went
+/// well. `whole`: its last line does not go on. It holds a link, so it is never logged.
+type Printed = { raw: String, text: String, answer: String, exit: String?, whole: Bool }
+fn printed(all: String, typed: Int, exit: String?, whole: Bool): Printed {
+  const text = plain(all)
+  return { raw: all, text, answer: if typed == 0 { text } else { plain(all.slice(min(typed, all.len()), all.len())) }, exit, whole }
+}
+
+/// Without escapes: colours go, and a move of the cursor to another place ends the line, so words from two places never touch.
+fn plain(raw: String): String = raw.replace_match(r"(?s)\x1b(?:\[[^@-~]*(?:[@-~]|\z)|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\?|\z)|[ -/]+(?:[^ -/]|\z)|.|\z)|\r\n?|\t|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f]", m => what_it_shows(m.text))
+fn what_it_shows(t: String): String {
+  if t.starts_with("\r") { return "\n" }
+  if t == "\t" { return " " }
+  if !t.starts_with("\u{1b}[") || t.len() < 3 { return "" }
+  const last = t.slice(t.len() - 1, t.len())
+  if last == "C" { return " " }
+  return if "ABEFGHdf".contains(last) { "\n" } else { "" }
+}
+
+/// The first whole link that fits: from the links of the terminal itself, and then from the text. Only an address that a person may be
+/// sent to. One that still arrives is not taken half, and one that was cut at the end of a line comes joined.
+fn link(p: Printed, wanted: (String) => Bool): String? {
+  const own = p.raw.match_all(r"\x1b\]8;[^;]*;(?P<to>[^\x07\x1b]+)[\x07\x1b]").map(m => m.to)
+  return own.concat(links(p.text, p.whole).found).map(l => small_scheme(l)).find(l => is_page(l) && wanted(l))
+}
+fn small_scheme(l: String): String = l.split_once("://") ?> { Some(x) => "${x.before.lower()}://${x.after}", None => l }
+/// `https`, or `http` on this computer, to a plain host and with no user name in it. Never `file:`, `javascript:` or a scheme of its own.
+fn is_page(l: String): Bool {
+  if !l.matches(r"^[\x21\x23-\x26\x28-\x3b\x3d\x3f-\x5b\x5d\x5f\x61-\x7a\x7e]*\z") { return false }
+  const m = l.find_match(r"^(?i:(?P<scheme>https?))://(?P<host>\[::1\]|[A-Za-z0-9.\-]+)(?P<port>:[0-9]+)?(?:[/?#]|\z)") ?> { Some(m) => m, None => { return false } }
+  const here = m.host == "localhost" || m.host == "[::1]" || m.host.matches(r"^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\z")
+  const port = m.port.map(t => t.slice(1, t.len()).int().map(n => n < 65536).or(false)).or(true)
+  return port && (here || m.scheme.lower() == "https")
+}
+
+/// `arriving`: where a link begins that may still go on.
+type Links = { found: String[], arriving: Int? }
+enum Rest { NoRest, More { rest: String }, StillComes }
+fn links(text: String, whole: Bool): Links {
+  let found: String[] = []
+  let arriving: Int? = None
+  const lines = text.split("\n")
+  let line_at = 0
+  for l in lines.indexed() {
+    const line = l.value
+    const last = l.index + 1 == lines.len()
+    for m in line.match_all(r"(?i)https?://[\x21\x23-\x26\x28-\x3b\x3d\x3f-\x5b\x5d\x5f\x61-\x7a\x7e]*") {
+      if m.end != line.trim_end().len() { found.push(tidy(m.text)); continue }
+      const rest = if last && m.end == line.len() && !whole { Rest.StillComes } else { rest_of(m.text, line, lines.skip(l.index + 1), whole) }
+      rest ?> {
+        NoRest => { found.push(tidy(m.text)) }
+        More { rest: more } => { found.push(tidy("${m.text}${more}")) }
+        StillComes => { if arriving == None { arriving = Some(line_at + m.start) } }
+      }
+    }
+    line_at += line.len() + 1
+  }
+  return { found, arriving }
+}
+/// A line at least this wide that a link fills to its end may have been cut there.
+const WRAPPED_FROM = 60
+const LINK_MOST = 16384
+/// The widths at which command lines wrap when they do not ask the terminal.
+const WRAP_WIDTHS = [64, 70, 72, 74, 76, 78, 79, 80, 100, 120]
+fn columns(line: String): Int = line.trim_end().char_count()
+/// The rest of a link that ends where its line does: one bare word on each of the next lines, as wide as the first but for the last.
+/// That alone proves nothing, so there has to be a sign: a second full line, or a usual width and a rest that no sentence has.
+fn rest_of(l: String, line: String, after: String[], whole: Bool): Rest {
+  const width = columns(line)
+  if width < WRAPPED_FROM || l.len() < WRAPPED_FROM / 2 { return NoRest }
+  let rest = ""
+  let full = false
+  let last = ""
+  for n in after.indexed() {
+    const word = n.value.trim()
+    const bare = word.matches(r"^[\x21\x23-\x26\x28-\x3b\x3d\x3f-\x5b\x5d\x5f\x61-\x7a\x7e]*\z")
+    if n.index + 1 == after.len() && !whole && bare { return StillComes }
+    if !bare || word == "" || word.matches(r"(?i)^https?://") || word.matches(r"(?::|…|\.\.\.)\z") || is_user_code(word) || columns(n.value) > width { break }
+    rest = "${rest}${word}"
+    if rest.len() > LINK_MOST { return NoRest }
+    last = word
+    if columns(n.value) < width { break }
+    full = true
+  }
+  const piece = last.matches("[0-9%&=_]") && !last.matches(r"[.,;!?)\]]\z")
+  return if rest != "" && (full || WRAP_WIDTHS.contains(width) && piece) { More { rest } } else { NoRest }
+}
+/// `ABCD-EFGH` or `ABC-DEF-GHI`: long enough that `ISO-8859` or `SHA-256` is none.
+fn is_user_code(word: String): Bool = word.matches(r"^(?:[A-Z0-9]{4,8}-[A-Z0-9]{4,8}|[A-Z0-9]{3,8}(?:-[A-Z0-9]{3,8}){2,3})\z")
+/// Without the punctuation of the sentence it stood in.
+fn tidy(l: String): String {
+  const t = l.replace_match(r"[.,;:!?\]]+\z", "")
+  return if t.contains("(") { t } else { t.replace_match(r"\)+\z", "") }
+}
+
+/// What a person reads of its words: one line, at most 300 characters, without the secrets and without what a link carries.
+fn told_plainly(said: String, secrets: String[]): String {
+  let t = plain(said)
+  for s in secrets { if s != "" { t = t.replace(s, "…") } }
+  return words_apart(t).split(" ").map(w => bare_link(w)).join(" ").take(300)
+}
+fn bare_link(word: String): String {
+  const at = word.find_match("[?#]").map(m => m.start).or(word.len())
+  const page = word.slice(0, at)
+  const is_link = page.contains("://")
+  const bare = if word.len() - at > 1 && (is_link || page.matches("[/.]")) { "${page}${word.slice(at, at + 1)}…" } else { word }
+  return if is_link { bare.replace_match(r"://[^/?#]*@", "://…@") } else { bare }
+}
+fn last_line(p: Printed): String? = p.text.lines().map(l => l.trim()).filter(l => l != "").last()
+
+test "colours and strings go, and places stay apart" {
+  expect plain("\u{1b}[1;34mOpen\u{1b}[0m this") == "Open this" && plain("a\u{1b}]0;title\u{7}b\u{1b}]8;;x\u{1b}\\c") == "abc"
+  expect plain("one\r\ntwo\rthree") == "one\ntwo\nthree" && plain("Code:\u{1b}[5;10HABCD\u{1b}(B-X") == "Code:\nABCD-X"
+  expect plain("a\u{1b}[3Cb") == "a b" && plain("ok\u{1b}[38;5") == "ok" && plain("ok\u{1b}]8;;https://half") == "ok"
+}
+test "a link is taken whole" {
+  expect link(printed("Open https://a.example/dev", 0, None, false), l => true) == None
+  expect link(printed("Open \u{1b}[94mhttps://a.example/dev\u{1b}[0m\r\n", 0, None, false), l => true) == Some("https://a.example/dev")
+  expect link(printed("https://a.example/dev", 0, Some("0"), true), l => true) == Some("https://a.example/dev")
+  expect links("see (HTTPS://a.example/x).\n", true).found == ["HTTPS://a.example/x"]
+  const wide = "https://accounts.example/o/oauth2/auth?client_id=1070917-acme.apps&redirect_uri=u"
+  expect links("${wide.slice(0, 80)}\n${wide.slice(80, wide.len())}n%3A1\nnext\n", true).found == ["${wide}n%3A1"]
+  expect links("${wide.slice(0, 80)}\nWaiting\n\n", true).found == [wide.slice(0, 80)]
+}
+test "where a person may be sent" {
+  expect is_page("https://a.example/x") && is_page("http://localhost:80/x") && is_page("http://127.0.0.1")
+  expect !is_page("http://a.example") && !is_page("https://me@a.example/") && !is_page("file:///x") && !is_page("https://a.example:99999/") && !is_page("https://a b")
+}
+test "what is told of its words" {
+  expect told_plainly("bad  code 4/abc at https://u:p@a.example/x?code=1", ["4/abc"]) == "bad code … at https://…@a.example/x?…"
+}

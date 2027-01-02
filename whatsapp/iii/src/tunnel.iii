@@ -1,0 +1,184 @@
+// The tunnel for development: a lease of the `tunnel` worker, renewed while it is wanted, so that Meta reaches this machine.
+// What is wanted is on the disk before anything is asked for, so that a restart finds a lease whose answer was lost.
+
+const LEASE_MS = 300000
+const LOOK_AGAIN_MS = 60000
+enum TunnelPhase { TunnelStopped "stopped", TunnelStarting "starting", TunnelReady "ready", TunnelReconnecting "reconnecting", TunnelFailed "failed", TunnelUnavailable "unavailable" }
+type TunnelStatus = { enabled: Bool, status: TunnelPhase, tunnel_id: String, public_url: String?, webhook_url: String?, webhook_path: String, error: String? }
+type Intent = { enabled: Bool, consumer_id: String, lease_id: String?, release_pending: Bool? }
+enum TunnelTrouble { Trouble { status: TunnelPhase, why: String } }
+
+resource Wanted_ = memory<Intent>() aside
+fn consumer_id(): String = "whatsapp-${"${own_namespace()}\u{0}${config_id()}".sha256().hex()}"
+fn intent(): Intent = Wanted_.get("").or({ enabled: false, consumer_id: consumer_id(), lease_id: None, release_pending: None })
+fn nowhere(status: TunnelPhase, error: String?): TunnelStatus = { enabled: intent().enabled, status, tunnel_id: "webhooks", public_url: None, webhook_url: None, webhook_path: webhook_path(), error }
+
+// ── on the disk
+
+fn intent_file(): File = Data.at(".development-tunnel.json")
+fn intent_on_disk(): Intent? throws WaError {
+  const broken = plain("invalid tunnel state file")
+  const info = intent_file().info() ?> { Ok(Some(i)) => i, Ok(None) => { return None }, Err(_) => throw broken }
+  if info.kind != Plain || info.size > 4096 { throw broken }
+  const v = intent_file().read_text() ?> { Ok(t) => json_in(t), Err(_) => throw broken }
+  return v.then(j => saved_intent(j)) ?> { Some(i) => Some(i), None => throw broken }
+}
+fn saved_intent(v: Json): Intent? {
+  const names = v ?> { Object(all) => all.keys(), _ => { return None } }
+  if names.any(n => !["enabled", "consumer_id", "lease_id", "release_pending"].contains(n)) { return None }
+  return v.read<Intent>().filter(i => i.consumer_id == consumer_id() && said(i.lease_id).len() <= 128)
+}
+fn want(i: Intent) throws TunnelTrouble {
+  Wanted_.set("", i)
+  const text: Json = without_nulls(i)
+  intent_file().write_text("${text}", mode: 384) ?> { Ok(_) => {}, Err(_) => throw Trouble { status: TunnelFailed, why: "Unable to save development tunnel state; check the worker data directory permissions" } }
+}
+
+// ── what the tunnel worker says
+
+type Lease = { id: String, until: Int }
+fn tunnel_call(name: String, input: Json): Json? = call(name, input) with { timeout: 10000, namespace: own_namespace() } ?> { Ok(v) => Some(v), Err(_) => None }
+fn unavailable_(why: String): TunnelTrouble = Trouble { status: TunnelUnavailable, why }
+fn tunnel_seen(why: String): Json throws TunnelTrouble = tunnel_call("tunnel::status", { tunnel_id: "webhooks" }) ?> { Some(v) if text_at(v, "tunnel_id") == "webhooks" => v, _ => throw unavailable_(why) }
+/// Ours, and not over yet. An id of a lease that only stands in the file is never trusted.
+fn own_lease(seen: Json): Lease? = seen.get("leases").or([]).items().map(l => Lease { id: if text_at(l, "consumer_id") == consumer_id() && text_at(l, "tunnel_id") == "webhooks" { text_at(l, "lease_id") } else { "" }, until: text_at(l, "expires_at").time().or(0) }).find(l => l.id != "" && l.id.len() <= 128 && l.until > now())
+fn is_loopback(host: String): Bool = host == "localhost" || host.matches("^127\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$") || host == "::1"
+/// What has to be there before the Internet may come in: the secrets of the webhook, and a door that leads nowhere else.
+fn may_open() throws TunnelTrouble {
+  const c = running() ?> { Ok(r) => r.cloud, Err(_) => throw unavailable_("Development tunnel configuration is unavailable") }
+  if !c.enabled || c.app_secret.trim() == "" || c.verify_token.trim() == "" { throw unavailable_("Enable Meta Cloud API and configure App secret and Webhook verify token before starting the development tunnel") }
+  const door = tunnel_call("http::webhook-listener::status", {}) ?> { Some(v) => v.get("applied").or({}), None => throw unavailable_("The HTTP worker is unavailable; start or update it to expose the restricted webhook listener") }
+  const port_ = door.get("port").then(p => p.int()).or(0)
+  if port_ < 1 || port_ > 65535 || !is_loopback(text_at(door, "host")) { throw unavailable_("Enable the HTTP worker's restricted webhook listener on a loopback address and configure the tunnel webhooks target to forward to it") }
+}
+const ORIGIN = r"^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com|[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.opentunnel\.xyz)$"
+fn shown(seen: Json, lease: Lease?): TunnelStatus throws TunnelTrouble {
+  if lease == None { throw Trouble { status: TunnelStarting, why: "The development tunnel lease is missing or expired; it will be renewed automatically" } }
+  return text_at(seen, "status") ?> {
+    "starting" => nowhere(TunnelStarting, None)
+    "reconnecting" => nowhere(TunnelReconnecting, None)
+    "stopped" => nowhere(TunnelStopped, None)
+    "failed" => throw Trouble { status: TunnelFailed, why: "The quick tunnel failed; check the tunnel worker and cloudflared connection" }
+    "ready" => {
+      const origin = text_at(seen, "public_url")
+      if !origin.matches(ORIGIN) { throw Trouble { status: TunnelFailed, why: "The tunnel worker returned an invalid public HTTPS URL" } }
+      return TunnelStatus { ..nowhere(TunnelReady, None), public_url: Some(origin), webhook_url: Some("${origin}${webhook_path()}") }
+    }
+    _ => throw unavailable_("The tunnel worker returned an unsupported status; update the worker")
+  }
+}
+
+// ── bringing both together
+
+fn looked_after(renew: Bool): TunnelStatus throws TunnelTrouble {
+  const i = intent()
+  if !i.enabled { return if i.lease_id != None || i.release_pending == Some(true) { released() } else { nowhere(TunnelStopped, None) } }
+  may_open()
+  let seen = tunnel_seen("The tunnel worker is unavailable; start or update it and try again")
+  if seen.get("prerequisites").then(p => p.get("cloudflared")).then(c => c.get("found")) == Some(false) { throw unavailable_("Install cloudflared and configure its executable in the tunnel worker before starting the tunnel") }
+  let lease = own_lease(seen)
+  if renew && lease.map(l => l.until - now() <= LEASE_MS / 2).or(true) {
+    want(i)
+    const asked = tunnel_call("tunnel::acquire", { consumer_id: i.consumer_id, tunnel_id: "webhooks", expires_at: (now() + LEASE_MS).iso() }) != None
+    seen = tunnel_seen("Unable to confirm the development tunnel lease; automatic recovery will retry")
+    lease = own_lease(seen)
+    if lease == None { throw Trouble { status: TunnelFailed, why: if asked { "The tunnel worker did not confirm an active lease for this worker" } else { "Unable to acquire the development tunnel lease; check tunnel availability and permissions" } } }
+  }
+  if lease != None && lease.map(l => l.id) != i.lease_id { want(Intent { ..i, lease_id: lease.map(l => l.id) }) }
+  return shown(seen, lease)
+}
+fn released(): TunnelStatus throws TunnelTrouble {
+  const seen = tunnel_seen("Unable to release the development tunnel lease; it will expire automatically within five minutes")
+  own_lease(seen) ?> {
+    Some(l) => {
+      const gone = tunnel_call("tunnel::release", { lease_id: l.id }) != None
+      if !gone {
+        want(Intent { ..intent(), lease_id: Some(l.id) })
+        throw unavailable_("Unable to release the development tunnel lease; automatic cleanup will retry")
+      }
+    }
+    None => {}
+  }
+  want(Intent { ..intent(), lease_id: None, release_pending: None })
+  return nowhere(TunnelStopped, None)
+}
+enum Step { Look, Renew, Open_, Close_, LetGo }
+fn taken_step(s: Step): TunnelStatus throws TunnelTrouble = s ?> {
+  Look => looked_after(false)
+  Renew => looked_after(true)
+  LetGo => released()
+  Open_ => {
+    may_open()
+    want(Intent { ..intent(), enabled: true })
+    looked_after(true)
+  }
+  Close_ => {
+    const pending = is_pending(intent())
+    want(Intent { ..intent(), enabled: false, release_pending: if pending { Some(true) } else { None } })
+    if pending { released() } else { nowhere(TunnelStopped, None) }
+  }
+}
+fn is_pending(i: Intent): Bool = i.enabled || i.lease_id != None || i.release_pending == Some(true)
+/// One at a time. A failure is a state too.
+fn tunnel_step(s: Step): TunnelStatus {
+  using t = turn("tunnel") then t.give()
+  broken_state() ?> { Some(b) => { return b }, None => {} }
+  return taken_step(s) ?> { Ok(now_) => now_, Err(Trouble { status, why }) => nowhere(status, Some(why)) }
+}
+/// The file is broken: nothing is asked of the tunnel worker until somebody repairs it.
+resource Broken = memory<Bool>() aside
+fn broken_state(): TunnelStatus? = if Broken.get("").or(false) { Some(nowhere(TunnelUnavailable, Some("Development tunnel state is invalid or inaccessible; repair .development-tunnel.json in the worker data directory"))) } else { None }
+
+/// Read the development webhook tunnel state and current verified callback URL
+export fn tunnel_status as "cloud::tunnel::status"(): TunnelStatus throws WaError misread (why) => Bad { why: MISFIT } = tunnel_step(Look)
+/// Acquire or renew this worker’s development webhook tunnel lease
+export fn tunnel_start as "cloud::tunnel::start"(): TunnelStatus throws WaError misread (why) => Bad { why: MISFIT } = tunnel_step(Open_)
+/// Release this worker’s development webhook tunnel lease
+export fn tunnel_stop as "cloud::tunnel::stop"(): TunnelStatus throws WaError misread (why) => Bad { why: MISFIT } = tunnel_step(Close_)
+
+// ── going on by itself
+
+/// What it was told is not believed, since news can overtake each other. It only looks again.
+export fn tunnel_changed as "cloud::tunnel::changed"(all news: Json): { accepted: Bool } metadata { internal: true, trace_hidden: true } {
+  wake_tunnel()
+  return { accepted: true }
+}
+fn wake_tunnel() {
+  const wake: Mailbox<Bool> = mailbox("tunnel")
+  wake.put(true)
+}
+fn watch_tunnel() {
+  const wake: Mailbox<Bool> = mailbox("tunnel")
+  while true {
+    tunnel_step(Renew)
+    wake.take(LOOK_AGAIN_MS)
+    wake.clear()
+  }
+}
+fn open_tunnel() {
+  intent_on_disk() ?> { Ok(Some(i)) => Wanted_.set("", i), Ok(None) => {}, Err(_) => Broken.set("", true) }
+  spawn watch_tunnel()
+}
+/// The lease goes back. That a tunnel is wanted stays in the file for the next start.
+fn close_tunnel() { if is_pending(intent()) { tunnel_step(LetGo) } }
+tunnel::on-changed ~> (e: { tunnel_id: String }) if e.tunnel_id == "webhooks" => { wake_tunnel() }
+
+test "where a tunnel may lead" {
+  const lease = Some(Lease { id: "l", until: 1 })
+  expect shown({ status: "ready", public_url: "https://a.b.opentunnel.xyz" }, lease).webhook_url == Some("https://a.b.opentunnel.xyz${webhook_path()}")
+  for url in ["https://b.opentunnel.xyz", "http://a.trycloudflare.com", "https://a.trycloudflare.com.evil.example", "https://a.trycloudflare.com/"] { expect shown({ status: "ready", public_url: url }, lease) throws Trouble }
+  expect shown({ status: "ready" }, None) throws Trouble
+}
+test "what is wanted is on the disk, and only ours counts" {
+  want({ enabled: true, consumer_id: consumer_id(), lease_id: None, release_pending: None })
+  expect intent_on_disk().map(i => i.enabled) == Some(true)
+  expect saved_intent({ enabled: true, consumer_id: "someone" }) == None && saved_intent({ enabled: true, consumer_id: consumer_id(), more: 1 }) == None
+}
+test "a tunnel that comes and goes" {
+  with config = { ..config, cloud: CloudSettings { enabled: Some(true), business_account_id: Some("1"), phone_number_id: Some("2"), access_token: Some("token-123456"), app_secret: Some("s"), verify_token: Some("v") } }
+  with http::webhook-listener::status = () => { applied: { host: "127.0.0.1", port: 3112 } }
+  with tunnel::status = (tunnel_id: String) => { tunnel_id, status: "ready", public_url: "https://x.trycloudflare.com", leases: [{ lease_id: "l1", consumer_id: consumer_id(), tunnel_id: "webhooks", expires_at: (now() + 290000).iso() }] }
+  with tunnel::release = (lease_id: String) => { released: lease_id == "l1" }
+  expect tunnel_start().status == TunnelReady && intent().lease_id == Some("l1")
+  expect tunnel_stop().status == TunnelStopped && intent().lease_id == None && !intent().enabled
+}

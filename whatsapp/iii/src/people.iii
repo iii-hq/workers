@@ -1,0 +1,183 @@
+// The people that a linked phone knows, its own profile, and what others may see of it.
+
+/// What went wrong with one thing about a contact. The library does not tell it, so it is always null.
+type ContactFault = { code: Int?, text: String?, backoff: Int? }
+fn contact_line(session_id: String, who: String): { line: Line, jid: String } throws WaError {
+  known(session_id)
+  const j = contact_jid(who)
+  return { line: phone(session_id), jid: j }
+}
+/// The phone number of a hidden address or the other way round, and "" when the phone does not know.
+fn other_name(l: Line, who: String): String throws WaError = text_at(ask_phone(l, "other_name", { jid: who }), "jid")
+/// Look up a profile photo with explicit privacy and rate-limit outcomes
+export fn contact_picture as "contacts::picture"(session_id: String, jid: String, preview: Bool = false, existing_id: String?): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = contact_line(session_id, jid)
+  return picture(c.line, c.jid, preview, said(existing_id))
+}
+/// Fetch up to 50 contact photos, retaining per-contact lookup errors
+export fn contact_pictures as "contacts::pictures"(session_id: String, jids: String[]): { jid: String, picture: Json, error: String? }[] throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  if jids.len() > 50 { throw plain("at most 50 contact photos per request") }
+  const all = contacts_in(jids, false)
+  const l = phone(session_id)
+  return all.map(j => picture(l, j, false, "") ?> { Ok(p) => { jid: j, picture: p, error: None }, Err(e) => { jid: j, picture: null, error: Some(e.message) } })
+}
+/// Resolve a PN or LID contact to phone digits when a mapping is available
+export fn resolve_phone as "contacts::resolve_phone"(session_id: String, jid: String): { jid: String, phone_number: String? } throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = contact_line(session_id, jid)
+  const number = if server_of(c.jid) == HIDDEN_PERSON { other_name(c.line, whole(c.jid)) } else { c.jid }
+  return { jid: c.jid, phone_number: if server_of(number) == PERSON { Some(user_of(number)) } else { None } }
+}
+type ContactCheck = {
+  jid: String, lid: String?, phone_number: String?, registered: Bool,
+  /// Null when the native client does not expose this value.
+  is_business: Json,
+  username: String?, contact_error: ContactFault?, lid_error: ContactFault?, business_error: ContactFault?, username_error: ContactFault?,
+}
+fn contact_check(u: Json): ContactCheck {
+  const j = text_at(u, "jid")
+  return { jid: j, lid: if server_of(j) == HIDDEN_PERSON { Some(j) } else { None }, phone_number: word_in(u, "phone_number") ?> { Some(n) => Some(n), None => if server_of(j) == PERSON { Some(j) } else { None } }, registered: yes(u, "registered"), is_business: if yes(u, "business") { true } else { null }, username: None, contact_error: None, lid_error: None, business_error: None, username_error: None }
+}
+/// Check WhatsApp registration and PN/LID mappings
+export fn check_contacts as "contacts::check"(session_id: String, jids: String[]): ContactCheck[] throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  const all = contacts_in(jids, false)
+  const l = phone(session_id)
+  let phones: String[] = []
+  for j in all {
+    const number = if server_of(j) == HIDDEN_PERSON { other_name(l, j) } else { j }
+    if number == "" { throw plain("checking an LID requires a known phone-number mapping") }
+    phones.push("+${user_of(number)}")
+  }
+  return part(ask_phone(l, "check_phones", { phones }), "users").items().map(u => contact_check(u))
+}
+type ContactInfo = {
+  jid: String, lid: String?, about: String?, picture_id: String?,
+  /// Null when the native client does not expose this value.
+  is_business: Json,
+  username: String?, devices: Int[], lid_error: ContactFault?, status_error: ContactFault?, picture_error: ContactFault?, business_error: ContactFault?, username_error: ContactFault?, devices_error: ContactFault?,
+}
+/// Fetch server contact metadata for supplied JIDs
+export fn contact_info as "contacts::info"(session_id: String, jids: String[]): ContactInfo[] throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  const all = contacts_in(jids, false)
+  const users = part(ask_phone(phone(session_id), "user_info", { jids: all }), "users").items()
+  return users.map(u => ContactInfo {
+    jid: text_at(u, "jid"), lid: word_in(u, "lid"), about: word_in(u, "status"), picture_id: word_in(u, "picture_id"), is_business: if yes(u, "business") { true } else { null }, username: None, devices: part(u, "devices").items().flat_map(d => d.int().map(n => [n]).or([])),
+    lid_error: None, status_error: None, picture_error: None, business_error: None, username_error: None, devices_error: None,
+  }).sorted_by(u => u.jid)
+}
+fn saved_contact(raw: String, full_name: String?, first_name: String?, on_phone_too: Bool): Json throws WaError {
+  const j = contact_jid(raw)
+  if server_of(j) != PERSON || j != whole(j) { throw plain("saved contact must be a bare phone-number JID") }
+  if full_name == None && first_name == None { throw plain("full_name or first_name is required") }
+  for n in [full_name, first_name] { if n.map(t => t.trim() == "" || t.len() > 1024).or(false) { throw plain("contact name must contain 1 to 1024 bytes") } }
+  return without_nulls({ jid: j, full_name, first_name, on_primary: on_phone_too })
+}
+/// Save a contact through WhatsApp app-state sync
+export fn save_contact as "contacts::save"(session_id: String, jid: String, full_name: String?, first_name: String?, save_on_primary_addressbook: Bool = false): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  change_state(session_id, "contact", saved_contact(jid, full_name, first_name, save_on_primary_addressbook))
+  return null
+}
+
+// ── who is blocked
+
+fn blocked_by(l: Line): String[] throws WaError = part(ask_phone(l, "blocked", {}), "jids").items().map(j => j.string().or(""))
+/// List blocked contacts
+export fn blocked_contacts as "contacts::blocked"(session_id: String): { jid: String, timestamp: Int? }[] throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  return blocked_by(phone(session_id)).map(j => { jid: j, timestamp: None })
+}
+/// Check whether a contact is blocked
+export fn is_blocked as "contacts::is_blocked"(session_id: String, jid: String): { blocked: Bool } throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = contact_line(session_id, jid)
+  const who = whole(c.jid)
+  const other = other_name(c.line, who)
+  return { blocked: blocked_by(c.line).any(b => whole(b) == who || other != "" && whole(b) == other) }
+}
+fn set_blocked(session_id: String, who: String, on: Bool): Json throws WaError {
+  const c = contact_line(session_id, who)
+  ask_phone(c.line, "block", { jid: whole(c.jid), on })
+  return null
+}
+/// Update a contact's block state
+export fn block_contact as "contacts::block"(session_id: String, jid: String): Json throws WaError misread (why) => Bad { why: MISFIT } = set_blocked(session_id, jid, true)
+/// Update a contact's block state
+export fn unblock_contact as "contacts::unblock"(session_id: String, jid: String): Json throws WaError misread (why) => Bad { why: MISFIT } = set_blocked(session_id, jid, false)
+
+// ── one's own profile
+
+/// Set the account's display name
+export fn set_profile_name as "profile::set_name"(session_id: String, text: String): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  if text.trim() == "" || text.len() > 256 { throw plain("profile name must contain 1 to 256 bytes") }
+  change_state(session_id, "push_name", { name: text })
+  return null
+}
+/// Set profile About text, not a story/status post
+export fn set_profile_about as "profile::set_about"(session_id: String, text: String): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  if text.len() > 4096 { throw plain("about exceeds 4096 bytes") }
+  ask_phone(phone(session_id), "set_about", { text })
+  return null
+}
+fn own_photo(session_id: String, data: String): { id: String } throws WaError {
+  const l = phone(session_id)
+  const account = session(session_id).account
+  if account == "" { throw plain("session has no paired identity") }
+  return set_photo(l, account, data)
+}
+/// Set the account photo from prepared JPEG bytes
+export fn set_profile_picture as "profile::set_picture"(session_id: String, jpeg_base64: String): { id: String } throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  return own_photo(session_id, jpeg_in(jpeg_base64, running().max_media_bytes).base64())
+}
+/// Remove the account's profile photo
+export fn remove_profile_picture as "profile::remove_picture"(session_id: String): { id: String } throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  return own_photo(session_id, "")
+}
+
+// ── privacy
+
+const MANY = ["all", "contacts", "contact_blacklist", "none"]
+fn values_of(category: String): String[] = category ?> {
+  "last" | "profile" | "status" | "groupadd" => MANY
+  "readreceipts" => ["all", "none"]
+  "online" => ["all", "match_last_seen"]
+  "calladd" => ["all", "known", "contacts"]
+  "messages" => ["all", "contacts"]
+  "defense" => ["off", "on_standard"]
+  "stickers" => ["contacts", "contact_allowlist", "none"]
+  _ => []
+}
+/// Fetch current account privacy settings
+export fn get_privacy as "privacy::get"(session_id: String): { category: String, value: String }[] throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  const a = part(ask_phone(phone(session_id), "privacy", {}), "settings")
+  return ["groupadd", "last", "status", "profile", "readreceipts", "online", "calladd", "messages", "defense", "stickers"].map(c => { category: c, value: text_at(a, c) }).filter(s => s.value != "")
+}
+/// Set a validated account privacy category
+export fn set_privacy as "privacy::set"(session_id: String, category: String, value: String): { dhash: String? } throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  if !values_of(category).contains(value) { throw plain("unsupported privacy category or invalid value for category") }
+  ask_phone(phone(session_id), "set_privacy", { category, value })
+  return { dhash: None }
+}
+/// Set the default disappearing-message duration in seconds
+export fn set_disappearing as "privacy::set_disappearing_default"(session_id: String, expiration_seconds: Count): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  const seconds = duration_in(expiration_seconds)
+  ask_phone(phone(session_id), "set_disappearing", { seconds })
+  return null
+}
+
+test "contacts and what may be seen" {
+  expect values_of("online").contains("match_last_seen") && !values_of("online").contains("contacts") && values_of("x") == []
+  expect saved_contact("15550000", Some("Ann"), None, false) == { jid: "15550000@s.whatsapp.net", full_name: "Ann", on_primary: false }
+  expect saved_contact("1@lid", Some("Ann"), None, false) throws Uncoded
+  expect saved_contact("15550000", None, None, false) throws Uncoded
+  expect saved_contact("15550000", Some("Ann"), Some(" "), false) throws Uncoded
+  expect contact_check({ jid: "15550000@s.whatsapp.net", registered: true }).phone_number == Some("15550000@s.whatsapp.net")
+}

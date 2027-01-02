@@ -5,17 +5,89 @@
     "iii.worker.yaml": "sha256:9403cc0ee5ad057191419bc0d7505c9fb42e3c458d98832cd65816496ab1992b",
     "src/dispatch.iii": "sha256:bc2c27209fe034e3b23d57481f30f0dce11f5d84b14c530dff089831fffa22f2",
     "src/engines.iii": "sha256:fe9bc0a312602ffc9316cd29c3e405a4c5059c2f96ebb67cf318c9a793213577",
-    "src/guest.iii": "sha256:421c91e2a3f90761b1df2b87eea8696b747e915599ededd4b6452dd4d582ed69",
+    "src/guest.iii": "sha256:a97465928339e5dece86141fc40b5a9c466fd23733a544f3eed51d41ad9aff72",
     "src/guidance.iii": "sha256:2fc5c69b77554091e7bb9f817236be679c24da68de1d54a86f1dec7a47cc9b2f",
     "src/names.iii": "sha256:a97e6543213e094ba2771e68ec9eabe1a738ca39eeefd8d457030a884e330e35",
     "src/output.iii": "sha256:188e368dfe1406fc44f631a550bf8238fe8351e515814e6d17bd30f56361b88f",
-    "src/runner.iii": "sha256:679330caf4df0ba3e6a342a79aa79d4ed918e4fce6acca812a3861f3466b6136",
+    "src/runner.iii": "sha256:22c8a6498026b6ff0370ba23c2b007ea5db7ef3f170d077a68d5a7bf95a9c452",
     "src/screens.iii": "sha256:edcc7cde67d6755ded49357a19fd815aedf1fb63f8b0921d5d24ef55209c1988",
     "src/settings.iii": "sha256:23b825faaffc3c2ede7d65d07ef7959345d2bd31eaf04fd521c4da669c5201c7",
     "dist/page.js": "sha256:e51806cc44b476a2024f3db44522f3f62a66d90f99412be74af3f12f3a9579f6",
     "dist/styles.css": "sha256:bff23c834eec1d64f86b197fdf916d7526442071b33d793824d40f51b7332e16"
   },
   "functions": [
+    {
+      "id": "code-runner::deliver",
+      "description": null,
+      "request": null,
+      "response": {},
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "refused",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
     {
       "id": "code-runner::guest",
       "description": "Internal: what code in a runtime of code-engine asks of the mesh. Nobody but code-engine is answered.",
@@ -102,10 +174,50 @@
                 "type": "object",
                 "properties": {
                   "source": {
-                    "type": "string"
+                    "type": "object",
+                    "properties": {
+                      "function_id": {
+                        "type": "string"
+                      },
+                      "namespace": {
+                        "type": "string"
+                      },
+                      "args": {},
+                      "filters": {},
+                      "capture": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "function_id"
+                    ],
+                    "title": "Watch"
                   },
                   "target": {
                     "type": "string"
+                  },
+                  "options": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "metadata": {},
+                      "max_fires": {
+                        "type": "integer"
+                      },
+                      "expires_in_ms": {
+                        "type": "integer"
+                      },
+                      "max_in_flight": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [],
+                    "title": "WatchOptions"
                   },
                   "type": {
                     "type": "string",
@@ -116,6 +228,22 @@
                   "type",
                   "source",
                   "target"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "observer_id": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string",
+                    "const": "dispose"
+                  }
+                },
+                "required": [
+                  "type",
+                  "observer_id"
                 ]
               }
             ]
@@ -151,6 +279,22 @@
           "name": "code-runner:Runtimes",
           "place": {
             "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
           },
           "evidence": "in code"
         },
@@ -220,6 +364,14 @@
           "name": "code-runner:Ids",
           "place": {
             "memory": "Ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
           },
           "evidence": "in code"
         },
@@ -660,6 +812,22 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "delete",
           "name": "code-runner:Namespaces",
           "place": {
@@ -967,6 +1135,22 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "delete",
           "name": "code-runner:Namespaces",
           "place": {
@@ -1209,6 +1393,22 @@
           "name": "code-runner:Runtimes",
           "place": {
             "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
           },
           "evidence": "in code"
         },
@@ -1491,6 +1691,22 @@
           "name": "code-runner:Runtimes",
           "place": {
             "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "code-runner:Watched",
+          "place": {
+            "memory": "Watched"
           },
           "evidence": "in code"
         },

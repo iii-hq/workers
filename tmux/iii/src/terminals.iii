@@ -1,0 +1,264 @@
+// The terminals of the console page: each is a tmux client of its own, in a PTY of the worker `shell`. What it prints goes from
+// there straight to the page. A terminal belongs to the worker that opened it, and to nobody who only knows its id.
+
+const OUTPUT = "iii::tmux-ui::pty-output::console-"
+const MOST_INPUT = 65536
+const REAP_MS = 5000
+/// `access_key` is the page's, and `shell_key` and `token` never leave this worker.
+type Terminal = { access_key: String, owner: String, output: String, shell_key: String, token: String, tty: String?, seen: Int, cols: Int, rows: Int }
+resource Terminals = memory<Terminal>() aside
+
+fn check_output(id: String) throws Refusal {
+  if !id.starts_with(OUTPUT) { throw refused("terminal output function is not a tmux console handler") }
+  if !id.after(OUTPUT).matches(r"^[A-Za-z0-9-]{1,128}$") { throw refused("terminal output function has an invalid browser id") }
+}
+fn check_size(cols: Int, rows: Int) throws Refusal { if cols < 2 || cols > 500 || rows < 2 || rows > 500 { throw refused("terminal size must be between 2 and 500 columns/rows") } }
+/// Who calls, as the engine says it. An observer comes with somebody else's name, so it is refused.
+fn page(): String throws Refusal {
+  if observer() != None { throw refused("terminal calls cannot come from an observer activation") }
+  return caller().then(c => c.worker_id).filter(w => w != "") ?> { Some(w) => w, None => throw refused("terminal calls require engine-stamped caller identity") }
+}
+fn mine(id: String, key: String): Terminal throws Refusal {
+  const who = page()
+  const t = Terminals.get(id) ?> { Some(t) => t, None => throw refused("terminal ${id} not found") }
+  if !t.access_key.bytes().same(key.bytes()) || t.owner != who { throw refused("terminal credentials are invalid") }
+  const now_ = Terminal { ..t, seen: uptime() }
+  Terminals.set(id, now_)
+  return now_
+}
+fn shell_pty(f: String, input: Json, what: String): Json throws Refusal = call("shell::pty::${f}", input) with { timeout: 15000 } ?> { Ok(v) => v, Err(e) => throw refused("${what}: ${e.message}") }
+
+/// Attach a console terminal to a tmux session as a real tmux client running in a PTY. Output is pushed to the page's handler.
+export fn terminal_open as "terminal::open"(
+  /// Session id (`$5`) or exact name to attach to.
+  session: String,
+  /// Window id (`@3`) or index to select before attaching.
+  window: WindowArg?,
+  /// Terminal width in columns (2..=500).
+  cols: Int,
+  /// Terminal height in rows (2..=500).
+  rows: Int,
+  /// Browser handler receiving output: `iii::tmux-ui::pty-output::console-<browser id>`.
+  output_function_id: String,
+  ..
+): {
+  /// Terminal handle for the other calls.
+  terminal_id: String,
+  /// Short-lived credential required by every other call. Never persist it.
+  access_key: String,
+  /// Session the client attached to.
+  session_id: String,
+  /// The tmux client's tty, as `list-clients` shows it.
+  client_tty: String??,
+} throws Refusal execution { unobservable } metadata { internal: true, trace_hidden: true } {
+  const owner = page()
+  check_size(cols, rows)
+  check_output(output_function_id)
+  using one = turn("open terminal") then one.give()
+  const most = use_now().max_terminals
+  if Terminals.len() >= most { throw refused("at most ${most} console terminals can be open") }
+  const t = tmux()
+  const id = resolve_session(t, session)
+  window ?> { Some(w) => { const there = find_window(windows_of(t, id), id, window_ref(w)).id
+    ask(t, ["select-window", "-t", "${id}:${there}"]) }, None => {} }
+  const home = place() ?> { Ok(p) => p.home, Err(e) => throw refused(sentence(e.code, e.message)) }
+  const made = shell_pty("open", { program: "/bin/sh", args: ["-c", CLEAN, "sh", t.path].concat(attach_args(t, id)), cwd: if home == "" { "/" } else { home }, env: { TERM: "xterm-256color", COLORTERM: "truecolor" }, output_function_id, cols, rows }, "could not start tmux attach")
+  const got = made.read<Opened>() ?> { Some(o) => o, None => throw refused("could not start tmux attach: the worker shell named no session") }
+  const tty = got.pid.then(pid => tty_of(t, pid))
+  const key = uuid()
+  Terminals.set(got.session_id, { access_key: key, owner, output: output_function_id, shell_key: got.access_key, token: got.reconnect_token, tty, seen: uptime(), cols, rows })
+  tty ?> { Some(x) => ConsoleTtys.set(x, true), None => {} }
+  poke()
+  log.info("console terminal attached", { terminal: got.session_id, session: id, tty })
+  return { terminal_id: got.session_id, access_key: key, session_id: id, client_tty: Some(tty) }
+}
+type Opened = { session_id: String, access_key: String, reconnect_token: String, pid: Int?, .. }
+/// `-T hyperlinks` from 3.4 on: without it tmux drops the links that programs print, since it does not know what the page can do.
+fn attach_args(t: Tmux, session: String): String[] = t.socket.concat(if at_least(t, 3, 4) { ["-T", "hyperlinks"] } else { [] }).concat(["-u", "attach-session", "-t", session])
+/// `sh` becomes tmux, so the pid is that of the client. It takes a moment until the server knows it.
+fn tty_of(t: Tmux, pid: Int): String? {
+  for attempt in 1..8 {
+    const out = run(t, ["list-clients", "-F", format_of(["#{client_pid}", "#{client_tty}"])]) ?> { Ok(o) => o, Err(_) => "" }
+    out.lines().map(l => fields_of(l)).find(f => f.len() == 2 && number(f[0]) == pid) ?> { Some(f) => return Some(f[1]), None => sleep(25 * attempt) }
+  }
+  return None
+}
+
+/// Write base64 keyboard input to a console terminal's tmux client.
+export fn terminal_write as "terminal::write"(
+  /// Terminal handle from `open`.
+  terminal_id: String,
+  /// Credential from `open`.
+  access_key: String,
+  /// Base64 keyboard input, at most 64 KiB decoded.
+  data: String,
+  ..
+): {
+  /// Bytes written to the tmux client.
+  written: Int,
+} throws Refusal execution { unobservable } metadata { internal: true, trace_hidden: true } {
+  const t = mine(terminal_id, access_key)
+  const bytes = data.from_base64() ?> { Some(b) => b, None => throw refused("terminal input is not base64") }
+  if bytes.len() > MOST_INPUT { throw refused("terminal input exceeds ${MOST_INPUT} bytes") }
+  // Keys leave in the order in which they came.
+  using one = turn("write ${terminal_id}") then one.give()
+  shell_pty("write", { session_id: terminal_id, access_key: Terminals.get(terminal_id).or(t).shell_key, data }, "terminal write failed")
+  return { written: bytes.len() }
+}
+/// Resize a console terminal; also its heartbeat.
+export fn terminal_resize as "terminal::resize"(
+  /// Terminal handle from `open`.
+  terminal_id: String,
+  /// Credential from `open`.
+  access_key: String,
+  /// Width in columns (2..=500).
+  cols: Int,
+  /// Height in rows (2..=500).
+  rows: Int,
+  ..
+): {
+  /// Width applied.
+  cols: Int,
+  /// Height applied.
+  rows: Int,
+} throws Refusal execution { unobservable } metadata { internal: true, trace_hidden: true } {
+  check_size(cols, rows)
+  const t = mine(terminal_id, access_key)
+  shell_pty("resize", { session_id: terminal_id, access_key: t.shell_key, cols, rows }, "terminal resize failed")
+  Terminals.get(terminal_id) ?> { Some(now_) => Terminals.set(terminal_id, { ..now_, cols, rows }), None => {} }
+  return { cols, rows }
+}
+fn tty(t: Terminal): String throws Refusal = t.tty ?> { Some(x) => x, None => throw refused("this terminal's tmux client has no known tty") }
+/// Move only this console terminal's tmux client to another session (switch-client), optionally selecting a window there.
+export fn terminal_switch as "terminal::switch"(
+  /// Terminal handle from `open`.
+  terminal_id: String,
+  /// Credential from `open`.
+  access_key: String,
+  /// Session id (`$5`) or exact name to move this client to.
+  session: String,
+  /// Window id (`@3`) or index to select there.
+  window: WindowArg?,
+  ..
+): {
+  /// Session the client now shows.
+  session_id: String,
+} throws Refusal execution { unobservable } metadata { internal: true, trace_hidden: true } {
+  const client = tty(mine(terminal_id, access_key))
+  const t = tmux()
+  const id = resolve_session(t, session)
+  const there = window ?> { Some(w) => Some(find_window(windows_of(t, id), id, window_ref(w)).id), None => None }
+  ask(t, ["switch-client", "-c", client, "-t", id])
+  there ?> { Some(w) => { ask(t, ["select-window", "-t", "${id}:${w}"]) }, None => {} }
+  poke()
+  return { session_id: id }
+}
+type Frame = { sequence: Int, data: String }
+type Replayed = { frames: Frame[], truncated: Bool, next_sequence: Int }
+type Attached = { access_key: String, reconnect_token: String, frames: Frame[], truncated: Bool, next_sequence: Int, .. }
+/// Re-send buffered output frames after a sequence, for gap repair.
+export fn terminal_replay as "terminal::replay"(
+  /// Terminal handle from `open`.
+  terminal_id: String,
+  /// Credential from `open`.
+  access_key: String,
+  /// Last sequence the page applied; frames after it are returned.
+  after_sequence: Int,
+  ..
+): Replayed throws Refusal execution { unobservable } metadata { internal: true, trace_hidden: true } {
+  mine(terminal_id, access_key)
+  // Attaching again changes the keys, so nothing is written meanwhile.
+  using one = turn("write ${terminal_id}") then one.give()
+  const t = mine(terminal_id, access_key)
+  const made = shell_pty("attach", { session_id: terminal_id, reconnect_token: t.token, after_sequence, output_function_id: t.output, cols: t.cols, rows: t.rows }, "terminal replay failed")
+  const a = made.read<Attached>() ?> { Some(a) => a, None => throw refused("terminal replay failed: the worker shell gave no frames") }
+  Terminals.get(terminal_id) ?> { Some(now_) => Terminals.set(terminal_id, { ..now_, shell_key: a.access_key, token: a.reconnect_token }), None => {} }
+  return { frames: a.frames, truncated: a.truncated, next_sequence: a.next_sequence }
+}
+/// Ask tmux to repaint the console terminal's whole screen (refresh-client).
+export fn terminal_redraw as "terminal::redraw"(
+  /// Terminal handle from `open`.
+  terminal_id: String,
+  /// Credential from `open`.
+  access_key: String,
+  ..
+): {
+  /// Always true.
+  ok: Bool,
+} throws Refusal execution { unobservable } metadata { internal: true, trace_hidden: true } {
+  const client = tty(mine(terminal_id, access_key))
+  ask(tmux(), ["refresh-client", "-t", client])
+  return { ok: true }
+}
+/// Detach a console terminal's tmux client. The session keeps running.
+export fn terminal_close as "terminal::close"(
+  /// Terminal handle from `open`.
+  terminal_id: String,
+  /// Credential from `open`.
+  access_key: String,
+  ..
+): {
+  /// False when the terminal was already gone.
+  closed: Bool,
+} throws Refusal execution { unobservable } metadata { internal: true, trace_hidden: true } {
+  page()
+  if Terminals.get(terminal_id) == None { return { closed: false } }
+  mine(terminal_id, access_key)
+  return { closed: detach(terminal_id) }
+}
+/// Ends the client. tmux itself goes on with the session.
+fn detach(id: String): Bool {
+  using one = turn("write ${id}") then one.give()
+  const t = Terminals.get(id) ?> { Some(t) => t, None => return false }
+  forget(id, t)
+  shell_pty("close", { session_id: id, access_key: t.shell_key }, "terminal close failed") ?> { Ok(_) => {}, Err(e) => log.warn(e.message, { terminal: id }) }
+  return true
+}
+fn forget(id: String, t: Terminal) {
+  Terminals.delete(id)
+  t.tty ?> { Some(x) => { ConsoleTtys.delete(x) }, None => {} }
+  poke()
+}
+fn close_all() { for id in Terminals.keys() { const gone = detach(id) } }
+
+type Live = { sessions: LiveOne[], .. }
+type LiveOne = { session_id: String, status: Json, .. }
+fn live_now(): Live? {
+  const all: Json = call("shell::pty::sessions", {}) with { timeout: 10000 } ?> { Ok(v) => v, Err(_) => return None }
+  return all.read<Live>()
+}
+fn forget_gone(before: String[], live: LiveOne[]) {
+  for id in before {
+    if live.any(s => s.session_id == id && s.status.get("exited") == None) { continue }
+    Terminals.get(id) ?> { Some(t) => forget(id, t), None => {} }
+  }
+}
+/// Detaches those whose page is silent, and forgets those whose client ended by itself: the page hears that from `shell`, this worker does not.
+fn watch_terminals() {
+  while true {
+    sleep(REAP_MS)
+    if Terminals.len() == 0 { continue }
+    const most = use_now().terminal_idle_timeout_ms
+    for id in Terminals.keys() {
+      if Terminals.get(id).map(t => uptime() - t.seen > most).or(false) {
+        log.info("console terminal idle; detaching", { terminal: id })
+        const gone = detach(id)
+      }
+    }
+    const before = Terminals.keys()
+    const live = live_now()
+    live ?> {
+      Some(l) => { forget_gone(before, l.sessions) }
+      None => {}
+    }
+  }
+}
+
+test "only the page's own handler, and only its own terminal" {
+  check_output("${OUTPUT}ab-1")?
+  for bad in ["state::set", OUTPUT, "${OUTPUT}a::b", "${OUTPUT}a b"] { expect check_output(bad) throws Refused }
+  Terminals.set("t", { access_key: "k", owner: "somebody", output: "", shell_key: "s", token: "r", tty: None, seen: 0, cols: 80, rows: 24 })
+  expect mine("t", "k") throws Refused
+  expect mine("t", "wrong") throws Refused
+  expect attach_args({ path: "tmux", socket: ["-L", "x"], version: "3.3a" }, "$1") == ["-L", "x", "-u", "attach-session", "-t", "$1"]
+}

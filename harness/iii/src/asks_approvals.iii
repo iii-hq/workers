@@ -9,9 +9,16 @@ const APPROVAL_RESOLVED = "approval::on-pending-resolved"
 const LIST_PENDING = "approval::list-pending"
 const APPROVALS_BELL = "needs-you approvals"
 
-approval::on-pending-created ~> (event: Json) => { approval_event(APPROVAL_CREATED, event) }
-approval::on-pending-resolved ~> (event: Json) => { approval_event(APPROVAL_RESOLVED, event) }
+approval::on-pending-created ~> needs_you_on_approval
+approval::on-pending-resolved ~> needs_you_on_approval
 
+/// Internal: keep the Needs-you index's approval items as approval-gate holds and resolves calls (the observer target of approval::on-pending-created and approval::on-pending-resolved).
+export fn needs_you_on_approval as "needs-you::on-approval"(all call: Observed): { ok: Bool } metadata { internal: true } {
+  // Only what the engine observed reaches the index: a direct call could forge a held call.
+  if observer() == None { return { ok: false } }
+  call.output ?> { Some(event) => approval_event(call.function_id, event), None => {} }
+  return { ok: true }
+}
 fn approval_event(function_id: String, event: Json) {
   if function_id == APPROVAL_CREATED {
     approval_draft(event) ?> { Some(d) => announce_items(approval_created(place(d), now())), None => {} }

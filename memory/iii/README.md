@@ -15,7 +15,6 @@ tests/run.sh    # whole passes, with a state, sessions and a router that only pl
 What is not there:
 
 - `--config`, `--manifest` and `III_MEMORY_UI_WATCH`.
-- A stable id for the observer of the extraction queue, and observing again when the engine reports a conflict of ids.
 
 What differs:
 

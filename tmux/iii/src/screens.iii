@@ -1,0 +1,21 @@
+// The page of this worker in the ADE, with a terminal that is loaded when the page needs it.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+const XTERM = embed("dist/xterm.js")
+
+enum ScreenError {
+  UnknownAsset "UNKNOWN_UI_ASSET" { path: String } says "'${path}' is not one of this worker's assets"
+}
+/// Serve the tmux worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String } metadata { internal: true } {
+  return path ?> {
+    "tmux/page.js" => { content: PAGE, content_type: "text/javascript; charset=utf-8" }
+    "tmux/xterm.js" => { content: XTERM, content_type: "text/javascript; charset=utf-8" }
+    "tmux/styles.css" => { content: STYLES, content_type: "text/css; charset=utf-8" }
+    _ => throw UnknownAsset { path }
+  }
+}
+ade::ui::asset { kind: "style", path: "tmux/styles.css" } ~> ui_content
+ade::ui::asset { kind: "module", path: "tmux/xterm.js" } ~> ui_content
+ade::ui::asset { kind: "script", path: "tmux/page.js" } ~> ui_content

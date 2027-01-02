@@ -108,7 +108,7 @@ const MAX_ENUM_OPTIONS = 254
 const MAX_EVALUATION_BYTES = 49152
 enum RepairQuestion {
   AskRename { object: String, from: String, candidates: String[] },
-  AskOption { path: String, value: Json, options: Json[] },
+  PickOption { path: String, value: Json, options: Json[] },
   AskDrop { object: String, keys: String[] },
 }
 fn judged_arguments(schema: Json, id: String, arguments: Json, description: String?): Reconciled? {
@@ -133,7 +133,7 @@ fn repair_questions(schema: Json, arguments: Json): RepairQuestion[] {
     m.breach ?> {
       Missing { name } => missing.set(m.at, missing.get(m.at).or([]).concat([name]))
       Unknown { names } => unknown.set(m.at, unknown.get(m.at).or([]).concat(names))
-      NotListed { options: all } => { if all.len() <= MAX_ENUM_OPTIONS && !m.at.split("/").any(s => is_secret_key(s)) { options.push(AskOption { path: m.at, value: m.value, options: all }) } }
+      NotListed { options: all } => { if all.len() <= MAX_ENUM_OPTIONS && !m.at.split("/").any(s => is_secret_key(s)) { options.push(PickOption { path: m.at, value: m.value, options: all }) } }
       _ => {}
     }
   }
@@ -160,7 +160,7 @@ fn question_body(q: RepairQuestion): Json = q ?> {
     instructions: "The call to state.function passed `${from}`, which the function does not accept, while its required parameter(s) ${in_ticks(candidates)} are missing. Which parameter did the agent mean by `${from}`? ${AS_DATA}",
     criteria: numbered(candidates.map(c => "the parameter `${c}`"), "none: `${from}` is not a misnamed parameter"),
   }
-  AskOption { path, value, options } => {
+  PickOption { path, value, options } => {
     type: "choice",
     instructions: "The call to state.function passed ${judge_bounded(value).text()} for `${shown_path(path)}`, which is not one of the allowed values. Which allowed value did the agent mean? ${AS_DATA}",
     criteria: numbered(options.map(o => o.text()), "none of the allowed values matches what the agent meant"),
@@ -204,7 +204,7 @@ fn with_answers(arguments: Json, asked_: RepairQuestion[], answers: Json): Recon
         current = put_at(current, object, own.without(from).and(to, value))
         changes.push(repaired("${object}/${from}", Renamed, from, to))
       }
-      AskOption { path, value, options } => {
+      PickOption { path, value, options } => {
         const to = sure_choice(said_).then(i => options.get(i)) ?> { Some(t) => t, None => { continue } }
         if at_pointer(current, path) == None { continue }
         current = put_at(current, path, to)
@@ -233,7 +233,7 @@ fn can_help(schema: Json, arguments: Json, asked_: RepairQuestion[]): Bool {
 }
 fn replies_to(q: RepairQuestion): Json[] = q ?> {
   AskRename { candidates } => sure_replies(candidates.len())
-  AskOption { options } => sure_replies(options.len())
+  PickOption { options } => sure_replies(options.len())
   AskDrop => [{ noul: 1.0 }, null]
 }
 fn sure_replies(n: Int): Json[] {

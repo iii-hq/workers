@@ -24,4 +24,4 @@ config "web" {
   page_reader: String?,
   /// Forward URLs with query strings to the configured reader. Off by default because queries can contain signed links or access tokens.
   page_reader_allow_query: Bool = false,
-}
+} changed (_) => { follow_guidance() }

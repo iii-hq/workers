@@ -1,0 +1,212 @@
+// Bringing the sign-ins up to what tmux says of them, and completing one that is done.
+
+/// After so many looks past the end of its link, a sign-in that tmux doesn't end is given up.
+const LOST_AFTER = 20
+/// How long the switch of a `make_default` sign-in may hold its answer.
+const SWITCH_IN_SIGN_IN_MS = 60000
+const READ_TRIES = 3
+const STATUS_POLL_MS = 2000
+
+/// Asks tmux, and brings the sign-ins up to its answer.
+fn look_at_tmux(): ClaudeSnapshot throws HarnessError {
+  const asked_at = uptime()
+  const s = read_claude()
+  follow_tmux(s, Some(asked_at))
+  return s
+}
+/// For one that tmux's feed no longer shows.
+fn look_at_sign_ins() {
+  look_at_tmux() ?> { Ok(_) => {}, Err(e) => log.debug("a sign-in tmux's feed no longer shows could not be read", { code: told_of(e.message).code }) }
+}
+
+/// What tmux's word on one sign-in makes of it here.
+enum Followed { AsBefore, IsMissing, IsSomewhere, IsDone, MovesTo { state: SignInState, problem: SignInProblem? } }
+/// Only an answer to a question that was asked (`asked_at`) after it started proves a sign-in over by not listing it: tmux's feed (None) may show what was before.
+fn followed(t: SignInTracked, l: ClaudeLogin?, asked_at: Int?): Followed {
+  const checking = is_under_way(MarkChecking, t.shown.login_id)
+  const login = l ?> {
+    Some(l) => l
+    None => {
+      if checking || is_being_ended(t) || t.given_up { return AsBefore }
+      if asked_at.map(a => a < t.started).or(true) { return IsMissing }
+      return MovesTo { state: SignFailed, problem: Some(sign_in_problem("gone", "The sign-in was stopped: start it again.")) }
+    }
+  }
+  if is_unplaced(login) { return if checking { AsBefore } else { IsSomewhere } }
+  const told = told_by_login(login)
+  return told.state ?> {
+    SignDone => if checking { AsBefore } else { IsDone }
+    SignWaiting if checking || t.shown.state == SignWaiting => AsBefore
+    _ => MovesTo { state: told.state, problem: told.problem }
+  }
+}
+type LoginTold = { state: SignInState, problem: SignInProblem? }
+fn told_by_login(l: ClaudeLogin): LoginTold {
+  const state = login_state(l.state)
+  const problem = state ?> {
+    SignFailed => Some(l.error.map(e => sign_in_problem(e.code, e.message)).or(sign_in_problem("failed", "The sign-in failed.")))
+    SignExpired => Some(l.error.map(e => sign_in_problem(e.code, e.message)).or(sign_in_problem("expired", "The sign-in link expired.")))
+    _ => None
+  }
+  return { state, problem }
+}
+/// True when one under way is missing without that proof.
+fn follow_tmux(s: ClaudeSnapshot, asked_at: Int?): Bool {
+  purge_sign_ins()
+  for id in Provisionals.keys() {
+    const older = Provisionals.get(id).map(p => asked_at.map(a => a >= p.made).or(false)).or(false)
+    if older && claude_account(s, id) == None { Provisionals.delete(id) }
+  }
+  for l in s.logins { if SignIns.get(l.login_id) == None && !has_ended(login_state(l.state)) && !is_under_way(MarkStarting, l.account) { take_up(s, l) } }
+  let missing = false
+  for t in all_tracked().filter(t => is_sign_in_open(t)) {
+    followed(t, claude_login(s, t.shown.login_id), asked_at) ?> {
+      AsBefore => {}
+      IsMissing => { missing = true }
+      IsSomewhere => {
+        keep_sign_in(taken_on(t, is_under_way(MarkCancelling, t.shown.login_id)))
+        signed_in_somewhere(t.shown.login_id)
+      }
+      IsDone => {
+        keep_sign_in(taken_on(t, is_under_way(MarkCancelling, t.shown.login_id)))
+        complete_sign_in(t.shown.login_id, None, uptime() + SWITCH_IN_SIGN_IN_MS) with { wait: false }
+      }
+      MovesTo { state, problem } => {
+        const next = sign_in_moved(t, state, problem)
+        keep_sign_in(next)
+        if next.shown.version != t.shown.version { sign_in_changed(next.shown) }
+        if has_ended(state) { ended_without_account(t.shown.account) }
+      }
+    }
+  }
+  return missing
+}
+fn take_up(s: ClaudeSnapshot, l: ClaudeLogin) {
+  keep_sign_in(adopted(s, l))
+  watch_end(l.login_id)
+}
+/// A sign-in started before this harness was, or by a client that calls tmux itself.
+fn adopted(s: ClaudeSnapshot, l: ClaudeLogin): SignInTracked {
+  const told = told_by_login(l)
+  const over = has_ended(told.state)
+  const state = if told.state == SignDone || is_unplaced(l) { SignChecking } else { told.state }
+  const shown: SignIn = {
+    login_id: l.login_id, harness: CLAUDE_CODE, account: l.account, new: Provisionals.get(l.account) != None, shape: PasteCode, state, version: 1,
+    expires_at_ms: l.expires_at_ms, url: if over || l.url == "" { None } else { Some(l.url) }, browser: l.browser.map(b => if b == "host" { HostBrowser } else { NoBrowser }),
+    email: l.email, problem: if is_unplaced(l) { None } else { told.problem },
+  }
+  const t = tracked_as(shown, if over { before_earlier(s, l) } else { before_sign_in(s, l.account, Some(l.expires_at_ms)) })
+  return { ..t, ended: if has_ended(state) { Some(uptime()) } else { None } }
+}
+
+/// Sees a sign-in to its end when nobody asks about it: one that was finished in the browser of the engine's computer is completed while tmux still lists it,
+/// and the account that was made for one goes once its link is over.
+fn watch_end(login_id: String) {
+  const t = SignIns.get(login_id).filter(t => !t.watched) ?> { Some(t) => t, None => { return } }
+  SignIns.set(login_id, { ..t, watched: true })
+  watch_to_end(login_id, t.shown.expires_at_ms) with { wait: false }
+}
+fn is_over_here(login_id: String): Bool = SignIns.get(login_id).map(t => !is_sign_in_live(t)).or(true)
+fn watch_to_end(login_id: String, expires_at_ms: Int) {
+  let late = 0
+  while late < LOST_AFTER {
+    if wait_until(sign_in_key(login_id), uptime() + WATCH_MS, () => is_over_here(login_id)) { return }
+    look_at_tmux() ?> { Ok(_) => {}, Err(e) => log.debug("a sign-in under way could not be read; asked again later", { code: told_of(e.message).code }) }
+    if now() >= expires_at_ms { late += 1 }
+  }
+  value_refused(login_id, sign_in_problem("gone", "The tmux worker lost this sign-in: start it again."))
+}
+
+// ── completing
+
+/// Takes the completing of a sign-in on: once for each.
+fn claim_sign_in(login_id: String): Bool {
+  const t = SignIns.get(login_id).filter(t => is_sign_in_open(t)) ?> { Some(t) => t, None => { return false } }
+  keep_sign_in(taken_on(t, is_under_way(MarkCancelling, login_id)))
+  return true
+}
+/// tmux has the sign-in: reads the account, makes it the default when that was asked, and then says `done`, all by `deadline`. `landed`: the account as tmux
+/// answered it, when it did.
+fn complete_sign_in(login_id: String, landed: ClaudeAccount?, deadline: Int) {
+  if SignIns.get(login_id) == None { return }
+  const s = read_landed(deadline)
+  const t = SignIns.get(login_id) ?> { Some(t) => t, None => { return } }
+  const account = t.shown.account
+  const listed = s.then(s => claude_login(s, login_id))
+  const place = [landed.map(l => l.id), listed.then(l => l.landed_on), s.then(s => holder_of(t.before, account, s))].compact().first()
+  const unplaced = landed == None && listed.map(l => is_unplaced(l)).or(false)
+  const id = place.filter(_ => !unplaced) ?> {
+    Some(id) => id
+    None => {
+      signed_in_somewhere(login_id)
+      return
+    }
+  }
+  const created = Provisionals.get(id) != None
+  Provisionals.delete(id)
+  if id != account { ended_without_account(account) }
+  const is_default = s.map(s => s.global).or(t.before.default) == id
+  const switched = if !t.make_default || is_default { DefaultMade { now: is_default } }
+    else if t.before.default == account && s != None { DefaultRefused { why: "another one was made the default meanwhile." } }
+    else { switch_by(id, deadline) }
+  const problem = switched ?> {
+    DefaultRefused { why } => Some(SignInProblem { code: "default_unchanged", message: "Signed in, but it isn't the default account: ${why}", retry: NoRetry })
+    _ => None
+  }
+  const default_now = switched ?> { DefaultMade { now } => now, _ => false }
+  const read_ = [s.then(s => claude_account(s, id)), landed].compact().first().or({ id })
+  const last = SignIns.get(login_id) ?> { Some(t) => t, None => { return } }
+  const result: SignInResult = {
+    account: id, created, default: default_now, name: if read_.name == "" { id } else { read_.name }, email: read_.email, organization: read_.organization, plan: read_.plan,
+  }
+  const done = sign_in_moved({ ..last, shown: { ..last.shown, result: Some(result) } }, SignDone, problem)
+  keep_sign_in(done)
+  sign_in_changed(done.shown)
+}
+/// It is done, and nothing tells any more which account has it: no `result`, and no account made the default.
+fn signed_in_somewhere(login_id: String) {
+  const t = SignIns.get(login_id) ?> { Some(t) => t, None => { return } }
+  const why = "Signed in, but which account has the sign-in can't be told (the accounts changed meanwhile): look for it in the list."
+  const done = sign_in_moved(t, SignDone, Some({ code: "unreadable", message: why, retry: NoRetry }))
+  keep_sign_in(done)
+  sign_in_changed(done.shown)
+}
+/// tmux's accounts after a sign-in, asked again when it doesn't answer.
+fn read_landed(deadline: Int): ClaudeSnapshot? {
+  for _ in 0..READ_TRIES {
+    const left = deadline - uptime()
+    if left <= 0 { break }
+    const s = call_owner(TMUX_LIST, {}, min(left, ACCOUNTS_MS)) ?> { Answered { value } => value.read<ClaudeSnapshot>(), _ => None }
+    if s != None { return s }
+    sleep(STATUS_POLL_MS)
+  }
+  log.warn("signed in; the account is told as its sign-in left it")
+  return None
+}
+/// `DefaultOpen`: it waits, goes on in tmux, or tmux went away; the list and the event tell how it ends.
+enum MadeDefault { DefaultMade { now: Bool }, DefaultOpen, DefaultRefused { why: String } }
+fn switch_by(account: String, deadline: Int): MadeDefault = ask_tmux(TMUX_GLOBAL, { account }, min(max(deadline - uptime(), 1), SWITCH_MS)) ?> {
+  Ok(answer) => default_after(answer) ?> {
+    Ok(id) => if id == account { DefaultMade { now: true } } else if is_waiting(answer) { DefaultOpen } else { DefaultRefused { why: "tmux kept the one there was." } }
+    Err(e) => not_switched(account, told_of(e.message))
+  }
+  Err(e) => not_switched(account, told_of(e.message))
+}
+fn not_switched(account: String, why: Told): MadeDefault {
+  log.info("signed in, but not the default account", { account, code: why.code })
+  return if why.code == "owner_unavailable" { DefaultOpen } else { DefaultRefused { why: why.message } }
+}
+
+/// tmux refused what the person typed: the sign-in waits for another, or is over.
+fn value_refused(login_id: String, why: SignInProblem) {
+  const state = why.code ?> { "invalid_code" => SignWaiting, "expired" => SignExpired, _ => SignFailed }
+  const t = SignIns.get(login_id).map(t => { ..t, refused: why.code != "gone" }) ?> { Some(t) => t, None => { return } }
+  if !is_sign_in_open(t) || is_being_ended(t) || t.given_up {
+    keep_sign_in(t)
+    return
+  }
+  const next = sign_in_moved(t, state, Some(why))
+  keep_sign_in(next)
+  sign_in_changed(next.shown)
+  if has_ended(state) { ended_without_account(t.shown.account) }
+}

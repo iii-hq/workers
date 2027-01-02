@@ -1,0 +1,67 @@
+// The chat that controls a scope for a person: one per scope, made when it is opened for the first time, and again after the
+// person deleted it.
+
+type Controller = { session_id: String, created: Bool, thinking_level: String? }
+enum ControllerError {
+  NoModel "invocation_failed" says "Pick a controller model (or a summary model) in the control plane settings."
+  NoTurn "invocation_failed" says "The controller chat did not start its first turn."
+}
+resource Opened = memory<Controller>()
+
+/// Who opens it while another one does gets the same.
+fn open_controller(scope: String): Controller {
+  const before = Counts.get("opened ${scope}").or(0)
+  using t = turn("controller ${scope}") then t.give()
+  const other = Opened.get(scope).filter(_ => Counts.get("opened ${scope}").or(0) != before)
+  const there = other ?> { Some(c) => { return c }, None => existing_controller(scope) }
+  const c = there ?> { Some(c) => c, None => new_controller(scope) }
+  next_count("opened ${scope}")
+  Opened.set(scope, c)
+  return c
+}
+/// Only a session that is not there is replaced. When the engine fails, this fails too, and the chat of the person stays.
+fn existing_controller(scope: String): Controller? {
+  const stored: Json = call("state::get", { scope: KEPT_IN, key: "controller:${scope}" })
+  const id = maybe(stored, "session_id").filter(i => i != "") ?> { Some(i) => i, None => { return None } }
+  const there: Json = call("session::get", { session_id: id })
+  return if there == null { None } else { Some({ session_id: id, created: false }) }
+}
+/// An effort that was picked for the controller wins, also when its model is the one of the summary.
+fn controller_effort(): String? = config.controller.reasoning ?> { Some(r) => Some(r), None => if config.controller.model.is_some() { None } else { config.summary.reasoning.map(r => "${r}") } }
+fn controller_model(): String? = config.controller.model ?> { Some(m) => Some(m), None => config.summary.model }
+
+fn new_controller(scope: String): Controller {
+  const model = controller_model() ?> { Some(m) => m, None => throw NoModel }
+  const name = scope_name(read_scope(scope), scope)
+  const id = "lead-${scope}-${uuid()}"
+  // The chat of the console takes only these; any other one goes along with the first message alone.
+  const level = controller_effort().filter(e => ["minimal", "low", "medium", "high", "xhigh"].contains(e))
+  call("session::ensure", { session_id: id, title: "Controller · ${name}", kind: "user", metadata: controller_metadata(scope, model, level) })
+  start_controller(scope, id, name, model) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      // Half of it would be a chat without the profile, or one that nobody finds again.
+      call("harness::delete-session-tree", { session_id: id }) ?> { Ok(_) => {}, Err(d) => log.warn("the session stays", { id, why: d.message }) }
+      throw e
+    }
+  }
+  return { session_id: id, created: true, thinking_level: level }
+}
+type ControllerMetadata = { origin: String, project_id: String??, surface: String, model: String, thinking_level: String? }
+fn controller_metadata(scope: String, model: String, level: String?): ControllerMetadata = { origin: "control-plane-controller", project_id: or_null(Some(scope).filter(s => s != ALL)), surface: "console", model, thinking_level: level }
+fn start_controller(scope: String, id: String, name: String, model: String) {
+  const provider = model.before("::")
+  const reasoning: Json = reasoning_options(provider, controller_effort())
+  const fixed: Json = { agent: "control-plane-controller", functions: { allow: ["*"] } }
+  const sent: Json = call("harness::send", {
+    session_id: id,
+    idempotency_key: "controller:${id}:open",
+    message: "Give me a short status of ${name} (scope ${scope}): what moved, what is running, and what needs me.",
+    provider,
+    model: model.after("::"),
+    options: reasoning.over(fixed),
+  })
+  // Only a new turn fixes the profile and what it may call.
+  if word(sent, "turn_id") == "" || filled(sent, "merged") || filled(sent, "queued") || filled(sent, "deduplicated") { throw NoTurn }
+  call("state::set", { scope: KEPT_IN, key: "controller:${scope}", value: { session_id: id, created_at: now().iso() } })
+}

@@ -1,0 +1,255 @@
+// What `harness::accounts::*`, the clients and the workers that hold a family's accounts say to each other.
+// A sign-in carries its page's link, and its input a code or a key: neither is ever logged, nor quoted in an error.
+
+/// What `list` answers as `contract`. It grows only when a field changes its meaning.
+const ACCOUNTS_CONTRACT = 1
+
+/// Whether a family can run now (contract §2.1).
+enum FamilyState {
+  FamilyReady "ready",
+  /// No account holds a sign-in.
+  FamilySignIn "sign_in",
+  /// Its owner or its CLI is missing.
+  FamilyInstall "install",
+  /// The owner is there but failing.
+  FamilyUnavailable "unavailable",
+}
+/// How a person signs in. The first a family lists is its default.
+enum Shape { PasteCode "paste_code", DeviceCode "device_code", PageAddress "page_address", ApiKey "api_key", InTerminal "terminal" }
+/// What a pin can target.
+enum PinKind { PinsConversation "conversation", PinsProject "project", PinsWindow "window" }
+/// What a family can do: clients draw from it, never probe functions.
+type Can = { add: Bool, set_default: Bool, update: Bool, remove: Bool, sign_out: Bool, rules: Bool, usage: Bool, pin: PinKind[], .. }
+/// The default account's switch (claude-code: tmux's fields, as tmux sends them).
+type SwitchInfo = {
+  /// How long a running agent may take to notice a switch: 0 on Linux, 30 on macOS.
+  delay_s: U32,
+  /// A switch waiting for windows or sessions on the new account's folder (tmux's `pending_global`).
+  pending: Map<String, Json>?,
+  /// The latest change of the default account (tmux's `last_switch`).
+  last: Map<String, Json>?,
+  /// Who was the default when, oldest first, at most 50 (tmux's `global_history`).
+  history: Map<String, Json>[] = [],
+  ..
+}
+/// A family that failed while the others answered.
+type FamilyError = { code: String, message: String, .. }
+/// One account family: the accounts one or more harnesses run on.
+type AccountFamily = {
+  /// `claude-code`, `codex`, `antigravity`, `acp-<agent>`.
+  id: String,
+  name: String,
+  /// The worker holding the accounts now (`tmux` for Claude Code until harness-hub F2b).
+  owner: String,
+  state: FamilyState,
+  /// Why it is not ready, in the owner's words.
+  detail: String?,
+  /// The Chat harness ids that run on these accounts, plus `tmux` when windows do.
+  runs: String[],
+  /// More than one account.
+  multi: Bool,
+  /// How to sign in; the first is the default.
+  sign_in: Shape[],
+  can: Can,
+  /// The default account's id (tmux's `global`); `null` when there is none.
+  default: String??,
+  /// The family's change counter: compare for inequality only.
+  revision: Whole,
+  accounts: Account[],
+  /// Sign-ins under way, and those that ended in the last minute.
+  sign_ins: SignInSummary[],
+  switch: SwitchInfo?,
+  /// The rules for when the default account runs low (claude-code: tmux's, same fields).
+  rules: Map<String, Json>?,
+  /// Another account suggested for default (claude-code: tmux's, same fields).
+  suggestion: Map<String, Json>?,
+  /// The owner runs as root: skipping permission prompts is refused.
+  runs_as_root: Bool?,
+  /// This family failed; the others still answer.
+  error: FamilyError?,
+  ..
+}
+/// An account's state, the first that applies.
+enum AccountState {
+  AccountOk "ok",
+  /// It holds no sign-in.
+  SignedOut "signed_out",
+  /// The provider refused its renewal: sign in again.
+  NeedsSignIn "needs_sign_in",
+  /// A five-hour or week window is full and its reset is ahead.
+  AccountAtLimit "at_limit",
+}
+/// What runs on an account.
+type UsedBy = {
+  /// Conversations whose last turn ran on it.
+  conversations: Whole,
+  /// Windows (panes) on it.
+  windows: Whole,
+  ..
+}
+type Account = {
+  id: String,
+  name: String,
+  /// `blue`, `green`, `violet`, `orange` or `pink`.
+  color: String,
+  /// claude-code: the account with id `default`, which cannot be removed.
+  builtin: Bool,
+  email: String?,
+  organization: String?,
+  plan: String?,
+  tier: String?,
+  state: AccountState,
+  /// Its access token expired; renewed on next use, nothing to act on.
+  token_expired: Bool?,
+  usage: AccountUsage??,
+  used_by: UsedBy,
+  /// Its folder, `~` for the home folder.
+  folder: String?,
+  /// claude-code: what its folder shares with `~/.claude`.
+  shared: String[]?,
+  ..
+}
+
+/// One usage shape for every harness.
+type AccountUsage = {
+  as_of_ms: Whole,
+  windows: UsageWindow[],
+  /// codex: the ChatGPT plan.
+  plan: String?,
+  /// claude-code: usage beyond the plan.
+  extra: ExtraUsage?,
+  /// codex: credits, the balance as Codex writes it.
+  credits: UsageCredits?,
+  /// The latest reading failed; the windows are the last good ones.
+  error: UsageError?,
+  ..
+}
+enum WindowKind { FiveHours "five_hour", OneWeek "week" }
+type WindowGroup = { id: String, name: String, .. }
+/// One window. The headline bars are `five_hour` and `week` with no `model`; clients word the labels.
+type UsageWindow = {
+  kind: WindowKind,
+  /// A per-model week, e.g. `Opus`.
+  model: String?,
+  group: WindowGroup?,
+  /// 0-100.
+  used_percent: Float,
+  /// `null`: no window running.
+  resets_at_ms: Whole??,
+  /// The reset time passed since this reading.
+  reset_since_read: Bool?,
+  ..
+}
+type ExtraUsage = { enabled: Bool, used_percent: Float?, .. }
+type UsageCredits = { balance: String, unlimited: Bool, .. }
+enum UsageErrorCode { UsageRateLimited "rate_limited", UsageUnauthorized "unauthorized", UsageNetwork "network", UsageTokenExpired "token_expired", UsageNotSignedIn "not_signed_in", UsageUnreadable "unreadable" }
+type UsageError = { code: UsageErrorCode, message: String, .. }
+
+/// One sign-in state machine.
+enum SignInState { SignStarting "starting", SignChoosing "choosing", SignWaiting "waiting", SignChecking "checking", SignDone "done", SignFailed "failed", SignExpired "expired", SignCancelled "cancelled" }
+fn has_ended(s: SignInState): Bool = s ?> { SignDone | SignFailed | SignExpired | SignCancelled => true, _ => false }
+/// A sign-in as `list` shows it: no link, no code.
+type SignInSummary = { login_id: String, account: String, shape: Shape, state: SignInState, expires_at_ms: Whole, .. }
+/// Who may open the sign-in page on the engine's computer.
+enum SignInBrowser { NoBrowser "none", HostBrowser "host" }
+/// How a client offers to go on after a problem.
+enum RetryHint {
+  /// The sign-in still waits: send another value.
+  RetryInput "input",
+  /// Start again for the same account ("Get a new link").
+  RetryNewLink "new_link",
+  NoRetry "none",
+}
+/// `unreadable` comes with a sign-in that is `done`: the CLI says so, and this computer can't tell who it is.
+type SignInProblem = { code: String, message: String, retry: RetryHint, .. }
+type SignInResult = {
+  account: String,
+  /// The account was made for this sign-in.
+  created: Bool,
+  /// It is the default account now.
+  default: Bool,
+  name: String,
+  email: String?,
+  organization: String?,
+  plan: String?,
+  ..
+}
+type SignInChoice = { id: String, name: String, description: String, .. }
+type TerminalOutput = { output: String, output_start: Whole, cols: U32?, rows: U32?, .. }
+/// One sign-in, for the client that started it. It carries the page's link: no `Debug`, never logged, never in `list` or the event.
+type SignIn = {
+  login_id: String,
+  harness: String,
+  /// The account signing in (a new one's id from the start).
+  account: String,
+  /// Made for this sign-in; removed when it ends without `done`.
+  new: Bool,
+  shape: Shape,
+  state: SignInState,
+  /// Grows with every change.
+  version: Whole,
+  /// When the link or code stops working.
+  expires_at_ms: Whole,
+  /// The page to open.
+  url: String?,
+  /// device_code: what to type on that page.
+  user_code: String?,
+  /// device_code: how often the owner asks.
+  interval_s: U32?,
+  browser: SignInBrowser?,
+  /// The link opened on the engine's computer (`browser: host`): only in `sign_in::start`'s answer.
+  browser_url: String?,
+  /// The email the page is filled with (signing in again).
+  email: String?,
+  choices: SignInChoice[]?,
+  terminal: TerminalOutput?,
+  problem: SignInProblem?,
+  /// State `done`: the account signed in.
+  result: SignInResult?,
+  ..
+}
+
+/// What changed (the event's `change`). In order: of several changes that go out as one event, the first names it.
+enum AccountChange { AccountsChanged "accounts", DefaultChanged "default", SignInChanged "sign_in", PinsChanged "pins", RulesChanged "rules", UsageChanged "usage" }
+const CHANGE_ORDER = ["accounts", "default", "sign_in", "pins", "rules", "usage"]
+
+type FamiliesListed = {
+  /// `1`.
+  contract: U32,
+  harnesses: AccountFamily[],
+  ..
+}
+type AccountUsageRow = { id: String, usage: AccountUsage??, .. }
+type FamilyUsage = { id: String, accounts: AccountUsageRow[], .. }
+type UsageListed = { harnesses: FamilyUsage[], .. }
+
+// ── what a family's worker says of itself
+
+/// One family as `describe` names it. `sign_in`: how, the first is the default; empty: not from here. `runs`: the Chat harnesses on it, as the worker knows them.
+type FamilyInfo = { id: String, name: String, multi: Bool, sign_in: Shape[], can: Can, runs: String[], .. }
+/// `owner`: it holds the accounts now. `can_own`: it would take them. `via`: who holds them while it doesn't.
+type OwnerDescribed = { contract: Int, families: FamilyInfo[], owner: Bool, can_own: Bool, via: String?, .. }
+fn can_nothing(): Can = { add: false, set_default: false, update: false, remove: false, sign_out: false, rules: false, usage: false, pin: [] }
+
+// ── refusals
+
+fn refused(code: String, message: String): HarnessError = rejected(code, message)
+fn invalid_input(message: String): HarnessError = refused("invalid_input", message)
+fn owner_unavailable(message: String): HarnessError = rejected("owner_unavailable", message, { retry: true })
+fn unknown_harness(harness: String): HarnessError = refused("unknown_harness", "No account family is called ${quoted(harness)}: harness::accounts::list names them.")
+fn not_supported(family: String, what: String): HarnessError = refused("not_supported", "The ${family} accounts can't ${what}: see the family's `can`.")
+fn no_such_account(account: String): HarnessError = refused("unknown_account", "There is no account ${quoted(account)}: it may have been removed.")
+/// What a worker answered is never quoted: it can hold a sign-in.
+fn unreadable(id: String): HarnessError = refused("failed", "The answer of ${id} is in a shape this harness can't read.")
+/// The code and the words of a refusal; any other failure is `failed`, in its own words.
+type Told = { code: String, message: String }
+fn told_of(message: String): Told {
+  const body = refusal_in(message).or(null)
+  return { code: body.text_at("code").or("failed"), message: body.text_at("message").or(message) }
+}
+/// The object with a `code` in the text of a failure: from its first `{` to its last `}`.
+fn refusal_in(text: String): Json? {
+  const from = text.index_of("{")?
+  const to = text.last_index_of("}")?
+  return if from < to { json_in(text.slice(from, to + 1)).filter(o => is_object(o) && o.text_at("code") != None) } else { None }
+}

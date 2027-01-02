@@ -15,6 +15,7 @@ enum StartError { BadProvider says "provider must be a worker-name suffix: lower
 fn start() throws StartError {
   const named = env("JUDGE_PROVIDER")
   if named != None && named.then(p => Provider.of(p)) == None { throw BadProvider }
+  watch_generations()
   log.info("judge hub ready")
 }
 

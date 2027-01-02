@@ -1,0 +1,2 @@
+Done: all of run.ts, map.ts, state.ts, agent-feed.ts, config.ts, configuration.ts. `iiic check` clean, own tests pass.
+Left: a run against shell::program::* of ide and a real opencode.

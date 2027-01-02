@@ -1,0 +1,426 @@
+// `harness::context-items`: what a conversation gathered, for the pane beside it. A conversation that did not change is not read again.
+
+const LINKS_SHOWN = 200
+const ATTACHMENTS_SHOWN = 100
+const IMAGES_SHOWN = 200
+const RANGE_PAGE = 200
+/// Sub-agents whose conversations are read, the last active ones, and how many sessions below one of them are counted.
+const CHILDREN_READ = 32
+const DESCENDANTS_COUNTED = 1000
+const INDEXES_KEPT = 256
+/// Entries and their items that all indexes hold together.
+const INDEX_WEIGHT = 400000
+const INPUTS_KEPT = 64
+const INPUTS_TTL = 3000
+/// The ide still gives a session the writes that it sees some seconds after the last call.
+const INPUTS_SETTLE = 10000
+const PRS_READ = 20
+const PR_TTL = 120000
+const PRS_KEPT = 1000
+/// The pull requests that a person took off the pane.
+const DISMISSED_PRS_KEY = "context_dismissed_prs"
+
+type SubagentItem = {
+  session_id: String,
+  title: String,
+  /// `running`, `done` or `failed`.
+  status: String,
+  /// The `subagent_display` label (for example "Explore").
+  display: String?,
+  started_at_ms: Int,
+  ended_at_ms: Int?,
+  /// Sessions below this one (its own subagents and theirs).
+  descendants: Whole,
+}
+type PullRequestItem = {
+  /// `owner/name`, lower case.
+  repo: String,
+  number: Whole,
+  url: String,
+  title: String?,
+  /// `open`, `draft`, `merged` or `closed`; absent without the github worker.
+  state: String?,
+  /// `passing`, `failing` or `pending`; absent without checks.
+  checks: String?,
+  /// The newest entry naming it.
+  entry_id: String,
+  /// `created` (a `github::pr::create` result) or `mentioned`.
+  source: String,
+}
+type LinkItem = {
+  url: String,
+  host: String,
+  /// The text of a Markdown `[text](url)`, or the first heading of a page the agent fetched as Markdown.
+  title: String?,
+  /// The newest entry naming it: for a fetched page, the call's result.
+  entry_id: String,
+  /// Mentions in the conversation.
+  count: Whole,
+  /// `text` (named in what was said) or `fetched` (a successful `web::fetch`, or fetch tool of an ACP agent, of this conversation or one of its subagents; a URL both named and fetched is `fetched`).
+  source: String = "text",
+  /// The subagent conversation that fetched it, when only a subagent did: `entry_id` is in that conversation.
+  session_id: String?,
+}
+/// One side chat of the conversation: the pane row "<title> · 6 messages · 10m", with a dot while a turn runs.
+type SideChatItem = {
+  session_id: String,
+  /// "Side chat" until its first message names it.
+  title: String,
+  /// Messages added in the side chat since the fork (user, assistant and function results; 0 while nothing was sent). A side chat forked before phase 2 records no fork point: all its messages count.
+  message_count: Whole,
+  created_at_ms: Int,
+  updated_at_ms: Int,
+  /// The conversation's entry it was forked at (`side_chat_fork_point`), for the mark under that message; absent for a side chat forked before phase 2.
+  from_entry_id: String?,
+  /// `running`, `done` or `failed`, from its session status (as subagents).
+  status: String,
+  /// A turn is running in it (`status == "running"`).
+  running: Bool,
+}
+type ItemsTruncated = {
+  links: Bool?,
+  attachments: Bool?,
+  images: Bool?,
+  /// The files left out past the first 200: how many.
+  files: Whole?,
+}
+type ContextItems = {
+  session_id: String,
+  message_count: Whole,
+  generated_at_ms: Int,
+  subagents: SubagentItem[],
+  pull_requests: PullRequestItem[],
+  links: LinkItem[],
+  attachments: AttachmentItem[],
+  images: ImageItem[],
+  side_chats: SideChatItem[],
+  /// What the conversation and its subagents read, created, edited, deleted or moved, newest first (chat-ux W2.1).
+  files: FileItem[],
+  truncated: ItemsTruncated,
+}
+
+/// Internal control-plane: what a conversation gathered, newest first — its subagents, pull requests (with their state when the github worker is present), links (named in what was said, or pages it and its subagents fetched with web::fetch), attachments and images sent and received, its side chats, and the files it and its subagents read, created, edited, deleted or moved — for the context pane.
+export fn context_items as "context-items"(session_id: String, ..): ContextItems throws HarnessError metadata { internal: true } execution { in_order } {
+  const found = session_summary(session_id)
+  const s = found ?> { Some(s) => s, None => throw InvalidRequest { why: "session ${session_id} does not exist" } }
+  const x = current_index(s)
+  const about = metadata_of(s)
+  const agents = subagents_of(session_id) ?> { Ok(a) => a, Err(e) => {
+    log.warn("could not list the subagents", { session_id, error: e.message })
+    SubagentsBelow { direct: [], all: [] }
+  } }
+  const root = about.get(FS_SCOPE).then(f => f.text_at("root")).filter(r => r != "")
+  const below = read_children(agents.all)
+  const inputs = files_inputs(s, agents.all)
+  const table = file_table(own_hits(x).concat(below.hits), inputs.turn_files, root, inputs.stale)
+  const files = with_line_counts(table)
+  const links = link_rows(own_links(x), below.links)
+  const attachments = attachment_rows(x, root)
+  const images = newest_entries(x).flat_map(e => e.images)
+  const side_chats = side_chats_of(session_id) ?> { Ok(all) => all.sorted_by(c => 0 - c.created_at.or(0)).sorted_by(c => 0 - c.updated_at.or(0)).map(c => side_chat_item(c)), Err(e) => {
+    log.warn("could not list the side chats", { session_id, error: e.message })
+    []
+  } }
+  return {
+    session_id: s.session_id, message_count: Whole(s.message_count.or(0)), generated_at_ms: now(), subagents: agents.direct, pull_requests: with_pr_states(pull_request_rows(x, about)),
+    links: links.take(LINKS_SHOWN), attachments: attachments.take(ATTACHMENTS_SHOWN), images: images.take(IMAGES_SHOWN), side_chats, files,
+    truncated: {
+      links: told_over(links.len(), LINKS_SHOWN), attachments: told_over(attachments.len(), ATTACHMENTS_SHOWN), images: told_over(images.len(), IMAGES_SHOWN),
+      files: if table.left > 0 { Some(Whole(table.left)) } else { None },
+    },
+  }
+}
+fn told_over(n: Int, most: Int): Bool? = if n > most { Some(true) } else { None }
+
+// ── the lists of one conversation, the newest first
+
+fn newest_entries(x: SessionIndex): EntryItems[] = x.entries.reverse()
+fn pull_request_rows(x: SessionIndex, about: Map<String, Json>): PullRequestItem[] {
+  const dismissed = about.get(DISMISSED_PRS_KEY).filter(d => is_list(d)).map(d => d.items().map(k => k.string()).compact().map(k => k.lower())).or([])
+  let rows: Map<String, PullRequestItem> = map()
+  for e in newest_entries(x) {
+    for pr in e.prs {
+      const key = "${pr.repo}#${pr.number}"
+      if dismissed.contains(key) { continue }
+      const row = rows.get(key).or({ repo: pr.repo, number: Whole(pr.number), url: pr.url, entry_id: e.entry_id, source: "mentioned" })
+      rows.set(key, if pr.created { { ..row, source: "created" } } else { row })
+    }
+  }
+  return rows.values()
+}
+/// `session_id`: the sub-agent that fetched it, None for the conversation itself.
+type PlacedLink = { at: Int, entry_id: String, session_id: String?, hit: LinkHit }
+fn own_links(x: SessionIndex): PlacedLink[] = newest_entries(x).flat_map(e => e.links.map(hit => PlacedLink { at: e.at, entry_id: e.entry_id, hit }))
+/// One row for each address. What the conversation itself named points to its own entry.
+fn link_rows(own: PlacedLink[], children: PlacedLink[]): LinkItem[] {
+  const all = if children.is_empty() { own } else { own.concat(children).sorted_by(l => 0 - l.at) }
+  let rows: Map<String, LinkItem> = map()
+  for l in all {
+    const host = host_of(l.hit.url) ?> { Some(h) => h, None => continue }
+    rows.set(l.hit.url, rows.get(l.hit.url) ?> {
+      None => { url: l.hit.url, host, title: l.hit.title, entry_id: l.entry_id, count: 1, source: if l.hit.fetched { "fetched" } else { "text" }, session_id: l.session_id }
+      Some(row) => link_again(row, l)
+    })
+  }
+  return rows.values()
+}
+fn link_again(row: LinkItem, l: PlacedLink): LinkItem {
+  const comes_home = l.session_id == None && row.session_id != None
+  return {
+    ..row, count: Whole(row.count + 1), title: if row.title == None { l.hit.title } else { row.title }, source: if l.hit.fetched { "fetched" } else { row.source },
+    session_id: if comes_home { None } else { row.session_id }, entry_id: if comes_home { l.entry_id } else { row.entry_id },
+  }
+}
+/// What the agent wrote into the folder of the conversation is no attachment: it is among the files.
+fn attachment_rows(x: SessionIndex, root: String?): AttachmentItem[] {
+  const inside = root.map(r => "${r.replace_match("/+$", "")}/")
+  let rows: Map<String, AttachmentItem> = map()
+  for a in newest_entries(x).flat_map(e => e.attachments) {
+    if inside.map(i => a.path.map(p => p.starts_with(i)).or(false)).or(false) { continue }
+    const key = a.attachment_id ?> { Some(id) => "a:${id}", None => a.path ?> { Some(p) => "p:${p}", None => "e:${a.entry_id}:${a.name}" } }
+    if !rows.has(key) { rows.set(key, a) }
+  }
+  return rows.values()
+}
+fn own_hits(x: SessionIndex): FileHit[] = x.entries.flat_map(e => e.files.map(touch => FileHit { touch, at: e.at, entry_id: e.entry_id }))
+
+// ── what a conversation was read as
+
+/// The last used ones come last.
+resource ContextIndexes = memory<SessionIndex>() aside
+fn current_index(s: SessionSummary): SessionIndex throws HarnessError execution { in_order } {
+  const known = ContextIndexes.get(s.session_id)
+  ContextIndexes.delete(s.session_id)
+  const fresh = known.filter(x => x.count == s.message_count.or(0) && x.updated_at == s.updated_at.or(0))
+  const read_ = if fresh == None { rescanned(s.session_id, known.or(empty_index())) } else { empty_index() }
+  const x = fresh.or({ ..read_, count: s.message_count.or(0), updated_at: s.updated_at.or(0) })
+  ContextIndexes.set(s.session_id, x)
+  let weight = ContextIndexes.keys().map(k => ContextIndexes.get(k).map(i => index_weight(i)).or(0)).sum()
+  for k in ContextIndexes.keys() {
+    if k == s.session_id || ContextIndexes.len() <= INDEXES_KEPT && weight <= INDEX_WEIGHT { break }
+    weight -= ContextIndexes.get(k).map(i => index_weight(i)).or(0)
+    ContextIndexes.delete(k)
+  }
+  return x
+}
+/// For a session that was deleted.
+fn forget_context_items(session_id: String) {
+  ContextIndexes.delete(session_id)
+  FilesInputsSeen.delete(session_id)
+}
+/// Only the new entries where the conversation just grew, all of them when its path moved.
+fn rescanned(session_id: String, x: SessionIndex): SessionIndex throws HarnessError execution { in_order } {
+  const newest_ = edge_entry("session::messages-tail", session_id)
+  const last = newest_ ?> { Some(e) => e, None => { return empty_index() } }
+  x.last ?> {
+    Some(from) => scanned_range(session_id, from, last, x, true) ?> {
+      Ok(grown) => { return grown }
+      Err(e) => { log.debug("context index rescans from the start", { session_id, error: e.message }) }
+    }
+    None => {}
+  }
+  const oldest = edge_entry("session::messages", session_id)
+  const first = oldest ?> { Some(e) => e, None => { return empty_index() } }
+  return scanned_range(session_id, first, last, empty_index(), false)
+}
+fn edge_entry(id: String, session_id: String): String? throws HarnessError {
+  const v = ask_sessions(id, { session_id, limit: 1, include_custom: true, include_image_data: false })
+  return v.items_at("messages").first().then(m => m.text_at("entry_id"))
+}
+fn scanned_range(session_id: String, from: String, to: String, before: SessionIndex, again: Bool): SessionIndex throws HarnessError execution { in_order } {
+  let x = before
+  let cursor: String? = None
+  while true {
+    const asked_: Json = { session_id, from_entry_id: from, to_entry_id: to, limit: RANGE_PAGE, include_image_data: false }
+    const page = ask_sessions("session::messages-range", asked_.also("cursor", cursor))
+    const items = page.items_at("messages")
+    for holder in holders_of(x, items) {
+      const held = ask_sessions("session::get-message", { session_id, entry_id: holder, include_image_data: false })
+      held.get("entry").filter(e => e != null) ?> { Some(e) => { x = with_calls_again(x, e) }, None => {} }
+    }
+    x = indexed_with(x, items, again && cursor == None)
+    const next = page.text_at("next_cursor").filter(c => c != "" && Some(c) != cursor)
+    if next == None { return x }
+    cursor = next
+  }
+}
+
+// ── the sub-agents
+
+/// `link`: the entry of the conversation in which its spawn, or the one of the sub-agent above it, answered.
+type SubagentBelow = { summary: SessionSummary, link: String? }
+type SubagentsBelow = { direct: SubagentItem[], all: SubagentBelow[] }
+fn children_of(parent: String): SessionSummary[] throws HarnessError = list_summaries(Some({ parent_session_id: parent })).filter(c => meta_text(c, "parent_session_id") == Some(parent))
+fn subagents_of(session_id: String): SubagentsBelow throws HarnessError {
+  const direct = children_of(session_id).sorted_by(c => 0 - c.created_at.or(0))
+  const families = direct.map(c => family_below(c))
+  return { direct: families.map(f => subagent_item(f.child, f.below.len())), all: families.flat_map(f => with_links(f)) }
+}
+type SubagentFamily = { child: SessionSummary, below: SessionSummary[] }
+fn with_links(f: SubagentFamily): SubagentBelow[] {
+  const link = spawn_entry(f.child)
+  return [f.child].concat(f.below).map(summary => SubagentBelow { summary, link })
+}
+fn spawn_entry(c: SessionSummary): String? = Some(function_result_entry_id(meta_text(c, "parent_turn_id")?, meta_text(c, "function_call_id")?))
+fn family_below(child: SessionSummary): SubagentFamily throws HarnessError {
+  let seen: Set<String> = set()
+  let below: SessionSummary[] = []
+  let level = [child.session_id]
+  while !level.is_empty() {
+    let open: String[] = []
+    for id in level {
+      if seen.has(id) { continue }
+      seen.add(id)
+      if seen.len() <= DESCENDANTS_COUNTED { open.push(id) }
+    }
+    const found = open.flat_map(id => children_of(id))
+    below = below.concat(found)
+    level = found.map(c => c.session_id)
+  }
+  return { child, below }
+}
+fn pane_status(status: String?): String = status ?> { Some("working") => "running", Some("error") => "failed", _ => "done" }
+fn subagent_item(c: SessionSummary, descendants: Int): SubagentItem {
+  const about: Json = metadata_of(c)
+  const display = about.text_at("subagent_display.name")
+  const status = pane_status(c.status)
+  const title = c.title.or("")
+  return {
+    session_id: c.session_id, title: if title.trim() == "" { display.or("Sub-agent") } else { title }, status, display, started_at_ms: c.created_at.or(0),
+    ended_at_ms: if status == "running" { None } else { Some(c.updated_at.or(0)) }, descendants: Whole(descendants),
+  }
+}
+type ChildrenRead = { hits: FileHit[], links: PlacedLink[] }
+fn read_children(all: SubagentBelow[]): ChildrenRead execution { in_order } {
+  let hits: FileHit[] = []
+  let links: PlacedLink[] = []
+  for c in all.sorted_by(c => 0 - c.summary.updated_at.or(0)).take(CHILDREN_READ) {
+    const id = c.summary.session_id
+    const x = current_index(c.summary) ?> { Ok(x) => x, Err(e) => {
+      log.debug("could not scan a subagent for files", { session_id: id, error: e.message })
+      continue
+    } }
+    const by: FileBy = { session_id: id, name: subagent_name(c.summary) }
+    hits = hits.concat(own_hits(x).map(h => { ..h, entry_id: c.link.or(h.entry_id), by: Some(by) }))
+    links = links.concat(x.entries.flat_map(e => e.links.filter(l => l.fetched).map(hit => PlacedLink { at: e.at, entry_id: e.entry_id, session_id: Some(id), hit })))
+  }
+  return { hits, links }
+}
+fn side_chat_item(c: SessionSummary): SideChatItem {
+  const point = metadata_of(c).get(SIDE_CHAT_FORK_POINT)
+  const status = pane_status(c.status)
+  const title = c.title.or("")
+  return {
+    session_id: c.session_id, title: if title.trim() == "" { SIDE_CHAT_TITLE } else { title }, message_count: Whole(max(c.message_count.or(0) - point.then(p => p.int_at("message_count")).or(0), 0)),
+    created_at_ms: c.created_at.or(0), updated_at_ms: c.updated_at.or(0), from_entry_id: point.then(p => p.text_at("entry_id")), status, running: status == "running",
+  }
+}
+
+// ── what the files need beside the conversations
+
+/// `tree`: the sessions as they were. `settled`: nobody worked or had worked just before, so it is good until one of them changes.
+type FilesInputs = { tree: String, read_at: Int, settled: Bool, turn_files: TurnFile[], stale: Map<String, Json> }
+resource FilesInputsSeen = memory<FilesInputs>() aside
+fn files_inputs(s: SessionSummary, below: SubagentBelow[]): FilesInputs execution { in_order } {
+  const all = [s].concat(below.map(b => b.summary))
+  const tree = all.map(x => "${x.session_id} ${x.message_count.or(0)} ${x.updated_at.or(0)} ${x.status.or("")}").join("\n")
+  const read_at = now()
+  const known = FilesInputsSeen.get(s.session_id).filter(i => i.tree == tree && (i.settled || read_at - i.read_at < INPUTS_TTL))
+  known ?> { Some(i) => { return i }, None => {} }
+  const turn_files = read_turn_files(s.session_id)
+  const stale = stale_files(s.session_id)
+  const settled = !all.any(x => x.status == Some("working")) && read_at - all.map(x => x.updated_at.or(0)).max().or(0) >= INPUTS_SETTLE
+  const i: FilesInputs = { tree, read_at, settled, turn_files: turn_files.or([]), stale: stale.or(map()) }
+  if turn_files != None && stale != None {
+    FilesInputsSeen.delete(s.session_id)
+    FilesInputsSeen.set(s.session_id, i)
+    if FilesInputsSeen.len() > INPUTS_KEPT { FilesInputsSeen.keys().first() ?> { Some(k) => { FilesInputsSeen.delete(k) }, None => {} } }
+  }
+  return i
+}
+
+// ── how a pull request stands
+
+/// `found`: None when it could not be read.
+type PrReading = { at: Int, found: PrView? }
+type PrView = { title: String?, state: String, checks: String? }
+resource PrReadings = memory<PrReading>() aside
+fn is_fresh_pr(url: String): Bool = PrReadings.get(url).map(r => now() - r.at <= PR_TTL).or(false)
+/// What comes too late serves the next call.
+fn with_pr_states(prs: PullRequestItem[]): PullRequestItem[] execution { in_order } {
+  if prs.is_empty() || function_known_absent("github::exec") { return prs }
+  const old = prs.take(PRS_READ).map(p => p.url).filter(u => !is_fresh_pr(u))
+  if !old.is_empty() {
+    using bell = hung_up("prs ${short_uuid()}") then put_away(bell)
+    read_prs(old, bell) with { wait: false }
+    nap_short(bell, uptime() + READ_BUDGET)
+  }
+  return prs.map(p => PrReadings.get(p.url).then(r => r.found) ?> { Some(v) => { ..p, title: v.title, state: Some(v.state), checks: v.checks }, None => p })
+}
+fn read_prs(urls: String[], bell: String) {
+  const _read = urls.at_once(u => read_pr(u))
+  ring(bell)
+}
+fn read_pr(url: String): Bool {
+  const args = ["pr", "view", url, "--json", "number,title,state,isDraft,statusCheckRollup"]
+  const found = call("github::exec", { args, timeout_ms: 20000 }) with { timeout: 25000 } ?> {
+    Ok(v) => unwrapped(v).text_at("stdout").then(out => pr_view_in(out))
+    Err(e) => {
+      log.debug("could not read a pull request's state", { url, error: e.message })
+      None
+    }
+  }
+  if PrReadings.get(url) == None && PrReadings.len() >= PRS_KEPT {
+    for k in PrReadings.keys() { if !is_fresh_pr(k) { PrReadings.delete(k) } }
+    for k in PrReadings.keys().take(max(PrReadings.len() - PRS_KEPT + 1, 0)) { PrReadings.delete(k) }
+  }
+  PrReadings.delete(url)
+  PrReadings.set(url, { at: now(), found })
+  return found != None
+}
+fn pr_view_in(stdout: String): PrView? {
+  const v = json_in(stdout.trim())?
+  const state = v.text_at("state")?.upper()
+  const shown = if state == "MERGED" { "merged" } else if state == "CLOSED" { "closed" } else if v.bool_at("isDraft") == Some(true) { "draft" } else { "open" }
+  return Some({ title: v.text_at("title"), state: shown, checks: checks_in(v.items_at("statusCheckRollup")) })
+}
+const FAILED_CHECKS = ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]
+/// The worst of them, in one word. A check run has `status` and `conclusion`, a commit status has `state`.
+fn checks_in(rollup: Json[]): String? {
+  if rollup.is_empty() { return None }
+  const failing = rollup.any(c => FAILED_CHECKS.contains(upper_at(c, "conclusion")) || ["FAILURE", "ERROR"].contains(upper_at(c, "state")))
+  const open = rollup.any(c => !["", "COMPLETED"].contains(upper_at(c, "status")) || ["PENDING", "EXPECTED"].contains(upper_at(c, "state")))
+  return Some(if failing { "failing" } else if open { "pending" } else { "passing" })
+}
+fn upper_at(c: Json, key: String): String = c.text_at(key).or("").upper()
+
+fn said_item(id: String, role: String, text: String, at: Int): Json = { entry_id: id, message: { role, timestamp: at, content: [{ type: "text", text }] } }
+test "links, pull requests and their newest entries" {
+  const x = indexed_with(empty_index(), [
+    said_item("e1", "user", "see https://github.com/III-HQ/workers/pull/1371, and https://docs.example.com/console.", 1),
+    said_item("e2", "assistant", "[Console](https://docs.example.com/console) again", 2), said_item("e3", "assistant", "https://github.com/iii-hq/workers/pull/1371/files", 3),
+  ], false)
+  const prs = pull_request_rows(x, map())
+  const links = link_rows(own_links(x), [])
+  expect prs.len() == 1 && prs[0].url == "https://github.com/iii-hq/workers/pull/1371" && prs[0].entry_id == "e3" && prs[0].source == "mentioned"
+  expect links.len() == 1 && links[0].count == 2 && links[0].entry_id == "e2" && links[0].title == Some("Console") && links[0].host == "docs.example.com"
+  let dismissed: Map<String, Json> = map()
+  dismissed.set(DISMISSED_PRS_KEY, ["III-HQ/workers#1371"])
+  expect pull_request_rows(x, dismissed).is_empty()
+}
+test "a call brings its files when its result is there, and the last entry is read again" {
+  const write: Json = { entry_id: "a1", message: { role: "assistant", timestamp: 1, content: [{ type: "function_call", id: "c1", function_id: "agent_call", arguments: { function: "shell::fs::write", payload: "{\"path\":\"/tmp/report.md\",\"content\":\"hello\"}" } }] } }
+  const done: Json = { entry_id: "r1", message: { role: "function_result", timestamp: 2, function_call_id: "c1", function_id: "shell::fs::write", content: [], details: {} } }
+  const once = indexed_with(empty_index(), [write], false)
+  expect once.entries.is_empty() && once.pending.has("c1")
+  const x = indexed_with(once, [write, done], true)
+  const a = attachment_rows(x, None)
+  expect a.len() == 1 && a[0].path == Some("/tmp/report.md") && a[0].size == Some(Whole(5)) && a[0].mime == "text/markdown" && x.pending.entries().is_empty()
+  expect attachment_rows(x, Some("/tmp/")).is_empty() && own_hits(x).map(h => h.touch.path) == ["/tmp/report.md"]
+  expect indexed_with(x, [done], true).entries == x.entries.filter(e => e.entry_id != "r1").concat(indexed_with(once, [done], false).entries)
+}
+test "a pull request's checks are as good as the worst" {
+  const pass: Json = { status: "COMPLETED", conclusion: "SUCCESS" }
+  expect checks_in([]) == None && checks_in([pass]) == Some("passing") && checks_in([pass, { status: "IN_PROGRESS" }]) == Some("pending") && checks_in([pass, { state: "ERROR" }]) == Some("failing")
+  expect pr_view_in("not json") == None && pr_view_in("{\"state\":\"OPEN\",\"isDraft\":true}").map(v => v.state) == Some("draft")
+}

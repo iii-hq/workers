@@ -6,10 +6,10 @@
     "src/access.iii": "sha256:df52464a006b168c16697e38204b62cf11aa17e47d5de1eafb70f4a2a5139176",
     "src/approvals.iii": "sha256:cd9df2c0a9ed4d5549be54fe6cc17637911a4d095c6ad55f27c5c52c44dedd1e",
     "src/attached.iii": "sha256:be3d827a812a11e6651c9f51945510107cc7e8156fae36b096d004975de8fbd7",
-    "src/bridge.iii": "sha256:8e95c211b2723afff9b0b0b7f997ed323d647e71a2a46f3ebf5b8eb6ad0c2b24",
+    "src/bridge.iii": "sha256:b561295dbd98e0bee3ae914d00ee120c8789ebc1e80bdeec2ea775bf79de9d81",
     "src/files.iii": "sha256:fd88ad743f23790de8ff27851e05d88999ee56e1d2c01eddb87ec804d58abca1",
     "src/http.iii": "sha256:decaa0e67c92bc6a54cf76b115737340c7d03b50e69086622f5467077f2b5a8e",
-    "src/inbound.iii": "sha256:59141e541e5d46a2475325b21d398ec0694ddfc4e5df241305f932ab7454e8e7",
+    "src/inbound.iii": "sha256:2f18a796621b7d1677aa2b6d63fede7dfe41770e5eaf18861f21b43ee9e09b1f",
     "src/json.iii": "sha256:481b0952d818c6c89caa43567ef8ba910f53e25639300d44a5f938f71cf09944",
     "src/kept.iii": "sha256:b40ec416d056f11b96258b899dd38ffd75a5e75585ec9294ee69a05e33dc223f",
     "src/listening.iii": "sha256:8045d1231b158559d7d141ba8bc6541e61d18650a0a5588b0edb162a2998b12e",
@@ -18,7 +18,7 @@
     "src/read.iii": "sha256:c6ac0b57906a21a1d6e9cd18fc58360bc64cd9c52dc0c28db3b8893894d8de16",
     "src/replies.iii": "sha256:8808c676a4546f77b06fd6e7fefa1f14dc4308d85d6f121a1eb9f0e670536cf5",
     "src/secrets.iii": "sha256:a3899496e3fa2b3b6005b2eb90967a48bd421eb013c163d7f166666140d09a2d",
-    "src/settings.iii": "sha256:b67b27a0f1cffb996b87fc3f07e51c44ffe3380541378a59b0c3a844e6761453",
+    "src/settings.iii": "sha256:dc6244c8dbe5b1a0a5a0ae6cd8c8fbc43025110e24f993cd666d08b311694e69",
     "src/sockets.iii": "sha256:ff8a9d951c645765df14e33b1d47a3096d07bf6aac1ed95120e3c22fd2569899",
     "src/status.iii": "sha256:04ae03c991f5cb813850c406ce8e7b2201d7e52078640278f0af2aa2fb4cced3",
     "src/turn.iii": "sha256:034034a2591c6a01952092f8a61b7245ad39246099b135eec251e64efd7d180c",
@@ -9105,6 +9105,1019 @@
       ]
     },
     {
+      "id": "slack::hand_in_click",
+      "description": null,
+      "request": null,
+      "response": {},
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `approval::approve-always` does",
+          "nobody says what `approval::get-pending` does",
+          "nobody says what `approval::resolve` does",
+          "nobody says what `secrets::resolve` does",
+          "nobody says what `session::get` does",
+          "nobody says what `state::delete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "slack::interactions",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Good",
+          "place": {
+            "memory": "Good"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Good",
+          "place": {
+            "memory": "Good"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Deciding",
+          "place": {
+            "memory": "Deciding"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Deciding",
+          "place": {
+            "memory": "Deciding"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "slack:Deciding",
+          "place": {
+            "memory": "Deciding"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_BOT_TOKEN",
+          "place": {
+            "variable": "SLACK_BOT_TOKEN"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_USER_TOKEN",
+          "place": {
+            "variable": "SLACK_USER_TOKEN"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_APP_TOKEN",
+          "place": {
+            "variable": "SLACK_APP_TOKEN"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_SIGNING_SECRET",
+          "place": {
+            "variable": "SLACK_SIGNING_SECRET"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_ALLOW_LOOPBACK_API",
+          "place": {
+            "variable": "SLACK_ALLOW_LOOPBACK_API"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Said_",
+          "place": {
+            "memory": "Said_"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "slack:Said_",
+          "place": {
+            "memory": "Said_"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "approval::get-pending",
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "approval::resolve",
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Said_",
+          "place": {
+            "memory": "Said_"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "approval::approve-always",
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::get",
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Steps",
+          "place": {
+            "memory": "Steps"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::delete",
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Steps",
+          "place": {
+            "memory": "Steps"
+          },
+          "from": {
+            "function": "slack::interactions",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "SLACK_HOSTS",
+            "default": "slack.com:443, *.slack.com:443, *.slack-edge.com:443, slack-gov.com:443, *.slack-gov.com:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "SLACK_PLAIN_HOSTS",
+            "default": "localhost:80"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "approval::approve-always",
+          "from": {
+            "function": "approval::approve-always",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "approval::get-pending",
+          "from": {
+            "function": "approval::get-pending",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "approval::resolve",
+          "from": {
+            "function": "approval::resolve",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "session::get",
+          "from": {
+            "function": "session::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::delete",
+          "from": {
+            "function": "state::delete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "slack::hand_in_event",
+      "description": "`observe` takes no function that reads a stream, so a route goes through one of these.",
+      "request": null,
+      "response": {},
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `harness::send` does",
+          "nobody says what `harness::stop` does",
+          "nobody says what `pdf::to-markdown` does",
+          "nobody says what `router::models::list` does",
+          "nobody says what `secrets::resolve` does",
+          "nobody says what `session::get` does",
+          "nobody says what `state::delete` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "slack::events",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Good",
+          "place": {
+            "memory": "Good"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Good",
+          "place": {
+            "memory": "Good"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Heard",
+          "place": {
+            "memory": "Heard"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Heard",
+          "place": {
+            "memory": "Heard"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "slack:Heard",
+          "place": {
+            "memory": "Heard"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_BOT_TOKEN",
+          "place": {
+            "variable": "SLACK_BOT_TOKEN"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_USER_TOKEN",
+          "place": {
+            "variable": "SLACK_USER_TOKEN"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_APP_TOKEN",
+          "place": {
+            "variable": "SLACK_APP_TOKEN"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_SIGNING_SECRET",
+          "place": {
+            "variable": "SLACK_SIGNING_SECRET"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_ALLOW_LOOPBACK_API",
+          "place": {
+            "variable": "SLACK_ALLOW_LOOPBACK_API"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Me",
+          "place": {
+            "memory": "Me"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Turns",
+          "place": {
+            "memory": "Turns"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "session::get",
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:AskedBy",
+          "place": {
+            "memory": "AskedBy"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:AskedBy",
+          "place": {
+            "memory": "AskedBy"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::stop",
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::delete",
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::list",
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "harness::send",
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "slack:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "pdf::to-markdown",
+          "from": {
+            "function": "slack::events",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "slack:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "SLACK_HOSTS",
+            "default": "slack.com:443, *.slack.com:443, *.slack-edge.com:443, slack-gov.com:443, *.slack-gov.com:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "SLACK_PLAIN_HOSTS",
+            "default": "localhost:80"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::send",
+          "from": {
+            "function": "harness::send",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "harness::stop",
+          "from": {
+            "function": "harness::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "pdf::to-markdown",
+          "from": {
+            "function": "pdf::to-markdown",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "router::models::list",
+          "from": {
+            "function": "router::models::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "session::get",
+          "from": {
+            "function": "session::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::delete",
+          "from": {
+            "function": "state::delete",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
       "id": "slack::interactions",
       "description": "Slack interactivity ingress (block actions / view submissions).",
       "request": {
@@ -11460,7 +12473,7 @@
       ]
     },
     {
-      "id": "slack::observer-9",
+      "id": "slack::observer-7",
       "description": "Runs after secrets::on-changed",
       "request": null,
       "response": {
@@ -11506,7 +12519,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `configuration::get` does"
+          "nobody says what `configuration::get` does",
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -11535,10 +12549,272 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "slack:SetUp",
+          "place": {
+            "memory": "SetUp"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:SetUp",
+          "place": {
+            "memory": "SetUp"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:Good",
+          "place": {
+            "memory": "Good"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:Good",
+          "place": {
+            "memory": "Good"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:Routes",
+          "place": {
+            "memory": "Routes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "slack:Routes",
+          "place": {
+            "memory": "Routes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:Routes",
+          "place": {
+            "memory": "Routes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "http::on-request",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "slack:Me",
+          "place": {
+            "memory": "Me"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:Me",
+          "place": {
+            "memory": "Me"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:Me",
+          "place": {
+            "memory": "Me"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_BOT_TOKEN",
+          "place": {
+            "variable": "SLACK_BOT_TOKEN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_USER_TOKEN",
+          "place": {
+            "variable": "SLACK_USER_TOKEN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_APP_TOKEN",
+          "place": {
+            "variable": "SLACK_APP_TOKEN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_SIGNING_SECRET",
+          "place": {
+            "variable": "SLACK_SIGNING_SECRET"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.SLACK_ALLOW_LOOPBACK_API",
+          "place": {
+            "variable": "SLACK_ALLOW_LOOPBACK_API"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "SLACK_HOSTS",
+            "default": "slack.com:443, *.slack.com:443, *.slack-edge.com:443, slack-gov.com:443, *.slack-gov.com:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "SLACK_PLAIN_HOSTS",
+            "default": "localhost:80"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "configuration::get",
           "from": {
             "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }
@@ -17775,6 +19051,22 @@
       "effects": [
         {
           "kind": "read",
+          "name": "slack:SetUp",
+          "place": {
+            "memory": "SetUp"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:SetUp",
+          "place": {
+            "memory": "SetUp"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
           "name": "slack:env.SLACK_ALLOW_LOOPBACK_API",
           "place": {
             "variable": "SLACK_ALLOW_LOOPBACK_API"
@@ -17819,6 +19111,35 @@
           "place": {
             "memory": "OpenSocket"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "slack:Routes",
+          "place": {
+            "memory": "Routes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "slack:Routes",
+          "place": {
+            "memory": "Routes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "slack:Routes",
+          "place": {
+            "memory": "Routes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "http::on-request",
           "evidence": "in code"
         },
         {
@@ -18339,7 +19660,6 @@
     "configuration::on-updated",
     "harness::on-turn-completed",
     "harness::on-turn-started",
-    "http::on-request",
     "secrets::on-changed",
     "session::on-message-added",
     "session::on-message-updated"

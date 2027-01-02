@@ -1,0 +1,39 @@
+// What Claude Code asked outside of its hooks, one line each in `terminal-needs.jsonl`. The original writes that file; here it is
+// read only, as nothing here runs a turn yet.
+
+/// A later line of an id takes the place of the one before. A line that is not whole is skipped.
+fn needs_in(text: String): Json[] {
+  let out: Json[] = []
+  for l in text.split("\n") {
+    const v = json_in(l).filter(v => is_need(v)) ?> { Some(v) => whole_need(v), None => continue }
+    out.find_index(n => n.get("id") == v.get("id")) ?> { Some(i) => { out[i] = v }, None => { out.push(v) } }
+  }
+  return out
+}
+fn is_need(v: Json): Bool = ["id", "session_id", "kind", "answer_in", "text"].all(k => words(v, k) != None) && v.get("at_ms").then(n => n.int()) != None
+fn whole_need(v: Json): Json {
+  let out = no_fields()
+  for k in ["id", "at_ms", "session_id", "claude_version", "kind", "answer_in", "text"] { out = out.and(k, v.get(k).or(null)) }
+  out = out.and("options", v.get("options").or([]))
+  for k in ["outcome", "choice", "ended_at_ms"] { out = out.and(k, v.get(k).or(null)) }
+  return out
+}
+fn terminal_needs(
+  /// Only this conversation's (its iii session).
+  session_id: String?,
+  /// Only these: chat | terminal.
+  answer_in: String?,
+  /// At most this many (default 50).
+  limit: Int?,
+  ..
+): { needs: Json[], total: Int, file: String } throws HarnessOff {
+  const file = "${the_harness().state_dir}/terminal-needs.jsonl"
+  const text = read_text(file) ?> { Ok(t) => t, Err(_) => "" }
+  const all = needs_in(text).reverse().filter(n => session_id.map(s => is(n, "session_id", s)).or(true) && answer_in.map(a => is(n, "answer_in", a)).or(true))
+  return { needs: all.take(max(limit.or(50), 0)), total: all.len(), file }
+}
+test "the last word on each need" {
+  const a: Json = { id: "a", at_ms: 1, session_id: "s", kind: "dialog", answer_in: "chat", text: "t" }
+  const all = needs_in("${a.text()}\n{\"id\":\n${a.and("outcome", "stopped").text()}\n${a.and("id", "b").text()}\n")
+  expect all.map(n => n.get("outcome")) == [Some("stopped"), Some(null)] && all[1].get("options") == Some([])
+}

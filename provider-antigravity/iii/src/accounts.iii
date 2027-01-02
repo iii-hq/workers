@@ -1,7 +1,6 @@
 // The account that agy is signed in with, for whoever shows the accounts of all harnesses (`harness::accounts::*`).
 //
-// There is one on this computer, `default`, and agy keeps it. So it can be looked at and signed out here, and signing in needs a
-// terminal that iii does not have yet: `sign_in` is empty, as on any computer where that can not be done.
+// There is one on this computer, `default`, and agy keeps it. So it can be looked at, signed in (`sign_in.iii`) and signed out here.
 
 const ONLY = "default"
 const ACCOUNT_NAME = "Antigravity"
@@ -21,10 +20,16 @@ fn runs_on_it(): String[] = ["antigravity", "acp-antigravity"]
 enum AccountError {
   /// The text is one JSON object, which a client reads.
   Refuses "invocation_failed" { code: String, message: String } says "handler error: ${refusal_json(code, message)}"
+  /// `retry`: how to go on, or `true` for the same call again.
+  Troubled "invocation_failed" { code: String, message: String, retry: Json } says "handler error: ${trouble_json(code, message, retry)}"
   Misread "invocation_failed" { why: String } says "serialization error: ${why}"
 }
 fn refusal_json(code: String, message: String): String {
   const j: Json = { code, message }
+  return j.text()
+}
+fn trouble_json(code: String, message: String, retry: Json): String {
+  const j: Json = { code, message, retry }
   return j.text()
 }
 fn check_family(harness: String?) throws AccountError {
@@ -58,7 +63,7 @@ export fn describe as "provider::antigravity::accounts::describe"(): {
   can_own: Bool,
   /// Who holds them while it doesn't.
   via: String?,
-} metadata { internal: true } = { contract: 1, families: [{ id: PROVIDER, name: ACCOUNT_NAME, multi: false, sign_in: [], can: can(), runs: runs_on_it() }], owner: true, can_own: true }
+} metadata { internal: true } = { contract: 1, families: [{ id: PROVIDER, name: ACCOUNT_NAME, multi: false, sign_in: [PasteCode], can: can(), runs: runs_on_it() }], owner: true, can_own: true }
 
 /// Whether a family can run now (contract §2.1).
 enum FamilyState { Ready "ready", NeedsOne "sign_in", Install "install", Unavailable "unavailable" }
@@ -134,12 +139,12 @@ fn family(): AccountFamily {
     detail: missing,
     runs: runs_on_it(),
     multi: false,
-    sign_in: [],
+    sign_in: [PasteCode],
     can: can(),
     default: Some(Some(ONLY)),
     revision: revision(),
     accounts: [a],
-    sign_ins: [],
+    sign_ins: sign_in_summaries(),
   }
 }
 /// Who it was when somebody could tell last: likelier than nothing.
@@ -255,17 +260,17 @@ type SignIn = {
   email: String?,
   choices: { id: String, name: String, description: String }[]?,
   terminal: { output: String, output_start: Int, cols: Int?, rows: Int? }?,
-  problem: { code: String, message: String, retry: GoOn }?,
+  problem: Problem?,
   /// State `done`: the account signed in.
-  result: { account: String, created: Bool, default: Bool, name: String, email: String?, organization: String?, plan: String? }?,
+  result: SignedInAs?,
 }
+type SignedInAs = { account: String, created: Bool, default: Bool, name: String, email: String?, organization: String?, plan: String? }
 /// Who may open the sign-in page on the engine's computer.
 enum OpensIn { NoBrowser "none", OnHost "host" }
 /// How a client offers to go on after a problem.
 enum GoOn { AnotherInput "input", NewLink "new_link", NoWay "none" }
 /// What a value passed to a sign-in is.
 enum InputAs { ACode "code", AnAddress "page_address", AKey "key", AChoice "choice", TerminalKeys "terminal" }
-/// No sign-in can be under way, so each one that somebody asks for is over.
 const IS_OVER = Refuses { code: "gone", message: "This sign-in is over: start it again." }
 
 /// Sign an account in with the harness's own CLI, run in a hidden terminal: answers a SignIn with the page to open (and the code to type on it) once the CLI shows it, within 45 s. Without account it makes a new one, for which client_ref is required; that account goes again when the sign-in ends without done. For an account signing in already it replaces that sign-in; with the client_ref of one under way it answers that one. Errors: not_supported, not_installed, unknown_account, shape_unavailable (with next, the shape to offer), busy, failed.
@@ -286,7 +291,7 @@ export fn sign_in_start as "provider::antigravity::accounts::sign_in::start"(
   ..
 ): SignIn metadata { internal: true } throws AccountError misread (why) => Misread { why } {
   check_family(Some(harness))
-  throw Refuses { code: "not_supported", message: "${ACCOUNT_NAME} can't be signed in this way." }
+  return begin_sign_in(account, shape, browser, client_ref)
 }
 /// A sign-in now, or with version as soon as it is past that one, waiting at most wait_ms (up to 25000). One that ended is kept for 60 s, then the error is gone.
 export fn sign_in_status as "provider::antigravity::accounts::sign_in::status"(
@@ -299,7 +304,9 @@ export fn sign_in_status as "provider::antigravity::accounts::sign_in::status"(
   ..
 ): SignIn metadata { internal: true } throws AccountError misread (why) => Misread { why } {
   check_family(Some(harness))
-  throw IS_OVER
+  const l = listed(login_id)
+  const after = version ?> { Some(v) => v, None => { return l.sign_in } }
+  return sign_in_when(l.sign_in.login_id, l.sign_in, min(max(wait_ms.or(0), 0), 25000), x => x.sign_in.version > after || is_over(x.sign_in.state))
 }
 /// Give a sign-in the code its page shows, or the key, and answer once the CLI checked it (up to 60 s). Never logged, kept or sent back. Errors: invalid_code and invalid_key (retry: input, it still waits), rejected and expired (retry: new_link), gone, failed.
 export fn sign_in_input as "provider::antigravity::accounts::sign_in::input"(
@@ -311,7 +318,7 @@ export fn sign_in_input as "provider::antigravity::accounts::sign_in::input"(
   ..
 ): SignIn metadata { internal: true } throws AccountError misread (why) => Misread { why } {
   check_family(Some(harness))
-  throw IS_OVER
+  return give_code(login_id, secret_value, as)
 }
 /// Stop a sign-in, its CLI and every process of its group, and remove the account made for it. Answers how it ended: done when it finished all the same.
 export fn sign_in_cancel as "provider::antigravity::accounts::sign_in::cancel"(harness: String, login_id: String, ..): {
@@ -319,7 +326,7 @@ export fn sign_in_cancel as "provider::antigravity::accounts::sign_in::cancel"(h
   state: SignInState,
 } metadata { internal: true } throws AccountError misread (why) => Misread { why } {
   check_family(Some(harness))
-  throw IS_OVER
+  return { state: cancel_sign_in(login_id) }
 }
 
 enum SwitchState { Switched "switched", WaitsFor "waiting", Unchanged "unchanged" }
@@ -377,6 +384,7 @@ export fn remove as "provider::antigravity::accounts::remove"(
   check_family(Some(harness))
   if account.trim() != ONLY { return { removed: false } }
   using t = turn("sign out") then t.give()
+  if live_sign_in() != None { throw Refuses { code: "signing_in", message: "This account is signing in: cancel that first." } }
   if identity().held == HasNone { return { removed: false } }
   const why = sign_out()
   UsageRead.delete("")
@@ -414,6 +422,11 @@ fn tell_change(change: ChangeKind) {
   on_changed(PROVIDER, change, Some(ONLY), None, None)
   // Another account has other models, and none has none.
   if change == Accounts { redeclare() }
+}
+
+fn tell_sign_in(s: SignIn) {
+  Revision.set("", revision() + 1)
+  on_changed(PROVIDER, ASignIn, Some(ONLY), Some(s.login_id), Some(s.state))
 }
 
 /// When somebody read the accounts last, and how they looked then, without what a clock changes.

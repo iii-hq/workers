@@ -1,0 +1,85 @@
+// The loop that takes the samples: each second while somebody observes `system::on-sample`, and every 10 seconds otherwise. A
+// sample falls into the middle of its slot of the clock, so that a late one never lands in the next.
+
+/// Who observes, by the event and the id of the observer. The value says whether it was told something.
+resource Watchers = groups<Bool>() aside
+fn bell(): Mailbox<Bool> = mailbox("sampler")
+fn ring() { const n = bell().put(true) }
+
+/// One call per sample of the machine: { at, values: { <key>: number } } with the keys of system::history. Observed, the worker samples every second and each new observer gets the current sample at once; unobserved, every 10 seconds. Takes no args. Only the system worker calls it.
+export event on_sample as "on-sample"(
+  /// When it was taken, ms since the epoch.
+  at: Int,
+  /// Every series known this time: `cpu`, `ram`, `swap`, `gpu`, `vram`, `space`, `psi.cpu`, `psi.mem`, `psi.io`, `battery` (%), `load`, `temp` (°C), `power.gpu` (every GPU), `power.cpu` (W), `disk.read`, `disk.write`, `net.rx`, `net.tx` (bytes a second), and `<key>:<device>` per device (`cpu:3`, `temp:nvme0`, `temp:gpu:card1`, `fan:gpu:card1` in RPM, `power.gpu:card1`). A series with no value this time is absent.
+  values: Map<String, Float>,
+) for ()
+joins (id, asked) => {
+  Watchers.set("on-sample", id, false)
+  greet_sample(id) with { wait: false }
+}
+leaves (id, asked) => {
+  Watchers.delete("on-sample", id)
+  ring()
+}
+fn watched(event_: String): Bool = !Watchers.keys(event_).is_empty()
+fn sample_observed(): Bool = watched("on-sample")
+
+fn sample_values(r: Reading): Map<String, Float> {
+  let out: Map<String, Float> = map()
+  for key in series_of(devices()) { out.fill(key, rounded(r.values.get(key), places_of(key))) }
+  return out
+}
+
+/// Tells one observer alone, as soon as the engine lets it hear something. False when it is gone.
+fn tell_one(event_: String, id: String, payload: Json): Bool {
+  for attempt in 1..20 {
+    if Watchers.get(event_, id) == None { return false }
+    const e = call("system::${event_}", payload) with { through: id, timeout: 5000 } ?> { Ok(_) => { return true }, Err(e) => e }
+    if e.code != "OBSERVER_NOT_ACTIVE" {
+      log.debug("publish failed", { event: event_, error: e.message })
+      return false
+    }
+    sleep(25 * attempt)
+  }
+  return false
+}
+/// A new observer gets a sample of its own at once.
+fn greet_sample(id: String) {
+  const r = take_sample(true)
+  const told = tell_one("on-sample", id, { at: r.at, values: sample_values(r) })
+  ring()
+}
+
+/// How long until the middle of the next slot that is at least half an interval after the last sample.
+fn until_next(last: Int, interval: Int, at: Int): Int {
+  const slot = slot_of(last + interval - 1, interval)
+  return max(0, slot * interval + interval / 2 - at)
+}
+fn sample_on() {
+  while true {
+    const last = Last.get("").map(r => r.at).or(0)
+    const wait = until_next(last, if sample_observed() { observed_every() } else { idle_every() }, now())
+    // Somebody came or went, or the settings are others: then the time is another one.
+    if wait > 0 && bell().take(wait).is_some() { continue }
+    if Last.get("").map(r => r.at).or(0) != last { continue }
+    const fine = sample_observed()
+    const r = take_sample(fine)
+    if fine { on_sample(r.at, sample_values(r)) }
+  }
+}
+
+fn start() {
+  if !Proc.at("stat").exists() { throw OnlyLinux }
+  const d = discover()
+  show_screen(d)
+  spawn sample_on()
+  spawn scan_on()
+}
+enum StartError { OnlyLinux "invocation_failed" says "this build of the system worker reads /proc and /sys, so it runs on Linux only" }
+
+test "samples fall into the middle of a slot" {
+  expect until_next(10500, 1000, 10600) == 900
+  expect until_next(10900, 1000, 10900) == 600
+  expect until_next(15000, 10000, 15001) == 9999
+  expect until_next(0, 1000, 99000) == 0
+}

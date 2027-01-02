@@ -6345,15 +6345,13 @@
         "type": "object",
         "properties": {
           "provider": {
-            "type": "string",
-            "description": "The provider whose slice changed."
+            "type": "string"
           },
           "count": {
             "type": "integer",
             "title": "Count",
             "minimum": 0,
-            "x-iii-rule": "it >= 0",
-            "description": "How many models the slice holds."
+            "x-iii-rule": "it >= 0"
           }
         },
         "required": [
@@ -6738,15 +6736,13 @@
         "type": "object",
         "properties": {
           "provider": {
-            "type": "string",
-            "description": "The provider whose slice changed."
+            "type": "string"
           },
           "count": {
             "type": "integer",
             "title": "Count",
             "minimum": 0,
-            "x-iii-rule": "it >= 0",
-            "description": "How many models the slice holds."
+            "x-iii-rule": "it >= 0"
           }
         },
         "required": [

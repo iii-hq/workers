@@ -85,7 +85,7 @@ export fn ticket_create as "ticket::create"(
   /// The day it should be done, `YYYY-MM-DD`.
   due_at: String?,
   /// What done means: one line each, something that can be checked ("Refuses a wrong signature").
-  criteria: Json[]?,
+  criteria: CriterionSaid[]?,
   /// Tickets it comes after (uuid or key), at most 10, of any project. It only informs: nothing is held back.
   after: String[]?,
   /// Who is making the change. Defaults to `user`.
@@ -137,7 +137,7 @@ export fn ticket_update as "ticket::update"(
   /// The day it should be done, `YYYY-MM-DD`, or null to clear it.
   due_at: String??,
   /// Replaces the whole list of what done means. An entry with the same words as one there keeps whether it is met and its proof; with other words, whatever its id, it is a new one, not met.
-  criteria: Json[]?,
+  criteria: CriterionSaid[]?,
   /// Replaces the tickets it comes after (uuid or key), at most 10, of any project; `[]` empties the list. Prefer add_after / remove_after: they edit the ones it has when the write runs. Refused when one of them already comes after this ticket. It only informs: nothing is held back.
   after: String[]?,
   /// Tickets (uuid or key) to put at the end of the ones it comes after, refused as `after` refuses them; one already there is skipped. Applied after `after` and `remove_after`.

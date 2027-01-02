@@ -232,7 +232,7 @@ fn not_sent(payload: Json, why: String): Sent = Sent { payload, failure: Some(wh
 
 fn dispatch_to_target(b: Binding, event: Json): Sent {
   const t = b.target
-  if t.function_id != SEND_ID { return call_target(b, inject_at(t.payload.or({}), t.event_into.or(DEFAULT_EVENT_INTO), event)) }
+  if t.function_id != SEND_ID { return call_observed_target(b, inject_at(t.payload.or({}), t.event_into.or(DEFAULT_EVENT_INTO), event)) }
   const origin: Json = { notification: true, binding: b.id }
   const whole = read_origin_report(b) ?> { Some(report) => origin.and("child_report", report), None => origin }
   // The same event with the same number adds nothing new to the transcript. Its record has another id for that reason.
@@ -264,7 +264,7 @@ fn target_refused(b: Binding, target: String): String? {
   }
 }
 /// Calls the function with all that holds for the session now, as if its turn had made the call.
-fn call_target(b: Binding, projected: Json): Sent execution { in_order } {
+fn call_observed_target(b: Binding, projected: Json): Sent execution { in_order } {
   const target = b.target.function_id
   const session = b.owner.session_id
   target_refused(b, target) ?> { Some(why) => return not_sent(projected, why), None => {} }

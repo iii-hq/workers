@@ -1,0 +1,96 @@
+// The stacks of `iii compose` among the processes: a daemon calls itself `iii:c:<namespace>`, and its engine `iii:e:<namespace>`.
+
+fn titled(p: Proc_, prefix: String): String? = [p.argv.first().or(p.name), p.name].map(n => n.words().first().filter(w => w.starts_with(prefix) && w != prefix)).compact().first().map(w => w.after(prefix))
+fn daemon_namespace(p: Proc_): String? = titled(p, "iii:c:")
+fn engine_namespace(p: Proc_): String? = titled(p, "iii:e:")
+/// A standalone engine is the `iii` program itself with a socket of its own.
+fn is_engine(p: Proc_): Bool = engine_namespace(p) != None || p.name == "iii"
+
+fn compose_file(p: Proc_): String? {
+  let file: String? = None
+  let next = false
+  for a in p.argv.skip(1) {
+    if next { file = Some(a) } else if a.starts_with("--file=") { file = Some(a.after("=")) }
+    next = !next && (a == "-f" || a == "--file")
+  }
+  return file ?> {
+    Some(f) => Some(if f.starts_with("/") { f } else { p.cwd.map(c => "${c}/${f}").or(f) })
+    None => p.cwd.map(c => "${c}/worker-compose.yaml").filter(f => is_file(f))
+  }
+}
+fn is_file(path: String): Bool = script("[ -f \"$1\" ]", [path], 5000, None) ?> { Ok(r) => r.exit_code == Some(0), Err(_) => false }
+fn port_of(url: String): Int? {
+  const rest = url.split_once("://").map(p => p.after).or(url)
+  const place_ = rest.split_match("[/?#]").first()?
+  return place_.slice(place_.last_index_of(":")? + 1, place_.len()).int()
+}
+
+type Group = { name: String, pid: Int, ports: Int[] }
+/// Each daemon with its engine and its workers. Where it runs in tmux is told by who knows the panes.
+fn stacks(s: Scanned): ComposeStack[] = s.table.procs.values().filter(p => daemon_namespace(p) != None).map(p => stack_of(s, p)).sorted_by(c => c.pid).sorted_by(c => c.namespace)
+fn stack_of(s: Scanned, daemon: Proc_): ComposeStack {
+  let engine: { pid: Int, ports: Int[] }? = None
+  let url: String? = None
+  let groups: Map<String, Group> = map()
+  for child in s.table.children.get(daemon.pid).or([]) {
+    const p = s.table.procs.get(child) ?> { Some(p) => p, None => continue }
+    const below = subtree(s.table, child, 8)
+    if engine_namespace(p) != None {
+      engine = Some({ pid: child, ports: ports_of(s, below) })
+      continue
+    }
+    // A process belongs to the worker that its environment names, else to that of its parent.
+    let owner: Map<Int, String> = map()
+    for pid in below {
+      const e = s.env.get(pid)
+      if url == None { url = e.then(x => x.engine_url) }
+      const parent = s.table.procs.get(pid).map(x => x.ppid).or(0)
+      const name = [e.then(x => x.worker), owner.get(parent)].compact().first().or(p.name)
+      owner.set(pid, name)
+      const g = groups.get(name).or({ name, pid, ports: [] })
+      groups.set(name, { ..g, ports: g.ports.concat(ports_of(s, [pid])).unique().sorted() })
+    }
+  }
+  return {
+    namespace: daemon_namespace(daemon).or(""), pid: daemon.pid, project_dir: Some(daemon.cwd), compose_file: Some(compose_file(daemon)),
+    engine: Some(engine.map(e => ComposeEngine { pid: e.pid, ports: e.ports, ws_port: Some(ws_port(url, e.ports)) })),
+    workers: groups.values().sorted_by(g => g.name).map(g => ComposeWorker { name: g.name, pid: g.pid, ports: g.ports }), location: Some(None),
+  }
+}
+fn ports_of(s: Scanned, pids: Int[]): Int[] = s.sockets.filter(o => pids.contains(o.pid)).map(o => o.port).unique().sorted()
+/// The port that the workers were given, or the one in the range that an engine takes by itself.
+fn ws_port(url: String?, ports: Int[]): Int? = [url.then(u => port_of(u)).filter(p => ports.contains(p)), ports.find(p => p >= 49134 && p <= 49199)].compact().first()
+
+type Owner = { role: ListenerRole, worker: String?, compose: String? }
+fn owner_of(s: Scanned, pid: Int): Owner {
+  let compose: String? = None
+  let worker: String? = None
+  for p in lineage(s.table, pid) {
+    compose = s.table.procs.get(p).then(x => daemon_namespace(x))
+    if compose != None { break }
+    if worker == None { worker = s.env.get(p).then(e => e.worker) }
+  }
+  const role = s.table.procs.get(pid) ?> {
+    Some(p) if daemon_namespace(p) != None => Compose
+    Some(p) if is_engine(p) => Engine
+    _ => if worker != None { Worker } else { Other }
+  }
+  return { role, worker, compose }
+}
+
+test "a stack with its engine and two workers" {
+  const all = [
+    Proc_ { pid: 10, ppid: 1, name: "iii:c:shop", argv: ["iii:c:shop", "-f", "/srv/shop/c.yaml"], cwd: Some("/srv/shop") },
+    Proc_ { pid: 11, ppid: 10, name: "iii:e:shop", argv: ["iii:e:shop"], cwd: None },
+    Proc_ { pid: 12, ppid: 10, name: "sh", argv: ["sh"], cwd: None },
+    Proc_ { pid: 13, ppid: 12, name: "node", argv: ["node"], cwd: None },
+  ]
+  const sockets = [Owned { port: 49135, address: "0.0.0.0", family: Ipv4, pid: 11 }, Owned { port: 3000, address: "::", family: Ipv6, pid: 13 }]
+  let env_: Map<Int, IiiEnv> = map()
+  env_.set(12, { worker: Some("web"), engine_url: Some("ws://127.0.0.1:49135/x") })
+  const s = Scanned { at: 0, panes: "", table: table_of(all), sockets, env: env_, error: None }
+  const c = stacks(s)[0]
+  expect c.namespace == "shop" && c.compose_file == Some(Some("/srv/shop/c.yaml")) && c.engine == Some(Some({ pid: 11, ports: [49135], ws_port: Some(Some(49135)) }))
+  expect c.workers == [{ name: "web", pid: 12, ports: [3000] }]
+  expect owner_of(s, 13) == { role: Worker, worker: Some("web"), compose: Some("shop") } && owner_of(s, 11).role == Engine && owner_of(s, 10).role == Compose
+}

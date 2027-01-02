@@ -1,0 +1,3 @@
+Done, in /home/user/wfx/voice/iii: settings, problems, steps, agreed, router and address calls, models list/download/remove/inspect, languages, detector, transcribe, speak, speech::prepare (without Markdown), dictation.
+Left, by file of the original: cleanup.rs, rewrite.rs, spoken_names.rs, speech_text.rs (needs Markdown), summary.rs and functions/speech_summarize.rs, live.rs, choices.rs and functions/choices.rs, functions/voices.rs, host_voices.rs, functions/setup.rs, functions/doctor.rs, compose.rs (standing of a worker), hotkey.rs, call/*, functions/call.rs, talk/*, functions/talk.rs, the external command of whisper_cpp.rs, the sweep of models.rs.
+First: the worker voice-models (voice.md), then choices.rs, which the page needs for its setup.

@@ -1,0 +1,142 @@
+// What a step reads of a conversation: the active path from the latest record of a compaction, or from the tail that it kept, in place of
+// every page. Whenever it can't be proven that this is all that the step would see on the whole path, the whole path is read:
+// - the record has no summary, or the start of its tail is not on the path;
+// - a `message_order` names an entry outside of what was read;
+// - the watermark of the step before is outside, or, without one, something that this step wrote already;
+// - the lookup of the first `runtime_context` failed, or the session-manager did not say where it began to read;
+// - the branch was switched while the pages were read.
+// A session-manager that does not know `start_at` answers without `start_offset`: its pages are the whole path.
+
+const PATH_PAGE = 500
+
+/// `partial`: the read began after the root.
+type ContextPath = { entries: LoadedEntry[], partial: Bool }
+enum PathRead { WholePath { entries: LoadedEntry[] }, PathSlice { entries: LoadedEntry[] }, NeedsWhole }
+
+/// `watermark`: of the step before. `own_entries`: what this step writes; an attempt before may have left them.
+fn read_context_path(session_id: String, watermark: String?, own_entries: String[]): ContextPath throws HarnessError {
+  path_slice(session_id, watermark, own_entries) ?> {
+    Ok(r) => r ?> {
+      Some(p) => { return p }
+      None => {}
+    }
+    Err(e) if e.message.contains("session/invalid_cursor") => log.debug("context read restarted after a branch switch", { session_id })
+    Err(e) => throw e
+  }
+  return { entries: rest_of_path(session_id, path_page(session_id, {})), partial: false }
+}
+fn path_slice(session_id: String, watermark: String?, own_entries: String[]): ContextPath? throws HarnessError {
+  const from = path_from_compaction(session_id)
+  const slice = from ?> {
+    WholePath { entries } => { return Some({ entries, partial: false }) }
+    NeedsWhole => { return None }
+    PathSlice { entries } => entries
+  }
+  if !shows_all(session_id, watermark, own_entries, slice) { return None }
+  const last_ = slice.last()?
+  const aid = first_context_aid(session_id, last_.entry_id) ?> {
+    Ok(a) => a
+    Err(e) => {
+      log.debug("runtime_context lookup failed; reading the whole path", { session_id, error: e.message })
+      return None
+    }
+  }
+  const first_ = aid ?> { NotPlaced => { return None }, NoAid => [], Aid { entry } => if slice.any(e => e.entry_id == entry.entry_id) { [] } else { [entry] } }
+  log.debug("context read from the latest compaction record", { session_id, entries: slice.len() })
+  return Some({ entries: first_.concat(slice), partial: true })
+}
+
+fn path_page(session_id: String, more: Json): Json throws HarnessError {
+  const asked_: Json = { session_id, include_custom: true, limit: PATH_PAGE }
+  return ask_sessions("session::messages", more.over(asked_))
+}
+fn entries_on(page: Json, session_id: String): LoadedEntry[] = page.items_at("messages").map(j => {
+  const e = entry_in(j)
+  if e == None { log.warn("skipping unparseable session entry", { session_id, error: j.misread<LoadedEntry>().or("its message lacks what its role needs") }) }
+  return e
+}).compact()
+/// The entries of this page and of all after it.
+fn rest_of_path(session_id: String, page: Json): LoadedEntry[] throws HarnessError {
+  let all = entries_on(page, session_id)
+  let seen: Set<String> = set()
+  let next = filled(page.text_at("next_cursor"))
+  while true {
+    const cursor = next ?> { Some(c) => c, None => { return all } }
+    refuse_again(seen, cursor, session_id)
+    seen.add(cursor)
+    const p = path_page(session_id, { cursor })
+    all = all.concat(entries_on(p, session_id))
+    next = filled(p.text_at("next_cursor"))
+  }
+}
+fn refuse_again(seen: Set<String>, cursor: String, session_id: String) throws HarnessError {
+  if seen.has(cursor) { throw Dependency { why: "session::messages repeated cursor while loading ${session_id}" } }
+}
+
+fn path_from_compaction(session_id: String): PathRead throws HarnessError {
+  // A full page, so that a conversation that was never compacted takes no more calls than a plain read.
+  const first_ = path_page(session_id, { start_at: { latest_custom_type: COMPACTION_RECORD } })
+  if first_.int_at("start_offset").or(0) == 0 { return WholePath { entries: rest_of_path(session_id, first_) } }
+  const record = entries_on(first_, session_id).first().filter(e => is_custom(e, COMPACTION_RECORD)) ?> { Some(r) => r, None => { return NeedsWhole } }
+  const data = custom_data(record)
+  if data.text_at("summary") == None { return NeedsWhole }
+  const tail = data.get("tail_start_entry_id") ?> { Some(t) => t, None => { return NeedsWhole } }
+  if tail == null { return checked_slice(rest_of_path(session_id, first_)) }
+  const from = tail.string() ?> { Some(t) => t, None => { return NeedsWhole } }
+  const before = path_before(session_id, from, record.entry_id)
+  const head = before ?> { Some(h) => h, None => { return NeedsWhole } }
+  const all = head.entries.concat(rest_of_path(session_id, first_))
+  return if head.partial { checked_slice(all) } else { WholePath { entries: all } }
+}
+/// From the kept tail up to the record, without it. Not `partial` when the tail is off the path: then the read began at the root. None when
+/// the record does not follow.
+fn path_before(session_id: String, tail: String, record_id: String): ContextPath? throws HarnessError {
+  let page = path_page(session_id, { start_at: { entry_id: tail } }) ?> { Ok(p) => p, Err(_) => { return None } }
+  let head = entries_on(page, session_id)
+  const partial = head.first().map(e => e.entry_id == tail).or(false)
+  let seen: Set<String> = set()
+  while true {
+    head.find_index(e => e.entry_id == record_id) ?> { Some(at) => { return Some({ entries: head.take(at), partial }) }, None => {} }
+    const cursor = filled(page.text_at("next_cursor"))?
+    refuse_again(seen, cursor, session_id)
+    seen.add(cursor)
+    page = path_page(session_id, { cursor })
+    head = head.concat(entries_on(page, session_id))
+  }
+}
+/// A record that was written while this was read opens the window, so it has to open inside of what was read.
+fn checked_slice(entries: LoadedEntry[]): PathRead = if opens_inside(entries) { PathSlice { entries } } else { NeedsWhole }
+fn opens_inside(entries: LoadedEntry[]): Bool {
+  const data = entries.filter(e => is_custom(e, COMPACTION_RECORD)).last().map(e => custom_data(e)) ?> { Some(d) => d, None => { return true } }
+  if data.text_at("summary") == None { return false }
+  const tail = data.get("tail_start_entry_id") ?> { Some(t) => t, None => { return false } }
+  return tail == null || tail.string().map(t => entries.any(e => e.entry_id == t)).or(false)
+}
+fn orders_inside(entries: LoadedEntry[]): Bool {
+  const ids = entries.map(e => e.entry_id)
+  return entries.filter(e => is_custom(e, MESSAGE_ORDER)).map(e => custom_data(e)).all(d => d.text_at("after").map(a => ids.contains(a)).or(true) && d.items_at("moved").map(m => m.string()).compact().all(m => ids.contains(m)))
+}
+fn shows_all(session_id: String, watermark: String?, own_entries: String[], slice: LoadedEntry[]): Bool throws HarnessError {
+  if !orders_inside(slice) { return false }
+  watermark ?> { Some(w) => { return slice.any(e => e.entry_id == w) }, None => {} }
+  for id in own_entries.filter(o => !slice.any(e => e.entry_id == o)) {
+    if stored_entry(session_id, id) != None { return false }
+  }
+  return true
+}
+/// `NotPlaced`: the answer does not show that the lookup found its place.
+enum ContextAid { NotPlaced, NoAid, Aid { entry: LoadedEntry } }
+fn first_context_aid(session_id: String, last_id: String): ContextAid throws HarnessError {
+  const page = path_page(session_id, { from_entry_id: last_id, limit: 1, custom_types: [RUNTIME_CONTEXT], start_at: { first_custom_type: RUNTIME_CONTEXT } })
+  if page.int_at("start_offset") == None { return NotPlaced }
+  return entries_on(page, session_id).first().filter(e => is_custom(e, RUNTIME_CONTEXT)) ?> { Some(entry) => Aid { entry }, None => NoAid }
+}
+
+fn made_entry(id: String, kind: String, data: Json): LoadedEntry = { entry_id: id, custom: Some({ custom_type: kind, data: Some(Some(data)) }) }
+test "a slice is used only when it shows what the whole path would" {
+  const record = made_entry("r", COMPACTION_RECORD, { summary: "s", tail_start_entry_id: "a" })
+  const a = LoadedEntry { entry_id: "a" }
+  expect opens_inside([a, record]) && !opens_inside([record]) && opens_inside([a])
+  expect !opens_inside([a, made_entry("r", COMPACTION_RECORD, { tail_start_entry_id: null })]) && !opens_inside([a, made_entry("r", COMPACTION_RECORD, { summary: "s" })])
+  expect orders_inside([a, made_entry("o", MESSAGE_ORDER, { after: "a", moved: ["o"] })]) && !orders_inside([a, made_entry("o", MESSAGE_ORDER, { after: "x" })]) && !orders_inside([a, made_entry("o", MESSAGE_ORDER, { moved: ["x"] })])
+}

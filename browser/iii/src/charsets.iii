@@ -1,0 +1,72 @@
+// The text of a page in the encoding that it says it has.
+
+type Encodings = { labels: Map<String, String>, tables: Map<String, String> }
+const ENCODINGS = read_encodings(embed("texts/encodings.json"))
+fn read_encodings(text: String): Encodings = text.json().then(j => j.read<Encodings>()).or({ labels: map(), tables: map() })
+
+/// What a browser calls the encoding with this label.
+fn encoding_named(label: String): String? = ENCODINGS.labels.get(label.trim().lower())
+
+/// How the page starts says more than its label.
+fn marked_encoding(b: Bytes): { name: String, from: Int }? {
+  const start = b.slice(0, min(b.len(), 3)).hex()
+  return if start == "efbbbf" { Some({ name: "utf-8", from: 3 }) } else if start.starts_with("fffe") { Some({ name: "utf-16le", from: 2 }) } else if start.starts_with("feff") { Some({ name: "utf-16be", from: 2 }) } else { None }
+}
+/// Without a known label it is UTF-8.
+fn decoded_body(b: Bytes, label: String?): String throws BrowserError {
+  const marked = marked_encoding(b)
+  const name = marked.map(m => m.name) ?> { Some(n) => n, None => label.then(l => encoding_named(l)).or("utf-8") }
+  const rest = marked ?> { Some(m) => b.slice(m.from, b.len()), None => b }
+  if name == "utf-8" { return lossy(rest) }
+  if name == "utf-16le" || name == "utf-16be" { return utf16_text(rest, name == "utf-16be") }
+  return ENCODINGS.tables.get(name) ?> {
+    Some(t) => by_table(rest, t.chars())
+    None => throw failed("the page is in ${name}, and this worker can not read that encoding yet")
+  }
+}
+/// Most of a page is plain, so what is plain goes over in one piece.
+fn by_table(b: Bytes, high: String[]): String {
+  let out: String[] = []
+  for piece in pieces_of(b, 4096) {
+    piece.text().filter(_t => !piece.list().any(x => int(x) > 127)) ?> {
+      Some(t) => { out.push(t) }
+      None => { out.push(piece.list().map(x => if int(x) < 128 { int(x).char() } else { high[int(x) - 128] }).join("")) }
+    }
+  }
+  return out.join("")
+}
+fn pieces_of(b: Bytes, size: Int): Bytes[] = (0..(b.len() + size - 1) / size).map(i => b.slice(i * size, min((i + 1) * size, b.len())))
+fn utf16_text(b: Bytes, big: Bool): String {
+  let out: String[] = []
+  let first = -1
+  for i in 0..b.len() / 2 {
+    const unit = if big { b.at(2 * i) * 256 + b.at(2 * i + 1) } else { b.at(2 * i + 1) * 256 + b.at(2 * i) }
+    const low = unit >= 0xdc00 && unit < 0xe000
+    if first >= 0 && low { out.push((0x10000 + (first - 0xd800) * 1024 + unit - 0xdc00).char()); first = -1; continue }
+    if first >= 0 { out.push("\u{FFFD}"); first = -1 }
+    if unit >= 0xd800 && unit < 0xdc00 { first = unit } else { out.push(if low { "\u{FFFD}" } else { unit.char() }) }
+  }
+  if first >= 0 || b.len() % 2 == 1 { out.push("\u{FFFD}") }
+  return out.join("")
+}
+
+/// `charset=` in a content type.
+fn charset_in(content_type: String?): String? = content_type.or("").split(";").map(p => p.split_once("=")).compact().find(p => p.before.trim().lower() == "charset").map(p => p.after.trim().replace_match(r"^\x22+|\x22+$", "").lower())
+/// What the page says of itself in a `<meta>`.
+fn meta_charset(b: Bytes): String? {
+  if marked_encoding(b) != None { return None }
+  const m = lossy(b.slice(0, min(b.len(), 4096))).find_match(r"(?i)<meta\s[^>]*?charset\s*=\s*[\x22']?\s*(?<label>[a-zA-Z0-9_.:-]+)")?
+  const name = encoding_named(m.label)?
+  return Some(if name.starts_with("utf-16") || name == "replacement" { "utf-8" } else { name })
+}
+
+test "pages in other encodings" {
+  const latin = "636166e92080".from_hex()?
+  expect decoded_body(latin, Some("iso-8859-1")) == "café €"
+  expect decoded_body(latin, Some("nonsense")) == "caf\u{FFFD} \u{FFFD}"
+  expect decoded_body("cff0e8".from_hex()?, Some("windows-1251")) == "При"
+  expect decoded_body("fffe41003dd800de".from_hex()?, Some("utf-8")) == "A😀"
+  expect decoded_body("8140".from_hex()?, Some("shift_jis")) throws Failed
+  expect meta_charset("<html><meta http-equiv=x content=\"text/html; charset=latin1\">".bytes()) == Some("windows-1252")
+  expect charset_in(Some("text/html; Charset=\"UTF-8\"")) == Some("utf-8")
+}

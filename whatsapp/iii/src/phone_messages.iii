@@ -1,0 +1,256 @@
+// Sending from a linked phone: texts, reactions, polls, and what is done to a message for everybody.
+
+/// What became of a message. The library does not tell to how many devices it went.
+type PhoneSent = { message_id: String, chat_id: String, recipient_fanout: Json }
+/// Keeps an original sender's namespace, including LID, for message operations.
+type MessageKeyInput = { chat_id: String, from_me: Bool, message_id: String, participant_id: String? }
+type Applied = { applied: Bool }
+fn applied(): Applied = { applied: true }
+
+type PhoneKey = { chat: String, id: String, from_me: Bool, participant: String }
+fn key_json(k: PhoneKey): Json throws Never = without_nulls({ remoteJID: k.chat, fromMe: k.from_me, ID: k.id, participant: told(Some(k.participant)) })
+fn phone_key(k: MessageKeyInput): PhoneKey throws WaError {
+  const chat = jid(k.chat_id)
+  stanza_id(k.message_id)
+  const participant = told(k.participant_id) ?> { Some(p) => jid(p), None => "" }
+  if participant != "" && !is_person(participant) { throw plain("participant_id must identify a person") }
+  if participant == "" && (is_group(chat) && !k.from_me || chat == STATUS) { throw plain("participant_id is required for this message") }
+  return { chat, id: k.message_id, from_me: k.from_me, participant }
+}
+
+type Gone = { message_id: String, chat: String, sender: String, timestamp_ms: Int, message_secret: String? }
+/// Sent once. `id`: for a change of a channel's message, which goes under the id of that message.
+fn send_out(l: Line, chat: String, message: Json, more: Json = {}): Gone throws WaError {
+  const a = ask_phone(l, "send", more.over({ chat, message }))
+  const id = text_at(a, "message_id")
+  if id == "" { throw plain("whatsapp-link gave no message id") }
+  return { message_id: id, chat: told(Some(text_at(a, "chat"))).or(chat), sender: text_at(a, "sender"), timestamp_ms: part(a, "timestamp_ms").int().or_else(() => now()), message_secret: told(Some(text_at(a, "message_secret"))) }
+}
+fn as_sent(g: Gone): PhoneSent = { message_id: g.message_id, chat_id: g.chat, recipient_fanout: null }
+fn send_plain(session_id: String, chat: String, message: Json): PhoneSent throws WaError = as_sent(send_out(phone(session_id), chat, message))
+/// The phone's own texts are in its archive too. It is too late to take the message back when that fails.
+fn send_text_kept(l: Line, chat: String, message: Json, text: String): PhoneSent throws WaError {
+  const g = send_out(l, chat, message)
+  const r = running()
+  const m = Message { sequence: 0, message_id: g.message_id, chat_id: g.chat, sender_id: if g.sender == "" { session(l.session_id).account } else { g.sender }, sender_name: None, from_me: true, timestamp_ms: g.timestamp_ms, kind: "text", text, source: "sent", status: Some("submitted") }
+  const kept_ = record(session_box(r, l.session_id), r.max_inbox_messages, [{ message: m, expires_at_ms: None, edited: false }]) ?> { Ok(_) => true, Err(_) => false }
+  if !kept_ { throw plain("message ${g.message_id} was accepted but could not be saved locally; do not resend automatically") }
+  return as_sent(g)
+}
+fn can_send(chat: String) throws WaError {
+  if !is_chat(chat) && !is_channel(chat) { throw plain("message sending requires a person, group or newsletter; status publishing is not supported") }
+}
+/// The chat is looked at first, then the connection, and the message last.
+type Aim = { line: Line, chat: String }
+fn aim(session_id: String, chat_id: String): Aim throws WaError {
+  known(session_id)
+  const chat = jid(chat_id)
+  const line = phone(session_id)
+  can_send(chat)
+  return { line, chat }
+}
+
+/// Send a text message; returns submission metadata, not delivery confirmation.
+export fn phone_send_text as "messages::send_text"(session_id: String, chat_id: String, text: String): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  const a = aim(session_id, chat_id)
+  phone_text(text, "text", 65536)
+  return send_text_kept(a.line, a.chat, { conversation: text }, text)
+}
+/// Reply quoting a text message with its original sender and stanza id.
+export fn phone_reply as "messages::reply"(session_id: String, chat_id: String, message_id: String, sender_id: String, quoted_text: String, text: String): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  const a = aim(session_id, chat_id)
+  phone_text(text, "text", 65536)
+  stanza_id(message_id)
+  const sender = jid(sender_id)
+  if !is_person(sender) { throw plain("sender_id must identify a person") }
+  phone_text(quoted_text, "quoted_text", 65536)
+  return send_text_kept(a.line, a.chat, { extendedTextMessage: { text, contextInfo: { stanzaID: message_id, participant: sender, remoteJID: a.chat, quotedMessage: { conversation: quoted_text } } } }, text)
+}
+fn edit_of(chat: String, id: String, text: String): Json throws Never = { editedMessage: { message: { protocolMessage: { key: { fromMe: true, ID: id, remoteJID: chat }, type: "MESSAGE_EDIT", editedMessage: { conversation: text }, timestampMS: now() } } } }
+/// `sender`: whose message it was, and "" for one's own.
+fn revoke_of(p: Phone, chat: String, sender: String, id: String): Json throws Never {
+  const own = sender == "" || user_of(sender) == user_of(p.account) || user_of(sender) == user_of(p.hidden_account)
+  return { protocolMessage: { type: "REVOKE", key: key_json({ chat, id, from_me: own, participant: if own || is_person(chat) { "" } else { whole(sender) } }) } }
+}
+fn user_of(j: String): String = j.before("@").before(":")
+/// Edit this account's text message in a direct or group chat.
+export fn phone_edit as "messages::edit"(session_id: String, chat_id: String, message_id: String, text: String): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  const a = aim(session_id, chat_id)
+  phone_text(text, "text", 65536)
+  stanza_id(message_id)
+  if is_channel(a.chat) { throw plain("use newsletters::edit for newsletters") }
+  return as_sent(send_out(a.line, a.chat, edit_of(a.chat, message_id, text)))
+}
+/// Revoke a message for everyone; group admins may specify its original sender.
+export fn phone_delete as "messages::delete"(
+  session_id: String, chat_id: String, message_id: String,
+  /// Set only when revoking another member's message as a group admin.
+  original_sender_id: String?,
+): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  const a = aim(session_id, chat_id)
+  if is_channel(a.chat) { throw plain("use newsletters::revoke for newsletters") }
+  stanza_id(message_id)
+  const sender = told(original_sender_id) ?> { Some(s) => jid(s), None => "" }
+  if sender != "" && (!is_group(a.chat) || !is_person(sender)) { throw plain("original_sender_id requires a group and a person") }
+  return as_sent(send_out(a.line, a.chat, revoke_of(session(session_id), a.chat, sender, message_id)))
+}
+/// Send a static geographic location.
+export fn phone_send_location as "messages::send_location"(session_id: String, chat_id: String, latitude: Float, longitude: Float, name: String?, address: String?): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  const a = aim(session_id, chat_id)
+  if !(latitude >= -90.0 && latitude <= 90.0 && longitude >= -180.0 && longitude <= 180.0) { throw plain("latitude or longitude is out of range") }
+  phone_text(said(name), "name", 1024, may_be_empty: true)
+  phone_text(said(address), "address", 4096, may_be_empty: true)
+  return as_sent(send_out(a.line, a.chat, { locationMessage: { degreesLatitude: latitude, degreesLongitude: longitude, name: said(name), address: said(address) } }))
+}
+/// Send a contact as a supplied vCard.
+export fn phone_send_contact as "messages::send_contact"(
+  session_id: String, chat_id: String, display_name: String,
+  /// A complete vCard, supplied by the caller.
+  vcard: String,
+): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  const a = aim(session_id, chat_id)
+  phone_text(display_name, "display_name", 1024)
+  phone_text(vcard, "vcard", 65536)
+  if !vcard.starts_with("BEGIN:VCARD") || !vcard.trim().ends_with("END:VCARD") { throw plain("vcard must begin with BEGIN:VCARD and end with END:VCARD") }
+  return as_sent(send_out(a.line, a.chat, { contactMessage: { displayName: display_name, vcard } }))
+}
+/// Set or remove a reaction using the original message key.
+export fn phone_react as "messages::react"(
+  session_id: String, target: MessageKeyInput,
+  /// Empty removes this account's reaction.
+  emoji: String,
+): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  const k = phone_key(target)
+  if is_channel(k.chat) { throw plain("use newsletters::react for newsletters") }
+  if !is_chat(k.chat) { throw plain("reactions require a person or group") }
+  if is_group(k.chat) && k.participant == "" { throw plain("participant_id is required for group reactions") }
+  phone_text(emoji, "emoji", 64, may_be_empty: true)
+  return send_plain(session_id, k.chat, { reactionMessage: { key: key_json(k), text: emoji, senderTimestampMS: now() } })
+}
+
+// ── polls
+
+fn poll_options(options: String[], least: Int) throws WaError {
+  if options.len() < least || options.len() > 12 { throw plain("provide ${least} to 12 poll options") }
+  let seen: String[] = []
+  for o in options {
+    phone_text(o, "poll option", 100)
+    if seen.contains(o) { throw plain("poll options must be unique") }
+    seen.push(o)
+  }
+}
+/// Create a poll and return the secret needed to process votes.
+export fn phone_send_poll as "messages::send_poll"(session_id: String, chat_id: String, name: String, options: String[], selectable_count: Count): { message: PhoneSent, message_secret_base64: String } throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  phone_text(name, "name", 255)
+  poll_options(options, 2)
+  if selectable_count < 1 || selectable_count > options.len() { throw plain("selectable_count must be between 1 and the option count") }
+  const chat = jid(chat_id)
+  if !is_chat(chat) { throw plain("polls require a person or group") }
+  const g = send_out(phone(session_id), chat, { pollCreationMessage: { name, options: options.map(o => { optionName: o }), selectableOptionsCount: selectable_count } }, { new_secret: true })
+  return { message: as_sent(g), message_secret_base64: g.message_secret ?> { Some(s) => s, None => throw plain("whatsapp-link gave no poll secret") } }
+}
+/// Submit or clear a poll selection using the poll's original secret.
+export fn phone_vote as "messages::vote_poll"(session_id: String, chat_id: String, message_id: String, creator_id: String, message_secret_base64: String, option_names: String[]): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  const chat = jid(chat_id)
+  if !is_chat(chat) { throw plain("polls require a person or group") }
+  const creator = jid(creator_id)
+  if !is_person(creator) { throw plain("creator_id must identify a person") }
+  stanza_id(message_id)
+  poll_options(option_names, 0)
+  const secret = bytes_in(message_secret_base64, 32) ?> { Ok(b) if b.len() == 32 => b, _ => throw plain("message_secret_base64 must encode 32 bytes") }
+  const a = ask_phone(phone(session_id), "vote", { chat, creator, message_id, secret: secret.base64(), options: option_names })
+  return { message_id: text_at(a, "message_id"), chat_id: told(Some(text_at(a, "chat"))).or(chat), recipient_fanout: null }
+}
+
+// ── for everybody
+
+enum PinTime { Hours24 "hours24", Days7 "days7", Days30 "days30" }
+fn phone_target(session_id: String, target: MessageKeyInput): PhoneKey throws WaError {
+  known(session_id)
+  const k = phone_key(target)
+  if !is_chat(k.chat) { throw plain("message actions require a person or group") }
+  return k
+}
+fn pin_of(k: PhoneKey, type_: String, seconds: Int): Json throws Never = { pinInChatMessage: { key: key_json(k), type: type_, senderTimestampMS: now() }, messageContextInfo: { messageAddOnDurationInSecs: seconds } }
+/// Pin a message for all participants for 24 hours, 7 days or 30 days.
+export fn phone_pin_message as "messages::pin"(session_id: String, target: MessageKeyInput, duration: PinTime): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  const k = phone_target(session_id, target)
+  return send_plain(session_id, k.chat, pin_of(k, "PIN_FOR_ALL", 86400 * (duration ?> { Hours24 => 1, Days7 => 7, Days30 => 30 })))
+}
+/// Unpin a message for all participants.
+export fn phone_unpin_message as "messages::unpin"(session_id: String, target: MessageKeyInput): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  const k = phone_target(session_id, target)
+  return send_plain(session_id, k.chat, pin_of(k, "UNPIN_FOR_ALL", 0))
+}
+/// Keep or unkeep a disappearing message for all participants.
+export fn phone_keep as "messages::keep"(session_id: String, target: MessageKeyInput, keep: Bool): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  const k = phone_target(session_id, target)
+  return send_plain(session_id, k.chat, { keepInChatMessage: { key: key_json(k), keepType: if keep { "KEEP_FOR_ALL" } else { "UNDO_KEEP_FOR_ALL" }, timestampMS: now() } })
+}
+
+// ── receipts
+
+fn receipt(session_id: String, chat_id: String, message_ids: String[], sender_id: String?, kind: String): Applied throws WaError {
+  known(session_id)
+  const chat = jid(chat_id)
+  const sender = told(sender_id) ?> { Some(s) => jid(s), None => "" }
+  if sender != "" && !is_person(sender) { throw plain("sender_id must identify a person") }
+  if sender == "" && (is_group(chat) || chat == STATUS) { throw plain("sender_id is required for group or status receipts") }
+  if message_ids.len() < 1 || message_ids.len() > 256 { throw plain("provide 1 to 256 message_ids") }
+  for id in message_ids { stanza_id(id) }
+  ask_phone(phone(session_id), "mark", { chat, sender, message_ids, type: kind, timestamp_ms: now() })
+  return applied()
+}
+/// Send read receipts for specific messages, respecting native privacy settings.
+export fn phone_mark_read as "messages::mark_read"(session_id: String, chat_id: String, message_ids: String[], sender_id: String?): Applied throws WaError misread (why) => Bad { why: MISFIT } = receipt(session_id, chat_id, message_ids, sender_id, "read")
+/// Send played receipts for specific voice or video messages.
+export fn phone_mark_played as "messages::mark_played"(session_id: String, chat_id: String, message_ids: String[], sender_id: String?): Applied throws WaError misread (why) => Bad { why: MISFIT } = receipt(session_id, chat_id, message_ids, sender_id, "played")
+/// Request rejection using the call ID, peer and creator from an incoming call event
+export fn phone_reject_call as "calls::reject"(session_id: String, call_id: String, peer: String, call_creator: String): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  phone_text(call_id, "call_id", 256)
+  const from = jid(peer)
+  const creator = jid(call_creator)
+  if !is_person(from) || !is_person(creator) || whole(from) != whole(creator) { throw plain("call rejection requires peer and call_creator to identify the same person") }
+  ask_phone(phone(session_id), "reject_call", { creator, call_id })
+  return applied()
+}
+
+// ── the archive
+
+/// Read retained messages newest first, without sending read receipts
+export fn phone_messages_list as "messages::list"(session_id: String, chat_id: String, cursor: String?, limit: Count = 50): MessagePage throws WaError misread (why) => Bad { why: MISFIT } {
+  session(session_id)
+  const r = running()
+  return messages_page(session_box(r, session_id), r.max_inbox_messages, chat_id, cursor, limit)
+}
+/// List locally captured conversations and received history; never marks chats read
+export fn phone_chats_list as "chats::list"(session_id: String, query: String?, cursor: String?, limit: Count = 100): ChatPage throws WaError misread (why) => Bad { why: MISFIT } {
+  session(session_id)
+  const r = running()
+  return chats_page(session_box(r, session_id), r.max_inbox_messages, said(query), cursor, limit)
+}
+/// Ask the primary phone for older messages before the oldest locally known message; response arrives asynchronously
+export fn phone_history as "messages::request_history"(session_id: String, chat_id: String, count: Count = 50): { request_id: String, requested_count: Int } throws WaError misread (why) => Bad { why: MISFIT } {
+  const line = phone(session_id)
+  const box = session_box(running(), session_id)
+  const chat = jid(chat_id)
+  if count < 1 || count > 100 { throw plain("count must be 1..100") }
+  const m = oldest(box, chat)
+  // The name says milliseconds, and the protocol means seconds.
+  const before = { chatJID: chat, oldestMsgID: m.message_id, oldestMsgFromMe: m.from_me, onDemandMsgCount: count, oldestMsgTimestampMS: m.timestamp_ms / 1000 }
+  const a = ask_phone(line, "send_peer", { message: { protocolMessage: { type: "PEER_DATA_OPERATION_REQUEST_MESSAGE", peerDataOperationRequestMessage: { peerDataOperationRequestType: "HISTORY_SYNC_ON_DEMAND", historySyncOnDemandRequest: before } } } })
+  return { request_id: text_at(a, "message_id"), requested_count: count }
+}
+
+test "keys and what is taken back" {
+  const p = Phone { ..phone_of({ session_id: "a", created_at_ms: 1, next_sequence: 1, backend: "whatsmeow" }), account: "5550000@s.whatsapp.net", hidden_account: "9@lid" }
+  expect part(revoke_of(p, "1@g.us", "8:1@lid", "m"), "protocolMessage.key") == { remoteJID: "1@g.us", fromMe: false, ID: "m", participant: "8@lid" }
+  expect part(revoke_of(p, "1@g.us", "9:1@lid", "m"), "protocolMessage.key") == { remoteJID: "1@g.us", fromMe: true, ID: "m" }
+  expect phone_key({ chat_id: "1@g.us", from_me: false, message_id: "m", participant_id: None }) throws Uncoded
+  expect phone_key({ chat_id: "1@g.us", from_me: false, message_id: "m", participant_id: Some("1@g.us") }) throws Uncoded
+  expect phone_key({ chat_id: "15550000@s.whatsapp.net", from_me: false, message_id: "m", participant_id: None }).participant == ""
+}

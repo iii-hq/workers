@@ -1,0 +1,253 @@
+// Linked phones: what each session is, and its way from stopped to connected and back.
+
+enum SessionStatus { PhoneStopped "stopped", PhoneStarting "starting", PhonePairing "pairing", PhoneConnected "connected", PhoneDisconnected "disconnected", PhoneStopping "stopping", PhoneLoggedOut "logged_out", PhoneFailed "failed" }
+type SessionSummary = { session_id: String, status: SessionStatus, created_at_ms: Int }
+/// Pairing material is returned only by the dedicated pairing functions.
+type PairingCode = { code: String, expires_at_ms: Int }
+type SessionMeta = { session_id: String, created_at_ms: Int, next_sequence: Int, backend: String }
+type Phone = {
+  meta: SessionMeta, status: SessionStatus,
+  /// The connection at `whatsapp-link`, and "" when there is none.
+  run: String,
+  /// Whether what the connection says still counts.
+  accepting: Bool,
+  account: String, hidden_account: String, qr: PairingCode?, pair_code: PairingCode?, pair_phone: String,
+  events: PhoneEvent[], next: Int, reserved: Int, synced: Int,
+}
+resource Phones = memory<Phone>() aside
+
+fn phone_of(m: SessionMeta): Phone = { meta: m, status: PhoneStopped, run: "", accepting: false, account: "", hidden_account: "", qr: None, pair_code: None, pair_phone: "", events: [], next: m.next_sequence, reserved: m.next_sequence, synced: 0 }
+fn change(id: String, f: (Phone) => Phone) { Phones.get(id) ?> { Some(p) => Phones.set(id, f(p)), None => {} } }
+fn summary(p: Phone): SessionSummary = { session_id: p.meta.session_id, status: p.status, created_at_ms: p.meta.created_at_ms }
+fn is_session_id(id: String): Bool = id.matches("^[A-Za-z0-9_-]{1,64}$")
+fn session(id: String): Phone throws WaError {
+  if !is_session_id(id) { throw plain("session_id must contain 1..64 letters, digits, underscores or hyphens") }
+  return Phones.get(id) ?> { Some(p) => p, None => throw plain("session not found") }
+}
+/// What each operation looks at first. An empty id is complained about only after the other fields.
+fn known(id: String) throws WaError { if id != "" { session(id) } }
+/// The connection of a session, for one call.
+fn phone(id: String): Line throws WaError {
+  const p = session(id)
+  if !p.accepting || p.status != PhoneConnected || p.run == "" { throw plain("session is not connected") }
+  const r = running()
+  return { session_id: id, run: p.run, within: patience(r), most_bytes: r.max_media_bytes }
+}
+fn session_box(r: Running, id: String): Box throws WaError = opened(r, "session:${id}", id)
+
+// ── on the disk
+
+fn write_meta(m: SessionMeta) throws WaError {
+  const j: Json = m
+  Data.at(m.session_id).at("metadata.json").write_text("${j}", mode: 384) ?> { Ok(_) => {}, Err(e) => throw plain(e.message) }
+}
+fn read_meta(id: String): SessionMeta throws WaError {
+  const f = Data.at(id).at("metadata.json")
+  const usual = f.info() ?> { Ok(Some(i)) => i.kind == Plain, _ => false }
+  if !usual || (f.allow(384) ?> { Ok(_) => false, Err(_) => true }) { throw plain("session metadata is missing or unsafe; use a new Go data_dir") }
+  const m = f.read_text() ?> { Ok(t) => json_in(t).then(j => j.read<SessionMeta>()), Err(_) => None }
+  return m.filter(m => m.backend == "whatsmeow" && m.session_id == id && m.next_sequence >= 1) ?> { Some(m) => m, None => throw plain("incompatible session storage; whatsmeow requires a new data_dir and pairing") }
+}
+/// The sessions of the last time, all of them stopped.
+fn load_sessions() throws WaError {
+  const all = Data.list() ?> { Ok(l) => l, Err(e) => throw plain(e.message) }
+  for f in all {
+    const name = f.path.split("/").last().or("")
+    if name.starts_with(".") { continue }
+    const is_folder = f.info() ?> { Ok(Some(i)) => i.kind == Folder, _ => false }
+    if !is_folder || !is_session_id(name) { throw plain("unexpected entry in session data_dir: ${name}") }
+    Phones.set(name, phone_of(read_meta(name)))
+  }
+}
+
+// ── the keys of a phone, which `whatsapp-link` keeps in the same database
+
+fn device(id: String): String = prefix_of("session:${id}", kind: "device")
+fn device_box(r: Running, id: String): Box throws WaError {
+  const bare_ = box_for(r, device(id))
+  return Box { ..bare_, dialect: discovered(bare_) }
+}
+fn store_of(b: Box): Json throws Never = { device: b.prefix, database: b.db, namespace: b.namespace, dialect: "${b.dialect}" }
+/// Only SQLite can have a file of an older version that was moved here. All of it is looked at before a key is deleted.
+fn clear_device(r: Running, id: String, within: Int) throws WaError {
+  const b = device_box(r, id)
+  let files: File[] = []
+  if b.dialect == Sqlite {
+    for ending in ["", "-journal", "-wal", "-shm"] {
+      const f = Data.at(id).at("device.db${ending}")
+      f.info() ?> {
+        Ok(Some(i)) => { if i.kind != Plain { throw plain("storage files must be regular files") }; files.push(f) }
+        Ok(None) => {}
+        Err(_) => throw plain("cannot inspect legacy credential backup")
+      }
+    }
+    check_legacy(b, Data.at(id).at("device.db"))
+  }
+  link("clear", store_of(b), within)
+  for f in files { f.remove() ?> { Ok(_) => {}, Err(_) => throw plain("cannot remove legacy credential backup") } }
+}
+
+// ── starting and stopping
+
+/// A session that was deleted while somebody waited for it is not the one that has its name now.
+fn still(p: Phone): Phone throws WaError = Phones.get(p.meta.session_id).filter(q => q.meta.created_at_ms == p.meta.created_at_ms) ?> { Some(q) => q, None => throw plain("session was deleted or replaced") }
+fn is_active(p: Phone): Bool = p.run != "" && p.accepting && p.status != PhoneFailed && p.status != PhoneLoggedOut
+
+fn start_phone(id: String): SessionSummary throws WaError {
+  const before = session(id)
+  using t = turn("session ${id}") then t.give()
+  if is_active(still(before)) { return summary(session(id)) }
+  const r = running()
+  const archive = session_box(r, id)
+  stop_phone(id, false, patience(r))
+  const keys = device_box(r, id)
+  check_legacy(keys, Data.at(id).at("device.db"))
+  const more: Json = { device_name: r.device_name, device_platform: r.device_platform, connect_within_ms: patience(r), max_media_bytes: r.max_media_bytes }
+  const line = link("open", more.over(store_of(keys)), patience(r))
+  const run = text_at(line, "run")
+  if run == "" { throw plain("whatsapp-link gave no connection") }
+  is_account(r, id, archive, line) ?> { Ok(_) => {}, Err(e) => { close_line(run, false, patience(r)); throw e } }
+  change(id, p => Phone { ..p, run, status: PhoneStarting, accepting: true, synced: 0 })
+  spawn connect_phone(id, run, patience(r))
+  spawn listen(id, run)
+  return summary(session(id))
+}
+/// Another account than the last one: nothing of the last one may be read any more.
+fn is_account(r: Running, id: String, archive: Box, said_: Json) throws WaError {
+  const account = text_at(said_, "account")
+  if account == "" { return }
+  if belongs_to(archive, r.max_inbox_messages, whole(account)) { change(id, p => Phone { ..p, events: [] }) }
+  change(id, p => Phone { ..p, account: whole(account), hidden_account: whole(text_at(said_, "lid")) })
+}
+fn connect_phone(id: String, run: String, within: Int) {
+  link("connect", { run }, within + 5000) ?> { Ok(_) => {}, Err(_) => connection_failed(id, run) }
+}
+fn connection_failed(id: String, run: String) {
+  using t = turn("events ${id}") then t.give()
+  if !hears(id, run) { return }
+  change(id, p => Phone { ..p, status: PhoneFailed, accepting: false, qr: None, pair_code: None, pair_phone: "" })
+  say_event(id, "session.failed", { reason: "connection failed" }) ?> { Ok(_) => {}, Err(_) => {} }
+}
+fn hears(id: String, run: String): Bool = Phones.get(id).map(p => p.run == run && p.accepting).or(false)
+
+/// Whether the phone was told that it is no longer linked; None when it was not asked to be. A link that is not there, or was
+/// started anew, has no connection either.
+fn close_line(run: String, logout: Bool, within: Int): Bool? throws WaError = call("whatsapp-link::close", { run, logout }) with { timeout: within } ?> {
+  Ok(v) => v.get("unlinked").then(u => u.bool())
+  Err(e) => if ["function_not_found", "unknown_run"].contains(e.code) { if logout { Some(false) } else { None } } else { throw plain(link_trouble(e.code, e.message, "")) }
+}
+/// The caller has the turn of the session.
+fn stop_phone(id: String, logout: Bool, within: Int) throws WaError {
+  const run = silenced(id)
+  const unlinked = if run == "" { None } else { close_line(run, logout, within) }
+  change(id, p => Phone { ..p, run: "" })
+  if logout {
+    const r = running()
+    clear_device(r, id, within)
+    clear_archive(opened(r, "session:${id}", id, past_legacy: true))
+    change(id, p => Phone { ..p, events: [], account: "", hidden_account: "" })
+  }
+  change(id, p => Phone { ..p, status: if logout { PhoneLoggedOut } else { PhoneStopped } })
+  if unlinked == Some(false) { throw plain("local credentials cleared, but remote unlink could not be confirmed; remove the linked device on your phone") }
+}
+/// What comes from the connection no longer counts. An event that is being written is waited for.
+fn silenced(id: String): String {
+  using t = turn("events ${id}") then t.give()
+  const run = Phones.get(id).map(p => p.run).or("")
+  change(id, p => Phone { ..p, status: PhoneStopping, accepting: false, qr: None, pair_code: None, pair_phone: "" })
+  return run
+}
+fn shutdown_ms(): Int = running().shutdown_timeout_secs * 1000
+fn stopped(id: String, logout: Bool): SessionSummary throws WaError {
+  const before = session(id)
+  using t = turn("session ${id}") then t.give()
+  still(before)
+  stop_phone(id, logout, shutdown_ms())
+  return summary(session(id))
+}
+/// At the end of the worker. A phone that does not answer does not keep the others.
+fn stop_phones() {
+  const all = Phones.keys().map(id => spawn rest(id))
+  if !all.map(ended => ended.join()).all(ok => ok) { log.warn("a WhatsApp session did not end in time") }
+}
+fn rest(id: String): Bool {
+  using t = turn("session ${id}") then t.give()
+  return stop_phone(id, false, shutdown_ms()) ?> { Ok(_) => true, Err(_) => false }
+}
+
+// ── the functions
+
+/// Create persistent session metadata without connecting to WhatsApp
+export fn create_session as "sessions::create"(session_id: String): SessionSummary throws WaError misread (why) => Bad { why: MISFIT } {
+  if !is_session_id(session_id) { throw plain("session_id must contain 1..64 letters, digits, underscores or hyphens") }
+  using t = turn("sessions") then t.give()
+  const r = running()
+  if Phones.get(session_id) != None { throw plain("session already exists") }
+  if Phones.keys().len() >= r.max_sessions { throw plain("max_sessions reached") }
+  const dir = Data.at(session_id)
+  if dir.exists() { throw plain("mkdir ${session_id}: file exists") }
+  const meta = SessionMeta { session_id, created_at_ms: now(), next_sequence: 1, backend: "whatsmeow" }
+  private_folder(session_id)
+  founded(r, meta) ?> { Ok(_) => {}, Err(e) => { dir.remove() ?> { Ok(_) => {}, Err(_) => {} }; throw e } }
+  Phones.set(session_id, phone_of(meta))
+  return summary(phone_of(meta))
+}
+fn founded(r: Running, meta: SessionMeta) throws WaError {
+  write_meta(meta)
+  session_box(r, meta.session_id)
+}
+/// List persistent sessions without connecting
+export fn list_sessions as "sessions::list"(): SessionSummary[] throws WaError misread (why) => Bad { why: MISFIT } = Phones.list().map(p => summary(p)).sorted_by(s => s.session_id)
+/// Get a session summary without credentials or pairing secrets
+export fn get_session as "sessions::get"(session_id: String): SessionSummary throws WaError misread (why) => Bad { why: MISFIT } = summary(session(session_id))
+/// Start a native session and return its current connection state
+export fn start_session as "sessions::start"(session_id: String): SessionSummary throws WaError misread (why) => Bad { why: MISFIT } = start_phone(session_id)
+/// Stop a native session while preserving credentials
+export fn stop_session as "sessions::stop"(session_id: String): SessionSummary throws WaError misread (why) => Bad { why: MISFIT } = stopped(session_id, false)
+/// Request native best-effort device unlink, stop, and clear local credentials
+export fn logout_session as "sessions::logout"(session_id: String): SessionSummary throws WaError misread (why) => Bad { why: MISFIT } = stopped(session_id, true)
+/// Stop and remove one session and its local credentials
+export fn delete_session as "sessions::delete"(session_id: String): SessionSummary throws WaError misread (why) => Bad { why: MISFIT } {
+  const before = session(session_id)
+  using t = turn("session ${session_id}") then t.give()
+  still(before)
+  stop_phone(session_id, false, shutdown_ms())
+  const r = running()
+  clear_device(r, session_id, shutdown_ms())
+  clear_archive(opened(r, "session:${session_id}", session_id, past_legacy: true))
+  Boxes.delete(prefix_of("session:${session_id}"))
+  Data.at(session_id).remove() ?> { Ok(_) => {}, Err(e) => throw plain(e.message) }
+  const last = summary(session(session_id))
+  Phones.delete(session_id)
+  return last
+}
+/// Read the current unexpired pairing QR payload; null when unavailable
+export fn session_qr as "sessions::qr"(session_id: String): PairingCode? throws WaError misread (why) => Bad { why: MISFIT } execution { unobservable } = session(session_id).qr.filter(q => q.expires_at_ms > now())
+/// Request a native phone-number pairing code for a started session
+export fn session_pair_code as "sessions::pair_code"(session_id: String, phone_number: String): PairingCode throws WaError misread (why) => Bad { why: MISFIT } execution { unobservable } {
+  if !phone_number.matches("^[0-9]{7,15}$") { throw plain("phone_number must contain 7 to 15 digits including country code") }
+  const before = session(session_id)
+  using t = turn("session ${session_id}") then t.give()
+  const p = still(before)
+  p.pair_code.filter(c => c.expires_at_ms > now()) ?> {
+    Some(c) => { if p.pair_phone != phone_number { throw plain("a pairing code for another number is still active") }; return c }
+    None => {}
+  }
+  const not_yet = plain("start an unpaired session and wait for pairing before requesting a code")
+  if p.run == "" { throw not_yet }
+  const a = call("whatsapp-link::pair", { run: p.run, phone: phone_number, show_notification: true, client: "chrome", client_name: "Chrome (Linux)" }) with { timeout: patience(running()) } ?> {
+    Ok(v) => v
+    Err(e) => throw if e.code == "not_pairing" { not_yet } else { plain("unable to request pairing code") }
+  }
+  const code = PairingCode { code: text_at(a, "code"), expires_at_ms: now() + 160000 }
+  if !hears(session_id, p.run) || session(session_id).status == PhoneConnected { throw plain("session changed while requesting pairing code") }
+  change(session_id, q => Phone { ..q, pair_code: Some(code), pair_phone: phone_number })
+  return code
+}
+
+test "at the end every phone is let go" {
+  with whatsapp-link::close = (run: String) => { unlinked: null }
+  for id in ["end1", "end2"] { Phones.set(id, Phone { ..phone_of({ session_id: id, created_at_ms: 1, next_sequence: 1, backend: "whatsmeow" }), run: "r-${id}", accepting: true, status: PhoneConnected }) }
+  stop_phones()
+  expect Phones.list().all(p => p.status == PhoneStopped && p.run == "")
+}

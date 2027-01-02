@@ -141,7 +141,6 @@ fn check_cloud(c: Cloud) throws WaError {
 }
 type Named = { name: String, value: String }
 fn named(name: String, value: String): Named = { name, value }
-fn is_private_key(pem: String): Bool = pem.len() <= 16384 && pem.trim().matches("^-----BEGIN (RSA )?PRIVATE KEY-----[A-Za-z0-9+/=\\s]+-----END (RSA )?PRIVATE KEY-----$")
 fn problem_of(c: Cloud, field: String): String = c.credentials.find(x => x.field == field).map(x => x.problem).or("")
 
 // ── references
@@ -267,9 +266,16 @@ secrets::on-changed ~> secret_changed
 
 fn start() {
   Now.set("", settled(""))
+  lock_data()
+  load_sessions()
   Taken.set("", taken())
   spawn refresh_secrets()
   open_routes()
+  open_tunnel()
+}
+fn stop() {
+  stop_phones()
+  close_tunnel()
 }
 
 // ── what is told of them
@@ -306,8 +312,8 @@ test "references and the limits of settings" {
   expect key_in(" SECRET://Name_1 ") == Some("secret://Name_1") && reference_in("env://1x") == Malformed && reference_in("plain") == Literal
   const c = sample_cloud()
   check_cloud(c)
-  expect check_cloud(Cloud { ..c, api_version: "26" }) throws Plain
-  expect check_cloud(Cloud { ..c, access_token: "" }) throws Plain
+  expect check_cloud(Cloud { ..c, api_version: "26" }) throws Uncoded
+  expect check_cloud(Cloud { ..c, access_token: "" }) throws Uncoded
   check_cloud(Cloud { ..c, access_token: "", credentials: [{ field: "access_token", ref: "secret://x", problem: "gone" }] })
-  expect check_cloud(Cloud { ..c, app_secret: "a\nb" }) throws Plain
+  expect check_cloud(Cloud { ..c, app_secret: "a\nb" }) throws Uncoded
 }

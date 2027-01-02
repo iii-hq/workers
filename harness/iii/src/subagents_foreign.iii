@@ -1,5 +1,4 @@
-// A sub-agent that another harness runs. Who may start one is checked here in full. Starting it is NOT here yet: it needs the turns of
-// other harnesses (`ext_turn`), so a spawn that passes the checks fails with a clear error and leaves nothing behind.
+// A sub-agent that another harness runs: who may start one, and its session. Its turns are those of `subagents_turns.iii`.
 
 fn foreign_harness(r: SpawnRequest): String? = r.harness.map(h => h.trim()).filter(h => h != "" && h != "iii")
 fn iii_only_options(r: SpawnRequest): String[] {
@@ -20,7 +19,7 @@ fn admit_foreign(parent: TurnRecord, r: SpawnRequest, harness: String, released_
   if parent.options.keeps_to_folder() {
     throw rejected("session_held", "This chat is held to its folder and to what it was opened with, and a sub-agent in ${harness} would be held to neither. Drop `harness` to start an iii sub-agent, or open a new chat to change things.", { harness })
   }
-  if parent.abort || is_fired(parent.turn_id) { throw rejected("parent_stopping", "Your turn is stopping: no sub-agent starts now.", { turn_id: parent.turn_id }) }
+  refuse_stopping(parent)
   r.session_id ?> {
     Some(id) if !id.matches("^[A-Za-z0-9_-]{1,128}$") => throw rejected("invalid_session_id", "spawn session_id ${given(id).text()} is not a session id: use letters, digits, _ and - (at most 128), or the session_id an earlier spawn answered.", { session_id: id })
     _ => {}
@@ -39,13 +38,116 @@ fn refuse_typed(task: Message, harness: String) throws HarnessError {
 }
 fn hex_byte(n: Int): String = "${"0123456789ABCDEF".chars()[n / 16]}${"0123456789ABCDEF".chars()[n % 16]}"
 
-fn spawn_foreign(r: SpawnRequest, harness: String, link: ParentLink, parent: TurnRecord, reuse_only: Bool): SpawnedChild throws HarnessError {
+fn refuse_stopping(parent: TurnRecord) throws HarnessError {
+  if parent.abort || is_fired(parent.turn_id) { throw rejected("parent_stopping", "Your turn is stopping: no sub-agent starts now.", { turn_id: parent.turn_id }) }
+}
+/// Everything that can be refused here comes first: a spawn that is refused leaves no session.
+fn spawn_foreign(r: SpawnRequest, harness: String, link: ParentLink, parent: TurnRecord, reuse_only: Bool): SpawnedChild throws HarnessError execution { in_order } {
   const refused = iii_only_options(r)
   if !refused.is_empty() {
     throw rejected("iii_only_options", "A sub-agent in ${harness} runs that harness's own agent; it takes only task, display, model, provider, session_id, options.thinking_level and options.filesystem_root. Drop ${refused.join(", ")}: they configure an iii sub-agent.", { harness, options: refused })
   }
-  log.warn("a sub-agent in another harness was asked for", { parent: link.session_id, harness, depth: parent.depth, reuse_only })
-  throw Internal { why: "a sub-agent in ${harness} can't start: turns of other harnesses are not converted yet" }
+  const task = message_of(r.task)
+  const named_ = display_with(r.display, None)
+  const display = if named_ == None && task.role == User { named_by_task(words_of(task.content)) } else { named_ }
+  const cwd = foreign_child_root(parent, wishes(r).filesystem_root)
+  const way = resolve_route(Some(harness), r.session_id)
+  const t = foreign_in(way.route) ?> { Some(t) => t, None => throw Internal { why: "${harness} resolved to the iii harness" } }
+  refuse_unfit(t, wishes(r).thinking_level != None)
+  const limits = child_limits(t, parent)
+  const on = foreign_child_model(t, r)
+  const about = child_metadata(Some(link), None, parent.depth + 1, display, None, project_of_session(link.session_id)).merge(fields_of(scope_json(cwd)))
+  const title = display.map(d => d.name)
+  const child = placed_foreign(r, t, link, title, map_json(about), reuse_only)
+  const added = child_report(Some(link), Some(parent), None, child.id, title.or(child.id), "")
+  const o = TurnOpts { model: on.model, provider: on.provider, thinking_level: wishes(r).thinking_level, cwd: Some(cwd), parent_session_id: Some(link.session_id), limits }
+  const turn_id = started_foreign(parent, t, child, task, o) ?> {
+    Ok(id) => id
+    Err(e) => {
+      take_back(added)
+      throw e
+    }
+  }
+  log.info("an agent started a sub-agent in another harness", { parent: link.session_id, child: child.id, harness: t.harness, reused: child.reused })
+  return { session_id: child.id, turn_id, reused: child.reused, report: added.map(a => spawn_report(a)).or(Off) }
+}
+fn started_foreign(parent: TurnRecord, t: ForeignTarget, child: PlacedChild, task: Message, o: TurnOpts): String throws HarnessError execution { in_order } {
+  // A stop may have come while the child was being made.
+  refuse_stopping(parent)
+  return delegate_there(t, child.id, task, o, child.reused)
+}
+/// Both must be there: its agent's questions reach the person, and its worker holds a sub-agent to fewer permissions. An older worker has
+/// only the first, and would run the child with the person's own.
+fn refuse_unfit(t: ForeignTarget, effort: Bool) throws HarnessError {
+  if !(t.permissions && t.delegation) {
+    throw rejected("unsupported_by_harness", "${t.name} cannot run a sub-agent here: its worker does not run one with the person answering its permission questions. Update the ${t.worker} worker, or use another harness.", { harness: t.harness, what: "delegation" })
+  }
+  if effort && !t.effort { throw rejected("unsupported_by_harness", "${t.name} has no effort control: drop options.thinking_level.", { harness: t.harness, what: "thinking_level" }) }
+}
+/// The limits of the parent are its sub-agent's.
+fn child_limits(t: ForeignTarget, parent: TurnRecord): FunctionPolicy? throws HarnessError {
+  const limits = parent.options.functions.filter(f => f.stays()) ?> { Some(f) => subset_policy(Some(f), None), None => None }
+  if limits.map(l => !t.limits || l.has_effects()).or(false) {
+    throw rejected("limits_not_held", "This conversation has limits on its calls, and ${t.name} would not hold a sub-agent to that. Drop `harness` to start an iii sub-agent.", { harness: t.harness })
+  }
+  return limits
+}
+/// The parent's folder, or one inside of it, with its links followed: the path that was checked is the one that is used.
+fn foreign_child_root(parent: TurnRecord, asked_: String?): String throws HarnessError {
+  const own = parent.options.filesystem_root()
+  const above = (if own == None { default_root() } else { own }) ?> { Some(r) => r, None => throw InvalidRequest { why: "a sub-agent in another harness works in your session's folder, and this session has none" } }
+  const root = resolved_path(above)
+  const wanted = asked_ ?> { Some(w) => w, None => { return root.or(above) } }
+  if !wanted.starts_with("/") { throw InvalidRequest { why: "spawn filesystem_root must be an absolute path, got ${given(wanted).text()}" } }
+  const place = resolved_path(wanted).filter(p => root.map(x => p == x || p.starts_with(if x == "/" { x } else { "${x}/" })).or(false))
+  return place ?> {
+    Some(p) => p
+    None => throw rejected("outside_caller_root", "spawn filesystem_root ${given(wanted).text()} is outside your folder ${given(above).text()}: a sub-agent in another harness works in your folder or one inside it. Omit filesystem_root to use yours.", { filesystem_root: wanted, root: above })
+  }
+}
+type ForeignModel = { model: String?, provider: String? }
+fn foreign_child_model(t: ForeignTarget, r: SpawnRequest): ForeignModel throws HarnessError {
+  const provider = filled(r.provider)
+  const model = filled(r.model) ?> {
+    Some(m) => m
+    None if provider != None => throw InvalidRequest { why: "spawn provider needs a model: name both, or neither for the harness's default" }
+    None => { return {} }
+  }
+  const rows = harness_models(Some(t.harness)).models
+  const row = rows.find(x => x.text_at("id") == Some(model) && provider.map(p => x.text_at("provider") == Some(p)).or(true))
+  if row != None { return { model: Some(model), provider: row.then(x => x.text_at("provider")) } }
+  const ids = rows.map(x => x.text_at("id")).compact()
+  const from = provider.map(p => " from provider ${given(p).text()}").or("")
+  const list = if ids.is_empty() { "it lists none, so omit model" } else { ids.join(", ") }
+  throw rejected("unknown_model", "${t.name} has no model ${given(model).text()}${from}. Pick one from harness::harnesses::models {\"harness\":\"${t.harness}\"}: ${list}.", { harness: t.harness, model, models: ids })
+}
+fn placed_foreign(r: SpawnRequest, t: ForeignTarget, link: ParentLink, title: String?, about: Json, reuse_only: Bool): PlacedChild throws HarnessError execution { in_order } {
+  using lock = turn(TOPOLOGY) then lock.give()
+  ensure_live(link.session_id)
+  if !session_exists(link.session_id) { throw InvalidRequest { why: "spawn parent is absent" } }
+  const id = r.session_id ?> { Some(id) => id, None => { return { id: create_session(t.harness, title, Some(about), parent_kind(Some(link))), reused: false } } }
+  ensure_live(id)
+  if reuse_only {
+    const s = session_summary(id)? ?> {
+      Some(s) => s
+      None => throw InvalidRequest { why: "spawn session_id `${id}` no longer exists: the turn is already at its max_children creation cap, so this call may reuse an existing session but cannot recreate one" }
+    }
+    check_foreign_child(r, t, link, id, metadata_of(s), s.harness)
+    return { id, reused: true }
+  }
+  const e = ensure_session(id, t.harness, title, Some(about), parent_kind(Some(link)))
+  if !e.created { check_foreign_child(r, t, link, id, e.metadata, e.stored_harness) }
+  return { id, reused: !e.created }
+}
+/// Only a child of this caller, in this harness, to which a person can still write. Its agent keeps the folder that it started in.
+fn check_foreign_child(r: SpawnRequest, t: ForeignTarget, link: ParentLink, id: String, about: Map<String, Json>, harness: String?) throws HarnessError {
+  wishes(r).filesystem_root ?> {
+    Some(root) => throw rejected("iii_only_options", "A sub-agent in ${t.harness} keeps the folder it started in: drop options.filesystem_root (${given(root).text()}) to give session ${id} another task, or omit session_id to start a sub-agent in that folder.", { harness: t.harness, options: ["options.filesystem_root"] })
+    None => {}
+  }
+  check_session_harness(Some(t.harness), id, filled(harness).or("iii"))
+  ensure_writable(about, id)
+  refuse_others_child(link.session_id, id, about)
 }
 
 test "a task is no command and holds no key" {

@@ -15,8 +15,10 @@ export fn folders_upsert as "folders::upsert"(
   ..
 ): FolderUpserted throws HarnessError metadata { internal: true } = save_folder(path, name)
 
+type FolderGone = { deleted: Bool }
+
 /// Internal control-plane: forget a saved folder.
-export fn folders_delete as "folders::delete"(path: String, ..): { deleted: Bool } throws HarnessError metadata { internal: true } = { deleted: forget_folder(path) }
+export fn folders_delete as "folders::delete"(path: String, ..): FolderGone throws HarnessError metadata { internal: true } = { deleted: forget_folder(path) }
 
 /// `project` is the key that the catalogue answered with before the rename; `folder` carries the same record under its new name.
 type FolderUpserted = { project: SavedFolder, folder: SavedFolder }

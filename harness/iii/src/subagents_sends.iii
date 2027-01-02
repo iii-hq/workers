@@ -1,0 +1,295 @@
+// A message for a conversation that another harness runs: it starts a turn there, joins the running one, or waits behind it.
+
+const INSTRUCTIONS_MOST = 32768
+
+fn fresh_entry_id(): String = "e_${short_uuid()}"
+/// What its own worker sends tells of work that its agent does already: it starts at once, and refusing it would only hide it.
+fn from_own_worker(t: ForeignTarget): Bool = caller().then(c => c.worker_name) == Some(t.worker)
+fn launched_key(session_id: String, entry_id: String): String = "launched:${session_id}:${entry_id}"
+/// So that the same notification runs nothing twice.
+fn mark_launched(session_id: String, entry_id: String, turn_id: String) {
+  put_idem(launched_key(session_id, entry_id), { session_id, turn_id, entry_id, ts: now() }) ?> { _ => {} }
+}
+/// As it was noted, else as the turn runs it: the harness may have died before it noted it.
+fn known_there(key: String, session_id: String?): IdemRecord? throws HarnessError {
+  const noted = get_idem(key)
+  const id = session_id.filter(_ => noted == None) ?> { Some(id) => id, None => { return noted } }
+  const last = get_external(id)
+  return last.then(r => external_send(r)).filter(s => s.entry_id == idem_user_entry_id(key))
+}
+
+/// Of the options of a send only these count: `thinking_level`, `require_existing_session`, `metadata.fs_scope.root`, `system_prompt` where the
+/// harness takes instructions, and a `functions` that asks. `by_person`: a person wrote it.
+fn ext_send(r: SendRequest, t: ForeignTarget, stored: SessionSummary?, by_person: Bool): SendResponse throws HarnessError {
+  if is_set(opts(r).require_existing_session) && (r.session_id == None || stored == None) { throw InvalidRequest { why: "require_existing_session needs an existing session_id" } }
+  const id = r.session_id ?> { Some(id) => id, None => { return send_new_there(r, t, by_person) } }
+  stored ?> { Some(s) => ensure_writable(metadata_of(s), id), None => {} }
+  return send_known_there(r, t, stored, by_person, id)
+}
+/// A send that is tried again waits here for the answer of the first.
+fn send_known_there(r: SendRequest, t: ForeignTarget, stored: SessionSummary?, by_person: Bool, id: String): SendResponse throws HarnessError execution { in_order } {
+  using lock = turn(id) then lock.give()
+  sent_there_before(r)? ?> { Some(before) => { return before }, None => {} }
+  const ready = ready_there(r, t, stored, by_person)
+  return deliver_there(r, t, ready, placed_there(r, t, ready.init), stored == None)
+}
+fn send_new_there(r: SendRequest, t: ForeignTarget, by_person: Bool): SendResponse throws HarnessError execution { in_order } {
+  sent_there_before(r)? ?> { Some(before) => { return before }, None => {} }
+  const ready = ready_there(r, t, None, by_person)
+  const placed = placed_there(r, t, ready.init)
+  using lock = turn(placed.session_id) then lock.give()
+  return deliver_there(r, t, ready, placed, true)
+}
+fn sent_there_before(r: SendRequest): SendResponse? throws HarnessError {
+  const key = r.idempotency_key ?> { Some(k) => k, None => { return None } }
+  const first = known_there(key, r.session_id)? ?> { Some(f) => f, None => { return None } }
+  refuse_other_session(first, r.session_id)
+  return Some({ ..accepted_there(first.session_id, first.turn_id), deduplicated: Some(true) })
+}
+fn accepted_there(session_id: String, turn_id: String): SendResponse = { session_id, turn_id, accepted: true }
+
+/// Everything that can be refused before a session is made or anything is written in one.
+type ReadyThere = { message: Message, opts: TurnOpts, last: ExternalRecord?, init: SessionInit, voice: SpokenMessage?, folder_known: Bool }
+fn ready_there(r: SendRequest, t: ForeignTarget, stored: SessionSummary?, by_person: Bool): ReadyThere throws HarnessError execution { in_order } {
+  const o = opts(r)
+  const voice = counted_voice(r, false)
+  r.session_id ?> { Some(id) => refuse_waiting(id, voice), None => {} }
+  const message = message_of(r.message)
+  const init = r.session.or(SessionInit {})
+  const known = [o.metadata.then(m => m.text_at("fs_scope.root")), init.metadata.then(m => m.text_at("fs_scope.root")), stored.then(s => metadata_of(s).get(FS_SCOPE)).then(f => f.text_at("root"))].compact().first()
+  const cwd = if known == None { default_root() } else { known }
+  const own = TurnOpts {
+    model: r.model, provider: r.provider, thinking_level: o.thinking_level, cwd, instructions: instructions_for(t, o.system_prompt), limits: o.functions.filter(f => f.asks()),
+    person: Some(by_person), already_runs: Some(from_own_worker(t)),
+  }
+  const last = r.session_id ?> { Some(id) => get_external(id), None => None }
+  if !is_set(own.already_runs) { refuse_unheld(t, limits_in_force(last.then(l => l.limits), own.limits)) }
+  return { message, opts: own, last, init: { ..init, metadata: metadata_with_folder(init.metadata, cwd) }, voice, folder_known: known != None }
+}
+/// A scope that the client sent keeps what it has, and only gains a root that is missing.
+fn metadata_with_folder(metadata: Json?, cwd: String?): Json? {
+  const root = cwd ?> { Some(c) => c, None => { return metadata } }
+  const all = metadata.filter(m => is_object(m)).or({})
+  const scope = all.get(FS_SCOPE).filter(s => is_object(s)) ?> { Some(s) => s, None => { return Some(all.and(FS_SCOPE, { root })) } }
+  return Some(if scope.get("root") == None { all.and(FS_SCOPE, scope.and("root", root)) } else { all })
+}
+/// They are an argument of the agent's command line.
+fn instructions_for(t: ForeignTarget, prompt: String?): String? throws HarnessError {
+  const text = filled(prompt).filter(_ => t.instructions) ?> { Some(x) => x, None => { return None } }
+  const size = text.bytes().len()
+  if size > INSTRUCTIONS_MOST {
+    throw rejected("instructions_too_long", "${t.name} takes at most ${INSTRUCTIONS_MOST / 1024} KB of instructions (options.system_prompt), and these are ${(size + 1023) / 1024} KB.", { harness: t.harness, max_bytes: INSTRUCTIONS_MOST })
+  }
+  return Some(text)
+}
+type PlacedThere = { session_id: String, metadata: Map<String, Json>? }
+fn placed_there(r: SendRequest, t: ForeignTarget, init: SessionInit): PlacedThere throws HarnessError execution { in_order } {
+  using lock = turn(TOPOLOGY) then lock.give()
+  const id = r.session_id ?> { Some(id) => id, None => { return { session_id: create_session(t.harness, init.title, init.metadata, init.kind), metadata: init.metadata.filter(m => is_object(m)).map(m => fields_of(m)) } } }
+  ensure_live(id)
+  if is_set(opts(r).require_existing_session) {
+    // Never ensured: that would bring a deleted one back. And a switch may have moved it since its harness was read.
+    const s = session_summary(id)? ?> { Some(s) => s, None => throw InvalidRequest { why: "require_existing_session needs an existing session_id" } }
+    check_session_harness(Some(t.harness), id, filled(s.harness).or("iii"))
+    return { session_id: id, metadata: Some(metadata_of(s)) }
+  }
+  // One that another client made first keeps its own harness.
+  const e = ensure_session(id, t.harness, init.title, init.metadata, init.kind)
+  check_session_harness(Some(t.harness), id, e.stored_harness.or("iii"))
+  return { session_id: id, metadata: Some(e.metadata) }
+}
+
+/// With the turn of the session in hand.
+fn deliver_there(r: SendRequest, t: ForeignTarget, ready: ReadyThere, p: PlacedThere, is_new: Bool): SendResponse throws HarnessError execution { in_order } {
+  const id = p.session_id
+  // It joins the project of its folder before the turn starts, whose account follows that project.
+  stamp_on_send(id, p.metadata, ready.opts.cwd.filter(_ => ready.folder_known || is_new))
+  const keyed = r.idempotency_key.map(k => idem_user_entry_id(k))
+  const was_running = ready.last.map(l => l.status == TurnStatus::Running).or(false)
+  // A message that was refused goes again first, under what this one brings.
+  const first = if ready.last.map(l => holds_queue(l)).or(false) { kept_now(ready.last, ready.opts) } else { { last: ready.last, opts: ready.opts } }
+  const b = behind_there(t, id, first.last)
+  const second = if b.turn_id == None { { last: b.last, opts: first.opts } } else { kept_now(b.last, first.opts) }
+  // The turn that runs began without limits, so a message that brings the first ones waits for a turn that has them.
+  const limits_begin = b.last.map(l => l.limits == None).or(false) && second.last.then(l => l.limits) != None
+  const entry_id = keyed.or(fresh_entry_id())
+  const live = second.last.filter(l => was_running && !limits_begin && b.turn_id == Some(l.turn_id))
+  const joined_ = live ?> { Some(l) => joined_there(t, l, ready.message, entry_id, is_set(ready.opts.person)), None => false }
+  const done = b.turn_id ?> {
+    Some(turn_id) if joined_ => SentThere { response: { ..accepted_there(id, turn_id), merged: Some(true) }, entry_id }
+    Some(turn_id) => {
+      const q = new_queued_id()
+      const own = keyed.or(q)
+      const row = QueuedMessage {
+        id: own, session_id: id, message: ready.message, entry_id: keyed.or(queued_entry_id(q)), channel: Some(Direct), turn_opts: Some(second.opts), voice: ready.voice, queued_at: now(),
+      }
+      wait_there(row)
+      // It may have begun to wait for a tap while the row was written.
+      refuse_waiting(id, row.voice) ?> { Ok(_) => {}, Err(_) => give_back_spoken(id) }
+      SentThere { response: { ..accepted_there(id, turn_id), queued: Some(true) }, entry_id: row.entry_id }
+    }
+    None => SentThere { response: accepted_there(id, start_there(t, id, ready.message, entry_id, second.opts, None)), entry_id }
+  }
+  r.idempotency_key ?> { Some(k) => put_idem(k, { session_id: id, turn_id: done.response.turn_id, entry_id: done.entry_id, ts: now() }) ?> { _ => {} }, None => {} }
+  return done.response
+}
+type SentThere = { response: SendResponse, entry_id: String }
+fn wait_there(row: QueuedMessage) throws HarnessError execution { in_order } {
+  enqueue_message(row)
+  emit_queued(row.session_id, row.entry_id, row.queued_at)
+}
+type KeptNow = { last: ExternalRecord?, opts: TurnOpts }
+/// What a send brings for the conversation holds from now on, for the running turn and for every message that waits before it. The send itself
+/// goes on without it, so that it brings nothing older back when its turn comes.
+fn kept_now(last: ExternalRecord?, o: TurnOpts): KeptNow throws HarnessError {
+  const r = last ?> { Some(r) => r, None => { return { last, opts: o } } }
+  const bare = { ..o, instructions: None, limits: None }
+  const next = { ..r, instructions: if o.instructions == None { r.instructions } else { o.instructions }, limits: limits_in_force(r.limits, o.limits) }
+  if next == r { return { last, opts: bare } }
+  if !swap_external(Some(r), Some(next)) { throw external_changed(r.session_id, "while a message joined it") }
+  return { last: Some(next), opts: bare }
+}
+
+/// The turn that new work waits behind: the running one, or one whose message was refused. That one is tried again first, once.
+type Behind = { turn_id: String?, last: ExternalRecord? }
+fn behind_there(t: ForeignTarget, session_id: String, last: ExternalRecord?): Behind throws HarnessError execution { in_order } {
+  const r = last ?> { Some(r) => r, None => { return {} } }
+  if r.status == TurnStatus::Running { return { turn_id: Some(r.turn_id), last } }
+  if !holds_queue(r) || from_own_worker(t) { return { last } }
+  const m = undelivered_there(r)
+  if m == None { return { last } }
+  relaunch_there(t, r, m)
+  const after = get_external(session_id)
+  return { turn_id: after.filter(x => x.status == TurnStatus::Running || holds_queue(x)).map(x => x.turn_id), last: after }
+}
+/// The message that a failed turn never handed over, while it is still in the conversation.
+fn undelivered_there(r: ExternalRecord): ForeignMessage? throws HarnessError {
+  const entry_id = r.undelivered_entry_id ?> { Some(id) => id, None => { return None } }
+  return stored_message(r.session_id, entry_id).map(message => ForeignMessage { message, entry_id })
+}
+/// A failed turn once more, on an account that is looked up again.
+fn relaunch_there(t: ForeignTarget, failed: ExternalRecord, m: ForeignMessage?): String throws HarnessError execution { in_order } {
+  const l = launch_there(t, failed.session_id, m, { ..external_opts(failed), person: failed.person })
+  l.failed ?> { Some(end) => { end_there(failed.session_id, l.turn_id, end) }, None => {} }
+  return l.turn_id
+}
+/// Offers a message to the running turn. True only when its worker took it: then the message is written down now, so one that was refused never
+/// shows ahead of its turn.
+fn joined_there(t: ForeignTarget, r: ExternalRecord, m: Message, entry_id: String, by_person: Bool): Bool throws HarnessError execution { in_order } {
+  if !is_set(r.steer) || is_set(r.stopping) || from_own_worker(t) { return false }
+  if !list_queued(r.session_id).is_empty() { return false }
+  const ids: Json = { session_id: r.session_id, turn_id: r.turn_id, harness: r.harness, user_entry_id: entry_id }
+  const told = with_said(r.session_id, m, is_set(r.said), ids)
+  const payload = if by_person && r.limits != None { told.payload.and("person", true) } else { told.payload }
+  const id = "${r.namespace}::harness::steer"
+  const taken_ = call(id, payload) with { timeout: STEER_WITHIN } ?> {
+    Ok(a) => a.get("accepted") == Some(true)
+    Err(e) => {
+      log.warn("steer failed or did not answer; the message waits in the queue", { session_id: r.session_id, function_id: id, error: e.message })
+      false
+    }
+  }
+  if !taken_ { return false }
+  append_there(r.session_id, m, entry_id, None)
+  if told.told { said_was_told(r.session_id) }
+  log.info("a send was taken into the running foreign turn", { session_id: r.session_id, turn_id: r.turn_id, entry_id })
+  return true
+}
+
+// ── a notification, and the task of a sub-agent
+
+/// Waits behind a running turn, else starts one with what the last one had. The same entry runs only once.
+fn ext_inject(session_id: String, m: Message, entry_id: String, origin: Json): StartOutcome throws HarnessError execution { in_order } {
+  using lock = turn(session_id) then lock.give()
+  const last = get_external(session_id)
+  // Not in the conversation: what was written there before a start that failed never ran.
+  get_idem(launched_key(session_id, entry_id))? ?> { Some(first) => { return { ..started_turn(session_id, first.turn_id), deduplicated: true } }, None => {} }
+  const row = QueuedMessage { id: entry_id, session_id, message: m, entry_id, origin: there(Some(origin)), channel: Some(Notification), queued_at: now() }
+  // Before the worker is looked for: one that is gone for a moment still gets it when its turn ends.
+  last.filter(r => r.status == TurnStatus::Running) ?> {
+    Some(r) => {
+      wait_there(row)
+      return { ..started_turn(session_id, r.turn_id), queued: true }
+    }
+    None => {}
+  }
+  const way = resolve_route(None, Some(session_id))
+  const t = foreign_in(way.route) ?> { Some(t) => t, None => throw State { why: "session `${session_id}` is no longer run by another harness" } }
+  // A row that was left behind would run it a second time.
+  delete_queued(session_id, entry_id)
+  const b = behind_there(t, session_id, last)
+  b.turn_id ?> {
+    Some(turn_id) => {
+      wait_there(row)
+      return { ..started_turn(session_id, turn_id), queued: true }
+    }
+    None => {}
+  }
+  const root = way.stored.then(s => metadata_of(s).get(FS_SCOPE)).then(f => f.text_at("root"))
+  const o = b.last ?> { Some(r) => external_opts(r), None => TurnOpts { cwd: if root == None { default_root() } else { root } } }
+  const turn_id = start_there(t, session_id, m, entry_id, o, there(Some(origin)))
+  mark_launched(session_id, entry_id, turn_id)
+  return started_turn(session_id, turn_id)
+}
+/// Gives a sub-agent its task. One that had a turn already must report to this parent, and must not wait for a card: only the person answers
+/// those. Behind a running turn the task waits, and never joins it.
+fn delegate_there(t: ForeignTarget, session_id: String, task: Message, o: TurnOpts, reused: Bool): String throws HarnessError execution { in_order } {
+  using lock = turn(session_id) then lock.give()
+  const last = get_external(session_id)
+  if reused || last != None { may_get_a_task(t, session_id, last, o.parent_session_id) }
+  const entry_id = spawn_entry_id()
+  const origin: Json = { spawn: true }
+  const b = behind_there(t, session_id, last)
+  b.turn_id ?> {
+    Some(turn_id) => {
+      wait_there({ id: new_queued_id(), session_id, message: task, entry_id, origin: Some(origin), channel: Some(InvokedAgent), turn_opts: Some(o), queued_at: now() })
+      return turn_id
+    }
+    None => {}
+  }
+  return start_there(t, session_id, task, entry_id, o, Some(origin))
+}
+fn may_get_a_task(t: ForeignTarget, session_id: String, last: ExternalRecord?, parent: String?) throws HarnessError {
+  if last.then(r => r.parent_session_id) != parent {
+    throw rejected("not_a_delegated_child", "Session ${session_id} is not a sub-agent this session started in ${t.name}: a spawn re-tasks only its own sub-agent. Omit session_id to start a new one.", { session_id, harness: t.harness })
+  }
+  const open = open_asks(session_id)
+  if open > 0 {
+    throw rejected("child_waits_on_person", "${t.name} in session ${session_id} waits on the person's answer to ${open} question(s); only the person answers them. Its end notifies you: spawn into it again after that.", { session_id, harness: t.harness, open_asks: open })
+  }
+}
+
+// ── once more
+
+fn unsupported_there(harness: String, what: String): HarnessError = rejected("unsupported_by_harness", "${harness} does not support ${what}.", { harness, what })
+fn stored_harness(session_id: String): String? throws HarnessError = session_summary(session_id).then(s => filled(s.harness)).filter(h => h != "iii")
+/// Only the own loop does this.
+fn refuse_unsupported(session_id: String, what: String) throws HarnessError {
+  const h = stored_harness(session_id)
+  h ?> { Some(x) => throw unsupported_there(x, what), None => {} }
+}
+/// None when the session runs in iii. Nothing is written into the conversation: the worker goes on with it.
+fn retry_foreign(session_id: String): Json? throws HarnessError execution { in_order } {
+  const harness = stored_harness(session_id)? ?> { Some(h) => h, None => { return None } }
+  const way = resolve_route(None, Some(session_id))
+  const t = foreign_in(way.route) ?> { Some(t) => t, None => { return None } }
+  if !t.retry { throw unsupported_there(harness, "retry") }
+  ensure_live(session_id)
+  way.stored ?> { Some(s) => ensure_writable(metadata_of(s), session_id), None => {} }
+  return Some({ turn_id: retry_there(t, session_id) })
+}
+fn retry_there(t: ForeignTarget, session_id: String): String throws HarnessError execution { in_order } {
+  using lock = turn(session_id) then lock.give()
+  const last = get_external(session_id)
+  const failed = last ?> { Some(r) => r, None => throw nothing_to_retry(session_id) }
+  if failed.status == TurnStatus::Running { throw rejected("busy", "The conversation is still working. Try again when it stops.", { session_id }) }
+  if failed.status != TurnStatus::Failed { throw nothing_to_retry(session_id) }
+  refuse_unheld(t, failed.limits)
+  return relaunch_there(t, failed, undelivered_there(failed))
+}
+
+test "the folder of a send goes into the metadata of its session" {
+  expect metadata_with_folder(None, Some("/w")) == Some({ fs_scope: { root: "/w" } }) && metadata_with_folder(Some({ a: 1 }), None) == Some({ a: 1 })
+  expect metadata_with_folder(Some({ fs_scope: { boundary: "workspace" } }), Some("/w")) == Some({ fs_scope: { boundary: "workspace", root: "/w" } })
+  expect metadata_with_folder(Some({ fs_scope: { root: "/x" } }), Some("/w")) == Some({ fs_scope: { root: "/x" } })
+}

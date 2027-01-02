@@ -1,0 +1,131 @@
+// What stands in the way, as an object an app acts on. An error a function answers is one JSON object: a client reads `code`, shows
+// `message` and draws `ways_out` as buttons. A service's own words are never in it: they may repeat what was sent, or a part of the key.
+
+/// The two things a person chooses.
+enum Side { Listening "listening", Reading "reading" }
+/// What a person can do about it, best first.
+enum WayOut { Key "key", Account "account", Install "install", Voice "voice", Download "download", Again "again", Choose "choose", Agree "agree" }
+/// A service, as a person knows it.
+type Service = {
+  /// What `agreed` takes: the provider's, or `address:<host>`.
+  id: String,
+  name: String,
+  /// The page of the service that `account` opens.
+  url: String?,
+}
+/// A model to install, as a refusal names it.
+type ModelOffer = { id: String, name: String, size_bytes: Int }
+type Problem = {
+  /// Stable; what a client branches on.
+  code: String,
+  /// One sentence for the person.
+  message: String,
+  for: Side?,
+  service: Service?,
+  /// The language that cannot be written or read.
+  language: String?,
+  /// The model a download would bring.
+  model: ModelOffer?,
+  /// The whole download, with what comes along with the model.
+  size_bytes: Int?,
+  ways_out: WayOut[]?,
+}
+
+enum VoiceError { Said "invocation_failed" { why: String } says "${why}" }
+fn written_out(p: Problem): String {
+  const j: Json = p
+  return j.text()
+}
+fn refusal(p: Problem): VoiceError = Said { why: written_out(p) }
+/// The sentence of an error, and the object when it is one of these.
+fn told(error: String): { words: String, problem: Problem? } {
+  const at = error.index_of("{") ?> { Some(i) => i, None => { return { words: error } } }
+  const p: Problem? = error.slice(at, error.len()).json().then(j => j.read<Problem>())
+  return p ?> { Some(p) => { words: "${error.slice(0, at)}${p.message}", problem: p }, None => { words: error } }
+}
+
+fn service_of(id: String): Service = id ?> {
+  "elevenlabs" => { id, name: "ElevenLabs", url: "https://elevenlabs.io/app/developers/api-keys" }
+  "sarvam" => { id, name: "Sarvam AI" }
+  _ => { id, name: id }
+}
+/// The service a `provider::model` goes to.
+fn service_of_model(model: String): Service {
+  const m = model.trim()
+  return if m.contains("::") && m.before("::") != "" { service_of(m.before("::")) } else { { id: "router", name: "The speech service" } }
+}
+
+fn side_off(side: Side): Problem = side ?> {
+  Listening => { code: "listening_off", message: "Listening is off. Choose who writes what you say to turn it on.", for: side, ways_out: [WayOut::Choose] }
+  Reading => { code: "reading_off", message: "Reading aloud is off. Choose who reads to turn it on.", for: side, ways_out: [WayOut::Choose] }
+}
+fn nobody(side: Side): Problem = {
+  ..side_off(side),
+  message: side ?> { Listening => "Nobody writes what you say on this engine. Choose who does.", Reading => "Nobody reads aloud on this engine. Choose who does." },
+}
+fn not_agreed(side: Side, service: Service): Problem = {
+  code: "not_agreed", for: side, service, ways_out: [WayOut::Agree, WayOut::Choose],
+  message: side ?> {
+    Listening => "${service.name} listens now, and you have not said yes to it yet."
+    Reading => "${service.name} reads aloud now, and you have not said yes to it yet."
+  },
+}
+fn nobody_can_tell(side: Side): Problem = {
+  code: "not_agreed", for: side, ways_out: [WayOut::Choose],
+  message: side ?> {
+    Listening => "Voice cannot tell which service would listen. Choose who writes what you say."
+    Reading => "Voice cannot tell which service would read. Choose who reads aloud."
+  },
+}
+fn no_words(): Problem = {
+  code: "no_words", for: Side::Listening, ways_out: [WayOut::Again],
+  message: "Voice heard no words. Speak closer to the microphone, or where it is quieter.",
+}
+/// The worker of `service`, or without one llm-router, is not on the engine now, and nobody can tell what became of it.
+fn not_here(side: Side, service: Service?): Problem = {
+  code: "worker_away", for: side, service, ways_out: [WayOut::Again, WayOut::Install, WayOut::Choose],
+  message: "${service.map(s => s.name).or("llm-router")} is not answering on this engine now. Try again in a moment. If it was never added, add it.",
+}
+fn no_router(side: Side): Problem = {
+  code: "worker_missing", for: side, ways_out: [WayOut::Install, WayOut::Choose],
+  message: "Voice reaches services through the llm-router worker, which is not on this engine.",
+}
+
+/// Why a service did not do it, whatever its protocol.
+enum Fault { WorkerMissing, KeyMissing, KeyRefused, KeyPermission, PlanDenied, CreditsOver, RateLimited, Offline, VoiceGone, Failed }
+type Why = { code: String, message: String, ways: WayOut[] }
+fn why_of(side: Side, name: String, fault: Fault): Why = fault ?> {
+  WorkerMissing => { code: "worker_missing", message: "${name} is not on this engine. Add its worker, or choose another.", ways: [WayOut::Install, WayOut::Choose] }
+  KeyMissing => { code: "key_missing", message: "${name} has no key yet. Add it, or choose another.", ways: [WayOut::Key, WayOut::Choose] }
+  KeyRefused => { code: "key_refused", message: "${name} did not accept your key. Check it, or type another.", ways: [WayOut::Key, WayOut::Choose] }
+  KeyPermission => {
+    code: "key_permission", ways: [WayOut::Account, WayOut::Key, WayOut::Choose],
+    message: "Your ${name} key may not ${if side == Side::Listening { "write what you say" } else { "read aloud" }}. Allow it in your account, or use another key.",
+  }
+  PlanDenied => {
+    code: "plan_denied", message: "Your ${name} plan does not include this. The key is fine.",
+    ways: if side == Side::Listening { [WayOut::Account, WayOut::Choose] } else { [WayOut::Account, WayOut::Voice, WayOut::Choose] },
+  }
+  CreditsOver => { code: "credits_over", message: "Your ${name} account has no credits left for this.", ways: [WayOut::Account, WayOut::Choose] }
+  RateLimited => { code: "rate_limited", message: "${name} is getting too many requests from your account. Wait a little and try again.", ways: [WayOut::Again, WayOut::Choose] }
+  Offline => { code: "offline", message: "The engine could not reach ${name}. Check its connection and try again.", ways: [WayOut::Again, WayOut::Choose] }
+  VoiceGone => { code: "voice_gone", message: "The voice you chose is no longer in your ${name} account.", ways: [WayOut::Voice, WayOut::Choose] }
+  Failed => { code: "service_failed", message: "${name} could not do this now. Try again, or choose another.", ways: [WayOut::Again, WayOut::Choose] }
+}
+/// A button that opens nothing is no way out.
+fn service_problem(side: Side, service: Service, fault: Fault): Problem {
+  const why = why_of(side, service.name, fault)
+  return { code: why.code, message: why.message, for: side, service, ways_out: why.ways.filter(w => w != WayOut::Account || service.url != None) }
+}
+
+test "a button that opens nothing is no way out" {
+  const no_page = service_problem(Side::Reading, service_of("sarvam"), Fault::CreditsOver)
+  expect written_out(no_page) == "{\"code\":\"credits_over\",\"message\":\"Your Sarvam AI account has no credits left for this.\",\"for\":\"reading\",\"service\":{\"id\":\"sarvam\",\"name\":\"Sarvam AI\"},\"ways_out\":[\"choose\"]}"
+  expect service_problem(Side::Reading, service_of("elevenlabs"), Fault::PlanDenied).ways_out == Some([WayOut::Account, WayOut::Voice, WayOut::Choose])
+}
+test "the sentence of an error, whichever kind it is" {
+  const t = told("the first one: ${written_out(no_words())}")
+  expect t.words == "the first one: Voice heard no words. Speak closer to the microphone, or where it is quieter."
+  expect t.problem.map(p => p.code) == Some("no_words")
+  expect told("plain").words == "plain"
+}

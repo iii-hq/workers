@@ -1,0 +1,338 @@
+// Signing in with `agy login --no-browser` in a hidden terminal. One task for each sign-in owns the program, reads what it says and
+// is the only one to change what people see. Others ask it through its mailbox. It is over for them only once agy is gone.
+
+/// How long until agy shows a page, checks a code, and is remembered after its end.
+const PAGE_WITHIN = 45000
+const CHECK_WITHIN = 60000
+const REMEMBERED = 60000
+/// `agy login` waits this long for a code.
+const EXPIRES = 300000
+/// Output is read this long after it came, and not more often than this.
+const READ_AFTER = 50
+const READ_EVERY = 300
+/// One that wrote nothing for so long waits: its last line is whole.
+const SILENT_FOR = 700
+/// The longest that a link which may go on is waited for.
+const ARRIVING_MOST = 5000
+const PRESSES = 20
+const VALUE_MOST = 4000
+
+/// `given` and `taken`: how many values somebody sent, and how many of them it saw. `listed`: others can still ask for it.
+type Live = { sign_in: SignIn, client_ref: String?, talk: String, given: Int, taken: Int, listed: Bool }
+resource SignIns = memory<Live>() aside
+fn is_over(s: SignInState): Bool = s == IsDone || s == DidFail || s == Expired || s == Cancelled
+fn live_sign_in(): Live? = SignIns.list().find(l => !is_over(l.sign_in.state))
+/// As `list` shows them: no link, no code.
+fn sign_in_summaries(): SignInSummary[] = SignIns.list().filter(l => l.listed).map(l => { login_id: l.sign_in.login_id, account: ONLY, shape: l.sign_in.shape, state: l.sign_in.state, expires_at_ms: l.sign_in.expires_at_ms })
+fn listed(login_id: String): Live throws AccountError = SignIns.get(login_id.trim()).filter(l => l.listed) ?> { Some(l) => l, None => throw IS_OVER }
+/// The sign-in once it is ready, or as it is when this time is over.
+fn sign_in_when(login_id: String, last: SignIn, within: Int, ready: (Live) => Bool): SignIn {
+  const until = uptime() + within
+  let now_ = last
+  while true {
+    const l = SignIns.get(login_id) ?> { Some(l) => l, None => { return now_ } }
+    now_ = l.sign_in
+    if ready(l) || uptime() >= until { return now_ }
+    sleep(50)
+  }
+}
+/// The answer of a call that moved it: its problem is that call's error.
+fn answer_of(s: SignIn): SignIn throws AccountError {
+  if s.state == IsDone { return s }
+  if s.state == Cancelled { throw Refuses { code: "gone", message: "The sign-in was cancelled." } }
+  s.problem ?> { Some(p) => throw Troubled { code: p.code, message: p.message, retry: Some(go_on_name(p.retry)) }, None => { return s } }
+}
+fn go_on_name(g: GoOn): Json = g ?> { AnotherInput => "input", NewLink => "new_link", NoWay => "none" }
+fn busy(message: String): AccountError = Troubled { code: "busy", message, retry: Some(true) }
+fn filled(t: String?): String? = t.map(x => x.trim()).filter(x => x != "")
+
+// ── beginning
+
+fn begin_sign_in(account: String?, shape: SignInShape?, browser: OpensIn?, client_ref: String?): SignIn throws AccountError {
+  if shape.or(PasteCode) != PasteCode { throw Refuses { code: "not_supported", message: "${ACCOUNT_NAME} can't be signed in this way." } }
+  if browser == Some(OnHost) { throw Refuses { code: "not_supported", message: "This sign-in opens no browser: open its page yourself." } }
+  const asked = filled(account).or(ONLY)
+  // One at a time: a call that is sent twice waits here for what the first one makes.
+  const begun = begin_one(asked, filled(client_ref))
+  return answer_of(sign_in_when(begun.login_id, begun, PAGE_WITHIN + CHECK_WITHIN, l => l.sign_in.state != Starting))
+}
+fn begin_one(asked: String, client_ref: String?): SignIn throws AccountError {
+  using t = turn("sign out") then t.give()
+  const earlier = client_ref.then(r => SignIns.list().find(l => l.listed && l.client_ref == Some(r)))
+  earlier ?> {
+    Some(l) => {
+      if asked != ONLY { throw Refuses { code: "invalid_input", message: "This client_ref is another sign-in's: a new sign-in needs its own." } }
+      return l.sign_in
+    }
+    None => {}
+  }
+  const at = bin()
+  find_program(at) ?> { Ok(_) => {}, Err(e) => throw Refuses { code: "not_installed", message: setup_error(e, host()) } }
+  if asked != ONLY && asked != "global" { throw unknown_account(asked) }
+  live_sign_in() ?> {
+    Some(l) => {
+      ring(l.talk, Stop { replaced: true })
+      sign_in_when(l.sign_in.login_id, l.sign_in, CHECK_WITHIN, x => is_over(x.sign_in.state))
+    }
+    None => {}
+  }
+  const before = identity()
+  const email = known_identity().email
+  known_version(at).filter(too_old) ?> { Some(v) => throw Refuses { code: "failed", message: update_first(v, at) }, None => {} }
+  sign_in_may_differ()
+  const r = open_hidden(at) ?> { Ok(r) => r, Err(_) => throw Refuses { code: "failed", message: "${ACCOUNT_NAME}'s sign-in could not start." } }
+  const s = SignIn { login_id: uuid(), harness: PROVIDER, account: ONLY, new: false, shape: PasteCode, state: Starting, version: 1, expires_at_ms: now() + EXPIRES, email }
+  SignIns.set(s.login_id, { sign_in: s, client_ref, talk: r.id, given: 0, taken: 0, listed: true })
+  tell_sign_in(s)
+  follow_sign_in(s.login_id, r, before, at) with { wait: false }
+  return s
+}
+fn update_first(version: String, at: String): String = "The Antigravity CLI on ${host()} (${version}) can't be signed in from here: run `${shell_word(at)} update` in a terminal there, then try again."
+
+/// Gives agy the code, and answers once it checked it.
+fn give_code(login_id: String, secret_value: String, kind: InputAs?): SignIn throws AccountError {
+  const l = listed(login_id)
+  if is_over(l.sign_in.state) { return answer_of(l.sign_in) }
+  if kind.or(ACode) != ACode { throw Refuses { code: "invalid_input", message: "This sign-in takes the code the page shows." } }
+  const value = secret_value.trim()
+  if value == "" { throw Refuses { code: "invalid_input", message: "Give the code the page shows." } }
+  const wrong = if value.len() > VALUE_MOST || value.matches(r"[\x00-\x1f\x7f-\x9f]") { Some("That isn't the code the page shows: copy it again.") } else { not_a_code(value) }
+  wrong ?> { Some(why) => throw Troubled { code: "invalid_code", message: told_plainly(why, [value]), retry: Some("input") }, None => {} }
+  if l.sign_in.state == Starting { throw busy("The sign-in is still starting.") }
+  const mine = l.given + 1
+  SignIns.set(l.sign_in.login_id, Live { ..l, given: mine })
+  ring(l.talk, Typed { value })
+  return answer_of(sign_in_when(l.sign_in.login_id, l.sign_in, CHECK_WITHIN * 2, x => is_over(x.sign_in.state) || x.taken >= mine && x.sign_in.state != Checking))
+}
+/// The code of Google's last page, or that page's whole address. What can't be either never reaches agy: it ends on a wrong one, and
+/// the link is lost.
+fn not_a_code(value: String): String? {
+  if value.matches(r"\s") { return Some("That isn't the code: copy it from Google's page, with the Copy button.") }
+  if value.contains("://") && !value.matches("[?&#]code=[^?&#]") { return Some("That address has no code: finish signing in on Google's page, then copy the code it shows.") }
+  return None
+}
+fn cancel_sign_in(login_id: String): SignInState throws AccountError {
+  const l = listed(login_id)
+  ring(l.talk, Stop { replaced: false })
+  return sign_in_when(l.sign_in.login_id, l.sign_in, CHECK_WITHIN, x => is_over(x.sign_in.state)).state
+}
+
+// ── following agy
+
+type Problem = { code: String, message: String, retry: GoOn }
+enum Ending { SaysDone, Broken { state: SignInState, problem: Problem }, GaveUp }
+enum LoginSays { Nothing, Page { url: String }, Press { keys: String }, Turned { why: String }, NoUse { why: String }, RanOut }
+
+fn show(login_id: String, change: (SignIn) => SignIn) {
+  const l = SignIns.get(login_id) ?> { Some(l) => l, None => { return } }
+  const s = change(l.sign_in)
+  const next = SignIn { ..s, version: l.sign_in.version + 1 }
+  SignIns.set(login_id, Live { ..l, sign_in: next })
+  tell_sign_in(next)
+}
+fn state_of(login_id: String): SignInState = SignIns.get(login_id).map(l => l.sign_in.state).or(Cancelled)
+fn broken(code: String, message: String): Ending = Broken { state: DidFail, problem: { code, message, retry: NewLink } }
+const RAN_OUT = Ending.Broken { state: Expired, problem: { code: "expired", message: "The sign-in page ran out: get a new link.", retry: NewLink } }
+
+/// Its whole life, and the moment that it is remembered after.
+fn follow_sign_in(login_id: String, r: Running, before: Identity, at: String) {
+  let secrets: String[] = []
+  const end = drive(login_id, r, at, mut secrets)
+  const stopped = end == GaveUp
+  // agy goes, and its last words may still say how it ended.
+  const last = close_hidden(r)
+  sign_in_may_differ()
+  if last.exit == Some("0") { forget_account() }
+  const final = at_the_end(end, last, secrets, at)
+  const is_now = identity()
+  const gained = is_now.held == HasSignIn && (before.held == HasNone || before.held == IsRefused || before.held == HasSignIn && before.email != is_now.email)
+  const seen = state_of(login_id) != Starting
+  const how: { state: SignInState, problem: Problem? } = if gained { { state: IsDone, problem: None } } else { final ?> {
+    SaysDone if stopped && is_now.held != HasSignIn => { state: Cancelled, problem: None }
+    SaysDone => done_with(is_now.held)
+    Broken { state, problem } => { state, problem: Some(problem) }
+    GaveUp => { state: Cancelled, problem: None }
+  } }
+  log.info("a sign-in ended", { login_id, state: how.state, code: how.problem.map(p => p.code) })
+  const result = if how.state == IsDone { Some(SignedInAs { account: ONLY, created: false, default: true, name: ACCOUNT_NAME, email: is_now.email, plan: is_now.plan }) } else { None }
+  // One that failed before its page is told to who started it only.
+  const tells = seen || how.state != DidFail
+  if !tells { SignIns.get(login_id) ?> { Some(l) => SignIns.set(login_id, Live { ..l, listed: false }), None => {} } }
+  show(login_id, s => SignIn { ..s, state: how.state, problem: how.problem, result })
+  if how.state == IsDone {
+    UsageRead.delete("")
+    tell_change(Accounts)
+  }
+  sleep(if tells { REMEMBERED } else { 1000 })
+  SignIns.delete(login_id)
+}
+/// agy says that it signed in: what the account holds says whether it did.
+fn done_with(held: Held): { state: SignInState, problem: Problem? } = held ?> {
+  HasSignIn => { state: IsDone, problem: None }
+  // No failure: a second try would only sign in over it.
+  NobodyKnows => { state: IsDone, problem: Some({ code: "unreadable", message: "${ACCOUNT_NAME} says it signed in, but its sign-in can't be read on this computer.", retry: NoWay }) }
+  HasNone => { state: DidFail, problem: Some({ code: "failed", message: "${ACCOUNT_NAME} said it signed in, but this account has no sign-in.", retry: NewLink }) }
+  IsRefused => { state: DidFail, problem: Some({ code: "failed", message: "${ACCOUNT_NAME} said it signed in, but this account's sign-in is still refused.", retry: NewLink }) }
+}
+/// Until it says how it ends, somebody stops it, a time runs out, or it leaves.
+fn drive(login_id: String, r: Running, at: String, mut secrets: String[]): Ending {
+  let deadline = uptime() + PAGE_WITHIN
+  let expires = uptime() + EXPIRES
+  let read_at: Int? = None
+  let quiet = false
+  let came_at = uptime()
+  let may_read = came_at
+  let presses = 0
+  let arriving: { from: Int, since: Int }? = None
+  let asked: Int? = None
+  while true {
+    const until = min(deadline, read_at.or(deadline))
+    heard(r, min(until - uptime(), STILL_THERE)) ?> {
+      Some(Stop { replaced: _ }) => { return GaveUp }
+      Some(Typed { value }) => {
+        if state_of(login_id) == Waiting {
+          secrets.push(value)
+          deadline = uptime() + CHECK_WITHIN
+          show(login_id, s => SignIn { ..s, state: Checking, problem: None })
+          type_line(r, value)
+        }
+        SignIns.get(login_id) ?> { Some(l) => SignIns.set(login_id, Live { ..l, taken: l.taken + 1 }), None => {} }
+        continue
+      }
+      Some(Wrote) => {
+        if has_ended(r) { return SaysDone }
+        came_at = uptime()
+        if read_at == None || quiet { read_at = Some(max(came_at + READ_AFTER, may_read)); quiet = false }
+        continue
+      }
+      None => {}
+    }
+    if uptime() >= deadline { return out_of_time(login_id, r, secrets) }
+    if read_at.map(t => uptime() < t).or(true) {
+      // The shell worker can go away, and its programs with it.
+      Talks.get(r.id) ?> { Some(t) if uptime() - t.heard_at > STILL_THERE => look_after(r.id, t), _ => {} }
+      if has_ended(r) { return SaysDone }
+      continue
+    }
+    const was_quiet = quiet
+    read_at = if quiet { None } else { Some(came_at + SILENT_FOR) }
+    quiet = !was_quiet
+    may_read = uptime() + READ_EVERY
+    let p = screen_of(r, was_quiet)
+    arriving = links(p.text, p.whole).arriving.map(from => { from, since: arriving.filter(a => a.from == from).map(a => a.since).or(uptime()) })
+    if arriving.map(a => uptime() - a.since >= ARRIVING_MOST).or(false) { p = screen_of(r, true) }
+    sign_in_may_differ()
+    const said = said_by(p, at)
+    const question = if asks(p) { Some(p.text.len()) } else { None }
+    const same_question = question != None && question == asked
+    asked = question
+    said ?> {
+      Page { url } => {
+        if same_question { return broken("failed", "agy asked something only a terminal can answer: run `${shell_word(at)} login` on ${host()}.") }
+        if SignIns.get(login_id).then(l => l.sign_in.url) != Some(url) {
+          secrets.push(url)
+          expires = uptime() + EXPIRES
+          deadline = expires
+          show(login_id, s => SignIn { ..s, state: Waiting, expires_at_ms: now() + EXPIRES, url: Some(url), problem: None })
+        }
+      }
+      Nothing => { if same_question { return broken("failed", "agy asked something only a terminal can answer: run `${shell_word(at)} login` on ${host()}.") } }
+      Press { keys } => { if presses < PRESSES { presses += 1; type_line(r, keys) } }
+      Turned { why } => { return broken("rejected", told_plainly(why, secrets)) }
+      NoUse { why } => { return broken("failed", told_plainly(why, secrets)) }
+      RanOut => { return RAN_OUT }
+    }
+  }
+}
+fn out_of_time(login_id: String, r: Running, secrets: String[]): Ending = state_of(login_id) ?> {
+  Starting => broken("failed", last_line(screen_of(r, true)) ?> { Some(l) => "${ACCOUNT_NAME} showed no page to sign in on: ${told_plainly(l, secrets)}", None => "${ACCOUNT_NAME} showed no page to sign in on for ${PAGE_WITHIN / 1000} seconds." })
+  Checking => broken("failed", "${ACCOUNT_NAME} took too long to check it: get a new link.")
+  _ => RAN_OUT
+}
+/// The end, now that agy is gone and this is all it said.
+fn at_the_end(end: Ending, last: Printed, secrets: String[], at: String): Ending {
+  if end != SaysDone { return end }
+  return said_by(last, at) ?> {
+    Turned { why } => broken("rejected", told_plainly(why, secrets))
+    NoUse { why } => broken("failed", told_plainly(why, secrets))
+    RanOut => RAN_OUT
+    _ => if last.exit == Some("0") { SaysDone } else {
+      broken("failed", last_line(last) ?> { Some(l) => "${ACCOUNT_NAME}'s sign-in ended: ${told_plainly(l, secrets)}", None => "${ACCOUNT_NAME}'s sign-in ended by itself." })
+    }
+  }
+}
+
+// ── what agy says (1.6.1)
+
+/// The page, a menu of plans once the code was good, and how it ended.
+fn said_by(p: Printed, at: String): LoginSays {
+  if p.exit == Some("0") { return Nothing }
+  if p.exit != None {
+    // It says why on that line; one that died has only its question.
+    const error = p.answer.lines().reverse().map(l => l.trim()).find(l => l.starts_with("Error:")) ?> { Some(l) => l.slice(6, l.len()).trim(), None => { return NoUse { why: "agy stopped before it answered on ${host()}: get a new link and try again." } } }
+    return said_in(error, at)
+  }
+  // The whole question: cut after `(1-1`, twelve plans would be one.
+  p.answer.find_match(r"Enter plan number \(1-(?P<plans>\d+), or q to cancel\):") ?> {
+    Some(m) => { return if m.plans == "1" { Press { keys: "1" } } else { NoUse { why: "This account has ${m.plans} Antigravity plans, and only a terminal can choose one: run `${shell_word(at)} login` on ${host()}." } } }
+    None => {}
+  }
+  return link(p, l => is_google(l)) ?> { Some(url) => Page { url }, None => Nothing }
+}
+fn said_in(error: String, at: String): LoginSays {
+  if error.contains("login timed out") { return RanOut }
+  if error.matches(r"(?i)invalid_grant|state mismatch|access_denied|denied in the browser") { return Turned { why: "Google didn't accept that code. Get a new link and try again." } }
+  if error.find_match(NO_NETWORK) != None { return NoUse { why: "${host()} can't reach Google: check its connection, then try again." } }
+  if error.contains("no plan found") { return NoUse { why: "Google has no Antigravity plan for this account. Run `${shell_word(at)}` in a terminal on ${host()} for the other ways to pay." } }
+  if error.matches(r"(?i)unknown (command|flag)|flag provided but not defined") { return NoUse { why: update_first("too old", at) } }
+  return Nothing
+}
+/// Whether agy asks something after the code went in: choices with numbers, or a line left open for an answer.
+fn asks(p: Printed): Bool = p.exit == None && p.answer.len() < p.text.len() && p.answer.matches(r"(?m)^\W*1[.)] \S|[:?>)\]] *\z")
+/// Google's sign-in, or its page for a company's accounts, whole: to the end of `state`, agy's last parameter. One that was cut is none,
+/// so it waits for the rest.
+fn is_google(l: String): Bool {
+  const at = l.split_once("?") ?> { Some(x) => x, None => { return false } }
+  return ["https://accounts.google.com/", "https://auth.cloud.google/"].any(g => at.before.starts_with(g)) &&
+    ["client_id", "redirect_uri", "response_type"].all(n => length_of(at.after, n) > 0) && length_of(at.after, "state") >= 22
+}
+fn length_of(query: String, name: String): Int = query.split("&").map(q => q.split_once("=")).compact().find(x => x.before == name).map(x => x.after.len()).or(0)
+
+const PAGE_OF_GOOGLE = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=demo.apps.googleusercontent.com&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=ZGVtby1zdGF0ZS0xNi1ieQ"
+const ASKED = "Open this URL in a browser to sign in with Google:\r\n\r\n  ${PAGE_OF_GOOGLE}\r\n\r\nPaste the authorization code (or full callback URL) and press Enter:\r\n"
+fn after_code(more: String, exit: String?): LoginSays = said_by(printed("${ASKED}${more}", ASKED.len(), exit, exit != None), "/opt/agy")
+test "what agy says while somebody signs in" {
+  expect said_by(printed(ASKED, 0, None, false), "/opt/agy") == Page { url: PAGE_OF_GOOGLE }
+  expect said_by(printed(ASKED.slice(0, 200), 0, None, true), "/opt/agy") == Nothing
+  expect after_code("4/x\r\nEnter plan number (1-1, or q to cancel):", None) == Press { keys: "1" }
+  expect after_code("4/x\r\nError: invalid_grant\r\n", Some("1")) ?> { Turned { why: _ } => true, _ => false }
+  expect after_code("Error: login timed out", Some("1")) == RanOut && after_code("ok", Some("0")) == Nothing
+  expect after_code("4/x\r\nEnter plan number (1-12, or q to cancel):", None) ?> { NoUse { why } => why.contains("12 Antigravity plans"), _ => false }
+}
+test "a question that only a terminal can answer" {
+  expect asks(printed("${ASKED}Pick one\r\n 1) a\r\n", ASKED.len(), None, true)) && !asks(printed(ASKED, 0, None, true))
+}
+test "what can not be a code" {
+  expect not_a_code("4/0Ab c") != None && not_a_code("https://a.example/x?state=1") != None
+  expect not_a_code("4/0Abc") == None && not_a_code("https://a.example/x?state=1&code=4%2F0") == None
+}
+test "signing in, from the page to the code" {
+  SignIns.set("s", { sign_in: { login_id: "s", harness: PROVIDER, account: ONLY, new: false, shape: PasteCode, state: Starting, version: 1, expires_at_ms: 0 }, client_ref: None, talk: "h", given: 0, taken: 0, listed: true })
+  Talks.set("h", Talk { ..NEW_TALK, heard_at: uptime(), screen: Some("".bytes()) })
+  with shell::program::write = (program_id: String, access_key: String, data: String) => { written: 1 }
+  let secrets: String[] = []
+  const t = spawn type_and_end()
+  const end = drive("s", { id: "h" }, "/opt/agy", mut secrets)
+  t.join()
+  expect end == SaysDone && state_of("s") == Checking && secrets == [PAGE_OF_GOOGLE, "4/abc"]
+  expect screen_of({ id: "h" }, true).answer == "4/abc\nSigned in.\n"
+  expect sign_in_summaries().len() == 1
+}
+fn type_and_end() {
+  program_output("h", "p", 0, Some("stdout"), Some(ASKED.bytes().base64()), None, None)
+  while state_of("s") != Waiting { sleep(20) }
+  ring("h", Typed { value: "4/abc" })
+  while state_of("s") != Checking { sleep(20) }
+  program_output("h", "p", 1, Some("stdout"), Some("4/abc\r\nSigned in.\r\n".bytes().base64()), None, None)
+  program_output("h", "p", 2, None, None, Some(Some(0)), Some(None))
+}

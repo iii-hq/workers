@@ -132,6 +132,63 @@ fn kept(b: Box, tx: String, most: Int, messages: Entry[], receipts: Receipt[], e
   return fresh
 }
 
+// ── linked phones
+
+/// Messages of a phone, names of its chats, and how far its history came.
+fn record(b: Box, most: Int, messages: Entry[], titles: Map<String, String> = map(), history: Int? = None) throws WaError {
+  const ready_ = checked(messages)
+  using t = turn("archive ${b.prefix}") then t.give()
+  together(b, tx => {
+    for e in titles.entries() {
+      const chat = archive_chat(e.key)
+      run(b, tx, title_upsert(b.dialect), [chat, clipped(e.value, 512), flag(is_group_chat(chat))])
+    }
+    put_messages(b, tx, ready_)
+    if titles.len() > 0 || history != None { run(b, tx, "UPDATE inbox_meta SET last_history_sync_at_ms=?,last_history_sync_progress=? WHERE id=1", [now(), history.map(p => max(0, min(100, p)))]) }
+    trim_archive(b, tx, most)
+    return true
+  })
+}
+const PHONE_RANKS = ["sent", "delivered", "read", "played"]
+/// A status only goes up. In a group it says nothing, since it is that of one member.
+fn record_receipt(b: Box, most: Int, chat_id: String, ids: String[], status: String) throws WaError {
+  const chat = archive_chat(chat_id)
+  if chat.ends_with("@g.us") { return }
+  const rank_ = PHONE_RANKS.index_of(status).or(-1) + 1
+  if rank_ == 0 { throw plain("invalid delivery status") }
+  using t = turn("archive ${b.prefix}") then t.give()
+  together(b, tx => {
+    for id in ids { run(b, tx, "UPDATE inbox_messages SET status=? WHERE chat_id=? AND message_id=? AND from_me=1 AND CASE status WHEN 'played' THEN 4 WHEN 'read' THEN 3 WHEN 'delivered' THEN 2 ELSE 1 END<?", [status, chat, id, rank_]) }
+    trim_archive(b, tx, most)
+    return true
+  })
+}
+fn wipe(b: Box, tx: String) throws WaError {
+  for t in ["inbox_messages", "inbox_chats", "inbox_external_receipts", "inbox_cloud_event_markers"] { run(b, tx, "DELETE FROM ${t}", []) }
+  run(b, tx, "UPDATE inbox_meta SET capture_started_at_ms=?,last_history_sync_at_ms=NULL,last_history_sync_progress=NULL,retention_truncated=0,account=NULL WHERE id=1", [now()])
+}
+fn clear_archive(b: Box) throws WaError {
+  using t = turn("archive ${b.prefix}") then t.give()
+  together(b, tx => { wipe(b, tx); return true })
+}
+/// An archive belongs to one account. Another one starts with an empty archive: then this is true.
+fn belongs_to(b: Box, most: Int, account: String): Bool throws WaError {
+  using t = turn("archive ${b.prefix}") then t.give()
+  return together(b, tx => {
+    const before = rows(b, tx, "SELECT account FROM inbox_meta WHERE id=1", []).first().then(r => r.get("account")).then(a => a.string())
+    const other = before.map(a => a != account).or(false)
+    if other { wipe(b, tx) }
+    run(b, tx, "UPDATE inbox_meta SET account=? WHERE id=1", [account])
+    trim_archive(b, tx, most)
+    return other
+  })
+}
+fn oldest(b: Box, chat_id: String): Message throws WaError {
+  const chat = archive_chat(chat_id)
+  expire(b, "")
+  return rows(b, "", "SELECT ${COLUMNS} FROM inbox_messages WHERE chat_id=? AND timestamp_ms>0 ORDER BY timestamp_ms,row_id LIMIT 1", [chat]).first().map(r => message_in(b, r)) ?> { Some(m) => m, None => throw plain("history requires a known message in this chat; wait for a message or received sync") }
+}
+
 // ── reading
 
 type Cursor = { scope: String, query: String, timestamp_ms: Int, key: String }
@@ -189,12 +246,12 @@ fn chats_page(b: Box, most: Int, query: String, cursor: String?, limit: Int): Ch
 test "what an archive calls a chat" {
   expect archive_chat("15551234567:3@c.us") == "15551234567@s.whatsapp.net" && archive_chat("12-34@g.us") == "12-34@g.us"
   expect archive_chat("cloud:+1 (555) 123-4567") == "cloud:+15551234567"
-  for bad_ in ["x", "a@lid", "12-3@lid", "@lid", "1@example.com"] { expect archive_chat(bad_) throws Plain }
+  for bad_ in ["x", "a@lid", "12-3@lid", "@lid", "1@example.com"] { expect archive_chat(bad_) throws Uncoded }
   expect clipped("aé", 2) == "a" && clipped("a\u{0}b", 5) == "ab"
 }
 test "a cursor is for one list" {
   const c = Cursor { scope: "chats", query: "é", timestamp_ms: 12, key: "cloud:+1" }
   expect cursor_in(Some(cursor_text(c)), "chats", "é") == Some(c)
-  expect cursor_in(Some(cursor_text(c)), "chats", "x") throws Plain
-  expect cursor_in(Some("%%"), "chats", "x") throws Plain
+  expect cursor_in(Some(cursor_text(c)), "chats", "x") throws Uncoded
+  expect cursor_in(Some("%%"), "chats", "x") throws Uncoded
 }

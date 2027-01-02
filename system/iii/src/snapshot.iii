@@ -1,0 +1,270 @@
+// Everything about the machine now, and the lists of its devices for a picker.
+
+/// Everything now, and what does not change.
+type Snapshot = {
+  /// When the sample it reports was taken, ms since the epoch.
+  at: Int,
+  host: Host, cpu: Cpu, memory: MemoryNow,
+  /// Every temperature sensor; `id: "cpu"` is the one the `temp` series follows.
+  temps: Temp[],
+  /// Every fan that reports its speed.
+  fans: Fan[],
+  /// Every power reading: `gpu:<id>` and `cpu`.
+  power: Power[],
+  /// Percent of the time some task stalled; null where the machine says nothing of it.
+  pressure: Pressure?,
+  battery: Battery?,
+  /// Each NVMe drive's health, read at most once an hour.
+  ssd: Ssd[],
+  gpus: Gpu[], disks: Disk[], volumes: Volume[],
+  /// Physical interfaces (what the `net` series count).
+  net: Net[],
+  /// Interfaces left out of `net`: bridges, veths, tunnels, loopback.
+  net_virtual: String[],
+}
+type Host = {
+  name: String, os: String, kernel: String, arch: String, uptime_s: U64,
+  /// `container` or `vm` when the worker runs in one (it then reports the sandbox, not the machine around it).
+  virtual: String?,
+}
+type Cpu = {
+  model: String, threads: U32,
+  /// Percent of all cores busy; null before the second sample.
+  usage: Float?,
+  /// Percent busy of each logical CPU (`cpu:<n>`, in order); null before the second sample.
+  cores: Float?[],
+  /// The fastest core now, MHz.
+  mhz: U32?,
+  /// 1, 5 and 15 minute load averages.
+  load: Float[],
+}
+/// Bytes.
+type MemoryNow = { total: U64, used: U64, available: U64, swap_total: U64, swap_used: U64 }
+type Temp = {
+  id: String, label: String,
+  /// °C.
+  c: Float,
+  /// The sensor's own limit, °C (hwmon `crit`, else `max`); null when it gives none.
+  max: Float?,
+}
+type Fan = { id: String, label: String, rpm: Float }
+type Power = {
+  /// `gpu:<id>` or `cpu`.
+  id: String,
+  label: String,
+  /// Watts.
+  w: Float,
+}
+/// Percent of the time some task stalled (Linux PSI `some`), each null when unknown.
+type Pressure = { cpu: Float?, mem: Float?, io: Float? }
+type Battery = {
+  /// Percent charged.
+  pct: Float,
+  /// `charging`, `discharging`, `full` or `unknown`.
+  state: String,
+  /// Seconds to full while charging, to empty while discharging.
+  time_s: U64?,
+  /// The full capacity now over the design capacity, percent.
+  health_pct: Float?,
+  cycles: U32?,
+}
+/// An NVMe drive: its health, or why it cannot be read.
+enum Ssd by fields {
+  Health {
+    id: String, model: String,
+    /// The drive's estimate of its life used, percent (may pass 100).
+    wear_pct: U8,
+    written_bytes: U64,
+    /// Media and data integrity errors.
+    errors: U64,
+    power_on_h: U64,
+    /// °C.
+    c: Float?,
+  },
+  Unavailable {
+    id: String, model: String,
+    /// `permission` (the health log needs root) or `unsupported`.
+    error: String,
+    /// °C, from the controller's own sensor when it has one.
+    c: Float?,
+  },
+}
+type Gpu = {
+  id: String, name: String,
+  /// Percent busy.
+  busy: Float?,
+  vram_used: U64?, vram_total: U64?,
+  /// °C.
+  c: Float?,
+}
+type Disk = {
+  id: String, read_bps: U64?, write_bps: U64?,
+  /// Percent of the time with I/O in flight (Linux).
+  busy: Float?,
+}
+/// Bytes. `used` is what `df` calls used.
+type Volume = {
+  mount: String, fs: String, total: U64, used: U64,
+  /// What is left for the person to fill.
+  available: U64,
+}
+type Net = { id: String, rx_bps: U64?, tx_bps: U64? }
+
+const FRESH = 2000
+
+/// The machine the engine runs on, now: host (name, OS, kernel, arch, uptime), CPU (model, threads, usage %, each core's %, MHz, load), memory and swap (bytes), every temperature sensor (°C and its limit), fans (RPM), power (W of the GPUs and the CPU package), pressure (% of the time tasks stalled on CPU, memory, I/O), the battery, NVMe health (wear, writes, errors, hours; or why it cannot be read), GPUs (busy %, VRAM, °C), disks (read/write B/s, busy %), volumes (bytes), physical network interfaces (rx/tx B/s) and the virtual ones by name.
+export fn snapshot(): Snapshot {
+  const d = discover()
+  const r = Last.get("").filter(r => uptime() - r.up <= FRESH).or_else(() => take_sample(sample_observed()))
+  const m = r.memory.or({ total: 0, available: 0, swap_total: 0, swap_free: 0 })
+  const cpuinfo = text_of(Proc.at("cpuinfo")).or("")
+  const gpu_power = d.gpus.map(g => rounded(r.values.get("power.gpu:${g.id}"), 1).map(w => Power { id: "gpu:${g.id}", label: g.name, w })).compact()
+  const cpu_power = rounded(r.values.get("power.cpu"), 1).map(w => [Power { id: "cpu", label: "CPU package", w }]).or([])
+  return {
+    at: r.at, host: host(cpuinfo),
+    cpu: {
+      model: cpu_model(cpuinfo), threads: u32(core_lines(text_of(Proc.at("stat")).or("")).len()), usage: shown(r, "cpu"),
+      cores: d.cores.map(n => shown(r, "cpu:${n}")), mhz: fastest_mhz(cpuinfo).map(n => u32(n)), load: r.load.map(l => l.round(2)),
+    },
+    memory: { total: u64(m.total), used: u64(max(0, m.total - m.available)), available: u64(m.available), swap_total: u64(m.swap_total), swap_used: u64(max(0, m.swap_total - m.swap_free)) },
+    temps: d.temps.map(s => temperature(s.place).map(c => Temp { id: s.id, label: s.label, c: c.round(1), max: rounded(s.most, 1) })).compact(),
+    fans: d.fans.map(s => speed(s.place).map(rpm => Fan { id: s.id, label: s.label, rpm })).compact(),
+    power: gpu_power.concat(cpu_power),
+    pressure: if d.pressure.is_empty() { None } else { Some({ cpu: shown(r, "psi.cpu"), mem: shown(r, "psi.mem"), io: shown(r, "psi.io") }) },
+    battery: battery_now(d),
+    ssd: d.ssd.map(id => ssd_health(id)),
+    gpus: d.gpus.map(g => {
+      const n = r.gpus.get(g.id).or({})
+      return Gpu { id: g.id, name: g.name, busy: rounded(n.busy, 1), vram_used: n.vram_used.map(v => u64(v)), vram_total: Some(u64(g.vram_total)), c: rounded(gpu_temperature(g), 1) }
+    }),
+    disks: d.disks.map(id => Disk { id, read_bps: bps(r, "disk.read:${id}"), write_bps: bps(r, "disk.write:${id}"), busy: shown(r, "busy:${id}") }),
+    volumes: d.volumes.map(v => r.spaces.get(v.mount).map(s => Volume { mount: v.mount, fs: v.fs, total: u64(s.total), used: u64(s.used), available: u64(s.avail) })).compact(),
+    net: d.nets.map(id => Net { id, rx_bps: bps(r, "net.rx:${id}"), tx_bps: bps(r, "net.tx:${id}") }),
+    net_virtual: d.net_virtual,
+  }
+}
+fn shown(r: Reading, key: String): Float? = rounded(r.values.get(key), 1)
+fn bps(r: Reading, key: String): U64? = r.values.get(key).map(v => u64(int(max(0.0, v.round()))))
+fn gpu_temperature(g: Gpu_): Float? = if gpu_sleeps(g) { None } else { g.hwmon.then(h => temperature("${h}/temp1_input")) }
+
+// ── the host
+
+resource DockerMark = folder("/.dockerenv") read
+resource PodmanMark = folder("/run/.containerenv") read
+
+fn host(cpuinfo: String): Host = {
+  name: text_of(Proc.at("sys/kernel/hostname")).or("localhost"),
+  os: [Release, UsualRelease].map(f => text_of(f).then(t => os_name(t))).compact().first().or("Linux"),
+  kernel: text_of(Proc.at("sys/kernel/osrelease")).or(""),
+  arch: arch_of(text_of(Proc.at("sys/kernel/arch")), cpuinfo),
+  uptime_s: u64(text_of(Proc.at("uptime")).then(t => count(t.before("."))).or(0)),
+  virtual: if DockerMark.exists() || PodmanMark.exists() { Some("container") } else if field_line(cpuinfo, "flags").words().contains("hypervisor") { Some("vm") } else { None },
+}
+fn field_line(cpuinfo: String, key: String): String = cpuinfo.lines().filter(l => l.before(":").trim() == key).map(l => l.after(":").trim()).find(v => v != "").or("")
+fn os_name(release: String): String? = release.lines().find(l => l.starts_with("PRETTY_NAME=")).map(l => l.after("=").trim().replace_match("^[\"']+|[\"']+$", "")).filter(n => n != "")
+/// By the name that Rust has for it. Kernels before 6.1 don't say it, and then it shows in the list of processors.
+fn arch_of(kernel: String?, cpuinfo: String): String {
+  const name = kernel.or(if cpuinfo.contains("vendor_id") { "x86_64" } else if field_line(cpuinfo, "CPU architecture") == "8" { "aarch64" } else { "arm" })
+  return if name.matches("^armv[0-9]") { "arm" } else { name }
+}
+fn cpu_model(cpuinfo: String): String = ["model name", "Hardware", "Model"].map(k => field_line(cpuinfo, k)).find(v => v != "")
+  .or_else(() => text_of(Sys.at("firmware/devicetree/base/model")).map(m => m.replace(0.char(), "")).or("CPU"))
+fn fastest_mhz(cpuinfo: String): Int? {
+  const cores = names_in(Sys.at("devices/system/cpu")).filter(n => number_after(n, "cpu").is_some())
+  const khz = cores.map(n => count_of(Sys.at("devices/system/cpu/${n}/cpufreq/scaling_cur_freq"))).compact().max()
+  return khz ?> {
+    Some(k) => Some(k / 1000)
+    None => cpuinfo.lines().filter(l => l.starts_with("cpu MHz")).map(l => l.after(":").trim().float()).compact().max().map(m => int(m.round()))
+  }
+}
+
+// ── battery and drives
+
+fn battery_now(d: Found): Battery? {
+  const at = d.battery?
+  const pct = charge(d)?
+  const state = text_of(Sys.at("${at}/status")) ?> { Some("Charging") => "charging", Some("Discharging") => "discharging", Some("Full") => "full", _ => "unknown" }
+  // Energy and power, or charge and current.
+  const energy = count_of(Sys.at("${at}/energy_now")).is_some()
+  const what = if energy { "energy" } else { "charge" }
+  const left = count_of(Sys.at("${at}/${what}_now"))
+  const full = count_of(Sys.at("${at}/${what}_full"))
+  const design = count_of(Sys.at("${at}/${what}_full_design")).filter(n => n > 0)
+  const drawn = count_of(Sys.at("${at}/${if energy { "power" } else { "current" }}_now")).filter(n => n > 0)
+  const time = state ?> {
+    "charging" => count_of(Sys.at("${at}/time_to_full_now")).or_else(() => seconds_for(full.then(f => left.map(l => max(0, f - l))), drawn).or(-1))
+    "discharging" => count_of(Sys.at("${at}/time_to_empty_now")).or_else(() => seconds_for(left, drawn).or(-1))
+    _ => -1
+  }
+  return Some({
+    pct, state, time_s: if time < 0 { None } else { Some(u64(time)) }, health_pct: rounded(full.then(f => design.then(x => percent(f, x))), 1),
+    // A battery that does not count says 0.
+    cycles: count_of(Sys.at("${at}/cycle_count")).filter(c => c > 0).map(c => u32(c)),
+  })
+}
+fn seconds_for(amount: Int?, drawn: Int?): Int? = amount.then(a => drawn.map(r => int((float(a) / float(r) * 3600.0).round())))
+
+/// The health log of a drive needs a command to the drive itself, which the language can't send. So only its name and its
+/// temperature are known. See the README.
+fn ssd_health(id: String): Ssd {
+  const at = "class/nvme/${id}"
+  const hwmon = names_in(Sys.at(at)).find(n => n.starts_with("hwmon"))
+  return Unavailable { id, model: text_of(Sys.at("${at}/model")).or("NVMe drive"), error: "unsupported", c: rounded(hwmon.then(h => temperature("${at}/${h}/temp1_input")), 1) }
+}
+
+// ── lists for a picker
+
+/// A device list for a picker: the `param.from` contract.
+type Options = { options: OptionItem[] }
+type OptionItem = {
+  /// What the series keys use after the colon (`gpu:<value>`); `""` for the choice that stands for them all (`gpu`, `net.rx`, `disk.read`).
+  value: String,
+  label: String,
+  detail: String?,
+}
+fn with_all(label: String, detail: String?, devices: OptionItem[]): Options =
+  { options: if devices.is_empty() { [] } else { [OptionItem { value: "", label, detail }].concat(devices) } }
+
+/// The volumes (real filesystems, one per device, / first) as options: { options: [{ value: <mount point>, label, detail: '<fs> · <used> of <size>' }] }.
+export fn volumes(): Options = {
+  options: devices().volumes.map(v => {
+    const space = Last.get("").then(r => r.spaces.get(v.mount))
+    return OptionItem { value: v.mount, label: v.mount, detail: Some(space.map(s => "${v.fs} · ${human_bytes(s.used)} of ${human_bytes(s.used + s.avail)}").or(v.fs)) }
+  }),
+}
+/// The GPUs as options: { options: [{ value: '', label: 'Automatic', detail: 'the GPU with the most memory' } (the gpu series), then each GPU, that one first: { value: <id in gpu:<id>>, label: <name>, detail: <memory, e.g. '16 GB'> }] }; empty without a GPU.
+export fn gpus(): Options = with_all("Automatic", Some("the GPU with the most memory"), devices().gpus.map(g => OptionItem { value: g.id, label: g.name, detail: Some(gpu_memory(g.vram_total)) }))
+/// As its maker says it.
+fn gpu_memory(bytes: Int): String {
+  const gib = float(bytes) / 1073741824.0
+  return if gib >= 1.0 { "${gib.text(0)} GB" } else { "${(gib * 1024.0).text(0)} MB" }
+}
+/// The physical network interfaces as options: { options: [{ value: '', label: 'All interfaces' } (the net.rx series), then each: { value: <id in net.rx:<id>>, label, detail?: 'Wi-Fi' | 'Ethernet · 1 Gb/s' }] }; empty without one.
+export fn interfaces(): Options = with_all("All interfaces", None, devices().nets.map(id => OptionItem { value: id, label: id, detail: Some(net_detail(id)) }))
+fn net_detail(id: String): String {
+  const at = "class/net/${id}"
+  if Sys.at("${at}/wireless").exists() || Sys.at("${at}/phy80211").exists() { return "Wi-Fi" }
+  return number_of(Sys.at("${at}/speed")).filter(s => s > 0).map(s => "Ethernet · ${link_speed(s)}").or("Ethernet")
+}
+/// The physical disks as options: { options: [{ value: '', label: 'All disks' } (the disk.read series), then each: { value: <id in disk.read:<id>>, label, detail?: '<model> · <size>' }] }; empty without one.
+export fn disks(): Options = with_all("All disks", None, devices().disks.map(id => OptionItem { value: id, label: id, detail: disk_detail(id) }))
+fn disk_detail(id: String): String? {
+  const model = ["model", "name"].map(f => text_of(Sys.at("block/${id}/device/${f}"))).compact().first().filter(m => m != "")
+  const size = count_of(Sys.at("block/${id}/size")).filter(s => s > 0).map(s => human_bytes(s * 512))
+  const parts = [model, size].compact()
+  return if parts.is_empty() { None } else { Some(parts.join(" · ")) }
+}
+/// The temperature sensors as options, the CPU's first: { options: [{ value: <id in temp:<id>>, label, detail?: 'limit 89 °C' }] }.
+export fn sensors(): Options = { options: devices().temps.map(t => OptionItem { value: t.id, label: t.label, detail: t.most.map(c => "limit ${c.text(0)} °C") }) }
+
+test "the host by its files" {
+  expect os_name("NAME=x\nPRETTY_NAME=\"Ubuntu 24.04.2 LTS\"\n") == Some("Ubuntu 24.04.2 LTS")
+  const info = "processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel name\t: AMD Ryzen 7\ncpu MHz\t\t: 3400.4\ncpu MHz\t\t: 4101.6\nflags\t\t: fpu hypervisor\n"
+  expect cpu_model(info) == "AMD Ryzen 7" && fastest_mhz(info) == Some(4102) && arch_of(None, info) == "x86_64" && arch_of(Some("armv7l"), "") == "arm"
+  expect field_line(info, "flags").words().contains("hypervisor")
+}
+test "a machine that says nothing" {
+  const s = snapshot()
+  expect s.cpu.model == "CPU" && s.gpus.is_empty() && s.battery == None && s.pressure == None && s.host.os == "Linux"
+  expect disks().options.is_empty() && gpu_memory(17163091968) == "16 GB"
+}

@@ -1,0 +1,50 @@
+// Which address a link leads to, and which addresses are of one site.
+
+/// The address that `href` has in the page `base`, without `#…`. None when it is not on the web.
+fn link_in(base: String, href: String): String? = web_url(base).then(b => link_from(b, href))
+fn link_from(base: Web, href: String): String? = web_url(href, base).map(u => url_text({ ..u, fragment: None }))
+
+const LONGEST_BASE = 2048
+/// What the links of a page count from: its first `<base href>`, or its own address.
+fn base_of(d: Doc, page: String): String {
+  const href = elements_in(d, 0).filter(i => d.nodes[i].name == "base").map(i => attribute_of(d.nodes[i], "href")).compact().first()
+  return href.then(h => link_in(page, h)).filter(b => b.len() <= LONGEST_BASE).or(page)
+}
+/// Every address once, in the order of the page.
+fn links_of(d: Doc, base: String): String[] {
+  const from = web_url(base) ?> { Some(b) => b, None => return [] }
+  let seen: Set<String> = set()
+  let out: String[] = []
+  let size = 0
+  for i in elements_in(d, 0) {
+    if d.nodes[i].name != "a" { continue }
+    const href = attribute_of(d.nodes[i], "href").or("").trim()
+    if href == "" || href.starts_with("#") { continue }
+    const link = link_from(from, href) ?> { Some(l) => l, None => continue }
+    // The page sets the base: a long one would turn short links into gigabytes.
+    size += link.len()
+    if size > MOST_BODY { break }
+    if !seen.has(link) { seen.add(link); out.push(link) }
+  }
+  return out
+}
+
+// ── sites
+
+/// The host, with its port when it is not the usual one.
+fn site_of(url: String): String? = web_url(url).map(u => authority(u).lower())
+fn without_www(host: String): String = host.replace_match(r"^www\.", "")
+/// One of them is the other, or is under it.
+fn is_same_site(a: String, b: String): Bool {
+  const x = without_www(a)
+  const y = without_www(b)
+  return x == y || x.ends_with(".${y}") || y.ends_with(".${x}")
+}
+fn is_same_host(a: String, b: String): Bool = without_www(a.lower()) == without_www(b.lower())
+
+test "links and sites" {
+  const d = read_html("<base href='/b/'><a href='x#y'>1</a><a href='x'>2</a><a href='#z'>3</a><a href='mailto:a@b'>4</a><a href=' //o.org '>5</a>")
+  expect links_of(d, base_of(d, "https://e.com/p")) == ["https://e.com/b/x", "https://o.org/"]
+  expect is_same_site("www.e.com", "blog.e.com") && !is_same_host("www.e.com", "blog.e.com") && is_same_host("WWW.e.com", "e.com")
+  expect site_of("https://E.com:8443/x") == Some("e.com:8443") && site_of("https://e.com:443/") == Some("e.com")
+}

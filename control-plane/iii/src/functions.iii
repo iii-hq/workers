@@ -1,0 +1,111 @@
+// What others can ask.
+
+enum ScopeError {
+  UnknownScope "invocation_failed" says "unknown Control plane project scope"
+  NoCursor "invocation_failed" says "invalid decided cursor"
+}
+type Moment = String where it.matches(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z$") && it.time().is_some()
+
+fn project_ids(): String[] {
+  const all: Json = call("kanban::project::list", { include_archived: true })
+  return items_of(all, "projects").map(p => word(p, "id"))
+}
+fn known_scope(scope: String) {
+  if scope != ALL && !project_ids().contains(scope) { throw UnknownScope }
+}
+
+type ShownSummary = { result: Summary??, valid_hash: String??, checked_at: String??, error: String??, unavailable: Bool, writing: Bool, fresh: Bool }
+fn shown_summary(scope: String, p: Portrait): ShownSummary {
+  const s = snapshot(scope)
+  const age = s.checked_at.then(c => c).then(c => c.time()).map(t => now() - t)
+  const fresh = s.error.then(e => e) == None && age.map(a => a >= 0 && a <= MAX_AGE).or(false)
+  return { result: or_null(s.result.then(r => r).map(r => resolved(r, p))), valid_hash: s.valid_hash, checked_at: s.checked_at, error: s.error, unavailable: s.unavailable, writing: s.writing, fresh }
+}
+type Tiles = { needs_you: Int, now: Int, working: Int, waiting: Int, open_prs: Int, failing_prs: Int, active_releases: Int }
+type Overview = Portrait & { summary: ShownSummary, availability: { github: Bool }, prs_interval_min: Float, tiles: Tiles, top_now: Item[], in_progress: Run[] }
+
+/// Read the project portrait: factual tiles, questions, runs, PRs, releases, board and last valid summary.
+export fn overview(scope: Word): Overview {
+  known_scope(scope)
+  const p = read_scope(scope)
+  load_writer(scope)
+  wait_for_age(scope)
+  const summary = shown_summary(scope, p)
+  const items = with_checks(summary.result.then(r => r), p)
+  const urgent = items.filter(i => i.urgency == Now)
+  const working = p.runs.filter(r => r.state == AtWork)
+  return {
+    ..p, items, summary, availability: { github: has_github() }, prs_interval_min: config.prs.watched_interval_min,
+    tiles: {
+      needs_you: items.len(), now: urgent.len(), working: working.len(), waiting: p.runs.count(r => r.state == Waiting || r.state == Stalled),
+      open_prs: p.prs.len(), failing_prs: p.prs.count(x => x.checks == Failing), active_releases: with_status(p.releaseCatalog, "active").len(),
+    },
+    top_now: urgent.take(3), in_progress: working,
+  }
+}
+/// Read what waits on the person: questions, stalled runs, cards marked for a person, chats ending on a question, and decisions the summary agent found; each with the agent check and recommendation when the writer has one. Ordered by urgency, cards blocked and age.
+export fn needs_you as "needs-you::list"(scope: Word): { items: Item[], now: Item[], no_rush: Item[], as_of: String } {
+  known_scope(scope)
+  const p = read_scope(scope)
+  load_writer(scope)
+  const items = with_checks(shown_summary(scope, p).result.then(r => r), p)
+  return { items, now: items.filter(i => i.urgency == Now), no_rush: items.filter(i => i.urgency == NoRush), as_of: p.as_of }
+}
+/// Read root runs and their context_size in estimated tokens.
+export fn list_runs as "runs::list"(scope: Word): { runs: Run[], as_of: String, error: String?? } {
+  known_scope(scope)
+  const p = read_scope(scope)
+  return { runs: p.runs, as_of: p.as_of, error: p.errors.sessions }
+}
+/// Read open PRs from Project.repos with per-PR as_of and deterministic wait reasons.
+export fn list_pulls as "prs::list"(scope: Word): { prs: Pull[], as_of: String, error: String?? } {
+  known_scope(scope)
+  const p = read_scope(scope)
+  return { prs: p.prs, as_of: p.as_of, error: p.errors.prs }
+}
+/// Read the board decision log and median decision wait over seven days, with an opaque next cursor.
+export fn list_decided as "decided::list"(scope: Word, cursor: String?): { questions: Question[], cursor: String?, median_decision_wait_ms: Float??, as_of: String } {
+  known_scope(scope)
+  const p = read_scope(scope)
+  const all = p.questions.filter(q => q.board.is_some() && !is_open(q.state) && q.state != "recorded")
+  const from = cursor.filter(c => c != "") ?> { Some(c) => all.find_index(q => q.key == c) ?> { Some(i) => i + 1, None => throw NoCursor }, None => 0 }
+  const questions = all.skip(from).take(200)
+  return {
+    questions, cursor: if from + questions.len() < all.len() { questions.last().map(q => q.key) } else { None },
+    median_decision_wait_ms: p.median_decision_wait_ms, as_of: p.as_of,
+  }
+}
+/// Read recorded assumptions, filtering since against the board comment creation time.
+export fn list_assumptions as "assumptions::list"(scope: Word, since: Moment?): { questions: Question[], as_of: String } {
+  known_scope(scope)
+  const p = read_scope(scope)
+  const after = since.then(s => s.time())
+  const recorded = p.questions.filter(q => q.state == "recorded" && q.board.is_some())
+  return { questions: recorded.filter(q => after.map(a => q.board.map(b => time_of(part(b, "comment"), "created_at")).or(0) > a).or(true)), as_of: p.as_of }
+}
+/// Mark a scope watched for two minutes and immediately refresh stale repository reads.
+export fn watch(scope: Word): { watched_until: String } {
+  known_scope(scope)
+  const until = watch_scope(scope)
+  wait_for_writer()
+  return { watched_until: until.iso() }
+}
+/// Request a read-only writer turn now. If one is already running for the scope, join it (writing: true) instead of starting another.
+export fn refresh_summary as "summary::refresh"(scope: Word): WriterSnapshot {
+  known_scope(scope)
+  const s = check_summary(scope, true)
+  wait_for_writer()
+  return s
+}
+/// Open the scope's controller chat: one per project (and one for All projects) that reads everything and acts for the person after they confirm, with every function an agent may call. Creates the session on first use (and after the person deleted it) and returns its id for the console chat.
+export fn controller_open as "controller::open"(scope: Word): Controller {
+  known_scope(scope)
+  return open_controller(scope)
+}
+/// Read one scope's bounded digest: board counts, releases, active and changed cards, the last day of activity, runs with their last message, what needs the person with its evidence, and open PRs. Start here instead of listing the board.
+export fn digest(scope: Word): Json {
+  known_scope(scope)
+  return scope_digest(read_scope(scope), scope)
+}
+/// Read the configuration id for this Control plane worker.
+export fn configuration_id as "configuration-id"(): { id: String } = { id: settings_id() }

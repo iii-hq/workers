@@ -1,0 +1,306 @@
+// Groups and communities, as a linked phone sees them.
+
+type GroupMember = { jid: String, phone_number: String?, lid: String?, username: String?, participant_type: String }
+type GroupOverview = { id: String, subject: String?, participant_count: Int?, is_community: Bool, parent_group_id: String? }
+/// The library does not tell the fields that are always null here. Null means unknown.
+type GroupView = {
+  id: String, subject: String?, participant_count: Int?, is_community: Bool, parent_group_id: String?, participants: GroupMember[],
+  description: String?, description_id: String?, creator: String?, creation_time: Int?, locked: Bool, announcement: Bool, ephemeral_expiration_seconds: Int?,
+  membership_approval: Bool, member_add_mode: String?, is_announcement_subgroup: Bool, member_link_mode: String?, member_share_history_mode: String?,
+  /// Null when the native client does not expose this value.
+  is_general_chat: Json,
+  /// Null when the native client does not expose this value.
+  no_frequently_forwarded: Json,
+  /// Null when the native client does not expose this value.
+  allow_admin_reports: Json,
+  /// Null when the native client does not expose this value.
+  group_history_enabled: Json,
+  /// Null when the native client does not expose this value.
+  limit_sharing_enabled: Json,
+}
+type MemberChange = { jid: String, status: String?, error: String?, phone_number: String?, username: String?, invite_code: String?, invite_expiration: Int? }
+
+fn word_in(v: Json, name: String): String? = told(Some(text_at(v, name)))
+fn seconds_in(v: Json, name: String): Int? = part(v, name).int().filter(t => t >= 0)
+fn yes(v: Json, name: String): Bool = part(v, name) == true
+fn member(v: Json): GroupMember = { jid: text_at(v, "jid"), phone_number: word_in(v, "phone_number"), lid: word_in(v, "lid"), username: None, participant_type: if yes(v, "superadmin") { "superadmin" } else if yes(v, "admin") { "admin" } else { "member" } }
+fn overview(g: Json): GroupOverview {
+  const told_ = part(g, "participant_count").int().filter(n => n > 0)
+  const named_ = part(g, "participants").items().len()
+  return { id: text_at(g, "id"), subject: word_in(g, "name"), participant_count: if told_ == None && named_ > 0 { Some(named_) } else { told_ }, is_community: yes(g, "is_parent"), parent_group_id: word_in(g, "linked_parent") }
+}
+fn group_view(g: Json): GroupView throws WaError {
+  if text_at(g, "id") == "" { throw plain("whatsapp-link gave an invalid group") }
+  const o = overview(g)
+  return {
+    id: o.id, subject: o.subject, participant_count: o.participant_count, is_community: o.is_community, parent_group_id: o.parent_group_id, participants: part(g, "participants").items().map(p => member(p)),
+    description: word_in(g, "topic"), description_id: word_in(g, "topic_id"), creator: word_in(g, "owner"), creation_time: seconds_in(g, "created"), locked: yes(g, "locked"), announcement: yes(g, "announce"),
+    ephemeral_expiration_seconds: if yes(g, "ephemeral") { Some(part(g, "timer").int().or(0)) } else { None }, membership_approval: yes(g, "approval"), member_add_mode: word_in(g, "add_mode"), is_announcement_subgroup: yes(g, "default_subgroup"),
+    member_link_mode: None, member_share_history_mode: None, is_general_chat: null, no_frequently_forwarded: null, allow_admin_reports: null, group_history_enabled: null, limit_sharing_enabled: null,
+  }
+}
+fn member_change(v: Json): MemberChange = { jid: text_at(v, "jid"), status: None, error: part(v, "error").int().filter(n => n != 0).map(n => "${n}"), phone_number: word_in(v, "phone_number"), username: None, invite_code: if is_object(part(v, "add_request")) { Some(text_at(part(v, "add_request"), "code")) } else { None }, invite_expiration: seconds_in(part(v, "add_request"), "expiration") }
+/// Names count characters here, and not bytes.
+fn group_text(value: String, field: String, most: Int, may_be_empty: Bool = false) throws WaError {
+  if !may_be_empty && value.trim() == "" { throw plain("${field} must not be blank") }
+  if value.char_count() > most { throw plain("${field} exceeds ${most} characters") }
+}
+fn jpeg_in(value: String, most: Int): Bytes throws WaError {
+  const b = bytes_in(value, most)
+  if b.slice(0, 3).hex() != "ffd8ff" { throw plain("picture must contain prepared JPEG bytes") }
+  return b
+}
+
+type GroupLine = { line: Line, group: String }
+fn group_line(session_id: String, group_id: String): GroupLine throws WaError {
+  known(session_id)
+  const group = group_jid(group_id)
+  return { line: phone(session_id), group }
+}
+fn ask_group(g: GroupLine, name: String, more: Json = {}, quiet: String = ""): Json throws WaError = ask_phone(g.line, name, more.over({ group: g.group }), quiet)
+/// A setting of a group. There is nothing to answer.
+fn set_group(g: GroupLine, what: String, value: Json): Json throws WaError {
+  ask_group(g, "set_group", { what, value })
+  return null
+}
+
+// ── all groups
+
+/// List participating WhatsApp groups
+export fn list_phone_groups as "groups::list"(session_id: String): GroupOverview[] throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  return part(ask_phone(phone(session_id), "groups", {}), "groups").items().map(g => overview(g))
+}
+/// List participating communities
+export fn list_communities as "communities::list"(session_id: String): GroupOverview[] throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  return part(ask_phone(phone(session_id), "groups", {}), "groups").items().map(g => overview(g)).filter(g => g.is_community)
+}
+fn create(session_id: String, name: String, participants: String[], more: Json): GroupView throws WaError = group_view(ask_phone(phone(session_id), "create_group", more.over({ name, participants })))
+/// Create a WhatsApp group
+export fn create_phone_group as "groups::create"(session_id: String, subject: String, participants: String[] = []): GroupView throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  group_text(subject, "subject", 100)
+  return create(session_id, subject, contacts_in(participants, true), {})
+}
+/// Create a community with optional general chat
+export fn create_community as "communities::create"(session_id: String, name: String, description: String?, closed: Bool = false, allow_non_admin_sub_group_creation: Bool = false, create_general_chat: Bool?): GroupView throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  group_text(name, "name", 100)
+  for o in [{ name: "closed", on: closed }, { name: "allow_non_admin_sub_group_creation", on: allow_non_admin_sub_group_creation }, { name: "create_general_chat", on: create_general_chat == Some(true) }] {
+    if o.on { throw plain("${o.name} is not supported by whatsmeow community creation") }
+  }
+  group_text(said(description), "description", 2048, may_be_empty: true)
+  const g = create(session_id, name, [], { is_parent: true })
+  if said(description) == "" { return g }
+  ask_phone(phone(session_id), "set_group", { group: g.id, what: "topic", value: { text: description, previous: "" } }) ?> { Ok(_) => {}, Err(e) => throw plain("community ${g.id} was created but setting its description failed; do not recreate it: ${e.message}") }
+  return GroupView { ..g, description }
+}
+/// Create a group linked to a community
+export fn create_subgroup as "communities::create_subgroup"(session_id: String, community_id: String, name: String, participants: String[] = [], hidden: Bool = false): GroupView throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  group_text(name, "name", 100)
+  const members = contacts_in(participants, true)
+  if hidden { throw plain("hidden subgroups are not supported by whatsmeow") }
+  return create(session_id, name, members, { linked_parent: group_jid(community_id) })
+}
+
+// ── one group
+
+/// Fetch group metadata and settings
+export fn get_phone_group as "groups::get"(session_id: String, group_id: String): GroupView throws WaError misread (why) => Bad { why: MISFIT } = group_view(ask_group(group_line(session_id, group_id), "group"))
+/// Set a group's subject
+export fn set_group_subject as "groups::set_subject"(session_id: String, group_id: String, subject: String): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const g = group_line(session_id, group_id)
+  group_text(subject, "subject", 100)
+  return set_group(g, "name", subject)
+}
+/// Set or remove a group description with version checking
+export fn set_group_description as "groups::set_description"(
+  session_id: String, group_id: String, description: String?,
+  /// An existing description version; omit to fetch the current version.
+  previous_description_id: String?,
+): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const g = group_line(session_id, group_id)
+  group_text(said(description), "description", 2048, may_be_empty: true)
+  if said(previous_description_id).len() > 1024 { throw plain("previous_description_id exceeds 1024 bytes") }
+  return set_group(g, "topic", { text: said(description), previous: said(previous_description_id) })
+}
+/// Leave a group
+export fn leave_group as "groups::leave"(session_id: String, group_id: String): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  ask_group(group_line(session_id, group_id), "leave_group")
+  return null
+}
+/// Restrict group info editing to admins
+export fn set_group_locked as "groups::set_locked"(session_id: String, group_id: String, enabled: Bool): Json throws WaError misread (why) => Bad { why: MISFIT } = set_group(group_line(session_id, group_id), "locked", enabled)
+/// Restrict group messages to admins
+export fn set_group_announcement as "groups::set_announcement"(session_id: String, group_id: String, enabled: Bool): Json throws WaError misread (why) => Bad { why: MISFIT } = set_group(group_line(session_id, group_id), "announce", enabled)
+/// Require approval for new members
+export fn set_group_membership_approval as "groups::set_membership_approval"(session_id: String, group_id: String, enabled: Bool): Json throws WaError misread (why) => Bad { why: MISFIT } = set_group(group_line(session_id, group_id), "approval", enabled)
+/// Set group disappearing-message duration in seconds
+export fn set_group_ephemeral as "groups::set_ephemeral"(session_id: String, group_id: String, expiration_seconds: Count): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const g = group_line(session_id, group_id)
+  return set_group(g, "timer", duration_in(expiration_seconds))
+}
+fn duration_in(seconds: Int): Int throws WaError {
+  if seconds < 0 || seconds > 4294967295 { throw plain("invalid expiration_seconds") }
+  return seconds
+}
+/// Choose whether all members may add people
+export fn set_group_add_mode as "groups::set_member_add_mode"(
+  session_id: String, group_id: String,
+  /// False permits admins only; true permits all members.
+  all_members: Bool,
+): Json throws WaError misread (why) => Bad { why: MISFIT } = set_group(group_line(session_id, group_id), "add_mode", if all_members { "all_member_add" } else { "admin_add" })
+
+// ── who is in it
+
+fn change_members(session_id: String, group_id: String, participants: String[], action: String, name: String = "change_members"): MemberChange[] throws WaError {
+  const g = group_line(session_id, group_id)
+  return part(ask_group(g, name, { participants: contacts_in(participants, false), action }), "participants").items().map(p => member_change(p))
+}
+/// Add participants; preserves individual failures
+export fn add_members as "groups::add_participants"(session_id: String, group_id: String, participants: String[]): MemberChange[] throws WaError misread (why) => Bad { why: MISFIT } = change_members(session_id, group_id, participants, "add")
+/// Remove group participants
+export fn remove_members as "groups::remove_participants"(session_id: String, group_id: String, participants: String[]): MemberChange[] throws WaError misread (why) => Bad { why: MISFIT } = change_members(session_id, group_id, participants, "remove")
+/// Promote participants to admin
+export fn promote_members as "groups::promote_participants"(session_id: String, group_id: String, participants: String[]): MemberChange[] throws WaError misread (why) => Bad { why: MISFIT } = change_members(session_id, group_id, participants, "promote")
+/// Demote group admins
+export fn demote_members as "groups::demote_participants"(session_id: String, group_id: String, participants: String[]): MemberChange[] throws WaError misread (why) => Bad { why: MISFIT } = change_members(session_id, group_id, participants, "demote")
+/// Approve group membership requests
+export fn approve_members as "groups::approve_requests"(session_id: String, group_id: String, participants: String[]): MemberChange[] throws WaError misread (why) => Bad { why: MISFIT } = change_members(session_id, group_id, participants, "approve", name: "change_requests")
+/// Reject group membership requests
+export fn reject_members as "groups::reject_requests"(session_id: String, group_id: String, participants: String[]): MemberChange[] throws WaError misread (why) => Bad { why: MISFIT } = change_members(session_id, group_id, participants, "reject", name: "change_requests")
+/// List pending group membership requests
+export fn membership_requests as "groups::membership_requests"(session_id: String, group_id: String): { jid: String, request_time: Int? }[] throws WaError misread (why) => Bad { why: MISFIT } = part(ask_group(group_line(session_id, group_id), "requests"), "requests").items().map(p => { jid: text_at(p, "jid"), request_time: seconds_in(p, "requested") })
+
+// ── invitations
+
+fn invite_code(code: String): String throws WaError {
+  if code.trim() == "" || code.len() > 256 { throw plain("invite code must contain 1 to 256 bytes") }
+  return code
+}
+/// Fetch group metadata for an invite code
+export fn invite_info as "groups::invite_info"(session_id: String, code: String): GroupView throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  invite_code(code)
+  return group_view(ask_phone(phone(session_id), "invite_info", { code }))
+}
+/// Join using an invite code; may require approval
+export fn join_group as "groups::join"(session_id: String, code: String): {
+  group_id: String,
+  /// Null when the native client does not expose this value.
+  pending_approval: Json,
+} throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  invite_code(code)
+  // The library answers the same for who is in and for who has to wait.
+  return { group_id: text_at(ask_phone(phone(session_id), "join_group", { code }), "group"), pending_approval: null }
+}
+/// Get or reset the group's invite link
+export fn invite_link as "groups::invite_link"(session_id: String, group_id: String): { url: String } throws WaError misread (why) => Bad { why: MISFIT } = { url: text_at(ask_group(group_line(session_id, group_id), "invite_link", { reset: false }), "url") }
+/// Get or reset the group's invite link
+export fn revoke_invite as "groups::revoke_invite"(session_id: String, group_id: String): { url: String } throws WaError misread (why) => Bad { why: MISFIT } = { url: text_at(ask_group(group_line(session_id, group_id), "invite_link", { reset: true }), "url") }
+
+// ── pictures
+
+/// What is not there has only its status. `found` has all fields.
+fn picture_view(a: Json): Json throws WaError {
+  const status = text_at(a, "status")
+  if status == "found" { return { status, id: text_at(a, "id"), url: text_at(a, "url"), direct_path: or_null(text_at(a, "direct_path")), hash: or_null(text_at(a, "hash")) } }
+  if !["unchanged", "not_found", "not_authorized", "rate_overlimit"].contains(status) { throw plain("whatsapp-link gave an invalid picture") }
+  return { status }
+}
+fn picture(l: Line, who: String, preview: Bool, existing_id: String, community: Bool = false): Json throws WaError = picture_view(ask_phone(l, "picture", { jid: who, preview, existing_id, community }))
+/// Look up a group profile picture and preserve privacy/rate-limit outcomes
+export fn group_picture as "groups::picture"(session_id: String, jid: String, preview: Bool = false, existing_id: String?): Json throws WaError misread (why) => Bad { why: MISFIT } {
+  const g = group_line(session_id, jid)
+  const p = picture(g.line, g.group, preview, said(existing_id))
+  if text_at(p, "status") != "not_authorized" { return p }
+  // The picture of a community is kept elsewhere. A group that one is not in does not say whether it is one.
+  const is_community = ask_group(g, "group") ?> { Ok(v) => yes(v, "is_parent"), Err(_) => false }
+  return if is_community { picture(g.line, g.group, preview, said(existing_id), community: true) } else { p }
+}
+fn set_photo(l: Line, who: String, data: String): { id: String } throws WaError = { id: text_at(ask_phone(l, "set_picture", { jid: who, data }), "id") }
+/// Set a group picture from prepared JPEG bytes
+export fn set_group_picture as "groups::set_picture"(session_id: String, group_id: String, jpeg_base64: String): { id: String } throws WaError misread (why) => Bad { why: MISFIT } {
+  const g = group_line(session_id, group_id)
+  return set_photo(g.line, g.group, jpeg_in(jpeg_base64, g.line.most_bytes).base64())
+}
+/// Remove a group's picture
+export fn remove_group_picture as "groups::remove_picture"(session_id: String, group_id: String): { id: String } throws WaError misread (why) => Bad { why: MISFIT } {
+  const g = group_line(session_id, group_id)
+  return set_photo(g.line, g.group, "")
+}
+
+// ── communities
+
+/// List a community's linked groups
+export fn list_subgroups as "communities::subgroups"(session_id: String, community_id: String): {
+  id: String, subject: String, participant_count: Int?, creation_time: Int?, owner: String?, is_announcement_subgroup: Bool,
+  /// Null when the native client does not expose this value.
+  is_general_chat: Json,
+  /// Null when the native client does not expose this value.
+  hidden: Json,
+}[] throws WaError misread (why) => Bad { why: MISFIT } = part(ask_group(group_line(session_id, community_id), "subgroups"), "groups").items().map(g => { id: text_at(g, "id"), subject: text_at(g, "name"), participant_count: None, creation_time: None, owner: None, is_announcement_subgroup: yes(g, "default_subgroup"), is_general_chat: null, hidden: null })
+/// Fetch linked-group participant counts
+export fn subgroup_counts as "communities::subgroup_counts"(session_id: String, community_id: String): { group_id: String, participant_count: Json }[] throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = group_line(session_id, community_id)
+  return part(ask_group(c, "subgroups"), "groups").items().map(g => {
+    const o = overview(ask_group(GroupLine { ..c, group: text_at(g, "id") }, "group"))
+    return { group_id: o.id, participant_count: o.participant_count }
+  })
+}
+/// Fetch metadata for a linked group
+export fn get_subgroup as "communities::get_subgroup"(session_id: String, community_id: String, subgroup_id: String): GroupView throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = group_line(session_id, community_id)
+  const g = group_view(ask_group(GroupLine { ..c, group: group_jid(subgroup_id) }, "group"))
+  if g.parent_group_id != Some(c.group) { throw plain("group is not a subgroup of the requested community") }
+  return g
+}
+/// Fetch linked group participants
+export fn community_participants as "communities::participants"(session_id: String, community_id: String): GroupMember[] throws WaError misread (why) => Bad { why: MISFIT } = part(ask_group(group_line(session_id, community_id), "community_members"), "jids").items().map(j => j.string().or("")).map(j => GroupMember { jid: j, phone_number: if server_of(j) == PERSON { Some(j) } else { None }, lid: if server_of(j) == HIDDEN_PERSON { Some(j) } else { None }, username: None, participant_type: "unknown" })
+
+type Linked = { succeeded: String[], failed: { group_id: String, code: Int }[] }
+fn subgroups_in(all: String[], community: String): String[] throws WaError {
+  if all.len() == 0 || all.len() > 1024 { throw plain("subgroups must contain 1 to 1024 entries") }
+  let out: String[] = []
+  for raw in all {
+    const g = group_jid(raw)
+    if g == community { throw plain("community cannot be its own subgroup") }
+    if out.contains(g) { throw plain("duplicate subgroup") }
+    out.push(g)
+  }
+  return out
+}
+/// One after the other. WhatsApp's own refusals are listed. At any other trouble it stops, since nobody knows what became of it.
+fn join_up(c: GroupLine, groups: String[], name: String): Linked throws WaError {
+  let out = Linked { succeeded: [], failed: [] }
+  for g in groups {
+    const a = ask_group(c, name, { subgroup: g }) ?> { Ok(a) => a, Err(e) => throw plain("community update stopped with an unconfirmed result for ${g}; confirmed successes: [${out.succeeded.join(" ")}]; inspect membership before retrying: ${e.message}") }
+    const code = part(a, "code").int().or(0)
+    if code > 0 { out.failed.push({ group_id: g, code }) } else { out.succeeded.push(g) }
+  }
+  return out
+}
+/// Link existing groups with explicit visibility
+export fn link_subgroups as "communities::link_subgroups"(session_id: String, community_id: String, subgroups: { group_id: String, hidden: Bool = false }[]): Linked throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = group_line(session_id, community_id)
+  if subgroups.any(s => s.hidden) { throw plain("hidden subgroups are not supported by whatsmeow") }
+  return join_up(c, subgroups_in(subgroups.map(s => s.group_id), c.group), "link_group")
+}
+/// Unlink existing groups, optionally removing orphan members
+export fn unlink_subgroups as "communities::unlink_subgroups"(session_id: String, community_id: String, group_ids: String[], remove_orphan_members: Bool = false): Linked throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = group_line(session_id, community_id)
+  if remove_orphan_members { throw plain("remove_orphan_members is not supported by whatsmeow") }
+  return join_up(c, subgroups_in(group_ids, c.group), "unlink_group")
+}
+
+test "a group as it is told" {
+  const g = group_view({ id: "1@g.us", name: "", participants: [{ jid: "2@lid", admin: true }], ephemeral: true, timer: 60, topic: "t" })
+  expect g.subject == None && g.participant_count == Some(1) && g.participants[0].participant_type == "admin" && g.ephemeral_expiration_seconds == Some(60) && g.description == Some("t")
+  expect member_change({ jid: "2@lid", error: 403, add_request: { code: "c", expiration: 9 } }).error == Some("403")
+  expect picture_view({ status: "not_found" }) == { status: "not_found" }
+  expect subgroups_in(["1@g.us"], "1@g.us") throws Uncoded
+  expect subgroups_in(["2@g.us", "2@g.us"], "1@g.us") throws Uncoded
+}

@@ -1,0 +1,188 @@
+// One environment's branch into another's, as a pull request.
+
+type Promoted = {
+  number: Int,
+  url: String,
+  title: String,
+  /// The `from` environment's branch; with a `commit`, the branch made at it.
+  head: String,
+  /// The `to` environment's branch.
+  base: String,
+  /// False when a pull request from `head` into `base` was already open.
+  created: Bool,
+}
+const MOST_LISTED = 30
+type Ends = { from: EnvironmentBrief, to: EnvironmentBrief, dir: String, repo: String }
+fn ends(from_id: String, to_id: String): Ends throws No {
+  const p = in_use()
+  const here_: EnvironmentBrief[] = p.map(p => p.environments).or([])
+  const from = here_.find(e => e.id == from_id)
+  const to = here_.find(e => e.id == to_id)
+  if from != None && to != None { return { from: from.or(blank()), to: to.or(blank()), dir: p.map(p => p.path).or(""), repo: p.map(p => p.repository).or("") } }
+  const a = end_of(from_id)
+  const b = end_of(to_id)
+  if a.project != b.project { throw invalid("${a.env.name} and ${b.env.name} are of two projects.") }
+  const own = p.filter(p => p.cloud_project.map(c => c.id) == Some(a.project)).map(p => { path: p.path, repository: p.repository })
+  const places = (own ?> { Some(o) => [o], None => [] }).concat(recent_projects().filter(r => r.cloud_project_id == a.project && !r.missing).map(r => { path: r.path, repository: r.repository }))
+  const at = places.find(x => is_there(join_path(x.path, ".git"))) ?> { Some(x) => x, None => throw no(trouble("NO_FOLDER", "This project's code isn't on this machine, so its pull request can't be opened from here.")) }
+  return { from: a.env, to: b.env, dir: at.path, repo: at.repository }
+}
+fn blank(): EnvironmentBrief = { id: "", name: "", production: false, branch: "" }
+type End = { env: EnvironmentBrief, project: String }
+fn end_of(id: String): End throws No {
+  const unknown = "no such environment in this project"
+  const env = plain_id("environment_id", id)
+  for team in known_teams() {
+    const a = raw(get("/teams/${team}/environments/${env}"))
+    if a.status == 403 || a.status == 404 { continue }
+    if !is_good(a.status) { throw no(asked_owner(cloud_trouble(a.status, a.body))) }
+    if is_removed(a.body) { throw invalid(unknown) }
+    const name = text_at(a.body, "name") ?> { Some(n) => n, None => throw invalid(unknown) }
+    const branch = text_at(a.body, "branch").filter(b => b != "") ?> { Some(b) => b, None => throw invalid("${name} deploys no branch.") }
+    const project = text_at(a.body, "project_id") ?> { Some(p) => p, None => throw invalid(unknown) }
+    return { env: { id, name, production: a.body.get("production").then(x => x.bool()).or(false), branch }, project }
+  }
+  credential()
+  throw invalid(unknown)
+}
+
+fn track(branch: String): String = "+refs/heads/${branch}:refs/remotes/origin/${branch}"
+fn fetch_ends(dir: String, head: String, base: String) throws No { git(dir, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "origin", track(head), track(base)]) }
+fn log_of(dir: String, base: String, tip: String): String[] = git(dir, ["log", "--no-notes", "--format=%h %s", "refs/remotes/origin/${base}..${tip}", "--"]) ?> { Ok(t) => t.lines().filter(l => l != ""), Err(_) => [] }
+/// The one commit that an id of 7 to 40 digits names.
+fn commit_named(dir: String, prefix: String): String? throws No {
+  const all = git(dir, ["rev-parse", "--disambiguate=${prefix}"]).lines().filter(l => l.matches("^[0-9a-f]{40,64}$"))
+  const commits = all.filter(sha => git_word(dir, ["cat-file", "-t", sha]) == Some("commit"))
+  if commits.len() > 1 { throw invalid("more than one commit starts with ${prefix}: give more of its id") }
+  return commits.first()
+}
+fn is_in(dir: String, sha: String, branch: String): Bool throws No {
+  const r = run_program("git", ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/${branch}"], Some(dir), "TOOL_MISSING")
+  if r.code == Some(0) { return true }
+  if r.code == Some(1) { return false }
+  throw no(trouble("GIT_FAILED", "git merge-base: ${cut(r.err.trim(), 300)}"))
+}
+/// The commit in full, when the source branch has it and the other has not.
+fn commit_to_take(dir: String, head: String, base: String, commit: String): String throws No {
+  fetch_ends(dir, head, base)
+  const short_ = commit.take(7)
+  const missing = no(trouble("NOT_IN_BRANCH", "${short_} isn't in `${head}`, so it can't be promoted from there."))
+  const named_ = commit_named(dir, commit.lower())
+  const sha = named_ ?> { Some(s) => s, None => throw missing }
+  if !is_in(dir, sha, head) {
+    if git(dir, ["rev-parse", "--is-shallow-repository"]).trim() == "true" { throw no(trouble("GIT_FAILED", "The project's folder has only the last commits, so ${short_} can't be found in `${head}`.", fix: Some("Run `git fetch --unshallow` in the project's folder."))) }
+    throw missing
+  }
+  if is_in(dir, sha, base) { throw no(trouble("NOTHING_TO_PROMOTE", "`${base}` already has ${short_}.")) }
+  return sha
+}
+
+/// What a remote's list said: its addresses, and whether that is known.
+type Urls = { all: String[], told: Bool, empty: Bool }
+fn urls_of(dir: String, args: String[]): Urls throws No {
+  const r = run_program("git", args, Some(dir), "TOOL_MISSING")
+  return { all: r.out.lines().filter(l => l != ""), told: r.code == Some(0), empty: r.code == Some(1) && r.out == "" }
+}
+/// A branch is only pushed to the project's own repository, wherever git's settings lead.
+fn only_to(dir: String, repo: String) throws No {
+  const own = urls_of(dir, ["config", "--get-all", "remote.origin.url"])
+  const push = urls_of(dir, ["config", "--get-all", "remote.origin.pushurl"])
+  const from = urls_of(dir, ["remote", "get-url", "--all", "origin"])
+  const to = urls_of(dir, ["remote", "get-url", "--push", "--all", "origin"])
+  mismatch(repo, own, push, from, to) ?> { Some(m) => throw no(trouble("REPOSITORY_MISMATCH", "The project is ${repo}, and ${m.what}: nothing was pushed.", fix: Some(m.fix))), None => {} }
+}
+type Mismatch = { what: String, fix: String }
+fn is_ours_(repo: String, url: String): Bool = parse_remote(url).map(n => n.lower() == repo.lower()).or(false)
+fn other_in(repo: String, u: Urls): String? = u.all.flat_map(x => listed(parse_remote(x))).find(n => n.lower() != repo.lower())
+fn mismatch(repo: String, own: Urls, push: Urls, from: Urls, to: Urls): Mismatch? {
+  const whole = own.told && from.told && to.told && (push.told || push.empty)
+  const reads = own.all.concat(from.all).any(u => is_ours_(repo, u))
+  const elsewhere = [other_in(repo, own), other_in(repo, from), if own.empty { Some("no remote") } else { None }, if whole && !reads { Some("another place") } else { None }].flat_map(x => listed(x)).first()
+  elsewhere ?> { Some(o) => { return Some({ what: "its folder's `origin` is ${o}", fix: "If ${repo} has another name on GitHub now, pick the project's folder again. Else point `origin` there at ${repo}, or use a folder of that repository." }) }, None => {} }
+  [other_in(repo, push), other_in(repo, to)].flat_map(x => listed(x)).first() ?> { Some(o) => { return Some({ what: "its folder pushes to ${o}", fix: "`git remote get-url --push --all origin` in that folder says where it pushes to: point it at ${repo}." }) }, None => {} }
+  if whole && !to.all.is_empty() && to.all.all(u => is_ours_(repo, u)) { return None }
+  return Some({ what: "where its folder pushes to can't be read", fix: "`git remote get-url --push --all origin` in that folder says where: write it as GitHub does, `git@github.com:${repo}.git`, then try again." })
+}
+fn at_origin(dir: String, full: String): String? throws No = git(dir, ["ls-remote", "origin", full]).split_match(r"\s+").find(w => w != "")
+/// The branch at the commit, made only when GitHub has none of that name. The repository's own pre-push hook does not run.
+fn publish_branch(dir: String, sha: String, branch: String) throws No {
+  const full = "refs/heads/${branch}"
+  let there = at_origin(dir, full)
+  if there == None {
+    const r = run_program("git", ["push", "--quiet", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease=${full}:", "origin", "${sha}:${full}"], Some(dir), "TOOL_MISSING")
+    if r.code == Some(0) { return }
+    there = at_origin(dir, full)
+    if there == None { throw no(trouble("GIT_FAILED", "git push: ${cut(r.err.trim(), 300)}")) }
+  }
+  if there != Some(sha) { throw no(trouble("BRANCH_MOVED", "`${branch}` is on GitHub at another commit.", fix: Some("Delete that branch on GitHub if nobody uses it, then try again."))) }
+}
+fn must_end_at(e: Ends, pull: Promoted, sha: String) throws No {
+  const at = gh(e.dir, ["pr", "view", pull.number.text(), "--repo", e.repo, "--json", "headRefOid"]) ?> {
+    Ok(t) => t.json().then(j => text_at(j, "headRefOid")) ?> { Some(s) => s, None => throw unsure(pull, sha, "gh printed no commit.") }
+    Err(t) => throw unsure(pull, sha, trouble_in(t).message)
+  }
+  if at != sha { throw no(trouble("BRANCH_MOVED", "Pull request #${pull.number} is open, but it doesn't end at ${short(sha)}: somebody moved its branch.", fix: Some("See what is in ${pull.url} before you merge or close it."))) }
+}
+fn unsure(pull: Promoted, sha: String, why: String): No = no(trouble("GH_FAILED", "Pull request #${pull.number} is open, but GitHub didn't say whether it ends at ${short(sha)}: ${why}", fix: Some("Try again, or see what is in ${pull.url} before you merge it.")))
+
+/// The page's own: open a pull request from one environment's branch into another's (dev into production) with the person's gh, in their project folder, listing the commits; with `commit`, only up to that commit of the source branch, on a branch made at it (NOT_IN_BRANCH when the source branch hasn't got it), pushed without the repository's own pre-push hook; returns the one already open for that head and base instead of a second. Merging it and the deploy stay the person's. Agents never call it.
+export fn promote(
+  /// The environment whose branch goes into the other (dev).
+  from_environment_id: String,
+  /// The environment that takes it (production).
+  to_environment_id: String,
+  /// Only up to this commit of the source branch (7 to 40 hexadecimal digits), not its head: the
+  /// pull request gets a branch of its own, made at it.
+  commit: String? = None,
+): Promoted throws No misread (why) => invalid(why) execution { unobservable } {
+  guard("iii-cloud::promote")
+  if commit.map(c => !c.matches("^[0-9A-Fa-f]{7,40}$")).or(false) { throw invalid("commit is not a commit's id: 7 to 40 hexadecimal digits") }
+  const e = ends(from_environment_id, to_environment_id)
+  if e.from.branch == e.to.branch { throw invalid("${e.from.name} and ${e.to.name} deploy the same branch.") }
+  if e.from.branch.starts_with("-") || e.to.branch.starts_with("-") { throw invalid("a branch name can't start with `-`") }
+  using turn_ = turn("promote") then turn_.give()
+  const sha: String? = commit ?> { Some(c) => Some(taken(e, c)), None => None }
+  const head = sha.map(s => branch_at(s)).or(e.from.branch)
+  const open = open_pull(e, head)
+  const pull = open ?> { Some(p) => p, None => new_pull(e, head, sha) }
+  sha ?> { Some(s) => must_end_at(e, pull, s), None => {} }
+  return pull
+}
+fn branch_at(sha: String): String = "iii-cloud/promote-${sha.take(12)}"
+fn taken(e: Ends, commit: String): String throws No {
+  only_to(e.dir, e.repo)
+  const sha = commit_to_take(e.dir, e.from.branch, e.to.branch, commit)
+  publish_branch(e.dir, sha, branch_at(sha))
+  return sha
+}
+fn open_pull(e: Ends, head: String): Promoted? throws No {
+  const said = gh(e.dir, ["pr", "list", "--repo", e.repo, "--head", head, "--base", e.to.branch, "--state", "open", "--json", "number,url,title", "--limit", "1"])
+  const found = said.json() ?> { Some(List(all)) => all, _ => throw no(trouble("GH_FAILED", "gh printed no JSON.")) }
+  return found.first().map(p => Promoted { number: p.get("number").then(n => n.int()).or(0), url: text_at(p, "url").or(""), title: text_at(p, "title").or(""), head, base: e.to.branch, created: false })
+}
+fn new_pull(e: Ends, head: String, sha: String?): Promoted throws No {
+  const base = e.to.branch
+  if sha == None { fetch_ends(e.dir, head, base) ?> { Ok(_) => {}, Err(_) => {} } }
+  const commits = log_of(e.dir, base, sha.or("refs/remotes/origin/${head}"))
+  const until = sha.map(s => " up to ${short(s)}").or("")
+  const title = pull_title(e, until, commits.len())
+  const url = gh(e.dir, ["pr", "create", "--repo", e.repo, "--head", head, "--base", base, "--title", title, "--body", pull_body(e, until, commits)]).lines().reverse().find(l => l.starts_with("http")).or("").trim()
+  const number = url.split("/").last().then(n => n.int()) ?> { Some(n) => n, None => throw no(trouble("GH_FAILED", "gh printed no pull request URL.")) }
+  return { number, url, title, head, base, created: true }
+}
+fn pull_title(e: Ends, until: String, count: Int): String = "Promote ${e.from.name} to ${e.to.name}${until}${if count == 0 { "" } else { if count == 1 { ": 1 commit" } else { ": ${count} commits" } }}"
+fn pull_body(e: Ends, until: String, commits: String[]): String {
+  const rows = commits.take(MOST_LISTED).map(c => "- ${c}\n").join("")
+  const more = if commits.len() > MOST_LISTED { "- and ${commits.len() - MOST_LISTED} more\n" } else { "" }
+  return "Takes `${e.from.branch}` (${e.from.name})${until} into `${e.to.branch}` (${e.to.name}).${if commits.is_empty() { "" } else { "\n\n${rows}${more}" }}\nOpened from the iii cloud page."
+}
+
+test "a branch goes only to the project's own repository" {
+  const ours: Urls = { all: ["git@github.com:Acme/app.git"], told: true, empty: false }
+  const theirs: Urls = { ...ours, all: ["https://github.com/else/app"] }
+  const nothing: Urls = { all: [], told: false, empty: true }
+  expect mismatch("acme/app", ours, nothing, ours, ours) == None
+  expect mismatch("acme/app", ours, theirs, ours, theirs).map(m => m.what) == Some("its folder pushes to else/app")
+  expect mismatch("acme/app", nothing, nothing, nothing, nothing).map(m => m.what) == Some("its folder's `origin` is no remote")
+  expect mismatch("acme/app", ours, nothing, ours, { ...ours, all: ["ssh://somewhere"] }).map(m => m.what) == Some("where its folder pushes to can't be read")
+}

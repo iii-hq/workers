@@ -1,0 +1,45 @@
+// How much a model thinks: the router's level, as `thinking` and `output_config.effort`. Every model this worker lets think
+// takes `adaptive`, and the newer ones refuse a budget of tokens, so that is the only way it asks.
+
+/// `display`: adaptive models leave their thoughts out unless they are asked for a summary.
+type Thinking = { type: String, display: String? }
+fn adaptive(): Thinking = { type: "adaptive", display: Some("summarized") }
+/// What switches thinking off, where Anthropic's documentation names something.
+fn off_switch(model: String): Thinking? {
+  const id = model.lower()
+  if id.contains("sonnet-5-5") { return Some({ type: "between_tools" }) }
+  if thinks_always(id) { return None }
+  return if id.contains("sonnet-5") || id.contains("opus-5") { Some({ type: "disabled" }) } else { None }
+}
+fn thinks_always(id: String): Bool = id.contains("opus-5-5") || id.contains("fable") || id.contains("mythos")
+/// Whether a model can be told not to think. None where the documentation does not say.
+fn supports_off(model: String): Bool? = if off_switch(model) != None { Some(true) } else if thinks_always(model.lower()) { Some(false) } else { None }
+
+type Thinks = { config: Thinking?, effort: String?, warnings: String[] }
+fn thinking_for(level: Level?, model: Known?): Thinks {
+  const can = model.then(m => m.supports_thinking)
+  // Nobody asked. A model that is known to think does, and one that nobody knows is not asked to: it could refuse.
+  const l = level ?> { Some(l) => l, None => { return { config: if can == Some(true) { Some(adaptive()) } else { None }, warnings: [] } } }
+  if can == Some(false) { return { warnings: ["thinking_level ${level_name(l)} dropped: model does not support thinking"] } }
+  if l == Off {
+    const off = model.then(m => off_switch(m.id))
+    if off != None { return { config: off, warnings: [] } }
+    return { config: Some(adaptive()), effort: Some("low"), warnings: ["thinking_level off degraded to low: this model cannot turn thinking off"] }
+  }
+  if l == Xhigh && model.then(m => m.supports_xhigh) == Some(false) { return { config: Some(adaptive()), effort: Some("high"), warnings: ["thinking_level Xhigh degraded to High: model does not support xhigh"] } }
+  // Anthropic has no `minimal`.
+  const effort = l ?> { Medium => "medium", High => "high", Xhigh => "xhigh", _ => "low" }
+  return { config: Some(adaptive()), effort: Some(effort), warnings: [] }
+}
+fn level_name(l: Level): String = l ?> { Off => "Off", Minimal => "Minimal", Low => "Low", Medium => "Medium", High => "High", Xhigh => "Xhigh" }
+
+test "how a level is asked for" {
+  const m = Known { id: "claude-code/claude-sonnet-5", supports_thinking: Some(true), supports_xhigh: Some(false) }
+  expect thinking_for(None, Some(m)) == { config: Some(adaptive()), warnings: [] } && thinking_for(None, None) == { warnings: [] }
+  expect thinking_for(Some(Minimal), None).effort == Some("low")
+  expect thinking_for(Some(Xhigh), Some(m)).warnings == ["thinking_level Xhigh degraded to High: model does not support xhigh"]
+  expect thinking_for(Some(Off), Some(m)).config == Some({ type: "disabled" })
+  expect thinking_for(Some(Off), None).effort == Some("low")
+  expect thinking_for(Some(High), Some(Known { ..m, supports_thinking: Some(false) })) == { warnings: ["thinking_level High dropped: model does not support thinking"] }
+  expect supports_off("claude-sonnet-5-5") == Some(true) && supports_off("claude-opus-5-5") == Some(false) && supports_off("claude-opus-4-8") == None
+}

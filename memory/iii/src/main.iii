@@ -3,6 +3,7 @@ fn start() throws MemoryError | Unsettled {
   open_store()
   show_screens()
   spawn define_queue()
+  consume_queue()
   // The board tells no change that came while this worker was away.
   spawn follow_board()
   spawn backfill_all()

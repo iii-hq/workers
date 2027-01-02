@@ -1,0 +1,15 @@
+# iii-cloud
+
+State: see `iii-cloud/iii/README.md` for what is there. `iiic check` clean with `/home/user/lang/iiic/target/release/iiic`
+(`String.yaml()` needs that build). Never run with an engine, shell, GitHub or iii cloud.
+
+Left, in this order:
+1. `check` with the run: run.rs, snapshot.rs, acts of `shell` for a process that stays. Then `check::read`, `check::cancel`, `ready`.
+   The checks that are missing are named in the README.
+2. Hiding in logs: veil.rs, agent_log.rs. Then the log routes of `api`, `logs::said`, `logs::lines` (said.rs, fold/), `logs::follow`,
+   `stream::follow`, `on-log`, `on-stream`.
+3. `version::changes`, `version::file` (version.rs), `config::import` (config.rs), `site::preview` (preview.rs).
+4. Hand-offs: handoff.rs, history.rs, live.rs, power.rs, screen.rs, then `agent::*` and `auto::*`. Add their ids to `AGENTS`
+   (callers.iii) and to `CAN` (status.iii). `handoffs` alone only reads records, and can come first.
+5. alerts.rs: the rules are pure (`AlertBook`), the reading needs the event stream of each environment or asking for it in turn.
+6. identity.rs; the pages, when `ui/dist` and `native-ui/dist` are built (`build.sh`).

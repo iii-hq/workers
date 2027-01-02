@@ -63,7 +63,8 @@ fn quoted(text: String): String {
 }
 
 /// All selectors of a list as one XPath.
-fn xpath_for(css: String): String throws CssFault {
+fn xpath_for(css: String): String throws CssFault = xpaths_for(css)?.join(" | ")
+fn xpaths_for(css: String): String[] throws CssFault {
   let r = CssReader { all: css_tokens(css)?, at: 0 }
   let out: String[] = []
   skip_blank(mut r)
@@ -73,7 +74,7 @@ fn xpath_for(css: String): String throws CssFault {
     r.at = r.at + 1
     skip_blank(mut r)
   }
-  return out.join(" | ")
+  return out
 }
 fn peeked(r: CssReader): CssToken = r.all[min(r.at, r.all.len() - 1)]
 fn next_word(mut r: CssReader): CssToken {

@@ -98,14 +98,14 @@ fn end_dispatch(t: DispatchTicket) throws HarnessError {
     Some(c) if c != null => throw refused_deletion("dispatch witness ${t.id} changed under its dispatch: ${c.text()}")
     _ => {}
   }
-  deletion_may_go_on()
+  deletion_moved()
 }
 
 // ── a deletion that waits
 
 resource WaitingDeletions = memory<Bool>() aside
 /// Something that a deletion may wait for is over: a turn ended, or a call was answered.
-fn deletion_may_go_on() { for bell in WaitingDeletions.keys() { ring(bell) } }
+fn deletion_moved() { for bell in WaitingDeletions.keys() { ring(bell) } }
 
 test "a session found alive is not read again, until a tombstone is written" {
   remember_alive("s", { epoch: tombstone_epoch(), at: uptime() })

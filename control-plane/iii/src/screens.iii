@@ -1,0 +1,17 @@
+// The page of the console, built from `ui/`.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+
+enum ScreenError { UnknownAsset "invocation_failed" says "unknown Control plane asset" }
+
+/// Serve the injected control plane page assets.
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String } metadata { internal: true } {
+  return path ?> {
+    "control-plane/page.js" => { content: PAGE, content_type: "text/javascript" }
+    "control-plane/styles.css" => { content: STYLES, content_type: "text/css" }
+    _ => throw UnknownAsset
+  }
+}
+ade::ui::asset { kind: "script", path: "control-plane/page.js" } ~> ui_content
+ade::ui::asset { kind: "style", path: "control-plane/styles.css" } ~> ui_content

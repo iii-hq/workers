@@ -1,0 +1,158 @@
+// The accounts of every family, and how much of each is used.
+
+/// The accounts the Chat's agent harnesses run on, by account family (claude-code, codex, antigravity, ...): { contract: 1, harnesses: [{ id, name, owner, state, runs, multi, sign_in, can, default, revision, accounts: [{ id, name, color, builtin, email?, plan?, state: ok | signed_out | needs_sign_in | at_limit, usage, used_by: { conversations, windows } }], sign_ins, switch?, rules?, suggestion?, error? }] }. Takes { harness? } for one family. `default` is the default account's id. Never a sign-in link, code or key.
+export fn accounts_list as "accounts::list"(harness: String?, ..): FamiliesListed throws HarnessError {
+  const asked_ = filled(harness)
+  const claude = spawn claude_if_wanted(asked_)
+  const others = other_families(asked_)
+  const all = claude.join().concat(others).map(f => counted_family(f))
+  asked_ ?> { Some(h) if all.is_empty() => throw unknown_harness(h), _ => {} }
+  return { contract: ACCOUNTS_CONTRACT, harnesses: all }
+}
+fn wants_family(harness: String?, family: String): Bool = harness.map(h => h == family).or(true)
+fn claude_if_wanted(harness: String?): AccountFamily[] = if wants_family(harness, CLAUDE_CODE) { [claude_now()] } else { [] }
+fn counted_family(f: AccountFamily): AccountFamily = { ..f, revision: Whole(revision_listed(f)) }
+
+/// Every family wanted but Claude Code's: those that a worker holds, and Codex's usage from tmux while none holds that.
+fn other_families(harness: String?): AccountFamily[] throws HarnessError {
+  if harness == Some(CLAUDE_CODE) { return [] }
+  const since = uptime()
+  const wanted = owned_families().filter(o => wants_family(harness, o.info.id))
+  const families = wanted.at_once(o => owned_now(o, since)).compact()
+  if !wants_family(harness, "codex") || families.any(f => f.id == "codex") { return families }
+  const codex = codex_from_tmux(harness != None)
+  return codex ?> { Some(f) => [f].concat(families), None => families }
+}
+/// A family as its worker lists it, with what the harness knows of it. None: no worker holds it any more.
+fn owned_now(o: Owned, since: Int): AccountFamily? {
+  const id = o.info.id
+  const read_ = spawn family_or_failing(o, since)
+  const runs = runs_on(id)
+  const counts = conversation_counts()
+  const f = read_.join()?
+  const all_runs = f.runs.concat(runs.filter(r => !f.runs.contains(r)))
+  return Some(counted_into({ ..f, runs: all_runs, can: { ..f.can, pin: f.can.pin.filter(k => k != PinsWindow) } }, counts))
+}
+fn family_or_failing(o: Owned, since: Int): AccountFamily? = read_family(o, since) ?> {
+  Ok(f) => Some(f)
+  Err(e) => if known_owned().or([]).any(h => h.info.id == o.info.id) { Some(failing_family(family_frame(o), told_of(e.message))) } else { None }
+}
+
+fn claude_now(): AccountFamily {
+  const asked_at = uptime()
+  const read_ = spawn call_owner(TMUX_LIST, {}, ACCOUNTS_MS)
+  const runs = runs_on(CLAUDE_CODE)
+  const counts = conversation_counts()
+  const c = read_.join()
+  if c == OwnerAbsent { return without_tmux({ runs }) }
+  const has = tmux_functions()
+  const frame: ClaudeFrame = { runs: runs.concat(["tmux"]), windows: !tmux_lacks(has, TMUX_PANE_ACCOUNT), sign_in: !tmux_lacks(has, TMUX_LOGIN_START) }
+  const value = c ?> { Answered { value } => value, _ => { return failing_family(claude_frame(frame), told_of(words(tmux_failed(TMUX_LIST, c)))) } }
+  const s = value.read<ClaudeSnapshot>() ?> {
+    Some(s) => s
+    None => { return failing_family(claude_frame(frame), told_of(words(unreadable(TMUX_LIST)))) }
+  }
+  follow_tmux(s, Some(asked_at))
+  const f = claude_family(s, frame, counts, now())
+  return { ..f, sign_ins: sign_in_summaries(s), switch: f.switch.map(w => { ..w, pending: w.pending.map(p => named_pending(p)) }) }
+}
+/// No family while tmux has no reading, and one with its `error` when tmux can't say. Without tmux it is a failure only for who `named` it.
+fn codex_from_tmux(named: Bool): AccountFamily? throws HarnessError {
+  const c = call_owner(TMUX_USAGE, {}, ACCOUNTS_MS)
+  if c == OwnerAbsent {
+    if named { throw tmux_failed(TMUX_USAGE, c) }
+    return None
+  }
+  const failed = c ?> { Answered { value } => if value.get("codex").or(null).read<CodexUsage?>() == None { Some(unreadable(TMUX_USAGE)) } else { None }, _ => Some(tmux_failed(TMUX_USAGE, c)) }
+  const usage = c ?> { Answered { value } => value.get("codex").then(v => v.read<CodexUsage>()), _ => None }
+  if failed == None && usage == None { return None }
+  const runs = runs_on("codex")
+  return Some(failed ?> { Some(e) => failing_family(codex_frame(runs), told_of(words(e))), None => codex_family(usage?, runs, now()) })
+}
+
+// ── usage
+
+/// How much of each account's usage windows is used: { harnesses: [{ id, accounts: [{ id, usage: { as_of_ms, windows: [{ kind: five_hour | week, model?, used_percent, resets_at_ms }], extra?, credits?, error? } | null }] }] }. Takes { harness?, account?, refresh? }. as_of_ms says when a number was read. refresh asks for a reading now, which each family allows so often: once a minute per account, more where it is read more often anyway (Codex, every 30 s).
+export fn accounts_usage_read as "accounts::usage::read"(
+  harness: String?,
+  account: String?,
+  /// Read now: at most once a minute per account (or as often as this family is read anyway, where that is more), never inside a rate-limit back-off.
+  refresh: Bool?,
+  ..
+): UsageListed throws HarnessError {
+  const family = filled(harness)
+  const since = uptime()
+  const owned = if family == Some(CLAUDE_CODE) { [] } else { owned_families() }
+  const codex = !owned.any(o => o.info.id == "codex") && wants_family(family, "codex")
+  family ?> {
+    Some(h) if h != CLAUDE_CODE && !codex && !owned.any(o => o.info.id == h) => throw unknown_harness(h)
+    _ => {}
+  }
+  const request: Json = { harness, account, refresh }
+  const of_tmux = spawn usage_or_failure(family, codex, refresh == Some(true))
+  const of_owners = owned.filter(o => wants_family(family, o.info.id)).at_once(o => owned_usage(o, request, refresh == Some(true), since))
+  const answers = [of_tmux.join()].concat(of_owners)
+  const wanted = filled(account)
+  const all = answers.flat_map(a => a.families)
+  const shown = wanted ?> { Some(id) => all.map(f => { ..f, accounts: f.accounts.filter(r => r.id == id) }).filter(f => !f.accounts.is_empty()), None => all }
+  if shown.is_empty() {
+    answers.map(a => a.failed).compact().first() ?> { Some(e) => throw e, None => {} }
+    wanted ?> { Some(id) => throw no_such_account(id), None => {} }
+  }
+  return { harnesses: shown }
+}
+type UsageAnswer = { families: FamilyUsage[], failed: HarnessError? }
+fn usage_failed(e: HarnessError): UsageAnswer {
+  log.debug("a family's usage could not be read", { code: told_of(words(e)).code })
+  return { families: [], failed: Some(e) }
+}
+fn owned_usage(o: Owned, request: Json, refresh: Bool, since: Int): UsageAnswer {
+  const id = owner_function(o, "usage::read")
+  const answer = pass_on(o, "usage::read", request, time_left(if refresh { USAGE_REFRESH_MS } else { ACCOUNTS_MS }, since)) ?> {
+    Ok(v) => v
+    Err(e) => {
+      const why = told_of(e.message)
+      return if why.code == "unknown_account" { { families: [], failed: None } } else { usage_failed(passed_on(e.message)) }
+    }
+  }
+  return answer.read<UsageListed>() ?> { Some(u) => { families: u.harnesses.filter(f => f.id == o.info.id), failed: None }, None => usage_failed(unreadable(id)) }
+}
+/// A refusal that was caught, to be thrown on as it was.
+fn passed_on(message: String): HarnessError = refusal_in(message) ?> { Some(body) => HarnessError::Rejected { why: body.text() }, None => refused("failed", message) }
+/// Claude Code's usage, and Codex's when `codex` is wanted from tmux.
+fn usage_or_failure(family: String?, codex: Bool, refresh: Bool): UsageAnswer {
+  if !codex && !wants_family(family, CLAUDE_CODE) { return { families: [], failed: None } }
+  const c = if refresh { call_owner(TMUX_USAGE, { refresh: true }, USAGE_REFRESH_MS) } else { call_owner(TMUX_USAGE, {}, ACCOUNTS_MS) }
+  if c == OwnerAbsent && family == None { return { families: [], failed: None } }
+  const value = c ?> { Answered { value } => value, _ => { return usage_failed(tmux_refused(TMUX_USAGE, c)) } }
+  const u = value.read<TmuxReading>() ?> { Some(u) => u, None => { return usage_failed(unreadable(TMUX_USAGE)) } }
+  const claude = u.claude.filter(_ => wants_family(family, CLAUDE_CODE)).map(s => FamilyUsage { id: CLAUDE_CODE, accounts: s.accounts.map(a => { id: a.id, usage: Some(a.usage.map(x => claude_usage(x))) }) })
+  const of_codex = u.codex.filter(_ => codex).map(x => FamilyUsage { id: "codex", accounts: [{ id: BUILTIN_ACCOUNT, usage: Some(Some(codex_usage(x))) }] })
+  return { families: [claude, of_codex].compact(), failed: None }
+}
+
+/// One account: every conversation of its harnesses, also those whose turns named it. Of several, those whose last turn ran on each.
+fn counted_into(f: AccountFamily, c: AccountCounts): AccountFamily {
+  if !f.multi && f.accounts.len() != 1 { return f }
+  const rest = if f.multi { 0 } else { on_any(c, f.runs) }
+  return { ..f, accounts: f.accounts.map(a => { ..a, used_by: { ..a.used_by, conversations: Whole(rest + on_family(c, f.id, a.id)) } }) }
+}
+
+test "the conversations of a family" {
+  const a: Account = { id: "a", name: "A", color: "blue", builtin: true, state: AccountOk, used_by: { conversations: 9, windows: 0 } }
+  const f: AccountFamily = { ..codex_frame(["codex"]), accounts: [a, { ..a, id: "b" }], multi: true }
+  let families: Map<String, Int> = map()
+  families.set("codex/b", 2)
+  let others: Map<String, Int> = map()
+  others.set("codex", 5)
+  const c: AccountCounts = { accounts: map(), families, others }
+  expect counted_into(f, c).accounts.map(a => a.used_by.conversations) == [0, 2]
+  expect counted_into({ ..f, multi: false, accounts: [{ ..a, id: "b" }] }, c).accounts.map(a => a.used_by.conversations) == [7]
+}
+test "usage comes from tmux when nobody else holds the accounts" {
+  with tmux::usage::read = () => { claude: { accounts: [{ id: "a", usage: { five_hour: { used_percent: 5.0 } } }] }, codex: { week: { used_percent: 7.0 } } }
+  const all = accounts_usage_read(None, None, None)
+  expect all.harnesses.map(f => f.id) == ["claude-code", "codex"]
+  expect accounts_usage_read(None, Some("a"), None).harnesses.len() == 1
+  expect accounts_usage_read(None, Some("zz"), None) throws Rejected
+}

@@ -1,0 +1,16 @@
+// The page of the console, built from `ui/`.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+enum ScreenError { UnknownAsset "invocation_failed" says "unknown voice asset" }
+
+/// Serve the injected voice UI assets (mic chip, read-aloud summary, page, palette).
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String } metadata { internal: true } {
+  return path ?> {
+    "voice/page.js" => { content: PAGE, content_type: "text/javascript" }
+    "voice/styles.css" => { content: STYLES, content_type: "text/css" }
+    _ => throw UnknownAsset
+  }
+}
+ade::ui::asset { kind: "script", path: "voice/page.js" } ~> ui_content
+ade::ui::asset { kind: "style", path: "voice/styles.css" } ~> ui_content

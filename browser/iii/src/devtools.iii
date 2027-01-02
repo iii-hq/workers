@@ -114,12 +114,13 @@ fn cdp_try(to: Target, method: String, params: Json = {}, within: Int = CDP_TIME
 
 // ── a browser comes and goes
 
-/// Connects to `ws://host:port/path`, and hears what it says from now on.
+/// Connects to `ws://host:port/path`, or with `wss` to a browser elsewhere, and hears what it says from now on.
 fn open_line(line: String, url: String, own: Bool, within: Int = 10000) throws SocketError {
-  const a = address_of(url) ?> { Some(a) if a.scheme == "ws" => a, _ => throw Broken { why: "a browser is at ws://host:port/path" } }
-  const there = "${a.host}:${a.port.or(80)}"
+  const a = address_of(url) ?> { Some(a) if a.scheme == "ws" || a.scheme == "wss" && !own => a, _ => throw Broken { why: "a browser is at ws://host:port/path" } }
+  const there = "${a.host}:${a.port.or(if a.scheme == "wss" { 443 } else { 80 })}"
   if own && a.host != "127.0.0.1" { throw Broken { why: "the browser listens at ${there}, and not on this machine only" } }
   const c = connect_to(there, within)
+  if a.scheme == "wss" { c.secure(a.host, within) ?> { Ok(_) => {}, Err(e) => { c.close(); throw Broken { why: "no TLS with ${there}: ${e.message}" } } } }
   Lines.set(line, ask_socket(c, there, a.rest, CDP_MOST, within))
   listen(line) with { wait: false }
 }

@@ -1,0 +1,194 @@
+// The portraits of the scopes that somebody looked at, and when they are read again: after an event, while somebody watches,
+// and when time alone changes them.
+
+type Kept = { sources: Sources, now: Portrait }
+type Repository = { at: Int, prs: Pull[], error: String? }
+resource Scopes = memory<Kept>()
+/// Until when somebody watches a scope.
+resource Watched = memory<Int>()
+resource Repositories = memory<Repository>()
+/// Counters by name: the newest of several waits, and how often a scope was asked for and read.
+resource Counts = memory<Int>()
+
+fn next_count(name: String): Int {
+  const n = Counts.get(name).or(0) + 1
+  Counts.set(name, n)
+  return n
+}
+fn is_newest(name: String, n: Int): Bool = Counts.get(name) == Some(n)
+fn is_watched(scope: String): Bool = Watched.get(scope).or(0) > now()
+fn active_scopes(): String[] = Watched.keys().concat(Scopes.keys()).unique().filter(s => is_watched(s) || Scopes.get(s).map(k => k.now.runs.any(is_live)).or(false))
+
+fn read_scope(scope: String): Portrait = Scopes.get(scope) ?> { Some(k) => k.now, None => update(scope, true) }
+/// Each repository of the scope was read at least once. None is read while nobody watches.
+fn pulls_read(scope: String): Bool = Scopes.get(scope).map(k => k.now.repositories).or([]).all(r => Repositories.get(r).map(r => r.at).or(0) > 0)
+
+fn watch_scope(scope: String): Int {
+  const first = !is_watched(scope)
+  const until = now() + 120000
+  Watched.set(scope, until)
+  update(scope, first)
+  return until
+}
+
+/// One at a time for each scope. Who waited while another one read it takes that, when it began after they asked.
+fn update(scope: String, sources: Bool): Portrait {
+  const asked = next_count("asked ${scope}")
+  const reads = Counts.get("reads ${scope}").or(0)
+  using t = turn("scope ${scope}") then t.give()
+  const kept = Scopes.get(scope)
+  const enough = if sources { Counts.get("covered ${scope}").or(0) >= asked } else { Counts.get("reads ${scope}").or(0) != reads }
+  const unread = kept.filter(_ => enough) ?> { Some(k) => { return k.now }, None => kept.is_none() }
+  const covers = Counts.get("asked ${scope}").or(0)
+  const next = build(scope, sources || unread, kept)
+  if sources || unread { Counts.set("covered ${scope}", covers) }
+  next_count("reads ${scope}")
+  return next
+}
+fn build(scope: String, sources: Bool, old: Kept?): Portrait {
+  const s = old ?> { Some(o) if !sources => o.sources, _ => read_sources(scope, old.map(o => o.sources)) }
+  const bare = portrait(s, scope, now())
+  const next = with_pulls(bare, scope, s)
+  Scopes.set(scope, { sources: s, now: next })
+  wait_for_deadline()
+  tell_changes(scope, old.map(o => o.now), next)
+  return next
+}
+
+// ── the four sources. One that fails leaves what was there, and says so.
+
+type Tried<T> = { got: T?, error: String? }
+fn try_board(scope: String): Tried<Board> = read_board(scope) ?> { Ok(b) => { got: Some(b) }, Err(e) => { error: Some(e.message) } }
+fn try_roots(): Tried<Roots> = read_roots() ?> { Ok(r) => { got: Some(r) }, Err(e) => { error: Some(e.message) } }
+fn try_asks(): Tried<Json[]> = read_asks() ?> { Ok(a) => { got: Some(a) }, Err(e) => { error: Some(e.message) } }
+fn try_questions(scope: String): Tried<Json[]> = read_questions(scope) ?> { Ok(q) => { got: Some(q) }, Err(e) => { error: Some(e.message) } }
+fn no_board(): Board = { projects: [], releases: [], catalog: [], columns: [], tickets: [], done: "done", prefix: "KAN" }
+
+fn read_sources(scope: String, old: Sources?): Sources {
+  const board = spawn try_board(scope)
+  const roots = spawn try_roots()
+  const asks = spawn try_asks()
+  const questions = try_questions(scope)
+  const b = board.join()
+  const r = roots.join()
+  const a = asks.join()
+  const before = old.map(o => o.rows).or([])
+  const rows = r.got ?> { Some(r) => r.rows.map(x => with_completed(x, before)), None => before }
+  const aside = r.got ?> { Some(r) => r.aside, None => old.map(o => o.aside).or(set()) }
+  const known = rows.flat_map(x => [x.session.id].concat(x.below)).set()
+  const sure = r.got.is_some()
+  return {
+    board: b.got.or(old.map(o => o.board).or(no_board())),
+    rows,
+    asks: a.got.or(old.map(o => o.asks).or([])).filter(x => is_ours(word(x, "session_id"), aside, known, sure)),
+    questions: questions.got.or(old.map(o => o.questions).or([])).filter(q => asked_in(q).map(id => is_ours(id, aside, known, sure)).or(true)),
+    aside,
+    errors: {
+      board: or_null(b.error), sessions: or_null(r.error), questions: or_null(questions.error), prs: or_null(None),
+      needsYou: or_null([a.error, b.error, r.error, questions.error].compact().first()),
+    },
+  }
+}
+fn is_ours(session: String, aside: Set<String>, known: Set<String>, sure: Bool): Bool = !aside.has(session) && (sure || known.has(session))
+/// The turn that was over last stays known while a new one runs.
+fn with_completed(r: Root, before: Root[]): Root {
+  const last = before.find(b => b.session.id == r.session.id).then(b => b.completed_turn)
+  return Root { ..r, completed_turn: if is_over(r.status) { turn_of(r.status) } else { last } }
+}
+
+// ── pull requests, each repository at its own pace
+
+fn with_pulls(p: Portrait, scope: String, s: Sources): Portrait {
+  p.repositories.at_once(r => refresh_repository(r, scope, { sources: s, now: p }))
+  const kept = p.repositories.map(r => Repositories.get(r)).compact()
+  const prs = kept.filter(k => k.error == None).flat_map(k => k.prs)
+    .map(x => Pull { ..x, card: linked_card(x.title, x.headRefName, p.tickets) })
+    .sorted_by(x => x.updatedAt).reverse()
+  const next = Portrait { ..p, prs, errors: Errors { ..p.errors, prs: or_null(kept.map(k => k.error).compact().first()) } }
+  return Portrait { ..next, sourceHash: hash_of(next) }
+}
+fn refresh_repository(repo: String, scope: String, fresh: Kept): Bool {
+  using t = turn("repository ${repo}") then t.give()
+  const every = pace_of(repo, scope, fresh) ?> { Some(ms) => ms, None => { return false } }
+  const kept = Repositories.get(repo)
+  if kept.map(k => now() - k.at < every).or(false) { return false }
+  const next: Repository = read_pulls(repo) ?> {
+    Ok(prs) => { at: now(), prs }
+    Err(e) => { at: now(), prs: kept.map(k => k.prs).or([]), error: Some(e.message) }
+  }
+  Repositories.set(repo, next)
+  return true
+}
+/// How old the pull requests of a repository may get: less while somebody watches it. None when nobody works there.
+fn pace_of(repo: String, scope: String, fresh: Kept): Int? {
+  const all = Scopes.keys().concat([scope]).unique().filter(s => kept_of(s, scope, fresh).now.repositories.contains(repo))
+  if all.any(is_watched) { return Some(minutes(config.prs.watched_interval_min)) }
+  if all.any(s => works_in(repo, kept_of(s, scope, fresh))) { return Some(minutes(config.prs.idle_interval_min)) }
+  return None
+}
+fn kept_of(s: String, scope: String, fresh: Kept): Kept = if s == scope { fresh } else { Scopes.get(s).or(fresh) }
+fn works_in(repo: String, k: Kept): Bool {
+  const projects = k.sources.board.projects.filter(p => p.repos.contains(repo)).map(p => p.id)
+  return k.now.runs.any(r => is_live(r) && project_of(r.card).map(p => projects.contains(p)).or(false))
+}
+
+// ── who hears of it, and when it is read again
+
+const PARTS = ["projects", "tickets", "releaseCatalog", "repositories", "completed_root_turns", "runs", "items", "questions", "prs", "board", "releases", "errors", "median_decision_wait_ms"]
+fn changed_parts(old: Portrait?, next: Portrait): String[] {
+  const was: Json = old
+  const is: Json = next
+  return PARTS.filter(p => old == None || was.get(p) != is.get(p))
+}
+fn tell_changes(scope: String, old: Portrait?, next: Portrait) {
+  const parts = changed_parts(old, next)
+  if parts.is_empty() { return }
+  wait_for_writer()
+  on_changed(scope, next.as_of, parts)
+}
+
+/// Something changed at another worker. Two seconds after the last such event all is read again.
+fn source_event(event: Json) {
+  const session = word(event, "session_id")
+  if Scopes.keys().any(s => Scopes.get(s).map(k => k.sources.aside.has(session)).or(false)) { return }
+  rebuild_later(next_count("event")) with { wait: false }
+}
+/// A turn of a root session; those of the sessions below it do not count.
+fn turn_event(event: Json) {
+  if is_root_turn(event) { source_event(event) }
+}
+fn is_root_turn(event: Json): Bool = event ?> {
+  Object(_) => event.get("depth").then(d => d.float()) ?> {
+    Some(d) => d == 0.0
+    None => part(event, "parent") == null && part(event, "parent_session_id") == null
+  }
+  _ => false
+}
+fn rebuild_later(n: Int) {
+  sleep(2000)
+  if is_newest("event", n) { rebuild_scopes() }
+}
+fn rebuild_scopes() {
+  for s in Scopes.keys() { update(s, true) }
+  read_live_projects()
+}
+fn read_live_projects() {
+  const live = Scopes.get(ALL).map(k => k.now.runs).or([]).filter(is_live).map(r => project_of(r.card)).compact().unique()
+  for p in live { read_scope(p) }
+}
+
+/// Time alone makes a run stall, or ends its day on the page. All is looked at again then, and each minute.
+fn wait_for_deadline() {
+  const at = now()
+  const ends = Scopes.keys().flat_map(s => Scopes.get(s).map(k => k.now.runs).or([])).flat_map(deadlines_of).filter(t => t > at)
+  deadline(next_count("deadline"), ends.concat([at + 60000]).min().or(at + 60000) - at) with { wait: false }
+}
+fn deadlines_of(r: Run): Int[] = [r.lastProgress + minutes(config.stall_after_min), r.session.updated_at + DAY].concat(observers_of(r.status).or([]).map(o => o.expires_at.then(e => e)).compact())
+fn deadline(n: Int, ms: Int) {
+  sleep(ms)
+  if is_newest("deadline", n) { look_again() }
+}
+fn look_again() {
+  const active = active_scopes()
+  for s in Scopes.keys() { update(s, active.contains(s)) }
+}

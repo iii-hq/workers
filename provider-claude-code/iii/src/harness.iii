@@ -1,0 +1,21 @@
+// The functions of the Chat harness that are there. They are put in the mesh when the worker starts, and not when the settings turn
+// the harness off. `claude-code::harness::describe` is not among them: the Chat lists a harness by it, and no turn runs here yet.
+
+resource Settled = memory<Harness>() aside
+enum HarnessOff { HarnessOff says "the Claude Code harness is off" }
+fn the_harness(): Harness throws HarnessOff = Settled.get("") ?> { Some(h) => h, None => throw HarnessOff }
+
+fn offer_harness() {
+  const home = host() ?> { Ok(h) => h.home, Err(e) => { log.warn("the Claude Code harness is off", { why: e.message }); return } }
+  const h = harness_of(config.harness, home) ?> {
+    Ok(Some(h)) => h
+    Ok(None) => { log.info("the Claude Code harness is off (harness.enabled: false)"); return }
+    Err(e) => { log.warn("the Claude Code harness is off", { why: e.message }); return }
+  }
+  Settled.set("", h)
+  offer(harness_models, "claude-code::harness::models", about: "Internal: Claude Code's models and efforts for the Chat's pickers.", metadata: { internal: true })
+  offer(harness_commands, "claude-code::harness::commands", about: "Internal: the slash commands the Chat can send to Claude Code (its own that work from the Chat, and the person's skills and commands), names without the slash.", metadata: { internal: true })
+  offer(terminal_needs, "claude-code::terminal::needs", about: "Internal: each time Claude Code waited on the person outside its hooks, newest first: what it showed, the Claude Code version, whether the Chat could answer it (answer_in: chat, a card with the dialog's options | terminal) and how it ended. answer_in: terminal lists the cases that sent the person to Claude Code's terminal, for the worker to learn. total counts the ones that fit; file holds them all, one JSON object a line (a later line of the same id replaces it).", metadata: { internal: true })
+  offer(inbox_get, "claude-code::inbox::get", about: "Internal: whether what other Claude Code sessions send reaches Claude without the person's review (held-messages §4), in every conversation of this computer: Claude Code's own crossSessionInbound setting, read in the user settings of every Claude Code folder known here (the main one and each account's). Answers { v, always: all of them accept, value: accept | hold | refuse | null (accept with always false: some accept and some do not), locked: null | { text } (the organization's settings decide) }. Error invocation_failed when one of the files cannot be read.", metadata: { internal: true })
+  offer(inbox_set, "claude-code::inbox::set", about: "Internal: turns claude-code::inbox::get's always on (writes accept in each of those files, or in none when one cannot be written; Claude Code delivers what it holds at once) or off (removes the key where it is accept; a hold or refuse the person wrote stays). Every other byte of a file stays, and a link is written at its target. Answers the state read back. Errors: locked, and invocation_failed when a file could not be read or written (after off, that one may still accept).", metadata: { internal: true })
+}

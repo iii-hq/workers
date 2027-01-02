@@ -1,0 +1,419 @@
+{
+ "models": [
+  {
+   "id": "piper-pt-br-faber-medium",
+   "name": "Piper Faber · Brazilian Portuguese (neural)",
+   "kind": "piper_onnx",
+   "languages": [
+    "pt-BR"
+   ],
+   "license": "CC0-1.0 (dataset; see model card)",
+   "author": "OHF-Voice / Piper contributors",
+   "source": "https://huggingface.co/rhasspy/piper-voices/blob/main/pt/pt_BR/faber/medium/MODEL_CARD",
+   "files": [
+    {
+     "name": "pt_BR-faber-medium.onnx",
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/1162a9173d0ce503555aed757976b7a9912eae4c/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx",
+     "sha256": "858555e3a064209c57088fe6bd70c4c3dc54d03eaa00c45d5ecaf43a33f95aa7",
+     "size_bytes": 63201294
+    },
+    {
+     "name": "pt_BR-faber-medium.onnx.json",
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/1162a9173d0ce503555aed757976b7a9912eae4c/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json",
+     "sha256": "7e694de195ae3fc36dd732c445eb04fb49b649854893cb5506b978f0d50a1d6f",
+     "size_bytes": 4855
+    },
+    {
+     "name": "MODEL_CARD",
+     "url": "https://huggingface.co/rhasspy/piper-voices/resolve/1162a9173d0ce503555aed757976b7a9912eae4c/pt/pt_BR/faber/medium/MODEL_CARD",
+     "sha256": "01f1a5bcfd0538782726059ae407eae9c2dd1b5b35f7298fd53a68de91afe563",
+     "size_bytes": 279
+    }
+   ],
+   "encoder": "",
+   "decoder": "",
+   "joiner": "",
+   "tokens": ""
+  },
+  {
+   "id": "zipformer-en-20m",
+   "name": "Zipformer streaming 20M",
+   "kind": "streaming_transducer",
+   "languages": [
+    "en"
+   ],
+   "license": "Apache-2.0",
+   "author": "k2-fsa (icefall)",
+   "source": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
+   "files": [
+    {
+     "name": "encoder-epoch-99-avg-1.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/encoder-epoch-99-avg-1.int8.onnx",
+     "sha256": "3810755ce7c3ab26b42a8bcf39d191308fa27fb0f53358823ba46141d03b7eb3",
+     "size_bytes": 42845182
+    },
+    {
+     "name": "decoder-epoch-99-avg-1.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/decoder-epoch-99-avg-1.int8.onnx",
+     "sha256": "21e2a2acd961b3ac72f55be2f10f1a285e1b0b0ba010d7c0b6eab141411b163c",
+     "size_bytes": 539499
+    },
+    {
+     "name": "joiner-epoch-99-avg-1.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/joiner-epoch-99-avg-1.int8.onnx",
+     "sha256": "e085d73b593cf9b0707f370dbd656d58327d3fe36d80d849202ef81df02cb01e",
+     "size_bytes": 259572
+    },
+    {
+     "name": "tokens.txt",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17/resolve/d42f2d9f7ca24806fb667456a18a9f1b60f70d16/tokens.txt",
+     "sha256": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb",
+     "size_bytes": 5048
+    }
+   ],
+   "encoder": "encoder-epoch-99-avg-1.int8.onnx",
+   "decoder": "decoder-epoch-99-avg-1.int8.onnx",
+   "joiner": "joiner-epoch-99-avg-1.int8.onnx",
+   "tokens": "tokens.txt"
+  },
+  {
+   "id": "zipformer-en-large",
+   "name": "Zipformer streaming large",
+   "kind": "streaming_transducer",
+   "languages": [
+    "en"
+   ],
+   "license": "Apache-2.0",
+   "author": "k2-fsa (icefall)",
+   "source": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26",
+   "files": [
+    {
+     "name": "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+     "sha256": "563fde436d16cf7607cf408cd6b30909819d03162652ef389c2450ced3f45ac1",
+     "size_bytes": 71083163
+    },
+    {
+     "name": "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+     "sha256": "98da299f471e38bb4e1a8df579b8cc9122d6039576a77e357b3c60f17dd83b02",
+     "size_bytes": 1307236
+    },
+    {
+     "name": "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+     "sha256": "d944208d660d67c8d72cd2acaeac971fa5ceb8c80e76c1968148846fedd6e297",
+     "size_bytes": 259335
+    },
+    {
+     "name": "tokens.txt",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26/resolve/672fbf1b30579d6585301139bb363f42a0ad4a24/tokens.txt",
+     "sha256": "49e3c2646595fd907228b3c6787069658f67b17377c60aeb8619c4551b2316fb",
+     "size_bytes": 5048
+    }
+   ],
+   "encoder": "encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+   "decoder": "decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+   "joiner": "joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+   "tokens": "tokens.txt"
+  },
+  {
+   "id": "parakeet-tdt-0.6b-v2",
+   "name": "Parakeet TDT 0.6B v2",
+   "kind": "offline_nemo_transducer",
+   "languages": [
+    "en"
+   ],
+   "license": "CC-BY-4.0",
+   "author": "NVIDIA",
+   "source": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
+   "files": [
+    {
+     "name": "encoder.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/encoder.int8.onnx",
+     "sha256": "a32b12d17bbbc309d0686fbbcc2987b5e9b8333a7da83fa6b089f0a2acd651ab",
+     "size_bytes": 652184296
+    },
+    {
+     "name": "decoder.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/decoder.int8.onnx",
+     "sha256": "b6bb64963457237b900e496ee9994b59294526439fbcc1fecf705b31a15c6b4e",
+     "size_bytes": 7257753
+    },
+    {
+     "name": "joiner.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/joiner.int8.onnx",
+     "sha256": "7946164367946e7f9f29a122407c3252b680dbae9a51343eb2488d057c3c43d2",
+     "size_bytes": 1739080
+    },
+    {
+     "name": "tokens.txt",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/tokens.txt",
+     "sha256": "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
+     "size_bytes": 9384
+    }
+   ],
+   "encoder": "encoder.int8.onnx",
+   "decoder": "decoder.int8.onnx",
+   "joiner": "joiner.int8.onnx",
+   "tokens": "tokens.txt"
+  },
+  {
+   "id": "parakeet-tdt-0.6b-v3",
+   "name": "Parakeet TDT 0.6B v3",
+   "kind": "offline_nemo_transducer",
+   "languages": [
+    "bg",
+    "hr",
+    "cs",
+    "da",
+    "nl",
+    "en",
+    "et",
+    "fi",
+    "fr",
+    "de",
+    "el",
+    "hu",
+    "it",
+    "lv",
+    "lt",
+    "mt",
+    "pl",
+    "pt",
+    "ro",
+    "ru",
+    "sk",
+    "sl",
+    "es",
+    "sv",
+    "uk"
+   ],
+   "license": "CC-BY-4.0",
+   "author": "NVIDIA",
+   "source": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+   "files": [
+    {
+     "name": "encoder.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/encoder.int8.onnx",
+     "sha256": "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
+     "size_bytes": 652282294
+    },
+    {
+     "name": "decoder.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/decoder.int8.onnx",
+     "sha256": "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+     "size_bytes": 11845274
+    },
+    {
+     "name": "joiner.int8.onnx",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/joiner.int8.onnx",
+     "sha256": "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+     "size_bytes": 6355277
+    },
+    {
+     "name": "tokens.txt",
+     "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/tokens.txt",
+     "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+     "size_bytes": 93939
+    }
+   ],
+   "encoder": "encoder.int8.onnx",
+   "decoder": "decoder.int8.onnx",
+   "joiner": "joiner.int8.onnx",
+   "tokens": "tokens.txt"
+  },
+  {
+   "id": "orukeet",
+   "name": "Orukeet",
+   "kind": "offline_nemo_transducer",
+   "languages": [
+    "bg",
+    "hr",
+    "cs",
+    "da",
+    "nl",
+    "en",
+    "et",
+    "fi",
+    "fr",
+    "de",
+    "el",
+    "hu",
+    "it",
+    "lv",
+    "lt",
+    "mt",
+    "pl",
+    "pt",
+    "ro",
+    "ru",
+    "sk",
+    "sl",
+    "es",
+    "sv",
+    "uk"
+   ],
+   "license": "CC-BY-SA-4.0",
+   "author": "Oruk AI",
+   "source": "https://huggingface.co/oruk/orukeet",
+   "files": [
+    {
+     "name": "encoder.int8.onnx",
+     "url": "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/encoder.int8.onnx",
+     "sha256": "7b55f2a504a20a8e462899f5befd45f4a1784948d76ed0127902d9cf39405487",
+     "size_bytes": 653182378
+    },
+    {
+     "name": "decoder.int8.onnx",
+     "url": "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/decoder.int8.onnx",
+     "sha256": "c185c2afb4c77c94bb1314807ecb3dc1623057a3dc540b83e10301af9bf4cfca",
+     "size_bytes": 11845332
+    },
+    {
+     "name": "joiner.int8.onnx",
+     "url": "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/joiner.int8.onnx",
+     "sha256": "1a7e90abf7172d926dd7e2edac2a5d5035c24dfb641a15e131d57b6a5f63cdd3",
+     "size_bytes": 6355335
+    },
+    {
+     "name": "tokens.txt",
+     "url": "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/tokens.txt",
+     "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+     "size_bytes": 93939
+    },
+    {
+     "name": "LICENSE-WEIGHTS",
+     "url": "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/LICENSE-WEIGHTS",
+     "sha256": "23ee78c8bae49cf08ea2f0c84945c66b987ebe4520881fb51b3dad4fb43d07c2",
+     "size_bytes": 20137
+    },
+    {
+     "name": "NOTICE.md",
+     "url": "https://huggingface.co/oruk/orukeet/resolve/1fb87865d4f49b9b8b805e8c70d38200a229a07d/onnx/sherpa-v0.1.0-int8/NOTICE.md",
+     "sha256": "440361d963edd9621e744f251332b47f2c4de2e2594ecfe42b215e3f6223fa44",
+     "size_bytes": 5271
+    }
+   ],
+   "encoder": "encoder.int8.onnx",
+   "decoder": "decoder.int8.onnx",
+   "joiner": "joiner.int8.onnx",
+   "tokens": "tokens.txt"
+  },
+  {
+   "id": "whisper-tiny",
+   "name": "Whisper tiny (multilingual)",
+   "kind": "whisper_ggml",
+   "languages": [
+    "multilingual"
+   ],
+   "license": "MIT",
+   "author": "OpenAI (GGML conversion by whisper.cpp)",
+   "source": "https://huggingface.co/ggerganov/whisper.cpp",
+   "files": [
+    {
+     "name": "ggml-tiny.bin",
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin",
+     "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+     "size_bytes": 77691713
+    }
+   ],
+   "encoder": "",
+   "decoder": "",
+   "joiner": "",
+   "tokens": ""
+  },
+  {
+   "id": "whisper-base",
+   "name": "Whisper base (multilingual)",
+   "kind": "whisper_ggml",
+   "languages": [
+    "multilingual"
+   ],
+   "license": "MIT",
+   "author": "OpenAI (GGML conversion by whisper.cpp)",
+   "source": "https://huggingface.co/ggerganov/whisper.cpp",
+   "files": [
+    {
+     "name": "ggml-base.bin",
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
+     "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+     "size_bytes": 147951465
+    }
+   ],
+   "encoder": "",
+   "decoder": "",
+   "joiner": "",
+   "tokens": ""
+  },
+  {
+   "id": "whisper-small",
+   "name": "Whisper small (multilingual)",
+   "kind": "whisper_ggml",
+   "languages": [
+    "multilingual"
+   ],
+   "license": "MIT",
+   "author": "OpenAI (GGML conversion by whisper.cpp)",
+   "source": "https://huggingface.co/ggerganov/whisper.cpp",
+   "files": [
+    {
+     "name": "ggml-small.bin",
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.bin",
+     "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+     "size_bytes": 487601967
+    }
+   ],
+   "encoder": "",
+   "decoder": "",
+   "joiner": "",
+   "tokens": ""
+  },
+  {
+   "id": "whisper-medium",
+   "name": "Whisper medium (multilingual)",
+   "kind": "whisper_ggml",
+   "languages": [
+    "multilingual"
+   ],
+   "license": "MIT",
+   "author": "OpenAI (GGML conversion by whisper.cpp)",
+   "source": "https://huggingface.co/ggerganov/whisper.cpp",
+   "files": [
+    {
+     "name": "ggml-medium.bin",
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium.bin",
+     "sha256": "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
+     "size_bytes": 1533763059
+    }
+   ],
+   "encoder": "",
+   "decoder": "",
+   "joiner": "",
+   "tokens": ""
+  },
+  {
+   "id": "whisper-large-v3-turbo",
+   "name": "Whisper large v3 turbo (multilingual)",
+   "kind": "whisper_ggml",
+   "languages": [
+    "multilingual"
+   ],
+   "license": "MIT",
+   "author": "OpenAI (GGML conversion by whisper.cpp)",
+   "source": "https://huggingface.co/ggerganov/whisper.cpp",
+   "files": [
+    {
+     "name": "ggml-large-v3-turbo.bin",
+     "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo.bin",
+     "sha256": "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+     "size_bytes": 1624555275
+    }
+   ],
+   "encoder": "",
+   "decoder": "",
+   "joiner": "",
+   "tokens": ""
+  }
+ ]
+}

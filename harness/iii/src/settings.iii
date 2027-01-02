@@ -82,6 +82,10 @@ config strict "Harness" metadata { ui_form: "harness" } {
   /// The global autocompact setting (chat-projects phase 3): a conversation compacts by itself at the end of a turn once its context passes `tokens`, or at the model's own limit when that comes first. Projects and conversations override it. Read and written by devices through `harness::chat-settings::get|set`. Left out of the stored entry while it is the default, so a harness older than 1.13 still boots on it.
   autocompact: AutocompactConfig?,
 }
+changed (was) => {
+  if was.sweep_expression != config.sweep_expression { observe_sweep(config.sweep_expression) }
+  tell_chat_settings(shown_settings(was.descriptions.agent_writes, was.autocompact.or(AutocompactConfig {}), chat_settings()))
+}
 fn agents_write_descriptions(): Bool = config.descriptions.agent_writes.or(true)
 fn autocompact_setting(): AutocompactConfig = { mode: Some(config.autocompact.then(a => a.mode).or(Off)), tokens: config.autocompact.then(a => a.tokens), instructions: config.autocompact.then(a => a.instructions) }
 

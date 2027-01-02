@@ -1,0 +1,78 @@
+// The checks and the deployments that are kept, and whether they still hold.
+
+const MOST_CHECKS = 20
+const MOST_DEPLOYS = 20
+
+fn read_all<T>(rows: Json[], read: (Json) => T?): T[] = rows.flat_map(r => read(r) ?> { Some(v) => [v], None => [] })
+fn check_from(j: Json): Check? = j.read<Check>()
+fn deploy_from(j: Json): Deploy? = j.read<Deploy>()
+fn latest_check(): Check? = record("check").then(c => check_from(c))
+fn checks(): Check[] = read_all(items_of(records(), "checks"), check_from)
+fn find_check(id: String): Check? = latest_check().filter(c => c.id == id) ?> { Some(c) => Some(c), None => checks().find(c => c.id == id) }
+fn deploys(): Deploy[] = read_all(items_of(records(), "deploys"), deploy_from)
+fn is_moving(d: Deploy): Bool = d.outcome == Outcome.Running || d.status == "needs_action"
+fn is_from_console(d: Deploy): Bool = d.type == "manual" && !items_of(records(), "worker_deploys").any(i => i.string() == Some(d.id))
+fn same_commit(a: String, b: String): Bool = a != "" && b != "" && (a.starts_with(b) || b.starts_with(a))
+
+/// What a check was made of: another source since then makes it stale.
+type CheckedFor = { source: String?, source_sha: String?, workspace: Bool = false, compose: String? }
+fn checked_for_now(env: String): CheckedFor? {
+  const p = in_use()?
+  const e = p.environment.filter(e => e.id == env)?
+  return Some({ source: p.workspace.then(w => w.source), source_sha: p.workspace.then(w => w.source_sha), workspace: true, compose: e.manifest })
+}
+fn checked_for(check: String): CheckedFor? = map_of(records(), "check_sources").get(check).then(j => j.read<CheckedFor>())
+fn source_unchanged(c: Check): Bool {
+  const then_ = checked_for(c.id) ?> { Some(t) => t, None => { return true } }
+  const now_ = checked_for_now(c.environment_id) ?> { Some(n) => n, None => { return true } }
+  return !then_.workspace || (now_.source == then_.source && now_.source_sha == then_.source_sha)
+}
+/// A value reached iii cloud after the check: its plan reads another set of names now.
+fn values_changed_since(c: Check): Bool = entry_text("values_saved_at", c.environment_id).map(at => at >= c.checked_at).or(false)
+/// The compose file that the work is on, when it is not the environment's own.
+fn work_file(env: String, current: String?): String? {
+  const c = checks().find(c => c.environment_id == env)?
+  const switched = entry_text("env_switched", env)
+  if switched != None { return if current == None || current == switched { c.manifest } else { None } }
+  const then_ = checked_for(c.id).then(f => f.compose)
+  return if then_ != None && current != None && then_ != current { None } else { c.manifest }
+}
+
+/// Keeps a check: the newest 20, and the ones that something still points at.
+fn put_check(c: Check, made_for: CheckedFor?, latest: Bool) {
+  keep(all => {
+    const before = items_of(all, "checks")
+    const new = !before.any(o => text_at(o, "id") == Some(c.id))
+    const rows: Json[] = [json_of(c)].concat(before.filter(o => text_at(o, "id") != Some(c.id)))
+    const kept = rows.take(MOST_CHECKS).concat(rows.skip(MOST_CHECKS).filter(r => is_referred_to(all, r)))
+    const ids = kept.map(k => text_at(k, "id").or(""))
+    let s = with_section(all, "checks", kept)
+    if new { s = with_entry(s, "env_switched", c.environment_id, None) }
+    made_for ?> { Some(f) => { if map_of(s, "check_sources").get(c.id) == None { s = with_entry(s, "check_sources", c.id, Some(json_of(f))) } }, None => {} }
+    s = with_section(s, "check_sources", map_of(s, "check_sources").filter((k, _) => ids.contains(k)))
+    return if latest { with_section(s, "check", c) } else { s }
+  })
+  remove_old_plans()
+}
+fn is_referred_to(all: Map<String, Json>, c: Json): Bool {
+  const id = text_at(c, "id")
+  const commit = text_at(c, "commit")
+  const handoff = text_at(c, "handoff_id")
+  return items_of(all, "merges").any(m => text_at(m, "check_id") == id) || items_of(all, "handoffs").any(h => text_at(h, "check_id") == id || (handoff != None && text_at(h, "id") == handoff)) ||
+    all.get("pr").then(p => text_at(p, "head_sha")) == commit || items_of(all, "deploys").any(d => d.get("commit").then(x => text_at(x, "sha")) == commit)
+}
+fn remove_old_plans() {
+  const kept = checks().map(c => "${c.id}.json")
+  const files = Data.at("plans").list() ?> { Ok(f) => f, Err(_) => { return } }
+  for f in files { if !kept.contains(f.name()) { f.remove() ?> { Ok(_) => {}, Err(_) => {} } } }
+}
+
+/// Keeps a deployment: the newest 20, and the ones still moving.
+fn put_deploy(all: Map<String, Json>, d: Deploy): Map<String, Json> {
+  let rows = read_all(items_of(all, "deploys"), deploy_from).filter(o => o.id != d.id).concat([d])
+  rows.sort_by(r => r.created_at)
+  const newest = rows.reverse()
+  const kept = newest.take(MOST_DEPLOYS).concat(newest.skip(MOST_DEPLOYS).filter(d => is_moving(d)))
+  const s = with_section(all, "deploys", kept)
+  return with_section(s, "deploy_origins", map_of(s, "deploy_origins").filter((k, _) => kept.any(d => d.id == k)))
+}

@@ -1,0 +1,44 @@
+// Where Linux says how the machine is, and how to read it.
+
+resource Proc = folder("/proc") read
+resource Sys = folder("/sys") read
+resource Release = folder("/etc/os-release") read
+resource UsualRelease = folder("/usr/lib/os-release") read
+resource PciMisc = folder("/usr/share/misc/pci.ids") read
+resource PciData = folder("/usr/share/hwdata/pci.ids") read
+
+/// A whole small file, without the blanks around it. None when there is none, or when it can't be read.
+fn text_of(f: File): String? = f.read_text() ?> { Ok(t) => Some(t.trim()), Err(e) => None }
+fn number_of(f: File): Int? = text_of(f).then(t => t.int())
+/// The count in a text that has nothing but figures.
+fn count(t: String): Int? = if t.matches(r"^[0-9]+$") { t.int() } else { None }
+fn count_of(f: File): Int? = text_of(f).then(t => count(t))
+fn names_in(f: File): String[] = f.list() ?> { Ok(l) => l.map(x => x.name()), Err(e) => [] }
+/// The number in a name such as `card1`, when there is nothing else in it.
+fn number_after(name: String, prefix: String): Int? = if name.starts_with(prefix) { count(name.slice(prefix.len(), name.len())) } else { None }
+
+/// A temperature from thousandths of a degree. Probes that are not plugged in say -62 or 127 degrees and more.
+fn degrees(raw: Int?): Float? = raw.map(r => float(r) / 1000.0).filter(c => c > -40.0 && c < 125.0)
+
+const UNITS = ["B", "kB", "MB", "GB", "TB", "PB"]
+/// `1.2 TB`, `512 MB`, `0 B`.
+fn human_bytes(bytes: Int): String {
+  let value = float(bytes)
+  let unit = 0
+  while value >= 1000.0 && unit < UNITS.len() - 1 { value /= 1000.0; unit += 1 }
+  if unit == 0 { return "${bytes} B" }
+  return "${value.text(if value < 10.0 { 1 } else { 0 })} ${UNITS[unit]}"
+}
+/// A link for a person: `100 Mb/s`, `1 Gb/s`, `2.5 Gb/s`.
+fn link_speed(mbps: Int): String {
+  if mbps < 1000 { return "${mbps} Mb/s" }
+  return if mbps % 1000 == 0 { "${mbps / 1000} Gb/s" } else { "${(float(mbps) / 1000.0).text(1)} Gb/s" }
+}
+fn rounded(v: Float?, places: Int): Float? = v.filter(x => x.is_finite()).map(x => x.round(places))
+fn percent(part: Int, whole: Int): Float? = if whole <= 0 { None } else { Some(float(part) / float(whole) * 100.0) }
+
+test "sizes and speeds as a person writes them" {
+  expect human_bytes(0) == "0 B" && human_bytes(999) == "999 B" && human_bytes(1203982336000) == "1.2 TB"
+  expect human_bytes(67108864000) == "67 GB" && human_bytes(81920) == "82 kB"
+  expect link_speed(100) == "100 Mb/s" && link_speed(1000) == "1 Gb/s" && link_speed(2500) == "2.5 Gb/s"
+}

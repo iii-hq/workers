@@ -126,6 +126,7 @@ fn close(id: String): String[]? {
 fn ended(id: String): String[]? {
   const r = Runtimes.get(id)?
   Runtimes.delete(id)
+  unwatch_all(id)
   for k in Namespaces.keys() { if Namespaces.get(k) == Some(id) { Namespaces.delete(k) } }
   for f in r.functions {
     const gone = withdraw(f)
@@ -237,7 +238,8 @@ fn node_source(source: String): String {
   return "return (function(){var handler;\nhandler=(function(){\n${bare}\nreturn typeof handler===\"function\"?handler:undefined;\n})();\nif(typeof handler!==\"function\")throw new TypeError(\"source must define handler(payload)\");\nreturn handler;\n})()"
 }
 /// What everybody calls who calls a function that was published.
-/// `input` has to become `all input`, when the language has it: the whole of what the caller sent. Now a caller has to say `{ input: .. }`.
+/// It should get the whole of what the caller sends, but `all input` stands alone: no `given` can go beside it, and without that
+/// nothing tells which function was called. So a caller has to say `{ input: .. }`.
 fn published(runtime: String, id: String, input: Json): Json throws RunnerError {
   const r = Runtimes.get(runtime) ?> { Some(r) => r, None => throw EngineFailed { why: LOST } }
   const said = handled(runtime, r.lang, id, input) ?> {

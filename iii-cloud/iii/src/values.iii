@@ -1,0 +1,487 @@
+// Values of an environment: who is asked for them, and how they get to iii cloud and the run's `.env`. A secret's value is never answered, logged or kept.
+
+const MOST_VALUE = 65536
+const INVALID_NAME = "iii cloud takes names of A-Z, 0-9 and _ (at most 128) that don't start with a digit or with III_ or IIICLOUD_: rename it in the compose file."
+fn name_refusal(name: String): String? {
+  if name.starts_with("III_") || name.starts_with("IIICLOUD_") { return Some("Names that start with III_ or IIICLOUD_ are iii cloud's own.") }
+  if name.len() > 128 { return Some("A name can have at most 128 characters.") }
+  return if is_variable_name(name) { None } else { Some("iii cloud takes names of capital letters, digits and underscores that don't start with a digit.") }
+}
+fn file_of(t: Target, asked: String?): String throws No {
+  const on = if asked != None { asked } else { work_file(t.env.id, t.env.manifest) }
+  const file = (if on != None { on } else { t.env.manifest }).or("worker-compose.yaml")
+  if !is_manifest_path(file) || !is_confined(file) { throw invalid("manifest must be a worker-compose*.yaml of the repository, from its root") }
+  return file
+}
+
+/// An environment that was named, whichever is in use. `folder`: the project's own, when it is on this machine. Without a run here the target has no workspace.
+type Chosen_ = { t: Target, folder: String?, in_use: Bool }
+fn chosen_environment(id: String?): Chosen_ throws No {
+  const here_: Target? = if id == None { Some(selected()) } else { selected() ?> { Ok(t) => Some(t).filter(t => Some(t.env.id) == id), Err(_) => None } }
+  here_ ?> { Some(t) => { return { t, folder: in_use().map(p => p.path), in_use: true } }, None => {} }
+  const env = plain_id("environment_id", id.or(""))
+  for team in known_teams() {
+    const a = raw(get("/teams/${team}/environments/${env}"))
+    if a.status == 403 || a.status == 404 { continue }
+    if !is_good(a.status) { throw no(asked_owner(cloud_trouble(a.status, a.body))) }
+    if is_removed(a.body) { throw no(trouble("ENVIRONMENT_DELETED", "This environment was removed in iii cloud; choose another.")) }
+    const info = env_info(a.body) ?> { Some(e) => e, None => throw cloud_fault("iii cloud sent an environment without a branch.") }
+    const project = text_at(a.body, "project_id")
+    const folder = recent_projects().find(r => Some(r.cloud_project_id) == project && is_dir(r.path)).map(r => r.path)
+    return { t: { workspace: "", env: info, team_id: team }, folder, in_use: false }
+  }
+  credential()
+  throw no(trouble("NO_ACCESS", "You can't open that environment in iii cloud."))
+}
+
+/// Ask the person, on the page, for the value of one secret the compose file reads (a name like STRIPE_KEY in ${STRIPE_KEY}), or mark such a name as not needed (mode: not_needed). It is not for workers, groups or any choice that is not a variable: a decision goes to the person with harness::ask.
+export fn ask_secret as "secret"(
+  handoff_id: String? = None,
+  /// `^[A-Z_][A-Z0-9_]*$`, not starting with `III_`.
+  name: String,
+  /// What the person needs to know to give the value.
+  description: String,
+  mode: SecretMode? = None,
+  /// The person chose a database outside iii cloud: only then may a database URL be asked for.
+  external: Bool? = None,
+): SecretRequest throws No misread (why) => invalid(why) execution { unobservable } {
+  if !is_variable_name(name) { throw no(trouble("NOT_A_SECRET", "`iii-cloud::secret` asks the person for the value of one secret the compose file reads. `name` is not a variable name. A decision goes to the person with `harness::ask`.")) }
+  const outside = external.or(false)
+  if is_database_name(name) && !outside {
+    throw no(trouble("DATABASE_FROM_CLOUD", "Do not ask for ${name}: iii cloud creates the database. Add the `database` worker (package://database, `version: latest`) to the compose file and set `${name}: \${DATABASE_PRIMARY_URL}` on the container that reads it. iii cloud creates a managed Postgres (pgvector included) when the deploy is confirmed; the run here starts a local one. Pass `external: true` only when the person chose a database outside iii cloud."))
+  }
+  const t = target_of(handoff_id)
+  const how = mode.or(SecretMode.Ask)
+  if how == SecretMode.Ask {
+    must_be_asked(t, name)
+    secret_requests().find(r => r.environment_id == t.env.id && r.name == name && r.state == SecretState.Waiting) ?> { Some(open) => { return open }, None => {} }
+  }
+  const r: SecretRequest = { ...new_request(t, name, description, outside), mode: how, state: if how == SecretMode.Ask { Waiting } else { Noted } }
+  keep(s => {
+    const others = items_of(s, "secrets").filter(o => !(text_at(o, "environment_id") == Some(t.env.id) && text_at(o, "name") == Some(name) && text_at(o, "state") != Some("set")))
+    return with_request(with_section(s, "secrets", others), r)
+  })
+  tell_secret(r)
+  return r
+}
+fn new_request(t: Target, name: String, description: String, external: Bool): SecretRequest =
+  { id: uuid(), environment_id: t.env.id, name, description, mode: Ask, state: Waiting, cloud: None, local: None, asked_at: stamp_now(), resolved_at: None, error: None, external, target: Some(t) }
+fn must_be_asked(t: Target, name: String) throws No {
+  const file = file_of(t, None)
+  const m = manifest_at(t.workspace, Some(file)) ?> { Some(m) => m, None => { return } }
+  if !read_of(m).uses.any(u => u.name == name) {
+    throw no(trouble("NOT_READ_BY_FILE", "`${name}` is not read by ${file}. Add `\${${name}}` where it is used first (or `secret://${name}` where the project's `secrets` worker resolves it), or ask the person with `harness::ask`."))
+  }
+  if is_bound(m, name) { throw no(trouble("BOUND_BY_CLOUD", "Do not ask for ${name}: iii cloud sets it at each deploy for the managed state, queue or storage worker ${file} declares. The run here leaves it empty.")) }
+}
+
+/// None: iii cloud has it.
+fn put_variable(t: Target, name: String, type_: String, value: String): WorkerError? {
+  const req: Req = { verb: Put, path: "/teams/${t.team_id}/environments/${t.env.id}/variables/${name}", query: [], body: Some({ type: type_, value }), if_match: None, idempotency_key: None }
+  return raw(req) ?> { Ok(a) => if is_good(a.status) { None } else { Some(asked_owner(cloud_trouble(a.status, a.body))) }, Err(e) => Some(trouble_in(e)) }
+}
+fn may_have_landed(t: WorkerError): Bool = t.code == "CLOUD_UNREACHABLE" || t.status.or(0) >= 500
+/// What became of a value: in iii cloud, and in the run's `.env`.
+type Written = { cloud: WorkerError?, landed: Bool, local: LocalOutcome, skipped: LocalSkip?, local_error: WorkerError? }
+fn write_value(c: Chosen_, file: String, name: String, type_: String, value: String, even_refused: Bool): Written throws No {
+  const t = c.t
+  const cloud = put_variable(t, name, type_, value)
+  // A write without an answer may have landed: the checks made before are of other values either way.
+  const landed = cloud.map(c => may_have_landed(c)).or(true)
+  if landed { values_saved(Some(t.env.id)) }
+  const l = write_local(c, file, name, value, cloud != None, even_refused)
+  return { cloud, landed, local: l.local, skipped: l.skipped, local_error: l.error }
+}
+type Local = { local: LocalOutcome, skipped: LocalSkip?, error: WorkerError? }
+fn skipped(why: LocalSkip): Local = { local: Skipped, skipped: Some(why), error: None }
+fn write_local(c: Chosen_, file: String, name: String, value: String, refused: Bool, even_refused: Bool): Local {
+  if c.t.workspace == "" { return if c.folder == None { { local: NoFolder, skipped: None, error: None } } else { skipped(NoRunHere) } }
+  const path = join_path(parent_of(join_path(c.t.workspace, file)).or(c.t.workspace), ".env")
+  const m = manifest_at(c.t.workspace, Some(file))
+  const uses = m.map(m => read_of(m).uses).or([])
+  if is_only_in_vault(uses, name) { return skipped(Vault) }
+  const takes = required(uses).contains(name) || (value != "" && empty_defaults(uses).contains(name))
+  if refused && !even_refused { return skipped(CloudFailed) }
+  if !refused && !takes { return skipped(NotRead) }
+  if value.matches(r"[\n\r\x00]") { return skipped(MultiLine) }
+  const tracked = run_program("git", ["--literal-pathspecs", "ls-files", "--error-unmatch", path], Some(c.t.workspace), "TOOL_MISSING") ?> { Ok(r) => r.code, Err(_) => None }
+  if tracked == Some(0) { return skipped(Tracked) }
+  if tracked != Some(1) { return skipped(NoRepository) }
+  return set_line(path, name, value) ?> { Ok(_) => { local: Set, skipped: None, error: None }, Err(e) => { local: Skipped, skipped: Some(WriteFailed), error: Some(trouble_in(e)) } }
+}
+/// Puts one line into a `.env`, in the way that reads back the same. Only the person can read the file.
+fn set_line(path: String, name: String, value: String) throws No {
+  using t = turn("env ${path}") then t.give()
+  const file = on_disk(path)
+  const before = if file.exists() { text_of(path) ?> { Some(t) => t, None => throw no(trouble("LOCAL_NOT_SAVED", "${path} can't be read, so ${name} wasn't written to it.")) } } else { "" }
+  const line = [value, "'${value}'", "\"${value}\""].map(v => "${name}=${v}").find(l => reads_back(l, name, value)) ?> { Some(l) => l, None => throw no(trouble("LOCAL_NOT_SAVED", "${name} can't be written to ${path} so that it reads back the same.")) }
+  const text = "${with_line(before, name, line).join("\n")}\n"
+  if !reads_back(text, name, value) { throw no(trouble("LOCAL_NOT_SAVED", "${name} can't be written to ${path} so that it reads back the same.")) }
+  file.write_text(text, mode: 384) ?> { Ok(_) => {}, Err(e) => throw no(trouble("LOCAL_NOT_SAVED", "cannot write ${path}: ${e.message}")) }
+}
+fn reads_back(text: String, name: String, value: String): Bool = pairs_of(text).find(p => p.name == name).map(p => p.value) == Some(value)
+/// The first line of the name becomes this one, its others go.
+fn with_line(text: String, name: String, line: String): String[] {
+  let out: String[] = []
+  let done = false
+  for l in text.lines() {
+    const key = l.trim().replace_match(r"^export\s+", m => "").split_once("=").map(s => s.before.trim())
+    if key != Some(name) { out.push(l); continue }
+    if !done { out.push(line) }
+    done = true
+  }
+  return if done { out } else { out.concat([line]) }
+}
+
+/// Why iii cloud did not take a value, in words that hold none of it.
+fn refusal(t: WorkerError, value: String): WorkerError {
+  if t.code == "ASK_AN_OWNER" { return t }
+  const by_key = connection().method == Some(ApiKey)
+  if t.code == "NEEDS_BROWSER_SIGN_IN" || (t.status == Some(403) && by_key) { return trouble("NEEDS_BROWSER_SIGN_IN", "This API key cannot write variables. Sign in to iii cloud in the browser, or set the value on iii cloud's website.", status: t.status) }
+  if t.status == Some(403) { return trouble("ROLE_REQUIRED", "Your role in this team can't change this environment's values. Ask an Owner or Admin.", status: t.status) }
+  if SIGNED_OUT.contains(t.code) { return trouble(t.code, "You're not signed in to iii cloud. Sign in, then try again.") }
+  if t.status.map(s => s >= 500).or(true) { return trouble(t.code, "iii cloud didn't answer. Try again.", status: t.status) }
+  const text = without_values(t.message.replace_match(r"\s\([A-Z0-9_]+\)$", m => ""), [value]).trim()
+  return trouble(t.code, if text == "" { "iii cloud refused it." } else { text }, status: t.status)
+}
+
+/// The page's own: the person's secret value goes to iii cloud and the worktree's .env, for an open request (`request_id`) or for any name the person types (`name`, which makes the request itself). `environment_id`: another environment than the one in use, which stays in use; `local` says no_folder when its project has no folder here. Agents never call it, and the value never comes back.
+export fn provide_secret as "secret::provide"(
+  /// The open request to answer. Empty when `name` is given: the page then makes the request itself.
+  request_id: String = "",
+  /// A name the person adds on the page (no compose-file check). Used when `request_id` is empty.
+  name: String? = None,
+  /// Why the name is needed, for the request's note.
+  description: String? = None,
+  /// The name is the person's own database, outside iii cloud.
+  external: Bool? = None,
+  /// The secret value. Never logged, never returned.
+  value: String? = None,
+  leave_empty: Bool? = None,
+  /// The environment the value is for, whichever is in use; what is in use stays. Default: the one in use.
+  environment_id: String? = None,
+): SecretRequest throws No misread (_) => invalid("the request can't be read: a field is missing, unknown or of another type") execution { unobservable } {
+  guard("iii-cloud::secret::provide")
+  if leave_empty.or(false) == (value != None) { throw invalid("send either value or leave_empty") }
+  const open = if request_id == "" { None } else { Some(open_request(request_id)) }
+  if open != None && environment_id != None && environment_id != open.map(r => r.environment_id) { throw invalid("this request is of another environment: ask for the value again") }
+  const at = chosen_environment(if open != None { open.map(r => r.environment_id) } else { environment_id })
+  const asked_name = open.map(r => r.name) ?> { Some(n) => n, None => name ?> { Some(n) => n, None => throw invalid("send request_id or name") } }
+  using turn_ = turn("value ${at.t.env.id} ${asked_name}") then turn_.give()
+  const r = open ?> { Some(o) => open_request(o.id), None => page_request(at, asked_name, description, external) }
+  if ![SecretState.Waiting, SecretState.Failed].contains(r.state) { throw invalid("the request is already resolved") }
+  const next = value ?> { Some(v) => provided(at, r, v), None => { ...r, state: LeftEmpty, cloud: Some(if r.cloud == Some(CloudOutcome.Set) { Set } else { Skipped }), local: Some(Skipped), local_skipped: None, error: None } }
+  const done: SecretRequest = { ...next, resolved_at: if [SecretState.Waiting, SecretState.Failed].contains(next.state) { None } else { Some(stamp_now()) } }
+  keep(s => with_request(if done.state == SecretState.Set { without_mark(s, done.environment_id, [done.name]) } else { s }, done))
+  tell_secret(done)
+  return done
+}
+fn open_request(id: String): SecretRequest throws No = secret_requests().find(r => r.id == id) ?> { Some(r) => r, None => throw invalid("no such request") }
+fn page_request(at: Chosen_, name: String, description: String?, external: Bool?): SecretRequest throws No {
+  name_refusal(name) ?> { Some(why) => throw no(trouble("NAME_NOT_ALLOWED", why)), None => {} }
+  const folder = if at.t.workspace != "" { Some(at.t.workspace) } else { at.folder }
+  const file = file_of(at.t, None)
+  if folder.then(f => manifest_at(f, Some(file))).map(m => is_bound(m, name)).or(false) { throw no(trouble("BOUND_BY_CLOUD", "iii cloud sets ${name} itself at each deploy, so there is nothing to type.")) }
+  secret_requests().find(r => r.environment_id == at.t.env.id && r.name == name && [SecretState.Waiting, SecretState.Failed].contains(r.state)) ?> { Some(r) => { return r }, None => {} }
+  const r = new_request(at.t, name, description.or("Added on the Secrets & variables page."), external.or(is_database_name(name)))
+  keep(s => with_request(s, r))
+  tell_secret(r)
+  return r
+}
+fn provided(at: Chosen_, r: SecretRequest, value: String): SecretRequest throws No {
+  // The request knows the worktree that it was asked for.
+  const own = r.target.filter(t => t.workspace != "" && is_dir(t.workspace) && t.env.id == at.t.env.id)
+  const c: Chosen_ = own ?> { Some(t) => { ...at, t: { ...at.t, workspace: t.workspace } }, None => at }
+  const file = refresh_environment(c.t) ?> { Ok(e) => e.then(e => e.manifest), Err(_) => c.t.env.manifest }
+  const w = write_value(c, file.or("worker-compose.yaml"), r.name, "secret", value, true)
+  const why = w.cloud.map(t => refusal(t, value))
+  const not_allowed = why.map(t => ["NEEDS_BROWSER_SIGN_IN", "ROLE_REQUIRED"].contains(t.code)).or(false)
+  const error = if why != None { why } else { w.local_error }
+  return {
+    ...r, error, cloud: Some(if w.cloud == None { Set } else { if not_allowed { Skipped } else { Failed } }), local: Some(w.local), local_skipped: w.skipped,
+    state: if not_allowed { Waiting } else { if error != None { Failed } else { Set } },
+  }
+}
+/// The names that the worker had made up a value for, and that have a real one now.
+fn without_mark(all: Map<String, Json>, env: String, names: String[]): Map<String, Json> = map_of(all, "auto_filled").get(env) ?> {
+  Some(Object(marks)) => with_entry(all, "auto_filled", env, Some(json_of(marks.filter((k, _) => !names.contains(k)))))
+  _ => all
+}
+
+const SERVICES = " ADYEN:Adyen ALGOLIA:Algolia ANTHROPIC:Anthropic APPLE:Apple AUTH0:Auth0 AWS:AWS AZURE:Azure BRAINTREE:Braintree CLERK:Clerk CLOUDFLARE:Cloudflare DATADOG:Datadog DISCORD:Discord DROPBOX:Dropbox FACEBOOK:Facebook FIREBASE:Firebase GCP:Google_Cloud GITHUB:GitHub GITLAB:GitLab GOOGLE:Google HUBSPOT:HubSpot INNGEST:Inngest INTERCOM:Intercom KNOCK:Knock LINEAR:Linear LINKEDIN:LinkedIn MAILCHIMP:Mailchimp MAILGUN:Mailgun MAPBOX:Mapbox META:Meta MICROSOFT:Microsoft MIXPANEL:Mixpanel MONGODB:MongoDB NEON:Neon NETLIFY:Netlify NOTION:Notion OKTA:Okta OPENAI:OpenAI PADDLE:Paddle PAYPAL:PayPal PLAID:Plaid POSTHOG:PostHog POSTMARK:Postmark PUSHER:Pusher RESEND:Resend SEGMENT:Segment SENDGRID:SendGrid SENTRY:Sentry SHOPIFY:Shopify SLACK:Slack SQUARE:Square STRIPE:Stripe SUPABASE:Supabase SVIX:Svix TELEGRAM:Telegram TWILIO:Twilio TWITCH:Twitch TWITTER:Twitter UPSTASH:Upstash VERCEL:Vercel WHATSAPP:WhatsApp WORKOS:WorkOS ZENDESK:Zendesk ZOOM:Zoom "
+enum Random { Works, Doubt, Given { by: String } }
+/// Whether a random value does for a name, or only one that another service gives.
+fn random_for(name: String): Random {
+  const n = name.upper()
+  const words = n.split_match("[^A-Z0-9]+")
+  const joined = "_${words.join("_")}_"
+  const service = SERVICES.trim().split(" ").find(s => words.contains(s.before(":"))).map(s => s.after(":"))
+  service ?> { Some(s) => { return Given { by: "comes from ${s.replace("_", " ")}: copy it from your account there" } }, None => {} }
+  const own = joined.matches("_(SIGNING|SESSION|ENCRYPTION|JWT|COOKIE|HMAC|SALT)_")
+  const key = joined.matches("_API_KEY_|_APIKEY_") || n.ends_with("ACCESS_TOKEN")
+  if joined.matches("_CLIENT_(ID|SECRET)_|_WEBHOOK_|_DSN_") || (key && !own) { return Given { by: "comes from the service it is for: copy it from there" } }
+  const may_be_given = joined.matches("_(API|APIKEY|TOKEN|WEBHOOK|CLIENT|DSN|URL|URI|PUBLIC|PRIVATE)_")
+  return if own && !may_be_given && joined.matches("_(KEY|SECRET|SALT|HMAC|JWT|PASSWORD)_$") { Works } else { Doubt }
+}
+/// Bytes that nobody can guess, from the system.
+fn secret_bytes(count: Int): Bytes {
+  let hex = ""
+  for _ in 0..count { hex += random_int(0, 255).text(16).pad_start(2, "0") }
+  return hex.from_hex().or("".bytes())
+}
+type Kept = { builtin: Bool, set: Bool, updated_at: String? }
+fn kept_value(t: Target, name: String): Kept? throws No {
+  const rows = read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}/variables")).get("variables") ?> { Some(List(all)) => all, _ => throw no(trouble("CLOUD_UNREADABLE", "iii cloud's variables can't be read now, so nothing was changed. Try again.")) }
+  return rows.find(v => text_at(v, "name") == Some(name)).map(v => Kept { builtin: text_at(v, "type") == Some("builtin"), set: text_at(v, "status") == Some("set"), updated_at: text_at(v, "updated_at") })
+}
+type SecretGenerated = {
+  name: String,
+  /// What couldn't be told before it was set, in plain words: whether iii cloud sets it itself, or whether a random value works for it.
+  unchecked: String?,
+}
+/// The page's own: give a secret of an environment a random value nobody types or sees. The worker makes it (32 bytes as hex, or `bytes`), writes it straight to iii cloud and answers with the name only. A name that is set is refused (ALREADY_SET) unless `replace` is true. Agents never call it.
+export fn generate_secret as "secret::generate"(
+  environment_id: String,
+  name: String,
+  /// Random bytes, 16 to 128; the value is their hexadecimal digits. 32 when left out.
+  bytes: Int? = None,
+  /// Write over the value the name has now, its compose file's default too. Without it a name that has one is refused.
+  replace: Bool? = None,
+): SecretGenerated throws No misread (why) => invalid(why) execution { unobservable } {
+  guard("iii-cloud::secret::generate")
+  name_refusal(name) ?> { Some(why) => throw no(trouble("NAME_NOT_ALLOWED", why)), None => {} }
+  const length = bytes.or(32)
+  if length < 16 || length > 128 { throw invalid("bytes goes from 16 to 128") }
+  if is_database_name(name) { throw no(trouble("DATABASE_FROM_CLOUD", "${name} is a database's address: a random value would not reach one.")) }
+  const how = random_for(name)
+  how ?> { Given { by } => throw no(trouble("GIVEN_ELSEWHERE", "${name} ${by}. A random value would be saved, and fail when it is used.")), _ => {} }
+  const at = chosen_environment(Some(environment_id))
+  const m = (if at.t.workspace != "" { Some(at.t.workspace) } else { at.folder }).then(f => manifest_at(f, at.t.env.manifest))
+  const by_cloud = trouble("BOUND_BY_CLOUD", "iii cloud sets ${name} itself at each deploy.")
+  if m.map(m => is_bound(m, name)).or(false) { throw no(by_cloud) }
+  using turn_ = turn("value ${at.t.env.id} ${name}") then turn_.give()
+  const before = kept_value(at.t, name)
+  if before.map(b => b.builtin).or(false) { throw no(by_cloud) }
+  if before.map(b => b.set).or(false) && replace != Some(true) { throw no(trouble("ALREADY_SET", "${name} already has a value.")) }
+  put_generated(at.t, name, secret_bytes(length).hex(), before)
+  settle_generated(at, name, m)
+  const bound = if m == None && (["STATE_URL", "QUEUE_URL"].contains(name) || is_storage_name(name)) { ["The project's compose file can't be read on this machine, so it isn't known whether iii cloud sets ${name} itself. If it does, the deploy sets it over this value."] } else { [] }
+  const doubt = if how == Random.Doubt { ["Its name doesn't tell whether a random value works for ${name}. If another service gives it, set that value instead."] } else { [] }
+  return { name, unchecked: Some(bound.concat(doubt).join(" ")).filter(u => u != "") }
+}
+fn put_generated(t: Target, name: String, value: String, before: Kept?) throws No {
+  const refused = put_variable(t, name, "secret", value)
+  if refused == None { values_saved(Some(t.env.id)); return }
+  refused.filter(r => !may_have_landed(r)) ?> { Some(r) => throw no(not_saved(refusal(r, value))), None => {} }
+  values_saved(Some(t.env.id))
+  const now_ = kept_value(t, name) ?> { Ok(k) => k, Err(_) => throw no(trouble("MAY_BE_SET", "iii cloud didn't answer, so ${name} may have a new value or not. Look at it before you try again.")) }
+  if now_ == before { throw no(trouble("NOT_SAVED", "iii cloud didn't answer, and ${name} is as it was. Try again.")) }
+  throw no(trouble("MAY_BE_SET", "iii cloud didn't answer. ${name} changed meanwhile, by this or by somebody else. Look at it before you try again."))
+}
+fn not_saved(t: WorkerError): WorkerError = if ["ASK_AN_OWNER", "ROLE_REQUIRED", "NEEDS_BROWSER_SIGN_IN"].contains(t.code) || t.status == None { t } else { { ...t, code: "NOT_SAVED" } }
+/// Whoever was asked for the name is done, unless the run here still lacks a value: it can't have this one.
+fn settle_generated(at: Chosen_, name: String, m: Manifest?) {
+  const lacks = at.t.workspace != "" && m.map(m => required(read_of(m).uses).contains(name)).or(false) && !names_here().contains(name)
+  for r in secret_requests().filter(r => r.environment_id == at.t.env.id && r.name == name && [SecretState.Waiting, SecretState.Failed].contains(r.state)) {
+    const done: SecretRequest = { ...r, cloud: Some(Set), local_skipped: None, error: None, state: if lacks { Waiting } else { Set }, local: if lacks { None } else { Some(Skipped) }, resolved_at: if lacks { None } else { Some(stamp_now()) } }
+    keep(s => with_request(s, done))
+    tell_secret(done)
+  }
+  keep(s => without_mark(s, at.t.env.id, [name]))
+  if at.in_use { refresh_variables(at.t) }
+}
+
+enum ValueKind { Variable "variable", Secret "secret" }
+/// One value that `iii-cloud::values::save` writes.
+enum SaveItem by "from" {
+  Typed "typed" { name: String, type: ValueKind, value: String }
+  /// Read again from the file at save time.
+  EnvFile "env_file" { name: String, type: ValueKind, file: String }
+  /// The environment's address, as a variable.
+  EnvUrl "env_url" { name: String }
+  /// The variable `""`.
+  LeaveEmpty "leave_empty" { name: String }
+  /// Copied by iii cloud from another environment of the project; never overwrites.
+  Copy "copy" { name: String, environment_id: String }
+}
+type SaveResult = { name: String, ok: Bool, error: WorkerError? }
+type ValuesSaved = { environment_id: String, results: SaveResult[] }
+fn name_in(i: SaveItem): String = i ?> { Typed { name } => name, EnvFile { name } => name, EnvUrl { name } => name, LeaveEmpty { name } => name, Copy { name } => name }
+/// The page's own: write the values the person chose to iii cloud, one by one, in the environment `environment_id` names (what is in use stays), and the .env of a run here of that environment, where the compose file reads `${NAME}`. Agents never call it.
+export fn save_values as "values::save"(
+  /// The environment the values are for, whichever is in use; what is in use stays.
+  environment_id: String,
+  manifest: String? = None,
+  items: SaveItem[],
+): ValuesSaved throws No misread (_) => invalid("the request can't be read: a field is missing, unknown or of another type") execution { unobservable } {
+  guard("iii-cloud::values::save")
+  const conn = connection()
+  if conn.method == Some(ApiKey) { throw no(trouble("NEEDS_BROWSER_SIGN_IN", "An API key can't write values. Set them on iii cloud's website, or sign in with the browser.")) }
+  const at = chosen_environment(Some(environment_id))
+  if at.t.env.production && !conn.teams.any(t => t.id == at.t.team_id && ["owner", "admin"].contains(t.role.lower())) { throw no(trouble("ROLE_REQUIRED", "Changing production's values takes Owner or Admin.")) }
+  const file = file_of(at.t, manifest)
+  refuse_items(at.t, file, items)
+  let results: SaveResult[] = []
+  let stopped: String? = None
+  for i in items {
+    const error = stopped ?> { Some(why) => Some(trouble("NOT_TRIED", "Not sent: ${why}.")), None => saved_in_turn(at, file, i) }
+    const ok = error.map(e => e.code == "LOCAL_NOT_SAVED").or(true)
+    results.push({ name: name_in(i), ok, error })
+    if stopped == None { stopped = error.then(e => why_stopped(e)) }
+  }
+  const set = results.filter(r => r.ok).map(r => r.name)
+  keep(s => without_mark(s, at.t.env.id, set))
+  for r in secret_requests().filter(r => r.environment_id == at.t.env.id && r.state == SecretState.Waiting && set.contains(r.name)) {
+    const done: SecretRequest = { ...r, state: Set, cloud: Some(Set), local: Some(if names_here().contains(r.name) { Set } else { Skipped }), error: None, resolved_at: Some(stamp_now()) }
+    keep(s => with_request(s, done))
+    tell_secret(done)
+  }
+  if at.in_use { refresh_variables(at.t) }
+  return { environment_id: at.t.env.id, results }
+}
+fn saved_in_turn(at: Chosen_, file: String, i: SaveItem): WorkerError? throws No {
+  if !is_variable_name(name_in(i)) { return Some(trouble("INVALID_REQUEST", INVALID_NAME)) }
+  using turn_ = turn("value ${at.t.env.id} ${name_in(i)}") then turn_.give()
+  return saved_item(at, file, i)
+}
+/// After these the next value would be refused too.
+fn why_stopped(e: WorkerError): String? = e.code ?> {
+  "NEEDS_BROWSER_SIGN_IN" => Some("your sign-in to iii cloud was refused")
+  "KEY_REJECTED" => Some("your sign-in to iii cloud was refused")
+  "NOT_CONNECTED" => Some("your sign-in to iii cloud was refused")
+  "ASK_AN_OWNER" => Some("iii cloud refused an earlier value, so the rest waited")
+  "ROLE_REQUIRED" => Some("iii cloud refused an earlier value for your role, so the rest waited")
+  _ => None
+}
+/// What is wrong with the request itself: then nothing is written.
+fn refuse_items(t: Target, file: String, items: SaveItem[]) throws No {
+  const allowed = value_files(t.env, file)
+  let siblings: String[] = []
+  if items.any(i => i ?> { Copy { environment_id } => true, _ => false }) { siblings = sibling_environments(t) }
+  for x in items.indexed() {
+    const at = "item ${x.index + 1} (${name_in(x.value)})"
+    if items.take(x.index).any(i => name_in(i) == name_in(x.value)) { throw invalid("${at}: the name appears twice") }
+    x.value ?> {
+      Typed { value } => { if !is_storable(value) { throw invalid("${at}: the value is over 64 KiB or holds a NUL") } }
+      EnvFile { file } => { if !allowed.contains(file) { throw invalid("${at}: that file is not an env file this compose file's values come from") } }
+      Copy { environment_id } => { if environment_id == t.env.id || !siblings.contains(environment_id) { throw invalid("${at}: copy only from another environment of this project") } }
+      _ => {}
+    }
+  }
+}
+fn is_storable(value: String): Bool = value.bytes().len() <= MOST_VALUE && !value.contains("\u{0}")
+fn sibling_environments(t: Target): String[] throws No {
+  const project = text_at(read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")), "project_id") ?> { Some(p) => p, None => { return [] } }
+  return read_environments(t.team_id, project).map(e => e.id)
+}
+fn value_files(env: EnvironmentInfo, file: String): String[] {
+  const own = if env.name.matches("^[a-z0-9-]+$") && env.name != "example" { [".env.${env.name}"] } else { [] }
+  const folder = parent_of("/${file}").or("/")
+  const names = own.concat([".env.production", ".env.local", ".env"]).unique()
+  return names.flat_map(n => [join_path(folder, n).slice(1, 9999), n]).unique()
+}
+fn saved_item(at: Chosen_, file: String, i: SaveItem): WorkerError? throws No {
+  const name = name_in(i)
+  return i ?> {
+    Typed { type, value } => sent(at, file, name, type, value)
+    EnvFile { type, file: from } => {
+      const folder = at.folder ?> { Some(f) => f, None => { return Some(trouble("NO_FOLDER", "The project's code isn't on this machine, so ${name} can't be read from ${from}.")) } }
+      const path = real_path(join_path(folder, from)).filter(p => p.starts_with("${real_path(folder).or(folder)}/"))
+      const value = path.then(p => text_of(p)).then(t => pairs_of(t).find(p => p.name == name)).map(p => p.value)
+      return value ?> {
+        Some(v) => if is_storable(v) { sent(at, file, name, type, v) } else { Some(trouble("INVALID_REQUEST", "${name} in ${from} is over 64 KiB or holds a NUL.")) }
+        None => Some(trouble("FILE_CHANGED", "${name} is no longer in ${from}."))
+      }
+    }
+    EnvUrl { name } => at.t.env.url ?> { Some(u) => sent(at, file, name, Variable, u), None => Some(trouble("NO_URL", "${at.t.env.name} has no address yet.")) }
+    LeaveEmpty { name } => sent(at, file, name, Variable, "")
+    Copy { environment_id } => copied(at.t, name, environment_id)
+  }
+}
+fn sent(at: Chosen_, file: String, name: String, type_: ValueKind, value: String): WorkerError? throws No {
+  const w = write_value(at, file, name, if type_ == ValueKind.Secret { "secret" } else { "variable" }, value, false)
+  return w.cloud ?> { Some(t) => Some(not_saved(refusal(t, value))), None => w.local_error.map(e => trouble("LOCAL_NOT_SAVED", e.message)) }
+}
+fn copied(t: Target, name: String, from: String): WorkerError? throws No {
+  const a = raw({ verb: Post, path: "/teams/${t.team_id}/environments/${t.env.id}/variables/copy", query: [], body: Some({ from_environment_id: from, names: [name] }), if_match: None, idempotency_key: None })
+  if !is_good(a.status) { return Some(not_saved(refusal(asked_owner(cloud_trouble(a.status, a.body)), ""))) }
+  values_saved(Some(t.env.id))
+  if a.body.get("copied").or([]).items().any(n => n.string() == Some(name)) { return None }
+  if a.body.get("skipped").or([]).items().any(n => n.string() == Some(name)) { return Some(trouble("ALREADY_SET", "${name} is already set in ${t.env.name}: a copy never overwrites.")) }
+  return Some(trouble("NOT_SAVED", "iii cloud did not copy ${name}."))
+}
+
+type ValuesSkipped = { environment_id: String, names: String[] }
+type ProblemsSkipped = { environment_id: String, codes: String[] }
+/// Adds names to a list of an environment, or takes them out. An empty list is not kept.
+fn change_skipped(section: String, env: String, names: String[], skip: Bool): String[] {
+  const old = skipped_in(section, env)
+  let all = if skip { old.concat(names).unique() } else { old.filter(n => !names.contains(n)) }
+  all.sort_by(n => n)
+  const next = all
+  keep(s => with_entry(s, section, env, if next.is_empty() { None } else { Some(json_of(next)) }))
+  return next
+}
+/// The page's own: skip names for now in the environment `environment_id` names (`skip: false` undoes it). A skipped name gets an empty value in the run here and no LOCAL_VARIABLE_UNSET; EMPTY_DEFAULT_VARIABLE turns to info; SECRET_MISSING stays a block. Agents never call it.
+export fn skip_values as "values::skip"(
+  /// The environment the names are skipped in, whichever is in use; what is in use stays.
+  environment_id: String,
+  names: String[],
+  /// `false` undoes the skip.
+  skip: Bool,
+): ValuesSkipped throws No misread (why) => invalid(why) execution { unobservable, idempotent } {
+  guard("iii-cloud::values::skip")
+  const t = chosen_environment(Some(environment_id)).t
+  names.indexed().find(n => !is_variable_name(n.value)) ?> { Some(n) => throw invalid("name ${n.index + 1}: ${INVALID_NAME}"), None => {} }
+  return { environment_id: t.env.id, names: change_skipped("skipped_values", t.env.id, names, skip) }
+}
+/// The page's own: skip a cloud warning for now in the selected environment (`skip: false` undoes it); only LOCAL_CONFIG_NOT_SET. The next check shows it skipped, as info. Agents never call it.
+export fn skip_problem as "problem::skip"(
+  /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
+  environment_id: String,
+  code: String,
+  /// `false` undoes the skip.
+  skip: Bool,
+): ProblemsSkipped throws No misread (why) => invalid(why) execution { unobservable, idempotent } {
+  guard("iii-cloud::problem::skip")
+  must_be_selected(environment_id)
+  if code != "LOCAL_CONFIG_NOT_SET" { throw invalid("code: only these warnings can be skipped: LOCAL_CONFIG_NOT_SET") }
+  return { environment_id, codes: change_skipped("skipped_problems", environment_id, [code], skip) }
+}
+fn must_be_selected(env: String): Target throws No {
+  const t = selected()
+  if t.env.id != env { throw no(trouble("ENVIRONMENT_CHANGED", "Another environment is selected now: check again.")) }
+  return t
+}
+type OverrideChosen = { environment_id: String, override_choices: Map<String, OverrideChoice> }
+/// The page's own: keep the person's choice for a console override of the newest check (file: the file's value wins at deploy; console: keep the console's, which takes a change to the file). A changed console or file value drops it. Agents never call it.
+export fn choose_override as "override::choose"(
+  /// The selected environment, as a guard (`ENVIRONMENT_CHANGED`).
+  environment_id: String,
+  /// The override's setting (`web`), as the newest check lists it.
+  setting: String,
+  choice: OverrideChoice,
+): OverrideChosen throws No misread (why) => invalid(why) execution { unobservable, idempotent } {
+  guard("iii-cloud::override::choose")
+  must_be_selected(environment_id)
+  const o = overrides_now(environment_id).find(o => o.setting == setting) ?> { Some(o) => o, None => throw no(trouble("NO_SUCH_OVERRIDE", "The newest check has no setting of ${setting} from iii cloud's website: check again.")) }
+  const stored: StoredChoice = { console_hash: hash_of(o.console), file_hash: hash_of(o.file), choice }
+  keep(s => {
+    let all = map_of(map_of(s, "override_choices"), environment_id)
+    all.set(setting, json_of(stored))
+    return with_entry(s, "override_choices", environment_id, Some(json_of(all)))
+  })
+  return { environment_id, override_choices: choices_of(environment_id) }
+}
+
+test "a line of a .env is replaced where it stands" {
+  expect with_line("A=1\nexport B=2\nC=3\nB=4", "B", "B=x") == ["A=1", "B=x", "C=3"]
+  expect with_line("A=1", "B", "B=x") == ["A=1", "B=x"]
+  expect reads_back("K='a # b'", "K", "a # b") && !reads_back("K=a # b", "K", "a # b")
+}
+test "what a random value does for" {
+  expect random_for("SESSION_SECRET") == Random.Works
+  expect random_for("STRIPE_KEY") == Random.Given { by: "comes from Stripe: copy it from your account there" }
+  expect random_for("ADMIN_PASSWORD") == Random.Doubt
+  expect random_for("OAUTH_CLIENT_SECRET") != Random.Works
+}

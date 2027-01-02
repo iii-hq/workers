@@ -1,0 +1,57 @@
+// The `.env` files of a project: what they hold is never said, and hidden wherever it turns up.
+
+type Pair = { name: String, value: String }
+/// The names and values of a `.env`, the last one of a name last.
+fn pairs_of(text: String): Pair[] = text.lines().flat_map(l => {
+  const line = l.trim().replace_match(r"^export\s+", m => "")
+  if line == "" || line.starts_with("#") { return [] }
+  const at = line.split_once("=") ?> { Some(s) => s, None => { return [] } }
+  return [Pair { name: at.before.trim(), value: unquoted(at.after.trim()) }]
+})
+fn unquoted(v: String): String {
+  for q in ["\"", "'"] {
+    if v.starts_with(q) {
+      const inner = v.slice(1, v.len())
+      return if inner.contains(q) { inner.before(q) } else { v }
+    }
+  }
+  return v.replace_match(r"\s+#.*$", m => "")
+}
+
+/// What to hide, and the first file that could not be read: nobody knows what it holds.
+type Hidden = { values: String[], unread: String? }
+fn hidden_here(): Hidden {
+  let values: String[] = []
+  let unread: String? = None
+  for path in env_paths() {
+    const file = on_disk(path)
+    if !file.exists() { continue }
+    text_of(path) ?> {
+      Some(t) => { values = values.concat(pairs_of(t).filter(p => !is_ordinary(p.name, p.value)).map(p => p.value)) }
+      None => { unread = Some(path) }
+    }
+  }
+  return { values: values.unique(), unread }
+}
+/// Every `.env*` of the project in use: of its folder, its copy, and the folders of their compose files.
+fn env_paths(): String[] {
+  const p = in_use() ?> { Some(p) => p, None => { return [] } }
+  const roots = [p.path].concat(listed(p.workspace.map(w => w.path))).concat(recent_projects().map(r => r.path)).unique().filter(r => is_dir(r))
+  const folders = roots.flat_map(r => [r].concat(compose_files(r).flat_map(f => listed(parent_of(join_path(r, f)))))).unique()
+  return folders.flat_map(f => on_disk(f).list() ?> { Ok(l) => l.map(x => x.name()).filter(n => n == ".env" || n.starts_with(".env.")).map(n => join_path(f, n)), Err(_) => [] })
+}
+/// A line of a log as anybody may read it.
+fn said_line(line: String, h: Hidden): String = without_passwords(without_values(line, h.values))
+
+/// What an agent may read of a deployment: no log line while a `.env` can't be read. A person's screen gets them.
+fn for_reader(d: Deploy): Deploy {
+  const why = d.unhidden ?> { Some(w) => w, None => { return d } }
+  if is_person() { return d }
+  return { ...d, log_tail: [], failure: d.failure.map(f => DeployFailure { ...f, log_tail: [], release_command: None, diagnosis: None }), unhidden: Some(lines_left_out(why)) }
+}
+fn lines_left_out(file: String): String = "`${file}` can't be read, so a value kept there can't be hidden: the words of the log are left out here, and the counts stay. The person reads the words on the iii cloud screen."
+
+test "a .env is read the way the run reads it" {
+  const got = pairs_of("# note\nexport A=1\nB=\"two words\" # x\nC='x=y'\nD=plain # c\n\nnothing\n")
+  expect got.map(p => "${p.name}:${p.value}") == ["A:1", "B:two words", "C:x=y", "D:plain"]
+}

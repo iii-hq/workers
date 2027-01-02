@@ -13,3 +13,4 @@ dependencies:
   secrets: "latest"
   harness: "latest"
   ui-runtime: "latest"
+  shell: "latest"

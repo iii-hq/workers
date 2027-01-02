@@ -235,6 +235,8 @@ fn ask_generate_hook(b: HookBinding, input: Json, entries: LoadedEntry[], until:
   }
 }
 
+/// What becomes of a held call when its hold ends. `StillHeld`: it may not run, and this is why.
+enum Release { Released { arguments: Json }, StillHeld { why: String } }
 enum PreCallOutcome {
   Continue { arguments: Json, annotations: Map<String, Json> }
   Deny { why: String }

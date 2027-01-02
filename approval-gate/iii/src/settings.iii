@@ -113,6 +113,7 @@ fn start() {
   misfit(given) ?> { Some(why) => throw Unfit { why }, None => {} }
   take_in(given)
   offer(configuration_id, "approval-gate::configuration-id", about: "Returns this approval-gate instance's configuration entry ID, without its value.", metadata: { internal: true })
+  stand_at_the_gate()
   log.info("approval-gate ready")
 }
 type Updated = { id: String, event_type: String, .. }

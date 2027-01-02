@@ -1,0 +1,66 @@
+// The slash commands that the Chat can send to Claude Code, and how each is described.
+
+type Command = { name: String, description: String, input_hint: String? }
+/// The ones of Claude Code itself that work from the Chat. `claude-compact` is its `/compact`, under a name that no harness keeps
+/// for itself. Left out are those that need the terminal, or change the person's setup for every session.
+fn built_in(): Command[] = [
+  { name: "claude-compact", description: "Compacts the Claude Code conversation (its /compact); after the command, say what to keep", input_hint: "[what to keep]" },
+  { name: "context", description: "Shows the conversation's context usage" },
+  { name: "recap", description: "Sums up the session in one line" },
+  { name: "init", description: "Creates a CLAUDE.md with the project's documentation" },
+  { name: "security-review", description: "Security review of the pending changes" },
+  { name: "doctor", description: "Checks the Claude Code installation and fixes what is wrong" },
+  { name: "insights", description: "Writes a report on your Claude Code sessions" },
+  { name: "artifacts", description: "Lists the published and shared artifacts (screen text)" },
+  { name: "slides", description: "Creates a slide deck (artifact) from a brief", input_hint: "<brief>" },
+  { name: "whiteboard", description: "Creates a whiteboard (artifact) from a brief", input_hint: "<brief>" },
+  { name: "artifact-diagramming", description: "Guidance for diagrams in artifacts" },
+  { name: "status", description: "Version, account, model, MCP servers and warnings (screen text)" },
+  { name: "usage", description: "Plan and session usage (screen text)" },
+  { name: "mcp", description: "MCP servers and how many tools each has (screen text)" },
+  { name: "skills", description: "Available skills and how much context each uses (screen text)" },
+  { name: "tasks", description: "This session's background tasks (screen text)" },
+  { name: "hooks", description: "Configured hooks (screen text)" },
+  { name: "permissions", description: "Permission rules (screen text)" },
+  { name: "list-agents", description: "Lists the sub-agents and the other Claude Code sessions" },
+  { name: "reload-skills", description: "Reloads the skills" },
+  { name: "reload-plugins", description: "Reloads the plugins" },
+  { name: "release-notes", description: "What's new in Claude Code's releases (screen text)" },
+  { name: "help", description: "Claude Code's shortcuts and help (screen text)" },
+]
+type Described = { name: String, description: String }
+/// The skills that come with Claude Code or claude.ai have no description on the disk.
+const SKILLS = [
+  { name: "code-review", description: "Reviews the current diff or a PR for bugs" },
+  { name: "simplify", description: "Reviews the changes for simplifications and applies the fixes" },
+  { name: "verify", description: "Tests the change for real and says whether it works" },
+  { name: "run", description: "Launches and uses the project's app to see a change working" },
+  { name: "batch", description: "Plans a large change; background agents open one PR each" },
+  { name: "design", description: "Creates a design artifact (Claude Design) from a brief" },
+  { name: "design-sync", description: "Syncs the design system with Claude Design" },
+  { name: "dataviz", description: "Design guidance for charts and dashboards" },
+  { name: "claude-api", description: "Apps on the Claude API: models, pricing, streaming, tools" },
+  { name: "update-config", description: "Changes Claude Code's settings: hooks, permissions, variables" },
+  { name: "fewer-permission-prompts", description: "Pre-approves read-only commands you use often" },
+  { name: "loop", description: "Repeats a prompt or command on an interval" },
+  { name: "schedule", description: "Schedules a cloud agent, recurring or at a set time" },
+  { name: "deep-research", description: "Researches in depth across many sources and writes a report" },
+  { name: "eval-builder", description: "Measures /code-review and the approval classifiers in this repository" },
+  { name: "workflow-authoring", description: "Reference for writing Workflow scripts" },
+  { name: "plugin-authoring", description: "Creates or changes a Claude Code mod (theme, panel, hook)" },
+  { name: "claude-approvals", description: "Claude Approvals policy (.claude/approvals.yml)" },
+  { name: "anthropic-skills:docs", description: "Editable documents on claude.ai" },
+  { name: "anthropic-skills:docx", description: "Word documents (.docx)" },
+  { name: "anthropic-skills:pdf", description: "Reads, merges, splits and creates PDFs" },
+  { name: "anthropic-skills:pptx", description: "PowerPoint presentations (.pptx)" },
+  { name: "anthropic-skills:xlsx", description: "Spreadsheets (.xlsx, .csv)" },
+  { name: "anthropic-skills:deep-research", description: "Researches in depth across many sources and writes a report" },
+  { name: "anthropic-skills:skill-creator", description: "Creates and improves skills" },
+  { name: "anthropic-skills:built-in-browser", description: "The Claude app's built-in browser" },
+  { name: "anthropic-skills:chrome-browser", description: "Claude in Chrome, in your own browser" },
+  { name: "anthropic-skills:computer-use", description: "Uses the apps on your computer through the Claude app" },
+  { name: "anthropic-skills:google-workspace", description: "Creates or changes Google Docs, Sheets and Slides files" },
+  { name: "anthropic-skills:import-memory", description: "Imports the memory of another assistant" },
+  { name: "anthropic-skills:morning", description: "The morning brief" },
+]
+const LEFT_OUT = ["model", "effort", "clear", "resume", "rewind", "branch", "export", "exit", "config", "theme", "color", "fast", "focus", "output-style", "login", "logout", "add-dir", "rename", "copy", "plan", "autocompact", "advisor", "auto-mode-setup", "extra-usage", "usage-credits", "upgrade", "privacy-settings", "terminal-setup", "keybindings", "mobile", "radio", "chrome", "diff", "background", "teleport", "send-to-project", "feedback", "bug", "import", "heapdump", "debug", "design-consent", "design-revoke", "team-onboarding", "skill-doctor", "agents", "goal", "ultrareview", "compact", "workflow-launch-exec", "__remote-workflow", "run-skill-generator"]

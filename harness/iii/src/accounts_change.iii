@@ -1,0 +1,220 @@
+// Changing accounts: the default one, its rules, names and colours, and removing one.
+
+const TMUX_GLOBAL = "tmux::accounts::global"
+const TMUX_UPDATE = "tmux::accounts::update"
+const TMUX_REMOVE = "tmux::accounts::remove"
+const TMUX_RULES = "tmux::accounts::rules"
+const TMUX_DISMISS = "tmux::accounts::dismiss"
+/// How often tmux is asked again about what it has under way.
+const WATCH_MS = 15000
+
+enum SwitchState {
+  DefaultSwitched "switched",
+  /// The switch waits for the agents on the new account's folder (`switch.pending` shows it).
+  SwitchWaiting "waiting",
+  /// It already was the default.
+  DefaultUnchanged "unchanged",
+}
+type DefaultAnswer = {
+  state: SwitchState,
+  /// The default account now (the old one while the switch waits).
+  default: String,
+  following: U32,
+  restarted: String[],
+  after_turn: String[],
+  waiting_for: String[],
+  waiting_for_sessions: Map<String, Json>[],
+  sessions_error: String?,
+  ..
+}
+/// Internal (the person approves): make an account its family's default. { state: switched | waiting | unchanged, default, following, restarted, after_turn, waiting_for, waiting_for_sessions }: waiting means the switch waits for the agents on the new account's folder; each of the Chat's conversations among waiting_for_sessions has conversation, answering, sub_agents and commands. now: true (claude-code), when all the switch waits for is the Chat's conversations, also stops what holds it (an answer under way, sub-agents) in those conversations only; anything else that holds it (a terminal, a window, a conversation that went to work after that) stops nothing, and the answer is waiting with it. Errors not_signed_in, blocked, owner_check_on, signing_in, busy, replaced (now: a newer choice of the default came while the switch waited; nothing more stops).
+export fn accounts_set_default as "accounts::set_default"(
+  harness: String,
+  account: String,
+  /// claude-code: when the switch waits for the Chat's conversations alone, also stop what holds it (an answer under way, sub-agents) in those conversations. When anything else holds it (a terminal, a window, a `claude --bg` started by hand, a conversation that went to work after that), nothing stops: the answer is `waiting`, with it.
+  now: Bool?,
+  ..
+): DefaultAnswer throws HarnessError metadata { internal: true } {
+  const served = served_by(harness, "change the default account")
+  served ?> {
+    ByOwner { owned } => {
+      // An owner's switch never waits, so it knows no `now`.
+      const answer = pass_on(owned, "set_default", { account }, SWITCH_MS)
+      return fitting(answer.read<DefaultAnswer>(), owner_function(owned, "set_default"))
+    }
+    ByTmux => {}
+  }
+  const until = uptime() + SWITCH_MS
+  const id = account.trim()
+  const before = read_claude()
+  if claude_account(before, id) == None { throw no_such_account(id) }
+  // While a switch waits, tmux is asked all the same, and calls that switch off.
+  if before.global == id && before.pending_global == None {
+    return { state: DefaultUnchanged, default: id, following: 0, restarted: [], after_turn: [], waiting_for: [], waiting_for_sessions: [] }
+  }
+  const first = ask_tmux(TMUX_GLOBAL, { account: id }, SWITCH_MS)
+  const answer = if now == Some(true) && is_waiting(first) { stop_and_ask_again(id, first, until) } else { first }
+  const default_now = default_after(answer)
+  if !is_waiting(answer) && default_now != id { throw unreadable(TMUX_GLOBAL) }
+  return {
+    state: if is_waiting(answer) { SwitchWaiting } else if default_now == before.global { DefaultUnchanged } else { DefaultSwitched },
+    default: default_now, following: answer.get("following").then(v => v.read<U32>()).or(0),
+    restarted: id_list(answer, "restarted"), after_turn: id_list(answer, "after_turn"), waiting_for: id_list(answer, "waiting_for"),
+    waiting_for_sessions: name_conversations(waiting_rows(answer), until).rows.map(r => fields_of(r)), sessions_error: answer.text_at("sessions_error"),
+  }
+}
+fn is_waiting(answer: Json): Bool = answer.text_at("state") == Some("waiting")
+fn waiting_rows(answer: Json): Json[] = answer.items_at("waiting_for_sessions")
+fn id_list(j: Json, field: String): String[] = j.get(field).then(v => v.read<String[]>()).or([])
+/// An answer that doesn't name the default account proves nothing: then tmux is asked.
+fn default_after(answer: Json): String throws HarnessError {
+  answer.text_at("global") ?> { Some(id) => { return id }, None => {} }
+  return read_claude().global
+}
+
+/// Internal (the person approves): rename or recolour an account, or change what its folder shares. Answers the account.
+export fn accounts_update as "accounts::update"(
+  harness: String,
+  account: String,
+  name: String?,
+  color: String?,
+  /// claude-code: what its folder shares with `~/.claude` from now on.
+  shared: String[]?,
+  ..
+): Account throws HarnessError metadata { internal: true } {
+  const change = also(also(also({}, "name", name.map(n => given(n))), "color", color.map(c => given(c))), "shared", shared.map(s => given(s)))
+  const served = served_by(harness, "change an account")
+  served ?> {
+    ByOwner { owned } => {
+      const answer = pass_on(owned, "update", change.and("account", account), ACCOUNTS_MS)
+      return fitting(answer.read<Account>(), owner_function(owned, "update"))
+    }
+    ByTmux => {}
+  }
+  const id = account.trim()
+  if claude_account(read_claude(), id) == None { throw no_such_account(id) }
+  const answer = ask_tmux(TMUX_UPDATE, change.and("account", id), ACCOUNTS_MS)
+  const updated = fitting(answer.get("account").then(a => a.read<ClaudeAccount>()), TMUX_UPDATE)
+  return shown_account(updated, on_account(conversation_counts(), updated.id), now())
+}
+
+/// Internal (the person approves): change the rules for when the default account runs low (mode, at, five_hour, back_after_reset, order) and answer them.
+export fn accounts_rules as "accounts::rules"(
+  harness: String,
+  /// `off`, `suggest` or `switch`.
+  mode: String?,
+  /// `week_80`, `week_90` or `limit`.
+  at: String?,
+  five_hour: Bool?,
+  back_after_reset: Bool?,
+  order: String[]?,
+  ..
+): Map<String, Json> throws HarnessError metadata { internal: true } {
+  only_tmux(harness, "have rules")
+  const answer = ask_tmux(TMUX_RULES, { mode, at, five_hour, back_after_reset, order }, ACCOUNTS_MS)
+  return fields_of(answer.get("rules").or(null))
+}
+/// Internal (the person approves): "Not now" on a suggestion to change the default account.
+export fn accounts_dismiss as "accounts::dismiss"(
+  harness: String,
+  /// The suggestion's `id`.
+  suggestion: String,
+  ..
+): {} throws HarnessError metadata { internal: true } {
+  only_tmux(harness, "suggest an account")
+  ask_tmux(TMUX_DISMISS, { suggestion }, ACCOUNTS_MS)
+  return {}
+}
+fn only_tmux(harness: String, what: String) throws HarnessError {
+  const served = served_by(harness, what)
+  served ?> { ByOwner { owned } => throw not_supported(owned.info.name, what), ByTmux => {} }
+}
+
+// ── removing
+
+/// Internal (the person approves): remove an account (delete_files deletes its folder too: in_use while a conversation runs on it). Not the built-in account, the default one, or one a switch waits for. { removed: false } when it was already gone.
+export fn accounts_remove as "accounts::remove"(
+  harness: String,
+  account: String,
+  /// Delete its folder too.
+  delete_files: Bool?,
+  ..
+): RemoveAnswer throws HarnessError metadata { internal: true } {
+  const served = served_by(harness, "remove an account")
+  served ?> {
+    ByOwner { owned } => {
+      const answer = pass_on(owned, "remove", also({ account }, "delete_files", delete_files.map(d => given(d))), SWITCH_MS)
+      return fitting(answer.read<RemoveAnswer>(), owner_function(owned, "remove"))
+    }
+    ByTmux => {}
+  }
+  const id = account.trim()
+  if claude_account(read_claude(), id) == None { return { removed: false } }
+  const c = if delete_files == Some(true) {
+    reserve_account(id) ?> { Some(why) => throw not_removable(why), None => {} }
+    remove_with_files(id, false)
+  } else { call_owner(TMUX_REMOVE, { account: id, delete_files: false }, SWITCH_MS) }
+  c ?> { Answered => {}, _ => throw tmux_refused(TMUX_REMOVE, c) }
+  forget_made(id)
+  return { removed: true }
+}
+type RemoveAnswer = {
+  /// `false`: it was already gone.
+  removed: Bool,
+  ..
+}
+fn not_removable(why: NotNow): HarnessError = why ?> {
+  TurnsUnread(e) => rejected("failed", "The conversations could not be looked at (${e}); the folder was kept.", { retry: true })
+  StillRunning(1) => rejected("in_use", "A conversation is working on this account: wait for it or stop it, or remove the account and keep its folder.", { retry: true })
+  StillRunning(n) => rejected("in_use", "${n} conversations are working on this account: wait for them or stop them, or remove the account and keep its folder.", { retry: true })
+}
+/// Has tmux delete an account that is reserved here, with its folder, and lets go of it once tmux is through. `only_signed_out`: tmux keeps one that holds a
+/// sign-in, or may.
+fn remove_with_files(account: String, only_signed_out: Bool): OwnerCall {
+  const payload: Json = { account, delete_files: true }
+  const c = call_owner(TMUX_REMOVE, if only_signed_out { payload.and("only_if_signed_out", true) } else { payload }, SWITCH_MS)
+  c ?> {
+    OwnerLate | BusFailed => {
+      hold_unanswered(account)
+      release_when_through(account) with { wait: false }
+    }
+    _ => { release_account(account, false) }
+  }
+  return c
+}
+fn release_when_through(account: String) {
+  wait_for_removals()
+  release_account(account, true)
+}
+/// Until tmux is through with the removals that it had got by now, however long that takes. Its list doesn't tell: an account stays there while its folder
+/// goes. Its answer about one more removal does, of no account, which it always refuses: tmux removes one at a time, in the order in which it was asked.
+fn wait_for_removals() {
+  while true {
+    sleep(WATCH_MS)
+    call_owner(TMUX_REMOVE, { account: "", delete_files: false }, SWITCH_MS) ?> { Answered | OwnerRefused | OwnerWords => { return }, _ => {} }
+  }
+}
+
+fn test_snapshot(): Json = { available: true, global: "a", accounts: [{ id: "a", name: "A", signed_in: true }, { id: "b", name: "B", signed_in: true }] }
+test "the default account" {
+  with tmux::accounts::list = () => test_snapshot()
+  with tmux::accounts::global = (account: String) => { state: "switched", global: account, following: 2, restarted: ["%1"] }
+  expect accounts_set_default(CLAUDE_CODE, "a", None).state == DefaultUnchanged
+  const r = accounts_set_default("claude-code", " b ", None)
+  expect r.state == DefaultSwitched && r.default == "b" && r.following == 2 && r.restarted == ["%1"] && r.waiting_for.is_empty()
+  expect accounts_set_default("claude-code", "zz", None) throws Rejected
+  expect accounts_set_default("", "a", None) throws Rejected
+}
+test "a folder goes only when no turn runs on it" {
+  BookRead.set("own", true)
+  BookRead.set("foreign", true)
+  with tmux::accounts::list = () => test_snapshot()
+  with tmux::accounts::remove = (account: String, delete_files: Bool) => { ok: true }
+  const t: AccountTurn = { kind: OwnTurn, session_id: "s1", account: Some("b"), family: None, ran_on: None, conversation: true, running: Some(true), at_ms: 5 }
+  note_turn(t)
+  expect accounts_remove(CLAUDE_CODE, "b", Some(true)) throws Rejected
+  expect accounts_remove(CLAUDE_CODE, "b", None) == { removed: true }
+  note_turn({ ..t, running: Some(false) })
+  expect accounts_remove(CLAUDE_CODE, "b", Some(true)) == { removed: true }
+  expect accounts_remove(CLAUDE_CODE, "zz", None) == { removed: false }
+}

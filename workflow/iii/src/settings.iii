@@ -13,6 +13,10 @@ config "Workflow" {
   inject_guidance: Bool = true,
   /// Live node sessions a run may hold at once when its `workflow::start` omits `max_concurrency`; start writes it into the run's definition, so a change reaches new runs only. At least 1. Unset means the available parallelism of the host running the worker minus 2, between 1 and 16.
   default_max_concurrency: Workers?,
+} changed (_) => {
+  follow_guidance()
+  // One that was refused is tried again with each change.
+  if Own.get("expression") != Some(config.sweep_expression) { follow_sweep() }
 }
 type Workers = U32 where it >= 1
 

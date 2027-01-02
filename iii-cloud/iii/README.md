@@ -1,31 +1,48 @@
 # iii-cloud, in iii
 
-The worker of `../src`, with the same ids, settings, records and errors. **It is a first part: most functions are not there yet.**
-Keep using the worker in Rust until they are.
+The worker of `../src`, with the same ids, settings, records and errors. **It is not whole yet**: nothing runs the project on this
+machine, and logs, hand-offs, alerts and the pages are missing. Keep using the worker in Rust until they are there. It was checked and
+its tests pass; it has never run with an engine, `shell`, GitHub or iii cloud.
 
-There: `connect`, `disconnect` (and a sign-in that goes on after a restart), `environments::options`, `api`, `api::write`,
-`state::reset::dismiss`, `on-change` (kinds `connection` and `check`) and `on-config-change`. `state.json` is the same file: sections
-that nothing here reads stay as they are.
+`./build.sh` first: it copies what is embedded from the original (`skills/plan-codes.md`, and the pages once they are built).
 
-Not there yet, and not registered:
+There: `connect`, `disconnect`, `status`, `folders`, `clone`, `project::*`, `environments::options`, `api`, `api::write`, `check`,
+`check::get`, `secret`, `secret::provide`, `secret::generate`, `values`, `values::save`, `values::skip`, `problem::skip`,
+`override::choose`, `deploy`, `watch`, `propose`, `promote`, `state::reset::dismiss`, `on-change`, `on-config-change`.
 
-- `status`, `folders`, `clone`, `project::*`, `check` and `check::*`, `secret` and `secret::*`, `values` and `values::*`,
-  `config::import`, `problem::skip`, `override::choose`.
-- `deploy`, `auto::*`, `promote`, `version::*`, `propose`, `watch`.
-- `handoff`, `handoff::*`, `handoffs`, `agent::*`.
-- `logs::*`, `stream::*`, `on-log`, `on-stream`, `alerts` and `alerts::dismiss`, `site::preview`.
-- The pages (`ui-content`, `native-ui`): they need `status`.
-- `identity-iii-cloud::token` and `identity-iii-cloud::verify`.
+Not there, and not registered:
 
-What is different:
+- `check::read`, `check::cancel`: they are about the run here.
+- `config::import`, `version::changes`, `version::file`, `site::preview`.
+- `auto::*`, `handoff`, `handoff::*`, `handoffs`, `agent::*`.
+- `logs::*`, `stream::*`, `on-log`, `on-stream`, `alerts`, `alerts::dismiss`.
+- `identity-iii-cloud::token`, `identity-iii-cloud::verify`.
+- `ui-content` and the native pages: the original's `dist` folders are empty here, so there is nothing to embed.
 
-- `api` refuses variables, configuration and log routes (PERSON_ONLY) to anybody but the person. The original answers them with the
-  secrets hidden. Its description says so.
-- `environments::options` is empty for an agent: hand-offs are not there. The teams are asked one after another, 8 seconds each.
+## What is missing in what is there
+
+- `check` runs nothing: `run: true` and `force: true` are refused (NOT_IN_THIS_VERSION). So `ready` is never true, and `deploy` goes by
+  `deployable`.
+- `check` does not look for SDK_TOO_OLD, RUN_COMMAND_NOT_IN_IMAGE, RUNTIME_LOCK_MISSING, RELEASE_IN_CI, OLD_ATTEMPT_COMMITS,
+  BROUGHT_FILES and BROUGHT_FILES_COMMIT, nor for files that a run left. The page's check does not bring the copy up to the person's
+  folder first. iii cloud's own plan is read whole.
+- `check` and `values` do not read the names of a committed `.env.example`.
+- `deploy` does not switch an environment to another compose file: refused (NOT_IN_THIS_VERSION) before anything changes.
+- `status`: no `handoff_brief`, no `check_baseline`, an empty list for production. Hand-offs are shown as the worker in Rust last
+  wrote them.
+- `project::forget` refuses while an agent works on the project: it can't stop the agent.
+
+## What is different
+
+- `api` refuses the log routes (`/logs`, `/events`, `/diagnoses`) to anybody but the person: PERSON_ONLY. Its description says so.
+  Variables and configuration are answered with the secrets hidden, and more is hidden than in the original.
+- When a `.env` of the project can't be read, an agent gets no log line of a deployment.
+- An env file that is a pipe (1Password's) is never opened. `values` names it in `unopened`, also without `unasked`.
+- Deployments are followed by asking every 5 s (3 s right after a push), not by iii cloud's event stream. The line about a missing
+  route is looked for in the logs.
+- `values::save` writes one value after another; the original writes four at once.
+- `environments::options` is empty for an agent. The teams are asked one after another, 8 seconds each.
 - Calls go over HTTP only, and not first through `/_iii/ws`. A redirect is answered as it is, and not followed.
-- A call that came from an observer, or from a caller with no name, may not do what is the person's. The original looks up who made
-  the observer.
 - A record leaves out a field that has no value. The original writes `null`.
-- An input that does not fit, or has a field nobody knows, is refused with the language's own error, and not with INVALID_REQUEST.
 - `state.json` is readable by its owner only.
 - `--config`, `--url` and `--manifest` are not read: the settings are the entry `iii-cloud` of `configuration`.

@@ -4,12 +4,12 @@
   "source": {
     "iii.worker.yaml": "sha256:0d90a019dcd2c3860d4eb99b34d1ecec39f814dcd0114df697697a17746d44a1",
     "src/contract.iii": "sha256:fc14826405edabca14d95e6dd3e4a5ec575b8aa75e911b6cec45b40ae85008c9",
-    "src/hook.iii": "sha256:7211b2d3cbce5534a2fd425eeb5aed25774a425bbfe5757d34dd169da604f823",
-    "src/hub.iii": "sha256:06d0cc17ffc210b92e9ced20b6ebf4a7665a3f68f40c3e10fd659cc4ec536700",
+    "src/hook.iii": "sha256:7eefc4fb15432cf13f2cb91fbca77fd949630d05294616992fc1e4ee129205cf",
+    "src/hub.iii": "sha256:9d2bef34894f4a2d49558cccec1e631e60c01f364e21afbfa313fffa354fde0a",
     "src/mentions.iii": "sha256:effee9647c753b5ddc9a9bf95d9c4d436776644061a959e8827aee3b6117258c",
     "src/providers.iii": "sha256:54f2c14c4b8499283cc11ca9855050e9d563d864f3f34fa74d94d0af88ffe6ee",
     "src/screens.iii": "sha256:8a45256b6d72e241f70c915dccdfe81b2cc0ff917cb45e7904bdb1c3624326ee",
-    "src/settings.iii": "sha256:3215bbb6b46c9521ff1bb33627ba5af20982a98176ccebc13a4eba0103b12994",
+    "src/settings.iii": "sha256:44d31f50331f0b55739b5d008f2e66a75485e6ffb323a87ea9b7012dd6554ebd",
     "src/tokens.iii": "sha256:4392a87ea1ebb0795adebeedbfc6376d6b7b8bed659c0803078faad31e9b5cc4",
     "dist/page.js": "sha256:3f1fb6e5679c689002988e65190cc34c431063e3a6def6b13881a955470b647e",
     "dist/styles.css": "sha256:ecd2c558ef76299b466ba1a611915c89f75c22338f18976137f25c4fc8bd3405"
@@ -1420,6 +1420,19 @@
             "variable": "JUDGE_PROVIDER"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "judge:env.JUDGE_MENTIONS",
+          "place": {
+            "variable": "JUDGE_MENTIONS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "harness::hook::on-pre-generate",
+          "evidence": "in code"
         }
       ],
       "grade": "confirmed",
@@ -1428,13 +1441,12 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
-        "varies": false
+        "varies": true
       }
     }
   },
   "observes": [
     "ade::ui::asset",
-    "configuration::on-updated",
-    "harness::hook::on-pre-generate"
+    "configuration::on-updated"
   ]
 }

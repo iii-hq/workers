@@ -1,0 +1,35 @@
+// What the iii app shows of this worker: the System page and the widgets. They are built from `native-ui/` and go into the
+// program. A widget is offered only when this machine has what it shows.
+
+const NATIVE = embed("dist/native.js")
+const WIDGETS = embed("dist/native.widgets.json")
+
+enum ScreenError {
+  UnknownNative "UNKNOWN_NATIVE_UI_ASSET" { path: String } says "'${path}' is not this worker's native ui bundle (expected 'system/native.js')"
+}
+fn native_ui(path: String): { content: String, hash: String, size: Int } {
+  if path != "system/native.js" { throw UnknownNative { path } }
+  return { content: NATIVE, hash: NATIVE.sha256().hex(), size: NATIVE.len() }
+}
+fn shows(widget: String, d: Found): Bool = widget ?> {
+  "battery" => d.battery.is_some()
+  "fans" => !d.fans.is_empty()
+  "power" => has_power(d)
+  "gpu" => !d.gpus.is_empty()
+  "containers" => containers_supported()
+  "pressure" => !d.pressure.is_empty()
+  "ssd" => !d.ssd.is_empty()
+  _ => true
+}
+fn widgets_for(d: Found): Json[] = WIDGETS.json().or([]).items().filter(w => w.get("id").then(i => i.string()).map(i => shows(i, d)).or(true))
+
+fn show_screen(d: Found) {
+  const app: Json = { title: "System", icon: "cpu", blurb: "The machine the engine runs on: CPU, memory, temperature, GPU, disk and network." }
+  const bundle: Json = { path: "system/native.js", hash: NATIVE.sha256().hex(), size: NATIVE.len() }
+  offer(native_ui, "system::native-ui", about: "Serve the system worker's native app bundle for the iii app.", metadata: { internal: true, native_ui: { v: 1, app, bundle, catalog: 3, dev: false, widgets: widgets_for(d) } })
+}
+
+test "only widgets that can show something" {
+  const ids = widgets_for(nothing()).map(w => w.get("id").then(i => i.string())).compact()
+  expect !ids.contains("battery") && !ids.contains("gpu") && !ids.contains("ssd") && ids.contains("pressure") && ids.contains("power")
+}

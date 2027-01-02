@@ -1,6 +1,6 @@
 // Side chats: a fork of a conversation, to ask something aside. It runs on the conversation's model, effort and account, so that it
 // reuses its prompt cache, and writes nothing into it.
-// A side chat of a conversation that another harness runs (`consult`) is NOT here yet, see `sidechat_consult.iii`.
+// A side chat of a conversation that another harness runs consults it instead, see `sidechat_consult.iii`.
 
 const SIDE_CHAT_TITLE = "Side chat"
 const SIDE_CHAT_OF = "side_chat_of"
@@ -40,7 +40,7 @@ export fn side_chat_open as "side-chat::open"(
   if metadata_of(parent).has(SIDE_CHAT_OF) { throw rejected("nested_side_chat", "This is already a side chat. Ask in it directly.", { session_id: parent_id }) }
   ensure_live(parent_id)
   const way = resolve_route(None, Some(parent_id))
-  way.route ?> { Foreign { target } => throw consult_not_here(target.name, target.harness), OwnLoop => {} }
+  way.route ?> { Foreign { target } => { return open_consulting(target, parent, entry_id, quote) }, OwnLoop => {} }
   const r = get_turn(parent_id)? ?> { Some(r) => r, None => throw nothing_to_fork(parent_id) }
   const streaming = if !is_over(r.status) && r.compacting == None { Some(assistant_entry_id(r.turn_id, r.step)) } else { None }
   const at = entry_id.map(e => e.trim()).filter(e => e != "") ?> {

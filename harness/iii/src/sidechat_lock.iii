@@ -59,19 +59,21 @@ type PreparedSideChat = { retitle: String? }
 type SideChatSend = { request: SendRequest, prepared: PreparedSideChat }
 /// None for a session that is no side chat. What the send names must be the lock's, and what it leaves out is filled from it.
 fn prepare_side_chat(session_id: String, about: Map<String, Json>, r: SendRequest, holds_lock: Bool): SideChatSend? throws HarnessError execution { in_order } {
-  const consults = consultation(session_id) != None
+  const consulted = consultation(session_id)
+  const consults = consulted != None
   // One that says it consults, or is known to, is never an ordinary side chat, which nothing would judge.
   if about.has(SIDE_CHAT_CONSULTS) && !consults { throw no_consult_record(session_id) }
   const parent = side_chat_parent(about) ?> { Some(p) => p, None => { return None } }
-  if consults { throw consult_not_here("another harness", "") }
+  // One that consults is no fork and has no lock: its model is a setting.
+  const asked = consulted ?> { Some(c) => prepared_consult(c, r), None => r }
   const kept = side_chat_lock(session_id)
-  const lock = kept ?> { Some(l) => Some(l), None => if holds_lock { lazy_lock(session_id, parent) } else { lazy_lock_in_turn(session_id, parent) } }
+  const lock = kept ?> { Some(l) => Some(l), None => if consults { None } else if holds_lock { lazy_lock(session_id, parent) } else { lazy_lock_in_turn(session_id, parent) } }
   const own = lock ?> {
     Some(l) => {
-      check_lock(l, r)
-      filled_from_lock(l, get_turn_unhydrated(session_id), r)
+      check_lock(l, asked)
+      filled_from_lock(l, get_turn_unhydrated(session_id), asked)
     }
-    None => r
+    None => asked
   }
   const for_summary = opts(own).metadata.then(m => m.bool_at(SUMMARY_TURN_KEY)) == Some(true)
   if for_summary || about.get("title_manual") == Some(true) { return Some({ request: own, prepared: {} }) }

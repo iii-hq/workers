@@ -1,0 +1,84 @@
+// The live feed: everything, told whenever it changes. tmux is asked only while somebody observes.
+
+/// Who observes, by the id of the observer.
+resource Watchers = memory<Bool>() aside
+/// What the observers were told last, so that nobody hears the same twice.
+resource Told = memory<Overview>() aside
+fn bell(): Mailbox<Bool> = mailbox("feed")
+/// Something was changed here: look now, and not at the next turn.
+fn poke() { const n = bell().put(true) }
+
+/// Live tmux overview: the full state (sessions, windows, panes with agent/compose/port status, compose stacks and listening ports), sent to each observer when it is added and called again whenever it changes. Takes no args.
+export event on_changed as "on-changed"(
+  /// Sessions, windows, panes and their status.
+  sessions: SessionsSnapshot,
+  /// Listening ports and compose stacks.
+  ports: PortsSnapshot,
+) for ()
+joins (id, asked) => {
+  Watchers.set(id, true)
+  greet(id) with { wait: false }
+}
+leaves (id, asked) => {
+  Watchers.delete(id)
+  poke()
+}
+
+/// Without its times, which change always.
+fn timeless(o: Overview): Overview = { sessions: { ..o.sessions, generated_at_ms: 0 }, ports: { ..o.ports, generated_at_ms: 0 } }
+/// A new observer gets all of it at once, and the others nothing. It can hear only what is told after it was let in.
+fn greet(id: String) {
+  using t = turn("feed") then t.give()
+  const o = overview()
+  for attempt in 1..20 {
+    if Watchers.get(id) == None { break }
+    const e = call("tmux::on-changed", { sessions: o.sessions, ports: o.ports }) with { through: id, timeout: 10000 } ?> {
+      Ok(_) => {
+        if Told.get("") == None { Told.set("", timeless(o)) }
+        break
+      }
+      Err(e) => e
+    }
+    if e.code != "OBSERVER_NOT_ACTIVE" {
+      log.debug("first overview not delivered", { error: e.message })
+      break
+    }
+    sleep(25 * attempt)
+  }
+  poke()
+}
+fn look_and_tell() {
+  using t = turn("feed") then t.give()
+  if Watchers.len() == 0 {
+    Told.delete("")
+    return
+  }
+  const o = overview()
+  const plain = timeless(o)
+  if Told.get("") == Some(plain) { return }
+  Told.set("", plain)
+  on_changed(o.sessions, o.ports)
+}
+fn feed_on() {
+  while true {
+    look_and_tell()
+    const waits = if Watchers.len() == 0 { 3600000 } else { use_now().poll_interval_ms }
+    const rung = bell().take(waits)
+    // Several changes at once are one look.
+    bell().clear()
+  }
+}
+
+fn start() {
+  // This program is what `tmux_binary` names, and was asked for its version (`probe` in machine.iii).
+  if env("III_TMUX_WORKER_PROBE") != None {
+    end_worker()
+    return
+  }
+  const u = take_settings()
+  log.info("tmux ready", { binary: u.tmux_binary })
+  spawn feed_on()
+  spawn watch_terminals()
+  spawn sweep_uploads()
+}
+fn stop() { close_all() }

@@ -1,0 +1,71 @@
+// The only way out of a browser that scrapes in safe mode: a proxy on this machine, which looks every name up itself,
+// refuses addresses inside this machine's networks, and dials the address that it checked.
+
+/// Any free port, and only this machine reaches it.
+resource Gate = port("127.0.0.1:0")
+const MOST_HEAD = 65536
+
+fn open_gate(): Listener throws BrowserError {
+  const l = Gate.listen() ?> { Ok(l) => l, Err(Unreachable { why }) => throw failed("starting browser egress gate: ${why}"), Err(e) => throw failed("starting browser egress gate: ${e.message}") }
+  keep_gate(l, loopback_allowed()) with { wait: false }
+  return l
+}
+/// Until somebody closes it.
+fn keep_gate(l: Listener, loopback: Bool) {
+  while true {
+    const c = l.accept() ?> { Ok(c) => c, Err(_) => return }
+    pass(c, loopback) with { wait: false }
+  }
+}
+enum GateError { Denied { status: String, why: String } says "${why}" }
+
+fn pass(c: Connection, loopback: Bool) {
+  passed(c, loopback) ?> {
+    Ok(_) => {}
+    Err(Denied { status, why }) => {
+      const body = "browser egress denied: ${why}\n"
+      c.write_text("HTTP/1.1 ${status}\r\nContent-Type: text/plain\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}", within: 5000) ?> { _ => {} }
+    }
+  }
+  c.close()
+}
+fn passed(c: Connection, loopback: Bool) throws GateError {
+  const head = c.read_until("\r\n\r\n".bytes(), most: MOST_HEAD) ?> { Ok(b) => b, Err(e) => throw Denied { status: "400 Bad Request", why: "the request headers can not be read: ${e.message}" } }
+  const text = head.text() ?> { Some(t) => t, None => throw Denied { status: "400 Bad Request", why: "request headers are not UTF-8" } }
+  const first = text.before("\r\n").words()
+  if first.len() != 3 || !first[2].starts_with("HTTP/") { throw Denied { status: "400 Bad Request", why: "invalid request line" } }
+  const tunnel = first[0].upper() == "CONNECT"
+  const to = parsed(if tunnel { "https://${first[1]}/" } else { first[1] }) ?> {
+    HttpUrl { url } => url
+    OtherScheme { scheme } => throw Denied { status: "400 Bad Request", why: "scheme not allowed: ${scheme}: (only http: and https: are permitted)" }
+    NotUrl => throw Denied { status: "400 Bad Request", why: "url is not a valid absolute URL" }
+  }
+  const ip = checked_address(to, loopback) ?> { Ok(ip) => ip, Err(e) => throw Denied { status: "403 Forbidden", why: e.message } }
+  const far = PlainMachines.connect(dialed(ip, to.port), within: 60000) ?> { Ok(f) => f, Err(Unreachable { why }) => throw Denied { status: "502 Bad Gateway", why: "connecting to ${bare_host(to)}: ${why}" }, Err(e) => throw Denied { status: "502 Bad Gateway", why: "connecting to ${bare_host(to)}: ${e.message}" } }
+  const start = if tunnel { "HTTP/1.1 200 Connection Established\r\n\r\n" } else { forwarded(first[0], to, text) }
+  (if tunnel { c } else { far }).write_text(start) ?> { Ok(_) => {}, Err(e) => { far.close(); throw Denied { status: "502 Bad Gateway", why: e.message } } }
+  const up = spawn poured(c, far)
+  poured(far, c)
+  up.join()
+  far.close()
+}
+/// The connection was checked for one host, so only one request may go over it.
+fn forwarded(method: String, to: Web, head: String): String {
+  const kept = head.split("\r\n").skip(1).filter(l => l != "" && !["connection", "proxy-connection", "keep-alive"].contains(l.before(":").trim().lower()))
+  return ["${method} ${target_of(to)} HTTP/1.1"].concat(kept).concat(["Connection: close", "", ""]).join("\r\n")
+}
+/// All that comes from one goes to the other, up to the end of it. When it breaks, both are over.
+fn poured(from: Connection, to: Connection) {
+  while true {
+    const b = from.read() ?> { Ok(b) => b, Err(_) => break }
+    if b.len() == 0 { to.end(); return }
+    to.write(b) ?> { Ok(_) => {}, Err(_) => break }
+  }
+  from.close()
+  to.close()
+}
+
+test "a request keeps its one way" {
+  const to = web_url("http://e.com/a?b=1")?
+  expect forwarded("GET", to, "GET http://e.com/a?b=1 HTTP/1.1\r\nHost: e.com\r\nProxy-Connection: keep-alive\r\nConnection: x\r\nX: y\r\n\r\n") == "GET /a?b=1 HTTP/1.1\r\nHost: e.com\r\nX: y\r\nConnection: close\r\n\r\n"
+}

@@ -1,0 +1,315 @@
+// The earlier messages of a session, as the agent replays them on `session/load` (on v2 `session/resume` from the start), turned
+// into the rows that `session::append-many` takes. The limits count the bytes of the JSON. Each replay has a process of its own.
+
+const MOST_UPDATE = 262144
+const MOST_REPLAY = 4194304
+const MOST_HISTORY = 2000
+const BATCH_ROWS = 200
+const BATCH_BYTES = 1048576
+const FIRST_MESSAGE = 300
+const LOAD_MS = 60000
+const COPY_MS = 60000
+const APPEND_MANY_MS = 30000
+const EARLIER_OPEN = "<earlier_conversation>"
+const EARLIER_CLOSE = "</earlier_conversation>"
+const LEFT_OUT_LINE = "Items left out for size:"
+/// How the block of what was said aloud begins.
+const SAID_ALOUD = "[Said aloud here since "
+
+fn size_of(v: Json): Int = v.text().bytes().len()
+type Kept = { update: Json, size: Int }
+/// The updates that are kept, the newest last. `cut`: older ones went.
+type Replay = { updates: Kept[], total: Int, cut: Bool }
+fn new_replay(): Replay = { updates: [], total: 0, cut: false }
+fn keep_update(mut r: Replay, given: Json) {
+  const kind = words(given, "sessionUpdate").or("")
+  const text = words(given.get("content").or(null), "text")
+  const person = kind == "user_message_chunk"
+  let u = given
+  if person && text == None {
+    // A picture of the person's still opens their message: kept without what is in it.
+    u = { sessionUpdate: "user_message_chunk" }
+    given.get("messageId") ?> { Some(id) => { u = u.and("messageId", id) }, None => {} }
+  } else if person || kind == "agent_message_chunk" || kind == "agent_thought_chunk" {
+    if text.or("") == "" { return }
+  } else if !["tool_call", "tool_call_update", "plan"].contains(kind) { return }
+  let size = size_of(u)
+  if size > MOST_UPDATE && person {
+    // First what iii put before it goes, so that the cut can not take its end and the person's text with it.
+    u = with_text(u, strip_iii(text.or("")))
+    size = size_of(u)
+  }
+  if size > MOST_UPDATE { u = shrunk(u); size = size_of(u) }
+  r.updates.push({ update: u, size })
+  r.total += size
+  let gone = 0
+  while r.total > MOST_REPLAY && r.updates.len() - gone > 1 { r.total -= r.updates[gone].size; gone += 1 }
+  if gone > 0 { r.updates = r.updates.skip(gone); r.cut = true }
+}
+fn with_text(u: Json, text: String): Json = u.and("content", u.get("content").or(null).and("text", text))
+fn content_item(text: String): Json {
+  const all: Json = [{ type: "content", content: { type: "text", text } }]
+  return all
+}
+/// What the mapper reads of it, so that it looks as in a live turn.
+fn shrunk(given: Json): Json {
+  let u = given
+  words(u.get("content").or(null), "text") ?> { Some(t) => { u = with_text(u, capped_text(t)) }, None => {} }
+  present(u, "rawInput") ?> { Some(raw) => { u = u.and("rawInput", { truncated: "${size_of(raw)} bytes" }) }, None => {} }
+  const lines = u.get("content").filter(c => is_list(c)).map(c => content_lines(c))
+  lines ?> { Some(l) => { u = u.and("content", if l.is_empty() { no_items() } else { content_item(capped_text(l.join("\n"))) }) }, None => {} }
+  const raw = present(u, "rawOutput")
+  let out = no_fields()
+  for k in ["sessionUpdate", "messageId", "content", "toolCallId", "kind", "title", "locations", "rawInput", "status", "entries"] { u.get(k) ?> { Some(v) => { out = out.and(k, v) }, None => {} } }
+  raw ?> { Some(v) => { if lines.or([]).is_empty() { out = out.and("content", content_item(capped_text(v.text()))) } }, None => {} }
+  return out
+}
+fn no_items(): Json {
+  const none: Json[] = []
+  const all: Json = none
+  return all
+}
+/// A piece of the person's message without what iii put before it, or what was said aloud after it. Empty when nothing is theirs.
+fn strip_iii(piece: String): String {
+  if piece.starts_with(SAID_ALOUD) { return "" }
+  let rest = piece
+  let cut = false
+  if rest.starts_with(NOTE_HEAD) {
+    const after = rest.after(NOTE_HEAD)
+    const ends = [NOTE_TAIL, NOTE_TAIL_BEFORE_CONTEXT].map(t => after.index_of(t).map(i => i + t.len())).compact()
+    const end = ends.min() ?> { Some(e) => e, None => { return "" } }
+    rest = after.slice(end, after.len())
+    cut = true
+  }
+  if rest.trim_start().starts_with(FRAMING) {
+    rest = rest.after(FRAMING)
+    cut = true
+    if rest.trim_start().starts_with(EARLIER_OPEN) {
+      if !rest.contains(EARLIER_CLOSE) { return "" }
+      rest = rest.after(EARLIER_CLOSE)
+    }
+    if rest.trim_start().starts_with(LEFT_OUT_LINE) {
+      const line = rest.after(LEFT_OUT_LINE)
+      // No new line comes after this one: it ends at its `).`.
+      const end = [line.index_of(").").map(i => i + 2), line.index_of("\n")].compact().min().or(line.len())
+      rest = line.slice(end, line.len())
+    }
+  }
+  return if cut { rest.trim_start() } else { piece }
+}
+
+/// `before`: what stands before the first message of the person in a replay that was cut. A chat leaves it out, a preview shows it.
+type History = { rows: Json[], before: Json[], cut: Bool, messages: Int, first_message: String? }
+type Fold = { rows: Json[], index: Map<String, Int>, harness: String, at: Int }
+type Person = { id: String?, pieces: String[] }
+fn is_user(row: Json): Bool = is(row, "role", "user")
+fn spoke(row: Json): Bool = is(row, "role", "assistant") && list_at(row, "content").any(b => is(b, "type", "text") && words(b, "text").or("").trim() != "")
+fn from_replay(r: Replay, harness: String, at: Int): History {
+  let f = Fold { rows: [], index: map(), harness, at }
+  let m = mapper("history_0")
+  let opened = 0
+  let person: Person? = None
+  for k in r.updates {
+    const u = k.update
+    const kind = words(u, "sessionUpdate").or("")
+    if kind == "tool_call_update" && !has_call(m, u) { continue }
+    if kind != "user_message_chunk" {
+      fold_person(mut f, person)
+      person = None
+      fold(mut f, mapped(mut m, u))
+      continue
+    }
+    const id = words(u, "messageId")
+    const text = words(u.get("content").or(null), "text")
+    const open = person
+    if open != None && text == None { continue }
+    if open != None && open.then(p => p.id) == id {
+      const p = open.or({ id, pieces: [] })
+      const t = text.or("")
+      // With an id the pieces are one text. Without, each is a part of its own.
+      const pieces = if id != None && !p.pieces.is_empty() { p.pieces.take(p.pieces.len() - 1).concat(["${p.pieces.last().or("")}${t}"]) } else { p.pieces.concat([t]) }
+      person = Some({ id, pieces })
+      continue
+    }
+    fold_person(mut f, person)
+    fold(mut f, finished(mut m, STOP_END, None))
+    opened += 1
+    m = mapper("history_${opened}")
+    person = Some({ id, pieces: text.map(t => [t]).or([]) })
+  }
+  fold_person(mut f, person)
+  fold(mut f, finished(mut m, STOP_END, None))
+  let rows = f.rows
+  let cut = r.cut
+  if rows.len() > MOST_HISTORY { rows = rows.skip(rows.len() - MOST_HISTORY); cut = true }
+  let before: Json[] = []
+  if cut {
+    const first = rows.find_index(x => is_user(x)).or(rows.len())
+    before = rows.take(first)
+    rows = rows.skip(first)
+  }
+  const first_message = rows.find(x => is_user(x)).map(x => cut_chars(list_at(x, "content").first().then(b => words(b, "text")).or(""), FIRST_MESSAGE))
+  return { rows, before, cut, messages: rows.filter(x => is_user(x) || spoke(x)).len(), first_message }
+}
+/// A row, unless nothing of the person's is left.
+fn fold_person(mut f: Fold, p: Person?) {
+  const pieces = p.map(x => x.pieces).or([]).map(t => strip_iii(t)).filter(t => t.trim() != "")
+  if !pieces.is_empty() { f.rows.push({ role: "user", content: [text_block(pieces.join("\n\n"))], timestamp: f.at }) }
+}
+fn fold(mut f: Fold, writes: Write[]) {
+  for w in writes {
+    w ?> {
+      OpenReply { entry_id, content } => add_row(mut f, entry_id, { role: "assistant", content, stop_reason: STOP_END, agent: f.harness, provider: f.harness, model: f.harness, timestamp: f.at })
+      AddResult { entry_id, call_id, function_id, content, details, is_error } => add_row(mut f, entry_id, { role: "function_result", function_call_id: call_id, function_id, content, details, is_error, timestamp: f.at })
+      Streamed { entry_id, content } => set_row(mut f, entry_id, content, None)
+      NewResult { entry_id, content } => set_row(mut f, entry_id, content, None)
+      CloseReply { entry_id, content, stop } => set_row(mut f, entry_id, content, Some(stop))
+      Rewritten { entry_id, content, stop } => set_row(mut f, entry_id, content, Some(stop))
+      _ => {}
+    }
+  }
+}
+fn add_row(mut f: Fold, entry: String, row: Json) { f.index.set(entry, f.rows.len()); f.rows.push(row) }
+fn set_row(mut f: Fold, entry: String, content: Json[], stop: String?) {
+  const i = f.index.get(entry) ?> { Some(i) => i, None => { return } }
+  const c: Json = content
+  let row = f.rows[i].and("content", c)
+  stop ?> { Some(s) => { row = row.and("stop_reason", s) }, None => {} }
+  f.rows[i] = row
+}
+/// One after the other. A row that is larger than a batch goes alone.
+fn batches(rows: Json[]): Json[][] {
+  let out: Json[][] = []
+  let now_: Json[] = []
+  let size = 0
+  for r in rows {
+    const n = size_of(r)
+    if !now_.is_empty() && (now_.len() == BATCH_ROWS || size + n > BATCH_BYTES) { out.push(now_); now_ = []; size = 0 }
+    now_.push(r)
+    size += n
+  }
+  if !now_.is_empty() { out.push(now_) }
+  return out
+}
+
+// ── the copy into a chat
+
+fn copied(status: String, messages: Int, first: String?): Json {
+  const j: Json = { status: "adopted", history: status, messages }
+  return j.and_some("first_message", first.map(f => text_json(f)))
+}
+/// Into a chat that has no message yet. Nothing is tried again: `session::append-many` would write twice.
+fn write_history(session: String, name: String, h: History): Json throws Trouble {
+  const none = copied("none", 0, None)
+  if h.rows.is_empty() { return none }
+  const until = uptime() + COPY_MS
+  // Nothing goes into a chat whose messages are not known.
+  const chat = ask("session::get", { session_id: session }, 10000) ?> { Ok(c) => c, Err(_) => { return none } }
+  if chat.get("meta").or(null).get("message_count").then(n => n.int()) != Some(0) { return none }
+  if h.cut { copy_write(until, "session::append", history_notice(session, "e_continued_cut", "history_cut", "${name} holds more of this session than fits here: its earliest messages are not shown."), WRITE_LIMIT_MS) }
+  for messages in batches(h.rows) { copy_write(until, "session::append-many", { session_id: session, messages }, APPEND_MANY_MS) }
+  copy_write(until, "session::append", history_notice(session, "e_continued", "continued", "Earlier messages of this session, as ${name} replays them. ${name} does not say when each was sent."), WRITE_LIMIT_MS)
+  return copied("loaded", h.messages, h.first_message)
+}
+fn history_notice(session: String, entry: String, reason: String, message: String): Json {
+  const j: Json = { session_id: session, entry_id: entry, custom: { custom_type: "notice", data: { reason, message } } }
+  return j
+}
+fn copy_write(until: Int, id: String, input: Json, own: Int): Unit throws Trouble {
+  const late = "Could not write the earlier messages of this session within ${COPY_MS / 1000} s."
+  const left = until - uptime()
+  if left <= 0 { throw Trouble { why: late } }
+  ask(id, input, min(own, left)) ?> {
+    Ok(_) => {}
+    Err(e) => { throw Trouble { why: if uptime() >= until { late } else { "Could not write the earlier messages of this session: ${e.message}" } } }
+  }
+}
+
+// ── the replay
+
+enum Loaded { CannotLoad, NoReplay { why: String }, Replayed { h: History } }
+/// Starts the agent in the folder of the session and ends it before this answers, so the process of the chat never meets it.
+fn load_history(e: Entry, id: String, cwd: String): Loaded {
+  missing_adapter(e) ?> { Some(m) => { return NoReplay { why: m } }, None => {} }
+  const path = path_for(e, settings_now().login_shell_path) ?> { Ok(p) => p, Err(why) => { return NoReplay { why: why.message } } }
+  const until = uptime() + LOAD_MS
+  let v = if e.protocol == 2 && Knowns.get(e.key).then(k => k.v2_refused) != Some(true) { 2 } else { 1 }
+  while true {
+    const line = open_line(launch_of(e, path, cwd, agents_url(), None, map())) ?> { Ok(l) => l, Err(why) => { return NoReplay { why: why.message } } }
+    let r = new_replay()
+    let can = false
+    const failed = replay_all(line, id, cwd, until, v, mut r) ?> { Ok(c) => { can = c; "" }, Err(why) => why.message }
+    if failed != "" && refused_second(line) { note_refusal(e.key, fingerprint(e), true); stop_line(line); v = 1; continue }
+    if speaks(line) == 2 { note_refusal(e.key, fingerprint(e), false) }
+    const out: Loaded = if failed != "" {
+      NoReplay { why: if no_command(line) { "`${e.command}` was not found on the worker's PATH." } else { cut_chars(with_errors(line, failed), MAX_DETAIL) } }
+    } else if can { Replayed { h: from_replay(r, harness_id(e), now()) } } else { CannotLoad }
+    stop_line(line)
+    return out
+  }
+}
+/// False when the agent does not say that it can.
+fn replay_all(line: String, id: String, cwd: String, until: Int, v: Int, mut r: Replay): Bool throws Trouble {
+  const init = fenced_call(line, "initialize", initialize_params(v), id, until, mut r)
+  if !took_initialize(unknown(""), init).caps.load_session { return false }
+  const params: Json = { sessionId: id, cwd, mcpServers: [] }
+  if speaks(line) == 2 { const _two = fenced_call(line, "session/resume", params.and("replayFrom", { type: "start" }), id, until, mut r) } else { const _one = fenced_call(line, "session/load", params, id, until, mut r) }
+  return true
+}
+/// Until the fence of its answer, all that the agent sends belongs to the replay.
+fn fenced_call(line: String, method: String, params: Json, session: String, until: Int, mut r: Replay): Json throws Trouble {
+  const asked_ = send_request(line, method, params, true)
+  while true {
+    const m = next_inbound(line) ?> {
+      Some(m) => m
+      None => {
+        if uptime() >= until { throw Trouble { why: "${method} got no answer within the ${LOAD_MS / 1000} s the history load may take" } }
+        look_after(line)
+        sleep(LOOK_MS)
+        continue
+      }
+    }
+    m ?> {
+      Fence { id } => {
+        if id != asked_ { continue }
+        return answer_now(line, asked_) ?> {
+          Some(Good { result }) => result
+          Some(Bad { fault }) => throw Trouble { why: "${method} failed: ${fault_text(fault)}" }
+          _ => throw Trouble { why: "${method} failed: ${CLOSED}" }
+        }
+      }
+      Request { id, method } => { const _told = respond(line, id, unshown(method)) }
+      Notification { method, params } => { if method == "session/update" && is(params, "sessionId", session) { keep_update(mut r, params.get("update").or(null)) } }
+      _ => {}
+    }
+  }
+}
+
+fn said_chunk(kind: String, text: String, id: String?): Json {
+  const j: Json = { sessionUpdate: kind, content: { type: "text", text } }
+  return j.and_some("messageId", id.map(i => text_json(i)))
+}
+test "what iii put before the person's words goes" {
+  expect strip_iii("hello ") == "hello " && strip_iii("${SAID_ALOUD}x]") == "" && strip_iii("${NOTE_HEAD} open") == ""
+  expect strip_iii("${NOTE_HEAD}\na\n${NOTE_TAIL}\n\nhello") == "hello"
+  expect strip_iii("${NOTE_HEAD}\na\n${NOTE_TAIL_BEFORE_CONTEXT}\n\n${FRAMING}\n${EARLIER_OPEN}\nx\n${EARLIER_CLOSE}\n${LEFT_OUT_LINE} 2 (big).\n hello") == "hello"
+  expect strip_iii("${FRAMING}\n${EARLIER_OPEN} cut") == ""
+}
+test "a replay becomes rows" {
+  let r = new_replay()
+  for u in [said_chunk("user_message_chunk", "a", Some("1")), said_chunk("user_message_chunk", "b", Some("1")), said_chunk("agent_message_chunk", "yes", None), { sessionUpdate: "tool_call", toolCallId: "c", title: "ls", kind: "execute" }, { sessionUpdate: "tool_call_update", toolCallId: "c", status: "completed" }, { sessionUpdate: "tool_call_update", toolCallId: "gone", status: "completed" }, said_chunk("user_message_chunk", "x", None), said_chunk("user_message_chunk", "y", None), { sessionUpdate: "user_message_chunk", content: { type: "image", data: "AA" } }, { sessionUpdate: "usage_update" }] { keep_update(mut r, u) }
+  const h = from_replay(r, "acp-x", 5)
+  expect h.rows.map(x => words(x, "role").or("")) == ["user", "assistant", "function_result", "user"]
+  expect h.messages == 3 && h.first_message == Some("ab") && !h.cut && h.before.is_empty()
+  expect list_at(h.rows[3], "content") == [text_block("x\n\ny")] && h.rows[1].get("stop_reason") == Some("function_call")
+  const p = preview_messages(h.rows)
+  expect !p.dropped && p.messages.map(m => m.call_id) == [None, None, Some("c0"), None]
+  expect from_replay({ ..r, cut: true, updates: r.updates.skip(2) }, "acp-x", 5).before.len() == 2
+}
+test "a large update keeps what the card shows" {
+  const long = "a".repeat(MOST_UPDATE + 9)
+  let r = new_replay()
+  keep_update(mut r, { sessionUpdate: "tool_call", toolCallId: "c", rawInput: { x: long }, rawOutput: "o", extra: 1 })
+  expect r.updates[0].update == { sessionUpdate: "tool_call", toolCallId: "c", rawInput: { truncated: "${MOST_UPDATE + 17} bytes" }, content: content_item("\"o\"") }
+  expect batches([1, 2]).len() == 1 && batches((0..BATCH_ROWS + 1).map(i => text_json(long.slice(0, 1)))).len() == 2 && batches([text_json("a".repeat(BATCH_BYTES)), 1]).len() == 2
+}

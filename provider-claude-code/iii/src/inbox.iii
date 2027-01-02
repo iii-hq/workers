@@ -1,0 +1,119 @@
+// Whether the messages of other Claude Code sessions reach Claude without the person's review: Claude Code's own setting
+// `crossSessionInbound`, in the settings of every Claude Code folder that is known here.
+
+const INBOX_KEY = "crossSessionInbound"
+const LOCKED_TEXT = "Your organization's settings decide this."
+enum InboxFailed {
+  Locked "locked" says "Your organization's settings decide this."
+  InvocationFailed "invocation_failed" { why: String } says "${why}"
+}
+/// The settings of an organization, in the order in which they count: the last one wins.
+const MANAGED = "if [ \"$(uname -s)\" = Darwin ]; then b='/Library/Application Support/ClaudeCode'; else b=/etc/claude-code; fi; printf '%s\\n' \"$b/managed-settings.json\"; for f in \"$b\"/managed-settings.d/*.json \"$b\"/managed-settings.d/.*.json; do [ -e \"$f\" ] && printf '%s\\n' \"$f\"; done | LC_ALL=C sort; exit 0"
+fn managed_files(): String[] throws EditFailed {
+  const r = run_program("/bin/sh", ["-c", MANAGED], map(), None, 15000) ?> { Ok(r) => r, Err(e) => throw EditFailed { why: e.message } }
+  if r.exit_code != Some(0) { throw EditFailed { why: "the organization's settings could not be looked for" } }
+  return r.stdout.lines().filter(l => l != "")
+}
+/// What the organization says, if it does. None is that it says nothing.
+fn managed_value(): Json? throws EditFailed {
+  for f in managed_files().reverse() {
+    const text = read_if_there(f) ?> { Ok(t) => t.or(""), Err(_) => "" }
+    const v = json_in(text).or(null).get(INBOX_KEY).or(null)
+    if v != null { return Some(v) }
+  }
+  return None
+}
+/// The settings of each folder that is there, where a link leads, and each once.
+const TARGETS = "for d in \"$@\"; do [ -d \"$d\" ] || continue; t=$d/settings.json; i=0; while [ -L \"$t\" ] && [ $i -lt 40 ]; do l=$(readlink -- \"$t\"); case $l in /*) t=$l ;; *) t=$(dirname -- \"$t\")/$l ;; esac; i=$((i+1)); done; w=$(cd -P -- \"$(dirname -- \"$t\")\" 2>/dev/null && pwd) && w=$w/$(basename -- \"$t\") || w=$t; printf '%s\\t%s\\n' \"$w\" \"$t\"; done; exit 0"
+fn inbox_files(): String[] throws InboxFailed {
+  const h = the_harness() ?> { Ok(h) => h, Err(e) => throw InvocationFailed { why: e.message } }
+  const more = account_folders() ?> { Ok(f) => f, Err(e) => throw InvocationFailed { why: "The Claude Code accounts could not be listed: ${e.message}" } }
+  const r = run_program("/bin/sh", ["-c", TARGETS, "sh", h.config_dir].concat(more), map(), None, 15000) ?> { Ok(r) => r, Err(e) => throw InvocationFailed { why: "Claude Code's settings could not be read: ${e.message}" } }
+  if r.exit_code != Some(0) { throw InvocationFailed { why: "Claude Code's settings could not be read: their folders could not be looked at" } }
+  let seen: String[] = []
+  let out: String[] = []
+  for l in r.stdout.lines() {
+    const p = l.split("\t")
+    if p.len() == 2 && !seen.contains(p[0]) { seen.push(p[0]); out.push(p[1]) }
+  }
+  return out
+}
+/// The folders of every account, signed in or not. None without `tmux`.
+fn account_folders(): String[] throws AccountError = call(ACCOUNTS_FN, no_fields()) with { timeout: LIST_MS } ?> {
+  Ok(v) => list_at(v, "accounts").map(a => words(a, "dir")).compact().filter(d => d.starts_with("/"))
+  Err(e) => if e.code == "function_not_found" { [] } else { throw AccountsUnread { why: "${ACCOUNTS_FN}: ${in_words(e.code, e.message)}" } }
+}
+
+/// `always`: all of them accept. `value`: `accept`, `hold` or `refuse`. `accept` with `always` false: some do and some do not.
+type InboxState = { v: Int, always: Bool, value: String?, locked: { text: String }? }
+fn known_value(v: Json): String? = v.string().filter(s => ["accept", "hold", "refuse"].contains(s))
+fn inbox_state(managed: Json?, values: Json[]): InboxState {
+  if managed != None { return { v: 1, always: managed == Some("accept"), value: managed.then(known_value), locked: { text: LOCKED_TEXT } } }
+  const some = if values.contains("accept") { Some("accept") } else { values.first().then(known_value) }
+  return { v: 1, always: !values.is_empty() && values.all(v => v == "accept"), value: some }
+}
+fn unread(why: String): InboxFailed = InvocationFailed { why: "Claude Code's settings could not be read: ${why}" }
+fn value_of_file(f: String): Json throws EditFailed {
+  const t = read_if_there(f) ?> { Ok(t) => t, Err(e) => throw EditFailed { why: e.message } }
+  return value_in(t, INBOX_KEY) ?> { Ok(v) => v, Err(e) => throw EditFailed { why: "${f} ${e.message}" } }
+}
+fn organization(): Json? throws InboxFailed = managed_value() ?> { Ok(v) => v, Err(e) => throw unread(e.message) }
+fn values_in(files: String[]): Json[] throws InboxFailed {
+  let out: Json[] = []
+  for f in files { out.push(value_of_file(f) ?> { Ok(v) => v, Err(e) => throw unread(e.message) }) }
+  return out
+}
+fn inbox_get(): Json throws InboxFailed {
+  const files = inbox_files()
+  const m = organization()
+  return as_answer(inbox_state(m, if m != None { [] } else { values_in(files) }))
+}
+/// `value` and `locked` are there as null too.
+fn as_answer(s: InboxState): Json {
+  const locked: Json = s.locked ?> { Some(l) => { text: l.text }, None => null }
+  return { v: s.v, always: s.always, value: s.value.map(v => text_json(v)).or(null), locked }
+}
+type Over = { file: String, was: Json }
+fn inbox_set(
+  /// Messages from other conversations reach Claude without the person's review.
+  always: Bool,
+  ..
+): Json throws InboxFailed {
+  using t = turn("grants") then t.give()
+  if organization() != None { throw Locked }
+  const files = inbox_files()
+  if always {
+    const values = values_in(files)
+    turn_on(files.indexed().map(f => Over { file: f.value, was: values[f.index] }).filter(o => o.was != "accept")) ?> { Ok(_) => {}, Err(e) => throw InvocationFailed { why: "Claude Code's settings could not be written: ${e.message}" } }
+  } else {
+    const left = take_back(files.map(file => Over { file, was: null }))
+    if left != "" { throw InvocationFailed { why: "Claude Code's settings could not be written: ${left}" } }
+  }
+  log.info("messages from other conversations: the setting changed", { always })
+  return inbox_get()
+}
+/// In every one or in none: when one can not be written, those before it say again what they did.
+fn turn_on(all: Over[]): Unit throws EditFailed {
+  for o in all.indexed() {
+    const why = rewrite(o.value.file, Set { key: INBOX_KEY, value: "accept" }, Some(o.value.was)) ?> { Ok(_) => continue, Err(e) => e.message }
+    const left = take_back(all.take(o.index))
+    throw EditFailed { why: if left == "" { why } else { "${why}. Taking it back failed too, so conversations on these settings now take every message: ${left}" } }
+  }
+}
+/// What somebody else wrote since stays. Gives the files that may still accept, and why.
+fn take_back(all: Over[]): String {
+  let left: String[] = []
+  for o in all {
+    const now_ = value_of_file(o.file) ?> { Ok(v) => v, Err(e) => { left.push(e.message); continue } }
+    if now_ != "accept" { continue }
+    const c = if o.was == null { Unset { key: INBOX_KEY } } else { Set { key: INBOX_KEY, value: o.was } }
+    rewrite(o.file, c, None) ?> { Ok(_) => {}, Err(e) => { left.push(e.message) } }
+  }
+  return left.join("; ")
+}
+
+test "what the settings say together" {
+  expect inbox_state(None, ["accept", "accept"]) == { v: 1, always: true, value: "accept" }
+  expect inbox_state(None, ["hold", "accept"]) == { v: 1, always: false, value: "accept" } && inbox_state(None, [null, "hold"]) == { v: 1, always: false }
+  expect inbox_state(Some("refuse"), []) == { v: 1, always: false, value: "refuse", locked: { text: LOCKED_TEXT } } && !inbox_state(None, []).always
+}

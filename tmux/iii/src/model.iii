@@ -1,0 +1,226 @@
+// What this worker answers. A `??` is there as null when there is nothing.
+
+/// Whether a usable tmux exists and which server this worker talks to.
+type TmuxInfo = {
+  /// A usable tmux binary was found.
+  available: Bool,
+  /// Resolved tmux binary.
+  path: String??,
+  /// tmux version, e.g. `3.6`.
+  version: String??,
+  /// Server socket, known while the server runs.
+  socket_path: String??,
+  /// A tmux server is running on that socket.
+  server_running: Bool,
+  /// Why tmux is unavailable, or the last listing error.
+  error: String??,
+  /// tmux is missing and `tmux::install` can try: a supported OS, the configured binary is plain `tmux`, not a path or another name, and this processor has an official build or this computer a package manager.
+  installable: Bool,
+  /// Where Claude Code's `claude` is (on PATH or in ~/.local/bin); null when it is not installed, and a window that runs `claude` is refused.
+  claude_path: String??,
+}
+enum AgentState {
+  /// The agent is running a turn.
+  Working "working"
+  /// The agent shows a prompt that needs you.
+  Waiting "waiting"
+  /// The agent waits for a new message.
+  Idle "idle"
+}
+/// A sub-agent at work under an agent CLI.
+type SubagentStatus = {
+  /// Stable within the agent's session: Claude Code's agent id, Codex's thread id.
+  id: String,
+  /// What it was asked to do: Claude Code's task description, Codex's task path under the main agent (`review/tests`).
+  description: String,
+  /// Claude Code's agent type (`general-purpose`, `Explore`, `fork`) or Codex's agent role; null when the agent names none.
+  kind: String??,
+  /// 1 for a sub-agent of the main agent, 2 for one of its sub-agents, ….
+  depth: Int,
+  /// When it started its current task.
+  since_ms: Int,
+}
+type AgentStatus = {
+  /// Matcher id from the configuration, e.g. `claude`.
+  id: String,
+  /// Display name, e.g. `Claude Code`.
+  label: String,
+  /// Pid of the agent process.
+  pid: Int,
+  /// What the agent is doing.
+  state: AgentState,
+  /// When the agent entered `state`.
+  since_ms: Int,
+  /// The agent's session title: the pane title without the agent's status glyph (Claude Code's ✳ or spinner). Null when the pane only shows tmux's default title (the host name) or nothing.
+  title: String??,
+  /// Not read yet by this worker in iii: always empty, whatever sub-agents work.
+  subagents: SubagentStatus[],
+}
+type ComposeRef = {
+  /// Compose daemon namespace.
+  namespace: String,
+  /// Compose daemon pid.
+  pid: Int,
+}
+/// Where a process runs in tmux.
+type PaneRef = {
+  /// Session name.
+  session: String,
+  /// Session id.
+  session_id: String,
+  /// Window index.
+  window_index: Int,
+  /// Window id.
+  window_id: String,
+  /// Pane id.
+  pane_id: String,
+}
+enum AddressFamily { Ipv4 "ipv4", Ipv6 "ipv6" }
+enum ListenerRole {
+  /// An iii engine (its WebSocket and built-in listeners).
+  Engine "engine"
+  /// An iii worker.
+  Worker "worker"
+  /// An `iii compose` daemon.
+  Compose "compose"
+  /// Anything else.
+  Other "other"
+}
+/// One TCP socket in LISTEN state.
+type Listener = {
+  /// Port number.
+  port: Int,
+  /// Bound address, e.g. `0.0.0.0` or `::1`.
+  address: String,
+  /// IPv4 or IPv6.
+  family: AddressFamily,
+  /// Owning process.
+  pid: Int,
+  /// Owning process name.
+  process: String,
+  /// iii worker name, when known.
+  worker: String??,
+  /// Compose namespace the process belongs to.
+  compose: String??,
+  /// What kind of process owns the socket.
+  role: ListenerRole,
+  /// tmux pane the process descends from.
+  location: PaneRef??,
+}
+type Pane = {
+  /// Pane id, e.g. `%5`.
+  id: String,
+  /// Pane index inside the window.
+  index: Int,
+  /// The window's active pane.
+  active: Bool,
+  /// Pid of the process tmux started in the pane.
+  pid: Int,
+  /// Foreground process name.
+  command: String,
+  /// Current directory.
+  cwd: String,
+  /// Pane title set by the program.
+  title: String,
+  /// Width in columns.
+  width: Int,
+  /// Height in rows.
+  height: Int,
+  /// The pane's process exited and the pane is kept.
+  dead: Bool,
+  /// The agent CLI running in this pane, if any.
+  agent: AgentStatus??,
+  /// The `iii compose` daemon running in this pane, if any.
+  compose: ComposeRef??,
+  /// Listening sockets owned by processes started from this pane.
+  ports: Listener[],
+}
+type Window = {
+  /// Window id, e.g. `@3` (unique on the server).
+  id: String,
+  /// Window index inside the session.
+  index: Int,
+  /// Window name.
+  name: String,
+  /// This is the session's current window.
+  active: Bool,
+  /// Last output in the window.
+  activity_at_ms: Int,
+  /// A bell rang in the window.
+  bell: Bool,
+  /// A pane is zoomed.
+  zoomed: Bool,
+  /// Panes sorted by index.
+  panes: Pane[],
+}
+type Session = {
+  /// Session id, e.g. `$5`.
+  id: String,
+  /// Session name.
+  name: String,
+  /// When the session was created.
+  created_at_ms: Int,
+  /// Last activity in any of its windows.
+  activity_at_ms: Int,
+  /// tmux clients attached, console terminals included.
+  attached: Int,
+  /// How many attached clients are console terminals.
+  console_attached: Int,
+  /// Windows sorted by index.
+  windows: Window[],
+}
+/// Every session with its windows and panes.
+type SessionsSnapshot = {
+  /// tmux availability and server.
+  tmux: TmuxInfo,
+  /// Sessions sorted by name.
+  sessions: Session[],
+  /// When the snapshot was taken.
+  generated_at_ms: Int,
+}
+type ComposeEngine = {
+  /// Engine pid.
+  pid: Int,
+  /// Ports the engine listens on.
+  ports: Int[],
+  /// The engine WebSocket port workers connect to.
+  ws_port: Int??,
+}
+type ComposeWorker = {
+  /// Worker name.
+  name: String,
+  /// Top-most pid of the worker's process tree.
+  pid: Int,
+  /// Ports the worker's processes listen on.
+  ports: Int[],
+}
+type ComposeStack = {
+  /// Daemon namespace (`iii:c:<namespace>`).
+  namespace: String,
+  /// Daemon pid.
+  pid: Int,
+  /// Daemon working directory.
+  project_dir: String??,
+  /// Compose file the daemon serves, when known.
+  compose_file: String??,
+  /// The engine the daemon started, if it manages one.
+  engine: ComposeEngine??,
+  /// Workers the daemon started.
+  workers: ComposeWorker[],
+  /// tmux pane the daemon runs in.
+  location: PaneRef??,
+}
+/// Listening ports and the `iii compose` stacks that own them.
+type PortsSnapshot = {
+  /// This platform has a port scanner.
+  supported: Bool,
+  /// Why the scan failed, if it did.
+  error: String??,
+  /// Running `iii compose` daemons.
+  composes: ComposeStack[],
+  /// Every TCP listening socket of this user's processes, sorted by port.
+  listeners: Listener[],
+  /// When the snapshot was taken.
+  generated_at_ms: Int,
+}
+type Overview = { sessions: SessionsSnapshot, ports: PortsSnapshot }

@@ -1,0 +1,64 @@
+// `harness::turn`, which the queue calls for every step of every turn.
+
+/// Right after a restart of the engine a worker that the step needs can still be on its way: the step is then done once more.
+const STEP_TRIES = 10
+const STEP_PAUSE = 500
+
+/// Internal durable loop step (enqueued onto the harness-turn queue); not called directly.
+export fn turn_step as "turn"(
+  session_id: String,
+  turn_id: String,
+  step: Whole,
+  /// Preview carried from the turn record so the step can stamp the `iii.tag.message` baggage before any state read.
+  message_preview: String?,
+  /// Sub-agent depth carried from the turn record (0 = top-level).
+  depth: Whole = 0,
+  ..
+): StepDone throws HarnessError metadata { internal: true, trace_hidden: true } {
+  const hints = turn_hints(session_id)
+  const preview = message_preview.filter(p => p.trim() != "")
+  const marks: Json = { "iii.session.id": session_id, "iii.message.id": turn_id, "iii.tag.kind": if depth > 0 { "harness.subagent" } else { "harness.turn" }, "iii.own_namespace": own_namespace() }
+  const named_ = marks.also("iii.tag.message", preview).also("iii.session.name", hints.title)
+    .also("iii.tag.display_name", preview.filter(_ => depth > 0).map(p => "Sub-agent · ${p}")).also("iii.judge.provider", hints.judge_provider)
+  return step_with_tries(session_id, turn_id, int(step)) with { baggage: named_ }
+}
+fn step_with_tries(session_id: String, turn_id: String, step: Int): StepDone throws HarnessError execution { in_order } {
+  using here = entered(session_id) then step_ends(here)
+  let tried = 0
+  while true {
+    const e = run_step(session_id, turn_id, step) ?> {
+      Ok(done) => {
+        deletion_moved()
+        return done
+      }
+      Err(e) => e
+    }
+    if tried >= STEP_TRIES || !is_passing(e.message) {
+      log.error("turn step failed; finalising turn as failed", { session_id, turn_id, error: e.message })
+      const done = fail_turn(session_id, turn_id, e.message)
+      deletion_moved()
+      return done
+    }
+    tried += 1
+    log.warn("turn step hit a transient dependency outage (engine restart boot race); retrying in place", { session_id, turn_id, error: e.message, attempt: tried })
+    sleep(STEP_PAUSE)
+  }
+}
+fn entered(session_id: String): String {
+  step_begins(session_id)
+  return session_id
+}
+/// A step that could not be put into the queue is not done again: its record went on, and it would be dropped as an old one.
+fn is_passing(message: String): Bool {
+  const all = message.lower()
+  if !all.starts_with("harness/dependency: ") && !all.starts_with("harness/state: state::get ") { return false }
+  const why = all.after(": ")
+  if why.contains("enqueue harness::turn") { return false }
+  return why.contains("function_not_found") || why.contains("not connected") || why.starts_with("session::") && why.contains("timed out")
+}
+
+test "only an outage that passes is tried again" {
+  expect is_passing("harness/dependency: context::assemble: function_not_found") && is_passing("harness/state: state::get harness_turn: not connected")
+  expect !is_passing("harness/state: state::set harness_turn: not connected") && !is_passing("harness/dependency: enqueue harness::turn: not connected")
+  expect is_passing("harness/dependency: session::append: timed out") && !is_passing("harness/dependency: context::assemble: timed out")
+}

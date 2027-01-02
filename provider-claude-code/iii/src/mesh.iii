@@ -6,6 +6,8 @@ fn ask(id: String, input: Json, within: Int): Json throws Trouble = call(id, inp
   Ok(v) => v
   Err(e) => throw Trouble { why: in_words(e.code, e.message) }
 }
+/// The JSON that a text is, when all of it is.
+fn json_in(text: String): Json? = text.json()
 fn no_fields(): Json {
   const none: Json = {}
   return none

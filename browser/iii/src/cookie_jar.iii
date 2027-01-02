@@ -1,0 +1,61 @@
+// The cookies of an HTTP scraping session, kept as RFC 6265 says.
+
+/// `until`: when it ends, and None when the session ends it. `exact`: only for the host that set it.
+type JarCookie = { name: String, value: String, domain: String, exact: Bool, path: String, secure: Bool, until: Int? }
+resource Jars = memory<JarCookie[]>() aside
+
+fn keep_cookies(jar: String, from: Web, told: String[]) {
+  for t in told { cookie_told(from, t) ?> { Some(c) => keep_cookie(jar, c), None => {} } }
+}
+fn keep_cookie(jar: String, c: JarCookie) {
+  const others = Jars.get(jar).or([]).filter(o => !(o.name == c.name && o.domain == c.domain && o.path == c.path))
+  Jars.set(jar, if c.until.map(u => u <= now()).or(false) { others } else { others.concat([c]) })
+}
+/// None when the server may not set it.
+fn cookie_told(from: Web, text: String): JarCookie? {
+  const parts = text.split(";")
+  const own = parts[0].split_once("=")?
+  if own.before.trim() == "" { return None }
+  const rest = parts.skip(1).map(p => { name: p.before("=").trim().lower(), value: p.after("=").trim() })
+  const host = bare_host(from).lower()
+  const domain = rest.filter(r => r.name == "domain").last().map(r => r.value.lower().replace_match(r"^\.", "")).filter(d => d != "")
+  if domain.map(d => !under_domain(host, d)).or(false) { return None }
+  const secure = rest.any(r => r.name == "secure")
+  if secure && from.scheme != "https" { return None }
+  const folder = from.path.slice(0, max(from.path.last_index_of("/").or(0), 1))
+  const path = rest.filter(r => r.name == "path").last().map(r => r.value).filter(p => p.starts_with("/")).or(folder)
+  const age = rest.filter(r => r.name == "max-age").last().then(r => r.value.int())
+  const until = age ?> { Some(s) => Some(if s <= 0 { 0 } else { now() + min(s, 1000000000) * 1000 }), None => rest.filter(r => r.name == "expires").last().then(r => http_time(r.value)) }
+  return { name: own.before.trim(), value: own.after.trim(), domain: domain.or(host), exact: domain == None || domain == Some(host) && ip_of(host) != None, path, secure, until }
+}
+fn under_domain(host: String, domain: String): Bool = host == domain || host.ends_with(".${domain}") && ip_of(host) == None
+fn cookies_for(jar: String, to: Web): Map<String, String> {
+  const host = bare_host(to).lower()
+  const at = Jars.get(jar).or([]).filter(c => {
+    const near = if c.exact { host == c.domain } else { under_domain(host, c.domain) }
+    const inside = to.path == c.path || to.path.starts_with(if c.path.ends_with("/") { c.path } else { "${c.path}/" })
+    return near && inside && (!c.secure || to.scheme == "https") && c.until.map(u => u > now()).or(true)
+  })
+  let out: Map<String, String> = map()
+  for c in at { out.set(c.name, c.value) }
+  return out
+}
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+/// `Wed, 21 Oct 2015 07:28:00 GMT`, and with `-` between the parts of the day.
+fn http_time(t: String): Int? {
+  const m = t.find_match(r"(?<day>\d{1,2})[ -](?<month>[A-Za-z]{3})[a-z]*[ -](?<year>\d{2,4}) +(?<clock>\d{2}:\d{2}:\d{2})")?
+  const month = MONTHS.indexed().find(x => x.value == m.month.lower())?
+  const y = m.year.int()?
+  const year = if y < 70 { y + 2000 } else if y < 100 { y + 1900 } else { y }
+  return "${year}-${"${month.index + 1}".pad_start(2, "0")}-${m.day.pad_start(2, "0")}T${m.clock}Z".time()
+}
+
+test "cookies go back where they came from" {
+  const at = web_url("https://a.e.com/x/y")?
+  keep_cookies("j", at, ["own=1", "wide=2; Domain=.e.com; Path=/", "no=3; Domain=other.com", "gone=4; Max-Age=0", "late=5; Expires=Wed, 21 Oct 2015 07:28:00 GMT", "safe=6; Secure; Path=/"])
+  expect cookies_for("j", at).entries().map(c => "${c.key}${c.value}") == ["own1", "safe6", "wide2"]
+  expect cookies_for("j", web_url("http://b.e.com/")?).keys() == ["wide"]
+  expect cookies_for("j", web_url("https://a.e.com/z")?).keys() == ["safe", "wide"]
+  keep_cookies("j", at, ["own=; Max-Age=-1"])
+  expect cookies_for("j", at).keys() == ["safe", "wide"]
+}

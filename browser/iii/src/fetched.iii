@@ -1,0 +1,222 @@
+// What a page became, and the answer about it that every function of this kind gives.
+
+enum TextForm { ToMarkdown "markdown", ToText "text" }
+/// What the caller wants of the page.
+type Wanted = {
+  selectors: Selector[]?,
+  include_html: Bool?,
+  include_metadata: Bool?,
+  include_links: Bool?,
+  format: TextForm?,
+  main_content_only: Bool?,
+  css_selector: String?,
+  ..
+}
+/// A page, however it was fetched.
+type Fetched = {
+  status: Int?,
+  url: String,
+  headers: Map<String, String>,
+  cookies: Map<String, String>,
+  encoding: String?,
+  html: String,
+  /// Its bytes, when they are a document or packed.
+  raw: Bytes?,
+  /// What the `document` worker made of it.
+  document: String?,
+  /// The page asked for something that `capture_xhr` fits.
+  caught: Bool,
+}
+/// The answer. Of many addresses there are only `results`, and of one that failed in them only `url` and `error`.
+type PageAnswer = {
+  status: Int??,
+  url: String?,
+  headers: Map<String, String>?,
+  cookies: Map<String, String>?,
+  encoding: String??,
+  extracted: Json?,
+  captured_xhr: Json[]?,
+  format: String?,
+  /// markdown/text render when `format` requested
+  content: String?,
+  html: String?,
+  /// with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix, at most 64); a string is cut at 2048 bytes, and a longer canonical_url or a value over the safe-mode budget is null
+  metadata: Json?,
+  /// with include_links: absolute http(s) URLs; safe mode keeps only the whole URLs that fit
+  links: String[]?,
+  results: PageAnswer[]?,
+  error: String?,
+}
+
+/// What one answer holds of a page in safe mode, in bytes.
+const SAFE_ROOM = 65536
+const CUT_MARK = "[truncated; narrow with css_selector/selectors or fetch one URL]"
+
+/// `room`: how many bytes of the page may be in the answer; None outside safe mode.
+fn page_answer(p: Fetched, w: Wanted, room: Int?): PageAnswer throws BrowserError {
+  const base = PageAnswer { status: Some(p.status), url: p.url, headers: p.headers, cookies: p.cookies, encoding: Some(p.encoding) }
+  const chosen = w.selectors.filter(s => s.len() > 0)
+  const html = w.include_html.or(false)
+  const facts_too = w.include_metadata.or(false)
+  const links_too = w.include_links.or(false)
+  if chosen == None && w.format == None && !html && !facts_too && !links_too {
+    if p.caught { throw failed(NO_CAPTURE) }
+    return base
+  }
+  const raw = read_html(p.html)
+  const from = base_of(raw, p.url)
+  // What is said about the page is read before anything is taken out of it.
+  const metadata = if facts_too { Some(metadata_of(raw, from)) } else { None }
+  const links = if links_too { Some(links_of(raw, from)) } else { None }
+  const d = if room == None { raw } else { safe_page(raw, w) }
+  const extracted = chosen.map(s => selected(d, d.root, s)?)
+  if p.caught { throw failed(NO_CAPTURE) }
+  const content = w.format.map(f => content_of(d, p, w, f, room == None)?)
+  const all = PageAnswer { ..base, extracted, format: w.format.map(f => if f == ToMarkdown { "markdown" } else { "text" }), content, html: if html { Some(outer_html(d, d.root)) } else { None }, metadata, links }
+  return room ?> { Some(r) => held_to(all, r), None => all }
+}
+/// The original fails so too: it can not put what it caught into its answer.
+const NO_CAPTURE = "Object of type Response is not JSON serializable"
+
+fn content_of(d: Doc, p: Fetched, w: Wanted, form: TextForm, clean: Bool): String throws BrowserError {
+  p.document ?> { Some(t) => { return t }, None => {} }
+  const main = clean && w.main_content_only.or(false)
+  const from = if main { main_part(d) } else { d }
+  const root = if main { body_or_root(from) } else { from.root }
+  const hits = given(w.css_selector) ?> { Some(s) => by_css(from, root, s), None => [Tagged { id: root }] }
+  return rendered(from, hits, if form == ToMarkdown { AsMarkdown } else { AsText }) ?> { Ok(t) => t, Err(e) => throw failed(e.message) }
+}
+/// The page without pictures in its attributes and, with `main_content_only`, without what is not its content.
+fn safe_page(d: Doc, w: Wanted): Doc throws BrowserError {
+  const light = Doc { ..d, nodes: d.nodes.map(n => { ..n, attrs: n.attrs.filter(a => !is_inline(a)) }) }
+  if !w.main_content_only.or(false) { return light }
+  if given(w.css_selector) != None { return sanitized(light, light.root) }
+  const scope = ["main", "article", "body"].map(name => elements_in(light, 0).find(i => light.nodes[i].name == name)).compact().first().or(light.root)
+  const end = light.nodes[scope].end
+  const beside = elements_in(light, 0).filter(i => i > scope && i <= end && ["nav", "aside", "footer"].contains(light.nodes[i].name))
+  const own = light.nodes[scope]
+  const inner = lighter(light, elements_in(light, 0).filter(i => i > scope && i <= end && is_hidden(light.nodes[i])).concat(beside))
+  const at = elements_in(inner, 0).find(i => inner.nodes[i].name == own.name).or(inner.root)
+  return read_html(outer_html(inner, at))
+}
+fn sanitized(d: Doc, scope: Int): Doc = lighter(d, elements_in(d, 0).filter(i => i != scope && is_hidden(d.nodes[i])))
+fn is_inline(a: Attr): Bool {
+  const v = a.value.trim_start().lower()
+  return v.matches(r"^(?:data|blob):") || a.name.lower() == "srcset" && v.split(",").any(c => c.trim_start().matches(r"^(?:data|blob):"))
+}
+
+// ── what the page says of itself
+
+const LONGEST_FACT = 2048
+const MOST_OG = 64
+fn metadata_of(d: Doc, base: String): Json {
+  const all = elements_in(d, 0)
+  const head = all.find(i => d.nodes[i].name == "head")
+  const title = head.then(h => elements_in(d, h).find(i => d.nodes[i].name == "title")).then(t => fact(texts_in(d, t, no_names()).join("")))
+  const language = all.find(i => d.nodes[i].name == "html").then(i => attribute_of(d.nodes[i], "lang")).then(l => fact(l))
+  let description: String? = None
+  let canonical: String? = None
+  let og: Map<String, String> = map()
+  for i in all {
+    const n = d.nodes[i]
+    if n.name == "link" && canonical == None && attribute_of(n, "rel").or("").lower().words().contains("canonical") {
+      canonical = attribute_of(n, "href").then(h => link_in(base, h)).filter(u => u.len() <= LONGEST_FACT)
+    }
+    if n.name != "meta" { continue }
+    const content = attribute_of(n, "content").then(c => fact(c))
+    if description == None && attribute_of(n, "name").or("").trim().lower() == "description" { description = content }
+    const name = (attribute_of(n, "property") ?> { Some(p) => p, None => attribute_of(n, "name").or("") }).trim().lower()
+    const key = if name.starts_with("og:") { name.slice(3, name.len()) } else { "" }
+    if key == "" || key.len() > 64 || og.get(key) != None || og.len() >= MOST_OG { continue }
+    content ?> { Some(c) => { og.set(key, c) }, None => {} }
+  }
+  let out: Map<String, Json> = map()
+  out.set("title", (title ?> { Some(t) => Some(t), None => og.get("title") }).map(t => cut_to(t, LONGEST_FACT)))
+  out.set("description", description.map(t => cut_to(t, LONGEST_FACT)))
+  out.set("language", language.map(t => cut_to(t, LONGEST_FACT)))
+  out.set("canonical_url", canonical)
+  let short: Map<String, String> = map()
+  for e in og.entries() { short.set(e.key, cut_to(e.value, LONGEST_FACT)) }
+  out.set("og", short)
+  return out
+}
+fn no_names(): Set<String> = set()
+/// A text in one line, and None when there is none.
+fn fact(text: String): String? = Some(text.split_match(r"[ \t\r\n]+").filter(p => p != "").join(" ")).filter(t => t != "")
+
+// ── what an answer may hold
+
+/// A text of at most `room` bytes, which says that it is cut when there is room to say it.
+fn cut_to(text: String, room: Int): String = if text.len() <= room { text } else if room >= CUT_MARK.len() { "${text.take(room - CUT_MARK.len())}${CUT_MARK}" } else { text.take(room) }
+/// The texts in `j`, one after the other, as far as there is room.
+fn cut_in(j: Json, mut room: Int): Json throws Never {
+  j.string() ?> {
+    Some(t) => {
+      const s = cut_to(t, room)
+      room = if s.len() < t.len() || t.len() > room { 0 } else { room - t.len() }
+      return s
+    }
+    None => {}
+  }
+  if j.text().starts_with("[") { return cut_items(j, mut room) }
+  if !j.text().starts_with("{") { return j }
+  let out: Map<String, Json> = map()
+  for e in j.read<Map<String, Json>>().or(map()).entries() { out.set(e.key, cut_in(e.value, mut room)) }
+  return out
+}
+fn cut_items(j: Json, mut room: Int): Json throws Never {
+  let out: Json[] = []
+  for x in j.items() { out.push(cut_in(x, mut room)) }
+  return out
+}
+fn held_to(a: PageAnswer, room: Int): PageAnswer {
+  let left = room
+  const others = a.extracted != None || a.content != None || a.links != None || a.html != None
+  // Half at most when something else needs room too, so that the tags of a page never push out its content.
+  const metadata = a.metadata.map(m => held_facts(m, if others { room / 2 } else { room }, mut left))
+  const extracted = a.extracted.map(e => cut_in(e, mut left))
+  const content = a.content.map(c => cut_in(c, mut left).string().or(""))
+  // A cut address is a wrong one, so only whole ones stay.
+  let links: String[]? = None
+  a.links ?> {
+    Some(all) => {
+      let kept: String[] = []
+      for l in all {
+        if l.len() > left { break }
+        left -= l.len()
+        kept.push(l)
+      }
+      links = Some(kept)
+    }
+    None => {}
+  }
+  const html = a.html.map(h => cut_in(h, mut left).string().or(""))
+  return { ..a, metadata, extracted, content, links, html }
+}
+fn held_facts(m: Json, share: Int, mut left: Int): Json {
+  const start = left
+  let out: Map<String, Json> = map()
+  for e in m.read<Map<String, Json>>().or(map()).entries() {
+    if e.key == "og" {
+      let og: Map<String, Json> = map()
+      for t in e.value.read<Map<String, String>>().or(map()).entries() {
+        if start - left + t.value.len() <= share { left -= t.value.len(); og.set(t.key, t.value) }
+      }
+      out.set("og", og)
+      continue
+    }
+    const size = e.value.string().map(t => t.len()).or(0)
+    const fits = start - left + size <= share
+    if fits { left -= size }
+    out.set(e.key, if fits { e.value } else { null })
+  }
+  return out
+}
+
+// ── one address or many
+
+fn wanted_urls(url: String?, urls: String[]?): { all: String[], many: Bool } throws BrowserError {
+  urls.filter(u => u.len() > 0) ?> { Some(all) => { return { all, many: true } }, None => {} }
+  return given(url) ?> { Some(u) => { all: [u], many: false }, None => throw failed("provide `url` or `urls`") }
+}
+fn not_fetched(url: String, error: String): PageAnswer = { url, error }

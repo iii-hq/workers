@@ -1,0 +1,145 @@
+// How tmux names things: ids, targets, names that it takes as they are, and its versions.
+
+/// Every refusal is one sentence. The Rust worker gives them all the same code.
+enum Refusal { Refused "invocation_failed" { why: String } says "handler error: ${why}" }
+fn refused(why: String): Refusal = Refused { why }
+
+/// Between the fields of what tmux prints. Some versions print it as `\037`.
+const SEP = "\u{1f}"
+fn fields_of(line: String): String[] = raw_separators(line).split(SEP)
+fn raw_separators(line: String): String = if line.contains(SEP) { line } else { line.replace("\\037", SEP) }
+fn format_of(fields: String[]): String = fields.join(SEP)
+/// The first `n` fields, the last one with all that is left.
+fn split_most(line: String, n: Int): String[] {
+  const all = line.split(SEP)
+  return if all.len() <= n { all } else { all.take(n - 1).concat([all.skip(n - 1).join(SEP)]) }
+}
+fn number(text: String): Int = text.trim().int().or(0)
+fn flag(text: String): Bool = text.trim() == "1"
+
+fn is_session_id(v: String): Bool = v.matches(r"^\$[0-9]+$")
+fn is_window_id(v: String): Bool = v.matches(r"^@[0-9]+$")
+fn is_pane_id(v: String): Bool = v.matches(r"^%[0-9]+$")
+
+/// A window as callers name it: an id (`"@3"`) or an index (`2` or `"2"`).
+enum WindowArg by fields {
+  /// Window index inside the session.
+  Index(Int)
+  /// Window id like `@3`, or an index as text.
+  Text(String)
+}
+enum WindowRef { Id(String), At(Int) }
+fn window_ref(w: WindowArg): WindowRef throws Refusal = w ?> {
+  Index(i) => if i < 0 { throw refused("window must be an id like @3 or an index, got '${i}'") } else { At(i) }
+  Text(raw) => {
+    const t = raw.trim()
+    if is_window_id(t) { return Id(t) }
+    return t.int().filter(i => i >= 0) ?> { Some(i) => At(i), None => throw refused("window must be an id like @3 or an index, got '${t}'") }
+  }
+}
+
+/// tmux changes `:` and `.` in a name itself, so they are refused. So is a name that reads as an id: callers name by either.
+fn check_name(kind: String, name: String) throws Refusal {
+  if name.trim() == "" { throw refused("${kind} name must not be empty") }
+  if name.char_count() > 64 { throw refused("${kind} name must be at most 64 characters") }
+  if name.matches(r"[\x00-\x1f\x7f]|\xc2[\x80-\x9f]") || name.chars().any(c => c.code() >= 128 && c.code() < 160) { throw refused("${kind} name must not contain control characters") }
+  if name.contains(":") || name.contains(".") { throw refused("${kind} name must not contain ':' or '.'") }
+  const t = name.trim()
+  if is_session_id(t) || is_window_id(t) || is_pane_id(t) { throw refused("A ${kind} name can't look like a tmux id such as $2, @3 or %4.") }
+}
+fn check_command(command: String) throws Refusal {
+  if command.trim() == "" { throw refused("command must not be empty when given") }
+  if command.contains(0.char()) { throw refused("command must not contain NUL bytes") }
+}
+fn pane_arg(raw: String): String throws Refusal {
+  const p = raw.trim()
+  if !is_pane_id(p) { throw refused("pane must be an id like %5, got '${raw}'") }
+  return p
+}
+/// As tmux reads it back where it expands formats: `#{..}` would be replaced, and `#(..)` would run a command.
+fn literal(text: String): String = text.replace("#", "##")
+
+/// None when the version does not say, like `next-3.7` or `master`. Then the caller tries.
+fn version_at_least(version: String, major: Int, minor: Int): Bool? {
+  const m = version.trim().find_match(r"^(?<major>[0-9]+)\.(?<minor>[0-9]+)[a-z]*$")?
+  const have = m.major.int()?
+  return Some(have > major || have == major && m.minor.int()? >= minor)
+}
+
+fn no_pane(pane: String): String = "There is no pane ${pane}."
+fn no_session(ref: String): String = if is_session_id(ref) { "There is no session ${ref}." } else { "There is no session named \"${ref}\"." }
+fn no_window(session: String, w: WindowRef): String = w ?> { Id(id) => "Session ${session} has no window ${id}.", At(i) => "Session ${session} has no window at index ${i}." }
+
+/// Why tmux did not do it.
+enum Trouble {
+  /// No server listens on the socket, so there is nothing yet.
+  NoServer "no_server" says "no tmux server is running"
+  /// It ran and refused, with its own words.
+  Failed "failed" { why: String } says "${why}"
+  /// It could not be run at all.
+  NotRun "not_run" { why: String } says "could not run tmux: ${why}"
+  TimedOut "timed_out" says "tmux did not answer in time"
+}
+/// For a person, without the path of the socket.
+fn sentence(code: String, message: String): String = code ?> {
+  "no_server" => "No tmux server is running."
+  "timed_out" => "tmux did not answer in time."
+  "not_run" => "tmux could not be run (${message.after(": ")})."
+  _ => failed_sentence(message)
+}
+fn failed_sentence(message: String): String {
+  const line = message.lines().first().or("").trim()
+  const gone = line.find_match(r"^can't find (?<what>pane|window|session|client):*\s*(?<target>.*)$")
+  gone ?> {
+    Some(g) => if g.target != "" {
+      const target = g.target
+      return g.what ?> { "pane" => no_pane(target), "window" => "There is no window ${target}.", "session" => no_session(target), _ => "The terminal's tmux client is gone." }
+    } else {}
+    None => {}
+  }
+  if line.starts_with("error connecting to ") {
+    const reason = line.last_index_of(" (").map(i => line.slice(i + 2, line.len()).replace_match(r"\)+$", m => "")).or("it refused")
+    return "The tmux server can't be reached (${reason})."
+  }
+  return message
+}
+fn says_no_server(e: String): Bool = e.contains("no server running") || e.contains("error connecting to") && (e.contains("No such file or directory") || e.contains("Connection refused"))
+
+type Named = { id: String, name: String }
+/// A session can be named like an id, when it was made elsewhere. What could mean two of them is refused and not guessed.
+fn find_session(all: Named[], ref: String): String throws Refusal {
+  const named = all.find(s => s.name == ref)
+  if !is_session_id(ref) { return named ?> { Some(s) => s.id, None => throw refused(no_session(ref)) } }
+  const numbered = all.find(s => s.id == ref)
+  if numbered != None {
+    const other = named.filter(n => n.id != ref)
+    other ?> { Some(o) => throw refused("\"${ref}\" is session ${ref}'s id and session ${o.id}'s name; rename session ${o.id} to tell them apart."), None => {} }
+    return ref
+  }
+  named ?> { Some(o) => throw refused("There is no session ${ref}; the session named \"${ref}\" is ${o.id}."), None => {} }
+  throw refused(no_session(ref))
+}
+type Listed = { id: String, index: Int, active: Bool }
+fn listed_windows(out: String): Listed[] = out.lines().map(l => fields_of(l)).filter(f => f.len() >= 2 && f[1].trim().int() != None).map(f => Listed { id: f[0], index: number(f[1]), active: f.len() > 2 && flag(f[2]) })
+fn find_window(all: Listed[], session: String, w: WindowRef): Listed throws Refusal = all.find(c => w ?> { Id(id) => c.id == id, At(i) => c.index == i }) ?> { Some(c) => c, None => throw refused(no_window(session, w)) }
+
+test "names that tmux would change or misread" {
+  for bad in ["", "a:b", "a.b", "$2", " @3 ", "a\nb"] { expect check_name("session", bad) throws Refused }
+  check_name("session", "café #1")?
+  expect literal("#{x}") == "##{x}"
+}
+test "a version, and one that does not say" {
+  expect version_at_least("3.1c", 3, 1) == Some(true) && version_at_least("2.9a", 3, 0) == Some(false)
+  expect version_at_least("3.10", 3, 2) == Some(true) && version_at_least("next-3.7", 3, 0) == None && version_at_least("master", 3, 0) == None
+}
+test "a session that two could be" {
+  const all = [Named { id: "$1", name: "a" }, Named { id: "$2", name: "$1" }, Named { id: "$3", name: "$9" }]
+  expect find_session(all, "a")? == "$1" && find_session(all, "$2")? == "$2"
+  expect find_session(all, "$1") throws Refused
+  expect find_session(all, "$9") throws Refused
+}
+test "what tmux says, for a person" {
+  expect sentence("failed", "can't find pane: %9") == "There is no pane %9." && sentence("failed", "can't find session: x") == "There is no session named \"x\"."
+  expect sentence("failed", "error connecting to /tmp/x (Permission denied)") == "The tmux server can't be reached (Permission denied)."
+  expect fields_of("a\\037b") == ["a", "b"] && split_most("a${SEP}b${SEP}c", 2) == ["a", "b${SEP}c"]
+}

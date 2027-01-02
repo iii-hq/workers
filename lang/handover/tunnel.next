@@ -1,0 +1,2 @@
+Done: cloudflared through the shell worker, leases, watch.
+Left: the provider `opentunnel`. Never ran against a real cloudflared.

@@ -33,12 +33,19 @@ const ONLY_THESE = "set -f; keep=\" $1 \"; shift; for n in $(env | sed -n 's/^\\
 /// 127: it is not there. 126: nobody may run it.
 const WHERE_IS = "case \"$1\" in */*) p=\"$1\" ;; *) p=$(command -v -- \"$1\") || exit 127 ;; esac; [ -e \"$p\" ] || exit 127; [ -f \"$p\" ] && [ -x \"$p\" ] || exit 126; printf '%s\\n' \"$p\"; stat -c %Y \"$p\" 2>/dev/null || stat -f %m \"$p\""
 
+/// The shell worker lets nobody set `PATH` and `HOME`: they are its own, which are those of the same user.
+fn passed(env_: Map<String, String>): Map<String, String> {
+  let out = env_
+  out.delete("PATH")
+  out.delete("HOME")
+  return out
+}
 fn in_shell(p: Program): String[] = ["-c", ONLY_THESE, "sh", p.env.keys().join(" "), p.bin].concat(p.args)
 fn not_run(code: String, message: String, bin: String): ProgramError = if code.lower() == "function_not_found" { CanNotRun } else { NotUsable { bin, why: message } }
 type ShellSaid = { stdout: String, stderr: String, exit_code: Int?, timed_out: Bool, .. }
 /// Runs it to its end, without input, and kills its group after this time.
 fn output_of(p: Program, within: Int): Output throws ProgramError {
-  const s = ran(p.bin, { program: "/bin/sh", args: in_shell(p), env: p.env, cwd: p.folder, timeout_ms: within }, within)
+  const s = ran(p.bin, { program: "/bin/sh", args: in_shell(p), env: passed(p.env), cwd: p.folder, timeout_ms: within }, within)
   if s.exit_code == Some(127) { throw NoProgram { bin: p.bin } }
   if s.exit_code == Some(126) { throw NotUsable { bin: p.bin, why: "EACCES" } }
   return { ok: s.exit_code == Some(0), code: s.exit_code, out: s.stdout, err: s.stderr }
@@ -52,9 +59,7 @@ fn ran(bin: String, input: Json, within: Int): ShellSaid throws ProgramError {
 /// The file that this name stands for, looked for on PATH when it is a name alone, and when it was changed. An error when it is
 /// not there or nobody may run it.
 fn find_program(bin: String): { file: String, changed: Int } throws ProgramError {
-  let env_: Map<String, String> = map()
-  env("PATH") ?> { Some(p) => { env_.set("PATH", p) }, None => {} }
-  const s = ran(bin, { program: "/bin/sh", args: ["-c", WHERE_IS, "sh", bin], env: env_, timeout_ms: 5000 }, 5000)
+  const s = ran(bin, { program: "/bin/sh", args: ["-c", WHERE_IS, "sh", bin], timeout_ms: 5000 }, 5000)
   if s.exit_code == Some(127) { throw NoProgram { bin } }
   if s.exit_code == Some(126) { throw NotUsable { bin, why: "EACCES" } }
   const lines = s.stdout.lines()
@@ -69,8 +74,11 @@ type Talk = {
   early: Map<Int, Piece>, next: Int,
   /// The start of a line whose end did not come yet.
   rest: Bytes, lines: String[], errors: Bytes, ended: String?, heard_at: Int,
+  /// All that it wrote, for one in a hidden terminal: that is read as a whole, and has no lines yet. `typed`: where the last value went in.
+  screen: Bytes?, typed: Int,
 }
 type Piece = { stream: String, data: Bytes, end: String? }
+const NEW_TALK = Talk { program_id: "", access_key: "", early: map(), next: 0, rest: "".bytes(), lines: [], errors: "".bytes(), ended: None, heard_at: 0, screen: None, typed: 0 }
 resource Talks = memory<Talk>() aside
 fn output_id(id: String): String = "provider::antigravity::program-output::${id}"
 
@@ -78,6 +86,7 @@ fn output_id(id: String): String = "provider::antigravity::program-output::${id}
 fn program_output(talk: String, program_id: String, sequence: Int, stream: String?, data: String?, exit_code: Int??, signal: Json??) {
   let t = Talks.get(talk) ?> { Some(t) => t, None => { return } }
   const end = if stream == None { Some(exit_code.or(None) ?> { Some(c) => "${c}", None => signal.or(None).map(s => s.string().or(s.text())).or("null") }) } else { None }
+  let rings = false
   t.early.set(sequence, { stream: stream.or(""), data: data.or("").from_base64().or("".bytes()), end })
   t.heard_at = uptime()
   while t.early.has(t.next) {
@@ -85,14 +94,32 @@ fn program_output(talk: String, program_id: String, sequence: Int, stream: Strin
     t.early.delete(t.next)
     t.next += 1
     if p.end != None {
+      if t.screen != None { rings = true }
       if t.rest.len() > 0 { take_lines(mut t, "\n".bytes()) }
       t.ended = p.end
     } else if p.stream == "stderr" {
       const all = t.errors.concat(p.data)
       t.errors = all.slice(max(all.len() - ERRORS_KEPT, 0), all.len())
-    } else { take_lines(mut t, p.data) }
+    } else {
+      t.screen ?> {
+        Some(s) => { show_more(mut t, s.concat(p.data)); rings = true }
+        None => take_lines(mut t, p.data)
+      }
+    }
   }
   Talks.set(talk, t)
+  if rings { ring(talk, Wrote) }
+}
+/// How much of a screen is kept: its beginning, where the page is, and its end, where the outcome is.
+const SCREEN_KEPT = 262144
+const SCREEN_HEAD = 65536
+fn show_more(mut t: Talk, all: Bytes) {
+  const over = all.len() - SCREEN_KEPT
+  if over <= 0 { t.screen = Some(all); return }
+  let head = SCREEN_HEAD
+  while head > 0 && all.at(head - 1) != 10 { head -= 1 }
+  t.screen = Some(all.slice(0, head).concat(all.slice(head + over, all.len())))
+  if t.typed > head { t.typed = max(t.typed - over, head) }
 }
 fn take_lines(mut t: Talk, data: Bytes) {
   let end = data.len()
@@ -106,11 +133,13 @@ type Started = { program_id: String, access_key: String, .. }
 /// Starts it, with pipes for its input, its output and its errors.
 fn start_program(p: Program): Running throws ProgramError {
   const found = find_program(p.bin)
+  return open_program(in_shell(Program { ..p, bin: found.file }), p, None)
+}
+fn open_program(args: String[], p: Program, screen: Bytes?): Running throws ProgramError {
   const id = uuid()
-  Talks.set(id, { program_id: "", access_key: "", early: map(), next: 0, rest: "".bytes(), lines: [], errors: "".bytes(), ended: None, heard_at: uptime() })
+  Talks.set(id, Talk { ..NEW_TALK, heard_at: uptime(), screen })
   offer(program_output, output_id(id), given: { talk: id }, about: "Internal: what agy writes.", metadata: { internal: true, trace_hidden: true })
-  const args = in_shell(Program { ..p, bin: found.file })
-  const made = call("shell::program::open", { program: "/bin/sh", args, env: p.env, cwd: p.folder, output_function_id: output_id(id) }) with { timeout: SHELL_WITHIN } ?> {
+  const made = call("shell::program::open", { program: "/bin/sh", args, env: passed(p.env), cwd: p.folder, output_function_id: output_id(id) }) with { timeout: SHELL_WITHIN } ?> {
     Ok(v) => v.read<Started>()
     Err(e) => { forget_talk(id); throw not_run(e.code, e.message, p.bin) }
   }
@@ -166,7 +195,7 @@ fn end_program(r: Running) throws ProgramError {
 }
 
 test "lines of agy, in pieces" {
-  Talks.set("t", { program_id: "p", access_key: "k", early: map(), next: 0, rest: "".bytes(), lines: [], errors: "".bytes(), ended: None, heard_at: uptime() })
+  Talks.set("t", Talk { ..NEW_TALK, heard_at: uptime() })
   const all = "{\"a\":\"é\"}\n{\"b\"".bytes()
   program_output("t", "p", 1, Some("stdout"), Some(all.slice(7, all.len()).base64()), None, None)
   expect next_line({ id: "t" }, 0) == Silence

@@ -1,7 +1,7 @@
 // What people and workers do with a card: answer, dismiss, withdraw and list it, and what closes it without a call.
 
 /// Answer a durable ask; only human console/operator calls may answer.
-export fn ask_answer as "ask::answer"(session_id: String, question_id: String, answers: AskAnswer[]?, dismissed: Bool = false, by: AnswerBy, ..): AskEntry
+export fn answer_ask as "ask::answer"(session_id: String, question_id: String, answers: AskAnswer[]?, dismissed: Bool = false, by: AnswerBy, ..): AskEntry
   throws HarnessError metadata { internal: true } {
   while true {
     const before = get_ask(session_id, question_id)

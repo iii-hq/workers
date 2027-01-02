@@ -15,8 +15,8 @@ export event on_child_ended as "child-report"(
   /// The child's terminal write (`updated_at` of its turn record).
   ended_at: Int,
 ) for (session_id: String, name: String?, report: ReportMode?)
-joins (id, _asked) => {
-  refuse_spawning(id)
+joins (id, _asked, to) => {
+  refuse_spawn_target(to)
   catch_up_or_retry(id) with { wait: false }
 }
 type ChildEnded = { session_id: String, parent_session_id: String, turn_id: String, ended_at: Int, .. }

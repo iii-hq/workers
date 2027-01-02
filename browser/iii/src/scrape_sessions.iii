@@ -1,0 +1,302 @@
+// Scraping sessions: many pages with the same cookies, over HTTP or in one browser. One after the other in each session.
+
+enum ScrapeKind { ByHttpSession "http", DynamicSession "dynamic", StealthySession "stealthy" }
+type ScrapeSession = {
+  id: String,
+  kind: ScrapeKind,
+  /// Which came first.
+  order: Int,
+  created: Int,
+  used: Int,
+  /// How many calls wait for it or use it.
+  busy: Int,
+  /// It was opened with something that only compat mode allows.
+  compat: Bool,
+  safe: Bool,
+  /// What it was opened with.
+  ask: Json,
+  browser: Scraper?,
+}
+resource ScrapeSessionsOpen = memory<ScrapeSession>() aside
+/// What counted when the worker started.
+type SessionLimits = { most: Int, idle: Int }
+resource LimitsAtStart = memory<SessionLimits>() aside
+fn note_limits() { LimitsAtStart.set("", limits_now()) }
+fn limits_now(): SessionLimits = { most: int(scraping().max_sessions.or(8)), idle: int(scraping().session_idle_timeout_s.or(900)) * 1000 }
+fn session_limits(): SessionLimits = LimitsAtStart.get("").or(limits_now())
+
+const HTTP_KEEPS = ["impersonate", "http3", "stealthy_headers", "proxy", "proxies", "proxy_auth", "timeout", "headers", "retries", "retry_delay", "follow_redirects", "max_redirects", "verify"]
+const BROWSER_KEEPS = ["headless", "network_idle", "load_dom", "timeout", "wait", "wait_selector", "wait_selector_state", "disable_resources", "proxy", "useragent", "cookies", "google_search", "block_ads", "blocked_domains", "real_chrome", "cdp_url", "capture_xhr", "locale", "timezone_id", "extra_headers", "dns_over_https", "retries", "retry_delay", "extra_flags", "max_pages", "solve_cloudflare", "block_webrtc", "hide_canvas", "allow_webgl"]
+/// What a single fetch of a browser session may say anew.
+const ANEW = ["google_search", "timeout", "wait", "wait_selector", "wait_selector_state", "disable_resources", "extra_headers", "network_idle", "load_dom", "blocked_domains", "solve_cloudflare", "proxy"]
+
+/// All that a session can be opened with, and that a fetch in it can say.
+type SessionAsk = {
+  method: HttpMethod?,
+  headers: Map<String, Json>?,
+  params: Map<String, Json>?,
+  data: Map<String, Json>?,
+  json: Map<String, Json>?,
+  cookies: Json?,
+  proxy: String?,
+  proxies: Map<String, Json>?,
+  proxy_auth: String[]?,
+  auth: String[]?,
+  impersonate: String?,
+  timeout: Float?,
+  follow_redirects: Bool?,
+  max_redirects: Int?,
+  stealthy_headers: Bool?,
+  http3: Bool?,
+  verify: Bool?,
+  retries: Int?,
+  retry_delay: Float?,
+  headless: Bool?,
+  network_idle: Bool?,
+  load_dom: Bool?,
+  wait: Float?,
+  wait_selector: String?,
+  wait_selector_state: SelectorState?,
+  disable_resources: Bool?,
+  block_ads: Bool?,
+  blocked_domains: String[]?,
+  useragent: String?,
+  extra_headers: Map<String, String>?,
+  google_search: Bool?,
+  capture_xhr: String?,
+  locale: String?,
+  timezone_id: String?,
+  dns_over_https: Bool?,
+  extra_flags: String[]?,
+  max_pages: Int?,
+  real_chrome: Bool?,
+  cdp_url: String?,
+  solve_cloudflare: Bool?,
+  block_webrtc: Bool?,
+  hide_canvas: Bool?,
+  allow_webgl: Bool?,
+}
+/// Open a persistent scraping session (HTTP or headless fetcher) whose session_id reuses cookies and state across fetches. Renders nothing the user can see; to open a page in the visible browser use browser::sessions::start.
+export fn session_open as "session-open"(
+  /// session engine
+  type: ScrapeKind?,
+  headers: Map<String, Json>?,
+  /// a list of cookies, as Playwright takes them (browser sessions)
+  cookies: Json?,
+  proxy: String?,
+  proxies: Map<String, Json>?,
+  proxy_auth: String[]?,
+  impersonate: String?,
+  timeout: Float?,
+  follow_redirects: Bool?,
+  max_redirects: Int?,
+  stealthy_headers: Bool?,
+  http3: Bool?,
+  verify: Bool?,
+  retries: Int?,
+  retry_delay: Float?,
+  headless: Bool?,
+  network_idle: Bool?,
+  load_dom: Bool?,
+  wait: Float?,
+  wait_selector: String?,
+  wait_selector_state: SelectorState?,
+  disable_resources: Bool?,
+  block_ads: Bool?,
+  blocked_domains: String[]?,
+  useragent: String?,
+  extra_headers: Map<String, String>?,
+  google_search: Bool?,
+  /// regex; capture matching XHRs (browser sessions)
+  capture_xhr: String?,
+  locale: String?,
+  timezone_id: String?,
+  dns_over_https: Bool?,
+  extra_flags: String[]?,
+  max_pages: Int?,
+  real_chrome: Bool?,
+  cdp_url: String?,
+  solve_cloudflare: Bool?,
+  block_webrtc: Bool?,
+  hide_canvas: Bool?,
+  allow_webgl: Bool?,
+  ..
+): { session_id: String, type: ScrapeKind } throws BrowserError {
+  return opened_session(type.or(ByHttpSession), {
+    headers, cookies, proxy, proxies, proxy_auth, impersonate, timeout, follow_redirects, max_redirects, stealthy_headers, http3, verify, retries, retry_delay, headless, network_idle, load_dom, wait, wait_selector, wait_selector_state, disable_resources, block_ads, blocked_domains, useragent, extra_headers, google_search, capture_xhr, locale, timezone_id, dns_over_https, extra_flags, max_pages, real_chrome, cdp_url, solve_cloudflare, block_webrtc, hide_canvas, allow_webgl,
+  })
+}
+/// Fetch a URL on an open scraping session (reuses its cookies/state); returns page content, shows nothing. For a page the user should see, use browser::sessions::start + browser::navigate.
+export fn session_fetch as "session-fetch"(
+  session_id: String,
+  url: String,
+  method: HttpMethod?,
+  headers: Map<String, Json>?,
+  params: Map<String, Json>?,
+  data: Map<String, Json>?,
+  json: Map<String, Json>?,
+  /// cookies for this request (HTTP sessions)
+  cookies: Json?,
+  proxy: String?,
+  proxies: Map<String, Json>?,
+  proxy_auth: String[]?,
+  auth: String[]?,
+  impersonate: String?,
+  timeout: Float?,
+  follow_redirects: Bool?,
+  max_redirects: Int?,
+  stealthy_headers: Bool?,
+  http3: Bool?,
+  verify: Bool?,
+  retries: Int?,
+  retry_delay: Float?,
+  network_idle: Bool?,
+  load_dom: Bool?,
+  wait: Float?,
+  wait_selector: String?,
+  wait_selector_state: SelectorState?,
+  disable_resources: Bool?,
+  blocked_domains: String[]?,
+  extra_headers: Map<String, String>?,
+  google_search: Bool?,
+  solve_cloudflare: Bool?,
+  selectors: Selector[]?,
+  include_html: Bool?,
+  /// add `metadata`: title, description, language, canonical_url and og:* tags of the page
+  include_metadata: Bool?,
+  /// add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates
+  include_links: Bool?,
+  /// render page body to this format
+  format: TextForm?,
+  /// strip nav/scripts/hidden before rendering
+  main_content_only: Bool?,
+  /// scope the render to this CSS subtree (e.g. a page's content div)
+  css_selector: String?,
+  ..
+): PageAnswer throws BrowserError {
+  if url == "" { throw failed("provide `url`") }
+  const wanted = Wanted { selectors, include_html, include_metadata, include_links, format, main_content_only, css_selector }
+  return in_session(session_id, url, {
+    method, headers, params, data, json, cookies, proxy, proxies, proxy_auth, auth, impersonate, timeout, follow_redirects, max_redirects, stealthy_headers, http3, verify, retries, retry_delay, network_idle, load_dom, wait, wait_selector, wait_selector_state, disable_resources, blocked_domains, extra_headers, google_search, solve_cloudflare,
+  }, wanted)
+}
+
+/// Close a scraping session opened with browser::session-open and free its browser/connection. Interactive tabs from browser::sessions::start are not scraping sessions: close those with browser::sessions::stop (passing a tab id here fails). Returns closed=false for an id it does not hold.
+export fn session_close as "session-close"(session_id: String): { closed: Bool } throws BrowserError {
+  if close_scraping(session_id) { return { closed: true } }
+  if Tabs.get(session_id) != None { throw failed("`${session_id}` is an interactive browser tab, not a scraping session; close it with browser::sessions::stop { \"session_id\": \"${session_id}\" }") }
+  return { closed: false }
+}
+/// List open scraping sessions: type and idle time.
+export fn session_list as "session-list"(
+  /// filter by type
+  type: ScrapeKind?,
+): { sessions: { session_id: String, type: ScrapeKind, created_at: Float, last_used: Float, idle_s: Float }[] } {
+  const all = ScrapeSessionsOpen.list().filter(s => type == None || type == Some(s.kind)).sorted_by(s => s.order)
+  return { sessions: all.map(s => { session_id: s.id, type: s.kind, created_at: float(s.created) / 1000.0, last_used: float(s.used) / 1000.0, idle_s: (float(max(now() - s.used, 0)) / 1000.0).round(1) }) }
+}
+
+// ── opening
+
+fn is_for_compat(a: SessionAsk): Bool = a.verify == Some(false) || a.proxy.or("") != "" || a.cdp_url.or("") != "" || a.proxy_auth != None || a.proxies.map(p => p.len() > 0).or(false) || a.extra_flags.map(f => f.len() > 0).or(false) || a.real_chrome.or(false) || a.dns_over_https.or(false)
+fn opened_session(kind: ScrapeKind, a: SessionAsk): { session_id: String, type: ScrapeKind } throws BrowserError {
+  const compat = is_for_compat(a) || !is_safe()
+  if compat && is_safe() { throw failed("session options require browser.scrapling.security_mode=compat; remove them or switch modes") }
+  const limits = session_limits()
+  const opening = Counts.get(OPENING).or(0)
+  if ScrapeSessionsOpen.len() + opening >= limits.most { throw failed("session limit reached (${limits.most}); close one first") }
+  Counts.set(OPENING, opening + 1)
+  const browser = session_browser(kind, a) ?> { Ok(b) => b, Err(e) => { Counts.set(OPENING, max(Counts.get(OPENING).or(1) - 1, 0)); throw e } }
+  Counts.set(OPENING, max(Counts.get(OPENING).or(1) - 1, 0))
+  const id = new_launch()
+  const at = now()
+  ScrapeSessionsOpen.set(id, { id, kind, order: next_number("scraping session"), created: at, used: at, busy: 0, compat, safe: is_safe(), ask: only_fields(a, if kind == ByHttpSession { HTTP_KEEPS } else { BROWSER_KEEPS }), browser })
+  if limits.idle > 0 { close_when_idle(id, limits.idle) with { wait: false } }
+  return { session_id: id, type: kind }
+}
+const OPENING = "scraping sessions that open"
+fn session_browser(kind: ScrapeKind, a: SessionAsk): Scraper? throws BrowserError {
+  if kind == ByHttpSession {
+    if !is_safe() { throw failed(NO_COMPAT) }
+    return None
+  }
+  return Some(start_scraper(browser_plan(as_browser_ask(a)), kind == StealthySession)?)
+}
+/// The fields of `j` that are there and that `names` has.
+fn only_fields(j: Json, names: String[]): Json {
+  let out: Map<String, Json> = map()
+  for n in names { j.get(n).filter(v => v != null) ?> { Some(v) => { out.set(n, v) }, None => {} } }
+  return out
+}
+fn as_browser_ask(j: Json): BrowserAsk throws BrowserError = j.read<BrowserAsk>() ?> { Some(a) => a, None => throw failed("${WRONG} ${j.misread<BrowserAsk>().or("")}") }
+fn as_http_ask(j: Json): HttpAsk throws BrowserError = j.read<HttpAsk>() ?> { Some(a) => a, None => throw failed("${WRONG} ${j.misread<HttpAsk>().or("")}") }
+
+// ── fetching
+
+fn in_session(id: String, url: String, a: SessionAsk, w: Wanted): PageAnswer throws BrowserError {
+  const s = ScrapeSessionsOpen.get(id) ?> { Some(s) => s, None => throw failed("unknown session: ${id}") }
+  if s.compat && is_safe() { throw failed("this session uses compat-only options and safe mode is now active; close and reopen the session") }
+  // Whoever asked before it is closed still gets an answer.
+  change_scraping(id, s => { ..s, busy: s.busy + 1 })
+  using t = turn("scraping session ${id}") then done_in(id, t)
+  change_scraping(id, s => { ..s, used: now() })
+  const room = if s.safe { Some(SAFE_ROOM) } else { None }
+  return s.browser ?> {
+    Some(b) => page_answer(scraped(b, url, browser_plan(as_browser_ask(asked_anew(s.ask, a))), other_proxy: a.proxy.or("") != ""), w, room)
+    None => page_answer(http_page(url, { ..http_plan(as_http_ask(all_fields(a).over(s.ask)), s.safe)?, jar: Some(id) }), w, room)
+  }
+}
+fn done_in(id: String, t: Turn) {
+  change_scraping(id, s => { ..s, used: now(), busy: s.busy - 1 })
+  t.give()
+}
+fn change_scraping(id: String, f: (ScrapeSession) => ScrapeSession) { ScrapeSessionsOpen.get(id) ?> { Some(s) => { ScrapeSessionsOpen.set(id, f(s)) }, None => {} } }
+fn all_fields(j: Json): Json {
+  let out: Map<String, Json> = map()
+  for e in j.read<Map<String, Json>>().or(map()).entries() { if e.value != null { out.set(e.key, e.value) } }
+  return out
+}
+/// What a browser was started with can not be changed by a fetch. `headers` stand for `extra_headers` there.
+fn asked_anew(kept: Json, a: SessionAsk): Json {
+  const own = only_fields(a, ANEW.filter(n => n != "proxy" || a.proxy.or("") != "")).over(kept)
+  if a.extra_headers != None || a.headers.map(h => h.len()).or(0) == 0 { return own }
+  const named: Json = { extra_headers: a.headers }
+  return named.over(own)
+}
+
+// ── closing
+
+/// False when there is none. It waits for what the session still does.
+fn close_scraping(id: String): Bool {
+  const s = ScrapeSessionsOpen.get(id) ?> { Some(s) => s, None => return false }
+  ScrapeSessionsOpen.delete(id)
+  const t = turn("scraping session ${id}")
+  s.browser ?> { Some(b) => end_scraper(b), None => {} }
+  Jars.delete(id)
+  t.give()
+  return true
+}
+fn close_when_idle(id: String, idle: Int) {
+  while true {
+    const s = ScrapeSessionsOpen.get(id) ?> { Some(s) => s, None => return }
+    const left = s.used + idle - now()
+    if s.busy == 0 && left <= 0 {
+      log.info("scrapling session reaped (idle)", { session: id, closed: close_scraping(id) })
+      return
+    }
+    sleep(max(left, 1000))
+  }
+}
+
+test "sessions keep what they were opened with" {
+  const id = opened_session(ByHttpSession, { headers: None, timeout: Some(5.0), headless: Some(true) }).session_id
+  expect ScrapeSessionsOpen.get(id).map(s => s.ask.text()) == Some("{\"timeout\":5.0}") || ScrapeSessionsOpen.get(id).map(s => s.ask.text()) == Some("{\"timeout\":5}")
+  expect session_list(None).sessions.len() == 1 && session_list(Some(DynamicSession)).sessions.len() == 0
+  expect opened_session(ByHttpSession, { verify: Some(false) }) throws Failed
+  expect in_session("x", "https://e.com", SessionAsk {}, Wanted {}) throws Failed
+  expect session_close(id).closed && !session_close(id).closed
+  let headers: Map<String, Json> = map()
+  headers.set("a", "b")
+  const kept: Json = { headless: false, timeout: 1 }
+  expect asked_anew(kept, { headless: Some(true), timeout: Some(2.0), headers: Some(headers), proxy: Some("") }).read<BrowserAsk>().map(a => [a.headless == Some(false), a.timeout == Some(2.0), a.extra_headers.map(h => h.len()) == Some(1)]) == Some([true, true, true])
+}

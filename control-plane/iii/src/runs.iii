@@ -1,0 +1,162 @@
+// The root sessions of the agents: what each does, what it costs in context, and what stands at the end of it.
+
+type Child = { session_id: String, .. }
+type WatchedUntil = { created_at: Int, expires_at: Int??, .. }
+type HarnessStatus = {
+  session_id: String, turn_id: String??, status: String, children: Child[]?,
+  observing: Bool?,
+  /// What `observing` and `observers` were called before.
+  expects_wake: Bool?, armed_wakes: WatchedUntil[]?,
+  open_asks: Int?, observers: WatchedUntil[]?,
+  step: Int?, context: { total: Int, .. }?,
+  ..
+}
+type Session = { id: String, title: String, status: String, kind: String, created_at: Int, updated_at: Int, metadata: Json }
+type Root = {
+  session: Session, status: HarnessStatus,
+  /// None when kanban did not say.
+  subtasks: Json[]?,
+  running_children: Int, child_asks: Int, below: String[],
+  last_assistant: String, ends_with_question: Bool, context_size: Int,
+  completed_turn: String?,
+}
+type Context = { key: String, total: Int }
+resource Contexts = memory<Context>()
+
+fn is_observing(s: HarnessStatus): Bool = s.observing.or(s.expects_wake.or(false))
+fn observers_of(s: HarnessStatus): WatchedUntil[]? = s.observers ?> { Some(o) => Some(o), None => s.armed_wakes }
+fn turn_of(s: HarnessStatus): String? = s.turn_id.then(t => t)
+fn is_running(s: HarnessStatus): Bool = ["running", "awaiting_functions"].contains(s.status)
+fn is_over(s: HarnessStatus): Bool = ["completed", "failed", "cancelled"].contains(s.status)
+fn ticket_of(s: Session): String? = maybe(s.metadata, "kanban_ticket").filter(t => t != "")
+fn card_of(s: Session, cards: Json[]): Json? = find_card(cards, ticket_of(s))
+
+fn session_of(j: Json): Session = {
+  id: word(j, "session_id"), title: word(j, "title"), status: word(j, "status"), kind: word(j, "kind"),
+  created_at: number(j, "created_at"), updated_at: number(j, "updated_at"), metadata: j.get("metadata").or(null),
+}
+/// Side chats and the chats of this worker are not the work of anybody.
+fn is_aside(s: Session): Bool = filled(s.metadata, "side_chat_of") || maybe(s.metadata, "origin") == Some("control-plane")
+fn is_root(s: Session): Bool = !is_aside(s) && !filled(s.metadata, "spawned_by") && !filled(s.metadata, "parent_session_id") && s.kind != "e2e"
+
+enum RunError { NoStatus "invocation_failed" { session: String, why: String } says "harness::status of ${session}: ${why}" }
+fn status_of(session: String): HarnessStatus? throws RunError {
+  const j: Json = call("harness::status", { session_id: session, verbose: true })
+  if j == null { return None }
+  return j.read<HarnessStatus>() ?> { Some(s) => Some(s), None => throw NoStatus { session, why: j.misread<HarnessStatus>().or("") } }
+}
+
+type Roots = { rows: Root[], aside: Set<String> }
+fn read_roots(): Roots {
+  const all = all_pages("session::list", "sessions", "next_cursor", { roots: true, kinds: ["user", "automation"], limit: 200 }).map(session_of)
+  const aside = all.filter(is_aside).map(s => s.id).set()
+  return { rows: all.filter(is_root).at_once(s => read_root(s, all, aside)), aside }
+}
+fn read_root(s: Session, all: Session[], aside: Set<String>): Root {
+  const asked = spawn status_of(s.id)
+  const tail: Json = call("session::messages-tail", { session_id: s.id, limit: 8, include_custom: false, include_image_data: false })
+  const said = asked.join()
+  const messages = items_of(tail, "messages")
+  const status = said.or({ session_id: s.id, status: s.status, children: Some([]), observing: Some(false), open_asks: Some(0) })
+  const first = below(status.children.or([]).map(c => c.session_id), aside.union([s.id].set()))
+  // The nodes of a workflow say their parent in their metadata, and are no children for the harness. Those that are over
+  // are only named, since a run leaves dozens of them.
+  const nodes = all.filter(n => maybe(n.metadata, "parent_session_id").map(p => p == s.id || first.seen.has(p) && !aside.has(p)).or(false))
+  const second = below(nodes.filter(n => n.status != "done" && n.status != "error").map(n => n.id), first.seen)
+  const found = first.found.concat(second.found)
+  return {
+    session: s,
+    status,
+    subtasks: subtasks_of(s),
+    running_children: found.count(c => c.status == "running"),
+    child_asks: found.map(c => c.open_asks.or(0)).sum(),
+    below: found.map(c => c.session_id).concat(nodes.map(n => n.id)).unique(),
+    last_assistant: last_assistant(messages),
+    ends_with_question: ends_with_question(messages),
+    context_size: context_of(s.id, said, messages),
+  }
+}
+type Below = { found: HarnessStatus[], seen: Set<String> }
+/// All sessions under these, each only once.
+fn below(first: String[], known: Set<String>): Below {
+  let found: HarnessStatus[] = []
+  let seen = known
+  let waiting = first.reverse()
+  while !waiting.is_empty() {
+    const id = waiting.pop().or("")
+    if seen.has(id) { continue }
+    seen.add(id)
+    status_of(id)? ?> {
+      Some(s) => {
+        found.push(s)
+        waiting = waiting.concat(s.children.or([]).map(c => c.session_id).reverse())
+      }
+      None => {}
+    }
+  }
+  return { found, seen }
+}
+fn subtasks_of(s: Session): Json[]? {
+  const ticket = ticket_of(s) ?> { Some(t) => t, None => { return Some([]) } }
+  return call("kanban::ticket::list", { parent_id: ticket }) ?> { Ok(v) => Some(items_of(v, "tickets")), Err(_) => None }
+}
+/// The size that the harness says for this turn and step. Without one it is guessed from the last messages, and the guess stays
+/// for as long as the turn is at this step.
+fn context_of(session: String, status: HarnessStatus?, messages: Json[]): Int {
+  const at = status.then(turn_of).filter(t => t != "")
+  const size = status.then(s => s.context).map(c => c.total)
+  const key = "${at.or("")}:${status.then(s => s.step).map(s => "${s}").or("")}:${size.is_some()}"
+  const kept = Contexts.get(session).filter(c => at.is_some() && c.key == key)
+  const total = kept.map(c => c.total).or(size.filter(_ => at.is_some()).or(guessed_size(messages)))
+  Contexts.set(session, { key, total })
+  return total
+}
+fn guessed_size(messages: Json[]): Int = messages.map(m => {
+  const chars = content_of(m).map(b => maybe(b, "text").or_else(() => b.text()).char_count()).sum()
+  return (chars + 3) / 4
+}).sum()
+fn content_of(m: Json): Json[] = m.get("message").map(m => items_of(m, "content")).or([])
+fn role_of(m: Json): String = m.get("message").map(m => word(m, "role")).or("")
+
+fn text_in(m: Json): String = content_of(m).filter(b => word(b, "type") == "text").map(b => word(b, "text")).join(" ").replace_match(r"\s+", " ").trim()
+fn last_assistant(messages: Json[]): String = messages.filter(m => role_of(m) == "assistant").map(text_in).filter(t => t != "").last().or("")
+/// The last message is of the agent, and asks something: it may wait for a reply.
+fn ends_with_question(messages: Json[]): Bool = messages.filter(m => m.get("message").or(null) != null).last() ?> {
+  Some(m) if role_of(m) == "assistant" => text_in(m).matches(r"\?[\s*_`'\x22)\]]*$")
+  _ => false
+}
+
+/// A run that just began on an old card made progress when it began.
+fn last_progress(s: Session, card: Json?, subtasks: Json[]): Int {
+  if card == None && subtasks.is_empty() { return s.updated_at }
+  return subtasks.concat([card].compact()).map(t => time_of(t, "updated_at")).concat([s.created_at]).max().or(0)
+}
+/// It waits for something that has no end, nobody works for it, and nothing moved for too long.
+fn is_stalled(r: Root, progress: Int, at: Int, after: Int): Bool =
+  r.session.status == "done" && r.running_children == 0 && r.status.open_asks.or(0) + r.child_asks == 0 && is_observing(r.status) &&
+  !observers_of(r.status).or([]).any(o => o.expires_at.then(e => e).or(0) > at) && at - progress >= after
+
+fn test_root(status: String, over: HarnessStatus): Root = {
+  session: { id: "s", title: "Run", status, kind: "user", created_at: 0, updated_at: 0, metadata: {} }, status: over,
+  subtasks: Some([]), running_children: 0, child_asks: 0, below: [], last_assistant: "", ends_with_question: false, context_size: 0,
+}
+test "a run stalls when it waits without an end" {
+  const waits: HarnessStatus = { session_id: "s", status: "completed", observing: Some(true), observers: Some([{ created_at: 1, expires_at: Some(None) }]) }
+  const r = test_root("done", waits)
+  const late = 31 * 60000
+  expect is_stalled(r, 0, late, 30 * 60000)
+  expect !is_stalled(Root { ..r, running_children: 1 }, 0, late, 30 * 60000)
+  expect !is_stalled(Root { ..r, child_asks: 1 }, 0, late, 30 * 60000)
+  expect is_stalled(Root { ..r, status: HarnessStatus { ..waits, observers: Some([]) } }, 0, late, 30 * 60000)
+  expect !is_stalled(Root { ..r, status: HarnessStatus { ..waits, observers: Some([{ created_at: 1, expires_at: Some(Some(late + 1)) }]) } }, 0, late, 30 * 60000)
+  // A harness from before sends only the old names.
+  const old: HarnessStatus = { session_id: "s", status: "completed", expects_wake: Some(true), armed_wakes: Some([{ created_at: 1 }]) }
+  expect is_observing(old) && observers_of(old).map(o => o.len()) == Some(1)
+}
+fn test_message(role: String, text: String): Json = { entry_id: "e", message: { role, content: [{ type: "text", text }] } }
+test "what the agent said last, and whether it asks" {
+  expect last_assistant([test_message("assistant", "One.\n two"), test_message("user", "x")]) == "One. two"
+  expect ends_with_question([test_message("user", "x"), test_message("assistant", "Shall I **go?**")])
+  expect !ends_with_question([test_message("assistant", "Shall I?"), test_message("user", "yes")]) && !ends_with_question([])
+  expect guessed_size([test_message("assistant", "12345")]) == 2
+}

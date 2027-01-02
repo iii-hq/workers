@@ -16,6 +16,8 @@ What differs:
 - **Programs run in the `shell` worker** (`src/programs.iii`), in calls that nobody can observe. `/bin/sh` takes every variable
   away that the entry does not name and that is not one of the nine basic ones, and then becomes the program. Without a `cwd`
   it starts in the folder of the shell worker. Whether a folder is missing is told in the words of the shell worker.
+- **`PATH`, `HOME`, `LD_*`, `NODE_OPTIONS` and the like in the `env` of an entry** keep a program from starting: the shell worker refuses
+  them (`S210`), and the state of the server says so. The Rust worker starts the program itself and passes them on.
 - **Two connections.** The functions of the servers (`mcp::<server>::<tool>`), and those of this worker that nobody may
   observe or that look at who calls, are registered by `src/mesh.iii` over a connection of its own. They belong to a worker
   `mcp-client-link`, and are not in `interface.json`.

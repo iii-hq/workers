@@ -1,0 +1,300 @@
+// The end of a turn, whichever it is, and what follows it. Whoever calls these holds the turn of the session.
+
+type StepDone = {
+  session_id: String,
+  status: TurnStatus,
+  next_step: Whole?,
+  /// True when a redelivered/stale step was acked and dropped.
+  skipped: Bool,
+}
+fn step_skipped(session_id: String): StepDone = { session_id, status: Running, skipped: true }
+fn step_done(r: TurnRecord): StepDone = { session_id: r.session_id, status: r.status, skipped: false }
+fn step_goes_on(r: TurnRecord): StepDone = { session_id: r.session_id, status: Running, next_step: Some(Whole(r.step)), skipped: false }
+fn origin_of(turn_id: String): Json = { turn_id }
+
+/// Stores the next step, and puts it into the queue.
+fn advance(r: TurnRecord): StepDone throws HarnessError execution { in_order } {
+  const next = { ..r, step: r.step + 1, status: TurnStatus::Running, updated_at: now() }
+  put_turn(next)
+  write_phase(next, "queueing next step")
+  enqueue_step(next, next.step)
+  return step_goes_on(next)
+}
+/// A session that still observes something ends its exchange with a later turn.
+fn turn_is_terminal(r: TurnRecord): Bool {
+  const going = guard_owner(r.session_id) ?> { Ok(o) => o != None, Err(_) => false }
+  return going || !session_observing(r.session_id, r.created_at, r.fired_observers)
+}
+/// A session that can't be asked counts as being deleted.
+fn is_or_may_be_going(session_id: String): Bool = guard_owner(session_id) ?> {
+  Ok(o) => o != None
+  Err(e) => {
+    log.warn("deletion guard lookup failed after completion; resolving the parent as cancelled", { session_id, error: e.message })
+    true
+  }
+}
+fn ended_as(r: TurnRecord, terminal: Bool, result: Json?, error: String?, reason: String?): TurnEnded throws HarnessError = {
+  session_id: r.session_id, turn_id: r.turn_id, status: r.status, terminal, open_asks: open_asks(r.session_id), result, result_error: error, reason,
+  parent: r.parent, shown_under: r.display_parent_session_id, context: r.context_snapshot, account: r.account,
+}
+/// The turn is over already: what can't be stored now only costs its mark.
+fn put_or_warn(r: TurnRecord, what: String) { put_turn(r) ?> { Ok(_) => {}, Err(e) => log.warn(what, { session_id: r.session_id, error: e.message }) } }
+fn resolve_own_parent(r: TurnRecord, status: String, result: Json?, reason: String?) { r.parent ?> { Some(p) => { resolve_parent(p, status, result, reason) }, None => {} } }
+
+// ── completed
+
+fn finalize_completed(turn_: TurnRecord, result: Json?): StepDone throws HarnessError execution { in_order } {
+  if is_fired(turn_.turn_id) || guard_owner(turn_.session_id) != None { return finalize_cancelled(turn_, "cancelled by user") }
+  const first = drain_at_end(autocompact_at_end(turn_), None)
+  const done = { ..slim({ ..first.record, status: TurnStatus::Completed, result, result_error: None, updated_at: now() }), continues: first.has_more }
+  put_turn(done)
+  clear_cancel(done.turn_id)
+  const late = drain_at_end(done, None)
+  const continues = first.has_more || late.has_more
+  const drained = { ..late.record, continues }
+  if late.has_more && !first.has_more { put_or_warn(drained, "could not mark the finished turn as continuing") }
+  record_summary_reply(drained)
+  const terminal = !continues && turn_is_terminal(drained)
+  const r = if terminal { { ..drained, exchange_finished: true } } else { drained }
+  if terminal { put_or_warn(r, "could not mark the finished turn's exchange as over") }
+  finish_extraction(r, terminal)
+  project_status(r)
+  child_completed(r, terminal)
+  emit_completed(ended_as(r, terminal, result, None, None))
+  report_usage(r, r.stop_reason.filter(s => s == "max_turns").or("completed"), None)
+  title_after_turn(r, terminal)
+  if r.parent != None { if is_or_may_be_going(r.session_id) { resolve_own_parent(r, "cancelled", None, Some("cancelled by user")) } else { resolve_own_parent(r, "completed", result, None) } }
+  if continues { reseed_or_suspect(r) }
+  deletion_moved()
+  return step_done(r)
+}
+
+// ── failed
+
+fn finalize_failed(turn_: TurnRecord, message: String, f: TurnTrouble): StepDone throws HarnessError execution { in_order } {
+  withdraw_limits_cards(turn_)
+  const first = drain_at_end(turn_, Some(f))
+  const say = advice(message, f)
+  const over = !first.has_more && turn_is_terminal(first.record)
+  const failed = slim({
+    ..first.record, status: TurnStatus::Failed, exchange_finished: over, continues: first.has_more, result_error: Some(say.summary), failure: Some(kept_failure(first.record, f)), updated_at: now(),
+  })
+  log.error("turn failed", { session_id: failed.session_id, turn_id: failed.turn_id, code: f.code, phase: f.phase, retryable: f.retryable, error: f.detail.or(message) })
+  put_terminal_turn(failed)
+  const late = drain_at_end(failed, Some(f))
+  const follows = late.has_more && !first.has_more
+  const terminal = over && !follows
+  const r = if follows { { ..late.record, exchange_finished: false, continues: true } } else { late.record }
+  if follows { put_or_warn(r, "could not mark the failed turn as continuing") }
+  finish_extraction(r, terminal)
+  clear_cancel(r.turn_id)
+  append_custom(r.session_id, "error", error_row(r, message, f, say), "e_${r.turn_id}_error", Some(origin_of(r.turn_id))) ?> { Ok(_) => {}, Err(_) => {} }
+  project_status(r)
+  child_completed(r, terminal)
+  emit_completed(ended_as(r, terminal, r.result, Some(say.summary), Some(say.summary)))
+  report_usage(r, "failed", Some(failure_class(f)))
+  resolve_own_parent(r, "failed", r.result, Some(say.summary))
+  if r.continues { reseed_or_suspect(r) }
+  deletion_moved()
+  return step_done(r)
+}
+fn error_row(r: TurnRecord, message: String, f: TurnTrouble, say: Advice): Json {
+  const detail = f.detail.or(message)
+  const provider: Json = if f.provider == None { r.options.provider } else { f.provider }
+  const row: Json = {
+    status: "error", summary: say.summary, reason: detail, code: f.code, class: failure_class(f), message, detail, provider, model: f.model.or(r.options.model),
+    retryable: f.retryable, phase: f.phase, partial_result_available: r.result != None,
+    recovery: { attempted: r.transient_resumes, max_attempts: r.options.max_transient_resumes, outcome: if r.transient_resumes > 0 { "exhausted" } else { "not_attempted" } },
+    next_actions: say.next_actions, artifacts: { session_id: r.session_id, turn_id: r.turn_id }, timestamp: now(),
+  }
+  return row.also("details", r.failure.then(x => x.details))
+}
+/// The first step never came into the queue. Best effort: the look for lost turns is behind it.
+fn fail_unenqueued_turn(r: TurnRecord, why: String) {
+  finalize_failed({ ..r, sends: [] }, "could not schedule the turn: ${why}", enqueue_failure()) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("failed to finalize a turn whose first step could not be enqueued", { session_id: r.session_id, turn_id: r.turn_id, error: e.message })
+  }
+}
+/// After an error that no step expected. A turn that is over stays as it is.
+fn fail_turn(session_id: String, turn_id: String, reason: String): StepDone throws HarnessError execution { in_order } {
+  using t = turn(session_id) then t.give()
+  const found = get_turn_unhydrated(session_id)
+  return found.filter(r => r.turn_id == turn_id && !is_over(r.status)) ?> { Some(r) => finalize_failed(r, reason, internal_failure()), None => step_skipped(session_id) }
+}
+
+// ── stopped
+
+fn finalize_cancelled(turn_: TurnRecord, reason: String): StepDone throws HarnessError execution { in_order } {
+  withdraw_limits_cards(turn_)
+  const at = later_of(turn_.stopped_at, last_stopped_at(turn_.turn_id)).or(turn_.written_at.or(0) + 1)
+  const stopped = noting_what_waits({ ..turn_, stopped_at: Some(at) })
+  if stopped.written_after_stop() { append_stopped_notice(stopped) }
+  const first = drain_at_end(stopped, None).record
+  drop_own_reports(first.session_id)
+  const continues = answers_next(first)
+  const over = !continues && turn_is_terminal(first)
+  const ended = slim({ ..first, status: TurnStatus::Cancelled, continues, exchange_finished: over, updated_at: now() })
+  put_turn(ended)
+  append_stopped_notice(ended)
+  const late = drain_at_end(ended, None).record
+  const follows = !continues && answers_next(late)
+  const r = if follows { { ..late, continues: true, exchange_finished: false } } else { late }
+  const terminal = over && !follows
+  if follows { put_or_warn(r, "could not mark the stopped turn as continuing") }
+  finish_extraction(r, terminal)
+  project_status(r)
+  emit_completed(ended_as(r, terminal, None, None, Some(reason)))
+  child_completed(r, terminal)
+  report_usage(r, "cancelled", None)
+  resolve_own_parent(r, "cancelled", None, Some(reason))
+  if r.continues { answer_after_stop(r) }
+  clear_cancel(r.turn_id)
+  deletion_moved()
+  return step_done(r)
+}
+/// A person wrote after the stop.
+fn answers_next(r: TurnRecord): Bool = r.written_after_stop() && (guard_owner(r.session_id) ?> { Ok(o) => o == None, Err(_) => true })
+/// The drain takes it out of the queue: a process that dies before the end is written finds it here.
+fn noting_what_waits(r: TurnRecord): TurnRecord {
+  const waiting = list_queued(r.session_id) ?> { Ok(all) => all, Err(e) => { return not_noted(r, e) } }
+  const noted = with_written(r, waiting)
+  if noted != r && noted.written_after_stop() { put_turn(noted) ?> { Ok(_) => {}, Err(e) => { not_noted(r, e) } } }
+  return noted
+}
+fn not_noted(r: TurnRecord, e: Failure): TurnRecord {
+  log.warn("could not note what waits for a stopped turn", { session_id: r.session_id, error: e.message })
+  return r
+}
+fn answered_or_cancelled(r: TurnRecord) throws HarnessError { if r.written_after_stop() { redeliver_finished(r) } else { cancel_continuation(r) } }
+/// The turn is final. Its record keeps the promise, so a lost step finds it again.
+fn answer_after_stop(turn_: TurnRecord) {
+  const r = { ..turn_, stopped_at: later_of(turn_.stopped_at, last_stopped_at(turn_.turn_id)) }
+  answered_or_cancelled(r) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("could not start the turn of a message sent after a stop", { session_id: r.session_id, error: e.message })
+  }
+}
+/// Without it the conversation would just end in the middle of a thought.
+fn append_stopped_notice(r: TurnRecord) {
+  append_custom(r.session_id, "notice", { reason: "stopped", message: "stopped by user." }, "e_${r.turn_id}_stopped", Some(origin_of(r.turn_id))) ?> { Ok(_) => {}, Err(_) => {} }
+}
+/// The stop came before the next turn was started: the message waits in the conversation for the next send.
+fn cancel_continuation(turn_: TurnRecord) throws HarnessError execution { in_order } {
+  const r = { ..turn_, continues: false, abort: true, owes_completion: true }
+  stored_and_ended(r) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      suspect_unenqueued(r.session_id, r.turn_id, r.step)
+      throw e
+    }
+  }
+}
+fn stored_and_ended(r: TurnRecord) throws HarnessError execution { in_order } {
+  put_turn(r)
+  end_stopped_exchange(r)
+}
+
+// ── a stopped exchange whose last observer is gone
+
+/// Its turn ended and left the outcome to a later one that will not come. The observer is gone already, so nothing else comes back to this: it is tried again aside.
+fn finish_stopped_exchange(session_id: String, turn_id: String) {
+  try_finish_stopped(session_id, turn_id) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.warn("could not end a stopped exchange; retrying", { session_id, turn_id, error: e.message })
+      finish_stopped_later(session_id, turn_id) with { wait: false }
+    }
+  }
+}
+fn finish_stopped_later(session_id: String, turn_id: String) execution { in_order } {
+  for pause in [1000, 2000, 4000, 8000] {
+    sleep(pause)
+    try_finish_stopped(session_id, turn_id) ?> { Ok(_) => { return }, Err(e) => log.warn("could not end a stopped exchange", { session_id, turn_id, error: e.message }) }
+  }
+}
+fn try_finish_stopped(session_id: String, turn_id: String) throws HarnessError execution { in_order } {
+  using t = turn(session_id) then t.give()
+  const found = get_turn_unhydrated(session_id)
+  found.filter(r => r.turn_id == turn_id && is_over(r.status) && !r.exchange_finished) ?> { Some(r) => { end_stopped_exchange(r) }, None => {} }
+}
+/// False while an observer is left: its going ends the exchange. The event comes before the last mark, since whoever waits for it would wait for ever.
+fn end_stopped_exchange(turn_: TurnRecord): Bool throws HarnessError execution { in_order } {
+  if bindings_of(turn_.session_id).any(b => is_active_observer(b)) {
+    if turn_.owes_completion { put_turn({ ..turn_, owes_completion: false }) }
+    return false
+  }
+  const r = if turn_.status == TurnStatus::Completed { { ..turn_, status: TurnStatus::Cancelled, updated_at: now() } } else { turn_ }
+  if r != turn_ { put_turn(r) }
+  if r.status == TurnStatus::Cancelled {
+    append_stopped_notice(r)
+    project_status(r)
+  }
+  emit_completed(ended_as(r, true, None, r.result_error, Some("cancelled by user")))
+  child_completed(r, true)
+  put_turn({ ..r, exchange_finished: true, owes_completion: false })
+  finish_extraction(r, true)
+  deletion_moved()
+  return true
+}
+
+// ── the turn after this one
+
+/// A finished turn that promises another, or has not told its end yet. Only a prompt that is gone for good ends the exchange; what can't be read now is tried again.
+fn redeliver_finished(r: TurnRecord) throws HarnessError execution { in_order } {
+  reseeded_or_settled(r) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      suspect_unenqueued(r.session_id, r.turn_id, r.step)
+      throw e
+    }
+  }
+}
+fn reseeded_or_settled(r: TurnRecord) throws HarnessError execution { in_order } {
+  if !r.continues {
+    if r.abort { end_stopped_exchange(r) } else { settle_unreseeded(r) }
+    return
+  }
+  thawed(r) ?> {
+    Ok(whole) => reseed(whole)
+    Err(e) => {
+      if !is_lost_body(e.message) { throw e }
+      log.warn("could not reload a finished turn to seed the one it promised", { session_id: r.session_id, error: e.message })
+      settle_unreseeded(r)
+    }
+  }
+}
+fn reseed_or_suspect(r: TurnRecord) {
+  reseed(r) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.warn("could not settle a finished turn whose reseed failed", { session_id: r.session_id, error: e.message })
+      suspect_unenqueued(r.session_id, r.turn_id, r.step)
+    }
+  }
+}
+/// Only after the end of this turn is stored: both have the same place.
+fn reseed(r: TurnRecord) throws HarnessError execution { in_order } {
+  seed_new(r.session_id, r.options, Some(r), { written_at: r.written_at }, lineage_of(r)) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.warn("reseed after finalize drain failed; a parked notification may be stranded", { session_id: r.session_id, error: e.message })
+      settle_unreseeded(r)
+    }
+  }
+}
+/// No other turn came, so this one tells its end now.
+fn settle_unreseeded(turn_: TurnRecord) throws HarnessError execution { in_order } {
+  const current = get_turn_unhydrated(turn_.session_id)
+  if current.map(c => c.turn_id) != Some(turn_.turn_id) { return }
+  const open = { ..turn_, continues: false, owes_completion: true }
+  const terminal = turn_is_terminal(open)
+  const r = { ..open, exchange_finished: terminal }
+  put_turn(r)
+  finish_extraction(r, terminal)
+  const error = r.result_error.filter(_ => r.status == TurnStatus::Failed)
+  emit_completed(ended_as(r, terminal, r.result, error, error))
+  child_completed(r, terminal)
+  put_turn({ ..r, owes_completion: false })
+  deletion_moved()
+}

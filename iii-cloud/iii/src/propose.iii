@@ -1,0 +1,68 @@
+// What the person may confirm about a deployment: it is looked up here, and nothing is changed.
+
+enum ProposeAction { Rollback "rollback", Cancel "cancel", Retry "retry" }
+type ProposalDeployment = {
+  id: String,
+  number: Int,
+  sha: String,
+  message: String?,
+  /// The cloud's status: queued, in_progress, needs_action, ready, failed, replaced or canceled.
+  status: String,
+  /// When the deployment ended, if it did.
+  finished_at: String?,
+}
+/// What a rollback brings back and what stays, as iii cloud's preview says.
+type ProposalPreview = { returns: String[] = [], stays: String[] = [], side_effects: String[] = [], queue: String? }
+/// A proposal the person confirms on the card in the chat. Nothing was changed in iii cloud.
+type Proposal = {
+  action: ProposeAction,
+  environment_id: String,
+  environment: String,
+  project: String,
+  deployment: ProposalDeployment,
+  /// What the environment serves now; null when nothing is live.
+  serving: ProposalDeployment?,
+  /// A rollback's preview; null for cancel and retry.
+  preview: ProposalPreview?,
+}
+fn proposal_deployment(d: Json): ProposalDeployment? = Some({ id: text_at(d, "id")?, number: d.get("number").then(n => n.int())?, sha: text_in(d, ["commit", "sha"])?, message: text_in(d, ["commit", "message"]), status: text_at(d, "status")?, finished_at: text_at(d, "finished_at") })
+fn must_read(d: Json): ProposalDeployment throws No = proposal_deployment(d) ?> { Some(d) => d, None => throw cloud_fault("iii cloud answered a deployment this worker can't read.") }
+/// Why the deployment can't take the action.
+fn why_not(action: ProposeAction, d: ProposalDeployment, env: String, serving: String?): WorkerError? = action ?> {
+  Rollback => if serving == Some(d.id) { Some(trouble("ALREADY_LIVE", "#${d.number} is already what ${env} serves, so there is nothing to roll back.")) } else { if ["ready", "replaced"].contains(d.status) { None } else { Some(trouble("NOT_A_ROLLBACK_TARGET", "#${d.number} never went live on ${env} (it is ${d.status}), so it can't be rolled back to.")) } }
+  Cancel => if ["queued", "in_progress", "needs_action"].contains(d.status) { None } else { Some(trouble("NOT_RUNNING", "#${d.number} is not running or waiting on ${env} (it is ${d.status}), so there is nothing to cancel.")) }
+  Retry => if ["failed", "canceled"].contains(d.status) { None } else { Some(trouble("NOT_RETRYABLE", "#${d.number} did not fail or get canceled on ${env} (it is ${d.status}), so there is nothing to retry.")) }
+}
+
+/// Prepare a rollback, a cancel or a retry of one deployment for the person to confirm. It only reads (GET) and changes nothing in iii cloud: it checks the deployment can take the action, and answers the proposal (action, environment, project, the deployment, what serves now, and for a rollback what comes back and what stays) or an error with a code and a message to repeat to the person (ALREADY_LIVE, NOT_A_ROLLBACK_TARGET, NOT_RUNNING, NOT_RETRYABLE). The chat draws a card from the answer, and the person confirms there, on the page; you never do. Say the confirmation waits on the card, never that it was done.
+export fn propose(
+  action: ProposeAction,
+  /// The environment the deployment belongs to.
+  environment_id: String,
+  /// The deployment to roll back to, cancel or retry.
+  deployment_id: String,
+): Proposal throws No misread (why) => invalid(why) execution { unobservable } {
+  const p = in_use() ?> { Some(p) => p, None => throw no_project() }
+  const env = p.environments.find(e => e.id == environment_id) ?> { Some(e) => e, None => throw invalid("no such environment in this project") }
+  const key_team = connection().api_key.map(k => k.team_id)
+  const team = (if p.team != None { p.team.map(t => t.id) } else { key_team }) ?> { Some(t) => t, None => throw no_project() }
+  if !deployment_id.matches("^[0-9A-Fa-f-]*$") { throw invalid("deployment_id is not a deployment id") }
+  const base = "/teams/${team}/environments/${env.id}/deployments"
+  const found = read_cloud(get("${base}/${deployment_id}"))
+  const d = must_read(found)
+  if text_at(found, "environment_id").map(e => e != env.id).or(false) { throw invalid("that deployment belongs to another environment") }
+  const live = read_cloud(get(base)).get("deployments").or([]).items().find(x => x.get("current").then(c => c.bool()) == Some(true))
+  const serving: ProposalDeployment? = live ?> { Some(l) => Some(must_read(l)), None => None }
+  why_not(action, d, env.name, serving.map(s => s.id)) ?> { Some(t) => throw no(t), None => {} }
+  const preview = if action == ProposeAction.Rollback { Some(rollback_preview("${base}/${d.id}/rollback")) } else { None }
+  return { action, environment_id: env.id, environment: env.name, project: p.cloud_project.map(c => c.name).or(p.repository), deployment: d, serving, preview }
+}
+fn rollback_preview(path: String): ProposalPreview throws No = read_cloud(get(path)).read<ProposalPreview>() ?> { Some(p) => p, None => throw cloud_fault("iii cloud answered a rollback preview this worker can't read.") }
+
+test "what a deployment can't take" {
+  const d: ProposalDeployment = { id: "a", number: 7, sha: "abc", message: None, status: "replaced", finished_at: None }
+  expect why_not(Rollback, d, "dev", Some("b")) == None
+  expect why_not(Rollback, d, "dev", Some("a")).map(t => t.code) == Some("ALREADY_LIVE")
+  expect why_not(Cancel, d, "dev", None).map(t => t.message) == Some("#7 is not running or waiting on dev (it is replaced), so there is nothing to cancel.")
+  expect why_not(Retry, { ...d, status: "canceled" }, "dev", None) == None
+}

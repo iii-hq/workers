@@ -1,0 +1,143 @@
+// What the Rust worker does and this one not yet: the accounts of Claude Code and Codex, their usage, what sub-agents do, and
+// installing tmux. Each says so, and nothing is made up.
+
+fn missing(id: String): Refusal = refused("${id} is not there yet in this tmux worker written in iii; the one in Rust has it")
+
+/// Choose the Claude Code account of a pane: `global` follows the global account (it runs on ~/.claude and switches with it, with no restart), an account id pins the pane there (on ~/.claude while that account is global, on its folder otherwise). `global` with `over_project: false` gives the pane back to the project of its folder (the one the pane was opened for): pinned to the project's account, or following the global one when no project there pins one. When the harness, which keeps the projects, does not say, nothing changes and the error is one JSON object `{code: "accounts_unavailable", message, retry: true}`; nor when the pane was started again in another folder meanwhile: `{code: "folder_changed", message, retry: true}`. When Claude Code has to run elsewhere for that (the account must be signed in), it moves: it stops and starts again there, resuming its conversation (copied there if the account doesn't share conversations). Pinning a pane on ~/.claude to the account that is global now restarts nothing. An idle pane moves now (looked at again right before it stops); one that is working or waiting moves once its turn ends (`after_turn`). Choosing what it already is changes no process, and cancels a move that waits (`cancelled`).
+export fn panes_account as "panes::account"(
+  /// `global` (follow the global account) or an account id (pin to it).
+  account: String,
+  /// Pane id, e.g. `%5`.
+  pane: String,
+  /// With `account: global`: `false` gives the pane back to its folder's project, whose account it is then pinned to (the global one when no project pins any). `true`, or nothing, follows the global account, whatever a project says.
+  over_project: Bool?,
+): Json throws Refusal { throw missing("tmux::panes::account") }
+
+/// What one sub-agent of the agent in a pane (Claude Code or Codex) has done so far, from the transcript the agent keeps on disk: the task it was given, what it wrote and reasoned, the tools it called and what they returned, oldest first. Works while the sub-agent runs (`working`) and after it finished, as long as the agent runs. Read-only.
+export fn subagents_transcript as "subagents::transcript"(
+  /// Pane id of the agent, e.g. `%5`.
+  pane: String,
+  /// The sub-agent's id, from `agent.subagents[].id` in `tmux::sessions::list`.
+  subagent: String,
+  /// The most items returned, the latest ones: 200 when absent, at most 1000.
+  limit: Int?,
+): Json throws Refusal { throw missing("tmux::subagents::transcript") }
+
+/// Install the tmux program on this computer, in the background, and answer at once: the system's package manager when this user may run it without a password (Homebrew, MacPorts, apt, dnf, pacman, zypper, apk), otherwise tmux's official build into ~/.local/bin. Starting during a run joins it. Poll tmux::install::status.
+export fn install as "install"(): Json throws Refusal { throw missing("tmux::install") }
+
+/// Where tmux::install is: idle (nothing ran since the worker started), running with its step, label and hints, succeeded with the path and version, or failed with one sentence and the log.
+export fn install_status as "install::status"(): Json throws Refusal { throw missing("tmux::install::status") }
+
+/// The weekly usage of Claude Code (per account: 5-hour window, week, per-model weeks, each with when it resets) and of Codex (plan, 5-hour window, week, credits), with the Claude Code accounts, the global one, the rules and any suggestion. The same object the live feed carries as `usage`. Readings are at most five minutes old while the app watches; refresh asks again now (at most once a minute per account). Never returns a token: only the internal tmux::accounts::credential does.
+export fn usage_read as "usage::read"(
+  /// Read every signed-in account again now instead of returning the latest readings (each account at most once a minute).
+  refresh: Bool?,
+): Json throws Refusal { throw missing("tmux::usage::read") }
+
+/// The Claude Code spend on account `account` outside the Chat since `since_ms` (tmux windows and any other Claude Code on this computer), as tokens by model (`input`, `output`, `cache_read`, `cache_write`, `messages`), from Claude Code's own transcripts. A session tmux ran in a pane counts for that pane's account at each reply's time (or, on ~/.claude, the account global then); any other session counts for the account that was global when it replied (`global_history`), and `attributed` says how many replies were counted that way. Each reply counts once, by its message id (else its request id), wherever its transcript was copied. Read when asked, only what Claude Code added since the last read, counted by the minute, and kept five minutes (`as_of_ms`). `global` names the account global now. Token counts only; never a token. Errors are one JSON object `{code, message}`: `unknown_account`.
+export fn usage_claude_outside as "usage::claude_outside"(
+  /// An account id, or `global` for the account global now.
+  account: String,
+  /// Count replies from this time on (milliseconds since the epoch), e.g. the account's week start: its `week.resets_at_ms` minus seven days.
+  since_ms: Int,
+): Json throws Refusal { throw missing("tmux::usage::claude_outside") }
+
+/// The Claude Code accounts on this computer: each one's name, colour, config folder, email, plan, whether it is signed in, the Claude Code panes using it and its latest usage reading; which one is global (the sign-in of ~/.claude, what every Claude Code that isn't pinned uses, plain `claude` included); a switch waiting for windows or sessions outside tmux on the new account's folder to finish their turn (`pending_global`), how long a session may take to notice a switch (`switch_delay_s`), the rules for when the global account runs low, any suggestion, the latest switch and `global_history` (who was global since when: the account global before the oldest change kept, at `at_ms` 0, then the last 49 changes). Without `accounts.json` there is one account, `default`. Never a token.
+export fn accounts_list as "accounts::list"(): Json throws Refusal { throw missing("tmux::accounts::list") }
+
+/// Add a Claude Code account: a config folder of its own (CLAUDE_CONFIG_DIR) under the accounts folder, sharing with ~/.claude what `shared` names (settings, extensions, plugins, conversations; all of them by default) through links. It starts signed out: tmux::accounts::login_start signs it in.
+export fn accounts_add as "accounts::add"(
+  /// `blue`, `green`, `violet`, `orange` or `pink`.
+  color: String,
+  /// What people call it, e.g. `Personal`; its id is made from it.
+  name: String,
+  /// What it shares with ~/.claude: `settings` (settings.json, CLAUDE.md, keybindings.json), `extensions` (skills, agents, commands, output styles), `plugins` (plugins, and a copy of the MCP servers), `conversations` (projects, history, todos, plans). Default: all four.
+  shared: String[]?,
+): Json throws Refusal { throw missing("tmux::accounts::add") }
+
+/// Rename or recolour a Claude Code account, or change what it shares with ~/.claude (links are made for groups added and the worker's links removed for groups dropped; files of the account's own are never touched).
+export fn accounts_update as "accounts::update"(
+  /// Account id.
+  account: String,
+  /// New colour: `blue`, `green`, `violet`, `orange` or `pink`.
+  color: String?,
+  /// New name.
+  name: String?,
+  /// What it shares from now on (see tmux::accounts::add). Not for `default`.
+  shared: String[]?,
+): Json throws Refusal { throw missing("tmux::accounts::update") }
+
+/// Take a Claude Code account off the list. Not the built-in account (`default`), the global one, nor one a switch waits to make global. Claude Code panes on its folder keep running. A sign-in of it from the app stops. With delete_files, its folder (sign-in, history of its own) is deleted too, never what its links point at; refused while Claude Code runs on it (a pane, or a sign-in until its Claude Code is gone). With only_if_signed_out (for a caller that cleans up without asking anybody), an account that holds a sign-in stays whatever delete_files says; the error is then one JSON object `{code, message}`: `signed_in`, `signing_in` (a sign-in of it runs, or its Claude Code is still there; or one on ~/.claude, which may be for any account) or `unreadable` (nothing tells whether it holds one). The other refusals stay sentences.
+export fn accounts_remove as "accounts::remove"(
+  /// Account id.
+  account: String,
+  /// Delete its folder too (default false: the folder stays where it was).
+  delete_files: Bool?,
+  /// Remove it only if it holds no sign-in (default false), decided while nothing can sign it in: an account that holds one, or may, stays, and the error is one JSON object `{code, message}`.
+  only_if_signed_out: Bool?,
+): Json throws Refusal { throw missing("tmux::accounts::remove") }
+
+/// Make a Claude Code account the global one (it must be signed in), like /login: its sign-in moves into ~/.claude and the old global account's goes to that account's folder. Every Claude Code on ~/.claude that isn't pinned, started by the worker or by hand, uses the new account with its next message, without a restart (`following`; within `switch_delay_s` seconds on macOS). Windows pinned to the new account are restarted on ~/.claude and windows pinned to the old one on its folder, resuming their conversations (`restarted`; working ones after their turn: `after_turn`). While a window pinned to the new account is in a turn, or a Claude Code on its folder outside tmux (a background session such as the Chat's conversations on that account, `claude --bg` by hand, or Claude Code in a terminal) is working or waiting on the person for a permission or a dialog, the switch waits (`state: waiting`, `waiting_for`, `waiting_for_sessions` with each session's name and folder, `sessions_error` when they could not be listed, the snapshot's `pending_global`) and the worker finishes it once they are idle (idle sessions don't hold it, nor does one with only a command or a monitor left in the background: the Chat moves each conversation to ~/.claude at its next message; after 5 minutes of listings that only failed it goes on, and `last_switch.sessions_error` says why) (a failure that may pass is tried again; one that can't calls it off, and the panes it waited for say why in `move_error`); another switch replaces it, switching to the current global account cancels it. A window pinned to the old account that can't be moved stays on ~/.claude and follows the new account from then on (counted in `following`, with a `move_error`). Errors are one JSON object `{code, message, blocked_by?}` with `code` `not_signed_in`, `busy` (Claude Code is renewing its sign-in), `blocked` (a Claude Code on that account's folder can't be restarted: `blocked_by`), `owner_check_on`, `signing_in` (a sign-in from tmux::accounts::login_start runs on ~/.claude or on either account's folder: finish or cancel it first; the rules and a waiting switch go on after it) or `failed` (anything else).
+export fn accounts_global as "accounts::global"(
+  /// Account id.
+  account: String,
+): Json throws Refusal { throw missing("tmux::accounts::global") }
+
+/// Move the idle Claude Code panes using account `from` (on its folder, or on ~/.claude when it is the global one) to account `to` and pin them there, resuming their conversations: those that follow the global account, are pinned to `from` or were started by hand (never those pinned elsewhere, nor working or waiting ones).
+export fn accounts_move_idle as "accounts::move_idle"(
+  /// Account id they run on.
+  from: String,
+  /// Account id to move them to.
+  to: String,
+): Json throws Refusal { throw missing("tmux::accounts::move_idle") }
+
+/// Change the rules for when the global Claude Code account runs low (what is left out stays): mode `off`, `suggest` (a suggestion in the feed) or `switch` (the worker makes another account global by itself, even with the app closed, and leaves `last_switch`; never one with Claude Code working on its folder); `at` `week_80`, `week_90` or `limit`; `five_hour` also acts when the 5-hour window is full; `back_after_reset` switches back once the old account's window resets; `order` the accounts to try first, then the one with most room this week.
+export fn accounts_rules as "accounts::rules"(
+  /// `week_80`, `week_90` or `limit`.
+  at: Json?,
+  /// Switch back once the old account's window resets.
+  back_after_reset: Bool?,
+  /// Also act when the 5-hour window is full.
+  five_hour: Bool?,
+  /// `off`, `suggest` or `switch`.
+  mode: Json?,
+  /// Account ids to try first, in order.
+  order: String[]?,
+): Json throws Refusal { throw missing("tmux::accounts::rules") }
+
+/// "Not now" on a suggestion to switch the global account: no suggestion from that account for that reason until its window resets or it runs lower (week 80 % → 90 % → 5-hour window full → week limit).
+export fn accounts_dismiss as "accounts::dismiss"(
+  /// The suggestion's `id`.
+  suggestion: String,
+): Json throws Refusal { throw missing("tmux::accounts::dismiss") }
+
+/// Start signing a Claude Code account in: runs `claude auth login` (with `--email` when the account has one) on the account's folder, or on ~/.claude for the global account, in a hidden terminal (no tmux window), and answers with the sign-in link (`url`) once Claude Code printed it. The page it opens shows a code to pass to tmux::accounts::login_code. `browser`: `none` (the default) keeps Claude Code from opening a browser on this computer; `host` lets it, for an app running on this computer: coming back from that page finishes the sign-in with no code (`browser_url` is the link it opened; only this answer carries it, never the feed or tmux::accounts::list). `host` fails when nothing here can open a browser (no BROWSER, and no xdg-open with a display). The link works for 10 minutes (`expires_at_ms`); then Claude Code is stopped (a code being checked, or with `host` a return from the page, gets 15 seconds more to finish). A new start for the same account cancels the one under way, and one still starting answers `gone`. While a sign-in runs (or its Claude Code is still there), switching the global account away from or to the accounts it involves is refused (`signing_in`); while a switch left half-way is being settled, no sign-in starts on ~/.claude or on its two accounts. The feed's `logins` shows every sign-in under way (`waiting_code`, `checking`) and those that ended in the last minute (`done`, `failed`, `expired`). Signing in to another account on ~/.claude makes that one global (added when it is new). On macOS, Claude Code keeps the sign-in in the login Keychain, which only a worker running in the user's GUI session (a LaunchAgent, not an SSH or background shell) can write. Errors are one JSON object `{code, message}`: `failed`, or `gone` when a later start for the account replaced this one (or the account was removed, or the worker is stopping).
+export fn accounts_login_start as "accounts::login_start"(
+  /// Account id (`default` for the one `~/.claude` had at first).
+  account: String,
+  /// `none` (the default): no browser opens on this computer; `host`: Claude Code opens it here.
+  browser: Json?,
+): Json throws Refusal { throw missing("tmux::accounts::login_start") }
+
+/// Pass the code from the sign-in page to a sign-in under way (tmux::accounts::login_start), as `secret_code` (iii masks it in its traces) or `code`, one of them: its whitespace is taken out, and a code without Claude Code's shape (`<code>#<state>`) is refused (`invalid_code`) without reaching Claude Code. Then waits up to a minute for Claude Code to check it with Anthropic and answers `{state: "done", account}` (the account signed in; on ~/.claude the global one, which may be another account than asked for when the person signed in to it), or an error, one JSON object `{code, message}`: `invalid_code` (the sign-in still waits), `rejected` (Anthropic didn't accept the code; Claude Code ended, so a new link is needed: a code only works with the link it came from), `expired` (the 10 minutes ran out, also for a code typed after them), `gone` (no such sign-in, cancelled, replaced, its account removed, or over) or `failed` (anything else). A second call while a code is checked waits for the same outcome; a call after the sign-in ended answers how it ended while it is listed, then `gone`. `done` means a new sign-in is where it belongs (the account's folder, or ~/.claude taken in as the global account); Claude Code saying it signed in while the one there is still the one from before is `failed`. The code is never logged or kept.
+export fn accounts_login_code as "accounts::login_code"(
+  /// From tmux::accounts::login_start.
+  login_id: String,
+  /// The same code, in the clear in iii's traces.
+  code: String?,
+  /// The code the sign-in page shows (`<code>#<state>`), as copied: whitespace is taken out. Either this or `code`: iii masks a `secret_` field in its traces and logs.
+  secret_code: String?,
+): Json throws Refusal { throw missing("tmux::accounts::login_code") }
+
+/// Stop a sign-in under way (tmux::accounts::login_start): Claude Code is stopped and the sign-in leaves the feed's `logins`; a tmux::accounts::login_code waiting on it answers `gone`. Nothing happens for one that is over or unknown.
+export fn accounts_login_cancel as "accounts::login_cancel"(
+  /// From tmux::accounts::login_start.
+  login_id: String,
+): Json throws Refusal { throw missing("tmux::accounts::login_cancel") }
+
+/// Internal, for provider-claude-code; denied to agents and never called by the apps. Account `account`'s Claude Code access token, from where its sign-in lives now: ~/.claude for the global account, its folder for any other (the login Keychain on macOS). `account` is an account id, never `global`: resolve the global one with tmux::accounts::list first. When the token expires within five minutes, the worker renews it first, as Claude Code 2.1.332 does, and only then (a token without an expiry, or a sign-in that is not a Claude.ai one, is never renewed): under the swap gate and swap.lock (so no switch moves the sign-in under it), then Claude Code's own locks in that store (.oauth_refresh.lock, the legacy realpath(dir).lock, .storage-write.lock), it reads the sign-in again (a Claude Code may have renewed it), makes sure the store takes a write, renews it with its refresh token at Anthropic's token endpoint and writes it back to the same store, atomically; one renewal per account at a time. A renewal whose write fails is kept in memory, answered, and written again later. When the token still works, the answer waits 10 seconds at most for a renewal, which goes on. A refresh token Anthropic refused is never sent again; after any other failure the renewal is held back a minute. On macOS that write is the Keychain's, which needs the worker in the person's GUI session. While ~/.claude holds a sign-in by hand to another account, the global account answers `busy`. This is the only function that returns a token, and the worker renews no other. Errors are one JSON object `{code, message}`: `unknown_account`, `not_signed_in`, `token_expired` (Anthropic refused the refresh token, or the sign-in can't be renewed: sign in again), `busy` (Claude Code or a switch held the sign-in for more than 10 seconds, or a sign-in by hand is being taken in) or `failed` (anything else, e.g. Anthropic not reachable, or a store that takes no write, while the token no longer works). A token that still works for more than 10 seconds is answered instead of an error from the renewal.
+export fn accounts_credential as "accounts::credential"(
+  /// An account id (never `global`).
+  account: String,
+): Json throws Refusal metadata { internal: true } { throw missing("tmux::accounts::credential") }

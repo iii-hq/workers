@@ -1,0 +1,188 @@
+// Windows: made, chosen, renamed, moved and ended.
+
+type CreatedWindow = {
+  /// Session id.
+  session_id: String,
+  /// New window id, e.g. `@9`.
+  window_id: String,
+  /// New window index.
+  window_index: Int,
+  /// Its first pane id.
+  pane_id: String,
+  /// With `claude` or `codex`: the exact command the pane runs.
+  runs: String?,
+}
+/// Create a window in a tmux session. Optional name, working directory (default: the directory the session was created in), a shell command to run instead of the default shell, and whether to make it the current window (default true). With remain_on_exit, its pane stays once its program ends, dead, for tmux::panes::respawn to restart it. With `claude`, Claude Code starts in it: on the account asked for, else on the one the project of its folder is pinned to (as the harness says when the window opens; a pin changed later moves no window), else on the global one. When the harness does not say, no window is made and the error is one JSON object `{code: "accounts_unavailable", message, retry: true}`. With `codex`, Codex starts in it: on the Codex account asked for, else on the one the project of its folder is pinned to for Codex, else on the default account as it is now, in the folder the worker that holds the Codex accounts names (`env CODEX_HOME=<folder> codex`); an account whose folder it can't name opens nothing (the same JSON error when it doesn't answer), and with no such worker the default account is plain `codex`.
+export fn windows_create as "windows::create"(
+  /// Session id (`$5`) or exact name.
+  session: String,
+  /// Window name. No `:` or `.`.
+  name: String?,
+  /// Working directory, absolute or `~/…`. Defaults to the directory the session was created in (the home folder on tmux older than 3.2, which can't tell).
+  cwd: String?,
+  /// Shell command to run instead of the default shell.
+  command: String?,
+  /// Make it the session's current window (default true).
+  select: Bool?,
+  /// Keep its pane once its program ends, shown dead, so tmux::panes::respawn can restart it (default false: tmux closes it). On tmux before 3.0, which has no pane options, every pane of the window is kept.
+  remain_on_exit: Bool = false,
+  /// Start Claude Code on an account instead of `command` (not both): the worker builds the command (returned as `runs`) and marks the pane with its account.
+  claude: ClaudeLaunch?,
+  /// Start Codex on one of its accounts instead of `command` or `claude` (one of them): the worker builds the command (returned as `runs`) and marks the pane with its account (`@iii_codex_account`).
+  codex: CodexLaunch?,
+  ..
+): CreatedWindow throws Refusal {
+  const t = tmux()
+  const id = resolve_session(t, session)
+  let args = ["new-window", "-P", "-F", format_of(["#{session_id}", "#{window_id}", "#{window_index}", "#{pane_id}"])]
+  if select == Some(false) { args.push("-d") }
+  args = args.concat(["-t", "${id}:"])
+  name ?> { Some(n) => { check_name("window", n)
+    args = args.concat(["-n", new_window_name(t, n)]) }, None => {} }
+  const folder = cwd ?> { Some(c) => literal(folder_for(c)), None => "#{session_path}" }
+  no_accounts(claude, codex)
+  const out = ask(t, args.concat(["-c", folder]).concat(first_command(command, remain_on_exit)))
+  poke()
+  const f = made_line(out, 4)
+  if remain_on_exit { keep_when_done(t, f[3], command) }
+  return { session_id: f[0], window_id: f[1], window_index: number(f[2]), pane_id: f[3] }
+}
+
+type Located = { tmux: Tmux, session: String, window: String }
+fn locate(session: String, window: WindowArg): Located throws Refusal {
+  const t = tmux()
+  const id = resolve_session(t, session)
+  return { tmux: t, session: id, window: find_window(windows_of(t, id), id, window_ref(window)).id }
+}
+/// Make a window the current window of its session. Like tmux itself, every client attached to that session (your terminal included) switches to it.
+export fn windows_select as "windows::select"(
+  /// Session id (`$5`) or exact name.
+  session: String,
+  /// Window id (`@3`) or index.
+  window: WindowArg,
+  ..
+): {
+  /// Session id.
+  session_id: String,
+  /// Window id now current.
+  window_id: String,
+} throws Refusal {
+  const w = locate(session, window)
+  ask(w.tmux, ["select-window", "-t", "${w.session}:${w.window}"])
+  poke()
+  return { session_id: w.session, window_id: w.window }
+}
+/// Rename a tmux window.
+export fn windows_rename as "windows::rename"(
+  /// Session id (`$5`) or exact name.
+  session: String,
+  /// Window id (`@3`) or index.
+  window: WindowArg,
+  /// New name. No `:` or `.`.
+  name: String,
+  ..
+): {
+  /// Window id.
+  window_id: String,
+  /// New name.
+  name: String,
+} throws Refusal {
+  check_name("window", name)
+  const w = locate(session, window)
+  ask(w.tmux, ["rename-window", "-t", "${w.session}:${w.window}", "--", name_arg(w.tmux, name)])
+  poke()
+  return { window_id: w.window, name }
+}
+/// Kill a tmux window and every program running in its panes.
+export fn windows_kill as "windows::kill"(
+  /// Session id (`$5`) or exact name.
+  session: String,
+  /// Window id (`@3`) or index.
+  window: WindowArg,
+  ..
+): Killed throws Refusal {
+  const w = locate(session, window)
+  ask(w.tmux, ["kill-window", "-t", "${w.session}:${w.window}"])
+  poke()
+  return { killed: true }
+}
+
+/// Which side of another window one lands on. Both need tmux 3.2: before, `-a` meant something else, and could end the server.
+enum Side { Before, After }
+fn too_old(s: Side, version: String): String {
+  const word = if s == Before { "before" } else { "after" }
+  return "Moving a window ${word} another needs tmux 3.2 or later${if version == "" { "" } else { ", and this computer has tmux ${version}" }}."
+}
+fn move_sentence(code: String, m: String, side: Side?, version: String): String {
+  side ?> { Some(s) => if ["unknown flag", "unknown option", "usage:"].any(w => m.contains(w)) { return too_old(s, version) } else {}, None => {} }
+  if m.contains("sessions are grouped") { return "Those two sessions are grouped, so they already share their windows." }
+  return if m.contains("index in use") { "Another window took that place just now; move it again." } else { sentence(code, m) }
+}
+/// Move a window to another tmux session, after its last window or just before or after one of its windows (`before` / `after`, which need tmux 3.2 or later and also reorder a window inside its own session). The window keeps its id, panes and programs, and the destination session's current window stays as it was. When it was the last window of its session, tmux closes that session.
+export fn windows_move as "windows::move"(
+  /// Session id (`$5`) or exact name of the session the window is in.
+  session: String,
+  /// Window id (`@3`) or index.
+  window: WindowArg,
+  /// Session id (`$5`) or exact name of the session to move it to. Its own session reorders it, with `before` or `after`.
+  target_session: String,
+  /// Put it just before this window of `target_session` (id or index). Needs tmux 3.2 or later.
+  before: WindowArg?,
+  /// Put it just after this window of `target_session` (id or index). Needs tmux 3.2 or later. Without `before` or `after` it goes after the session's last window.
+  after: WindowArg?,
+  ..
+): {
+  /// Id of the session the window is in now.
+  session_id: String,
+  /// Window id, the same as before the move.
+  window_id: String,
+  /// Its index in that session now.
+  window_index: Int,
+  /// It was the last window of its session, so tmux closed that session.
+  source_session_closed: Bool,
+} throws Refusal {
+  if before != None && after != None { throw refused("Give before or after, not both.") }
+  const side = if before != None { Some(Before) } else if after != None { Some(After) } else { None }
+  const beside = [before, after].compact().first() ?> { Some(w) => Some(window_ref(w)), None => None }
+  const wanted = window_ref(window)
+  const t = tmux()
+  const modern = at_least(t, 3, 2)
+  side ?> { Some(s) => if !modern { throw refused(too_old(s, t.version)) } else {}, None => {} }
+  const source = resolve_session(t, session)
+  const moving = find_window(windows_of(t, source), source, wanted)
+  const target = resolve_session(t, target_session)
+  const same = source == target
+  const there = windows_of(t, target)
+  let args = ["move-window"]
+  let place_ = "${target}:"
+  beside ?> {
+    Some(ref) => {
+      const next = find_window(there, target, ref)
+      if next.id == moving.id { throw refused("A window can't be moved before or after itself.") }
+      // The current window of the other session stays what it was.
+      if !(same && moving.active) { args.push("-d") }
+      args.push(if side == Some(Before) { "-b" } else { "-a" })
+      place_ = "${target}:${next.id}"
+    }
+    None => {
+      if same { throw refused("The window is already in that session.") }
+      args.push("-d")
+      // `-t $2:` alone would take the first gap. People look for it at the end.
+      there.sorted_by(w => w.index).last() ?> { Some(last) => {
+        if modern { args.push("-a") }
+        place_ = if modern { "${target}:${last.id}" } else { "${target}:${last.index + 1}" }
+      }, None => {} }
+    }
+  }
+  const all = args.concat(["-s", "${source}:${moving.id}", "-t", place_, ";", "display-message", "-p", "-t", "${target}:${moving.id}", "#{window_index}", ";", "list-sessions", "-F", "#{session_id}"])
+  const out = run(t, all) ?> { Ok(o) => o, Err(e) => throw refused(move_sentence(e.code, e.message, side, t.version)) }
+  poke()
+  const lines = out.lines().map(l => l.trim())
+  const index = lines.first().then(l => l.int()) ?> { Some(i) => i, None => throw refused("unexpected tmux output: ${in_quotes(lines.first().or(""))}") }
+  return { session_id: target, window_id: moving.id, window_index: index, source_session_closed: !same && !lines.skip(1).contains(source) }
+}
+
+test "why a window did not move" {
+  expect move_sentence("failed", "unknown flag -b", Some(Before), "3.1c") == "Moving a window before another needs tmux 3.2 or later, and this computer has tmux 3.1c."
+  expect move_sentence("failed", "can't move window: index in use: 3", None, "") == "Another window took that place just now; move it again."
+}

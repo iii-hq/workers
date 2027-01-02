@@ -1,0 +1,352 @@
+// Starting a sign-in, asking how it stands, giving it its code, and stopping it.
+
+const TMUX_LOGIN_CODE = "tmux::accounts::login_code"
+const STATUS_WAIT_MAX_MS = 25000
+/// How long after the wait asked of it an owner has to answer.
+const STATUS_ANSWER_MS = 3000
+/// How long a cancel waits for the answer to a code that is being checked: tmux answers it with the cancel.
+const CODE_ANSWER_MS = 3000
+
+/// What a value passed to a sign-in is.
+enum InputAs { AsCode "code", AsPageAddress "page_address", AsKey "key", AsChoice "choice", AsTerminal "terminal" }
+
+/// Internal (the person approves): start signing an account in and answer the sign-in with its page's link. { harness, account? } signs that account in again; without account a new account is made now (name?, color?; client_ref required) and removed if the sign-in ends without done and left it signed out. shape is one of the family's sign_in, its first by default. client_ref is new for each sign-in asked for: a start with the client_ref of a sign-in still told answers that one. browser: host opens the engine computer's browser; make_default makes the account the default once signed in.
+export fn accounts_sign_in_start as "accounts::sign_in::start"(
+  harness: String,
+  /// Sign this account in again. Absent: a new account, made now.
+  account: String?,
+  /// A new account's name (default `Account <n>`).
+  name: String?,
+  /// A new account's colour (default the next free one).
+  color: String?,
+  shape: Shape?,
+  browser: SignInBrowser?,
+  /// Make the account the default once signed in.
+  make_default: Bool?,
+  /// Required for a new account, and new for each sign-in a person asks for: a start with the `client_ref` of a sign-in still told (under way, or ended a moment ago) answers that one, so a call sent twice makes one account. With another account or shape it is refused. To try again on the same account, name it.
+  client_ref: String?,
+  ..
+): SignIn throws HarnessError metadata { internal: true } {
+  const served = served_by(harness, "sign in")
+  served ?> {
+    ByOwner { owned } => {
+      const answer = pass_on(owned, "sign_in::start", { account, name, color, shape, browser, make_default, client_ref }, SIGN_IN_START_MS)
+      return fitting(answer.read<SignIn>(), owner_function(owned, "sign_in::start"))
+    }
+    ByTmux => {}
+  }
+  if shape.map(s => s != PasteCode).or(false) { throw refused("not_supported", "Claude Code signs in with the code its page shows (paste_code).") }
+  const ref = filled(client_ref)
+  const id = filled(account)
+  if id == None && ref == None { throw invalid_input("A new account's sign-in needs a `client_ref`: starting it twice then makes one account.") }
+  const asked_: SignInAsked = { account: id, name, color, browser: browser.or(NoBrowser), make_default: is_set(make_default), client_ref: ref }
+  // The second start with one `client_ref` answers the sign-in of the first.
+  using one = turn("sign-in for ${ref.or(uuid())}") then one.give()
+  return id ?> {
+    Some(a) => {
+      using on = start_on(a) then started_on(on)
+      start_sign_in(asked_)
+    }
+    None => start_sign_in(asked_)
+  }
+}
+type SignInAsked = { account: String?, name: String?, color: String?, browser: SignInBrowser, make_default: Bool, client_ref: String? }
+/// What tmux's `login_start` answers.
+type LoginStarted = { login_id: String, account: String, url: String, browser_url: String?, expires_at_ms: Whole = 0, email: String?, browser: String?, .. }
+fn start_sign_in(a: SignInAsked): SignIn throws HarnessError {
+  const s = begin_sign_in(a)
+  watch_end(s.login_id)
+  return s
+}
+fn begin_sign_in(a: SignInAsked): SignIn throws HarnessError {
+  const s = look_at_tmux()
+  const before = a.client_ref ?> { Some(ref) => started_by(ref, a.account), None => None }
+  before ?> { Some(s) => { return s }, None => {} }
+  const account = a.account ?> {
+    Some(id) => if claude_account(s, id) == None { throw no_such_account(id) } else { id }
+    None => make_account(a.name, a.color, s.available)
+  }
+  using mark = marked(MarkStarting, account) then unmark(mark)
+  const started = login_started(account, a.browser) ?> {
+    Ok(l) => l
+    Err(e) => {
+      if a.account == None { forsake(account) with { wait: false } }
+      throw passed_on(e.message)
+    }
+  }
+  replace_sign_ins(account, started.login_id)
+  const shown: SignIn = {
+    login_id: started.login_id, harness: CLAUDE_CODE, new: Provisionals.get(account) != None, account, shape: PasteCode, state: SignWaiting, version: 1,
+    expires_at_ms: started.expires_at_ms, url: Some(started.url), browser: Some(a.browser), email: started.email,
+  }
+  keep_sign_in({ ..tracked_as(shown, before_sign_in(s, account, Some(started.expires_at_ms))), client_ref: a.client_ref, asked: a.account, make_default: a.make_default })
+  sign_in_changed(shown)
+  return { ..shown, browser_url: started.browser_url }
+}
+fn login_started(account: String, browser: SignInBrowser): LoginStarted throws HarnessError {
+  const answer = ask_tmux(TMUX_LOGIN_START, { account, browser }, SIGN_IN_START_MS)
+  return fitting(answer.read<LoginStarted>(), TMUX_LOGIN_START)
+}
+/// The sign-in that this `client_ref` started, for as long as it is told.
+fn started_by(client_ref: String, account: String?): SignIn? throws HarnessError {
+  const t = all_tracked().find(t => t.client_ref == Some(client_ref)) ?> { Some(t) => t, None => { return None } }
+  const same = account ?> { None => t.asked == None, Some(a) => t.asked == Some(a) || t.shown.account == a }
+  if !same { throw invalid_input("This client_ref is another sign-in's: a new sign-in needs its own.") }
+  return Some(t.shown)
+}
+/// tmux ended the ones before it.
+fn replace_sign_ins(account: String, login_id: String) {
+  const old = all_tracked().filter(t => is_sign_in_open(t) && t.shown.account == account && t.shown.login_id != login_id)
+  for t in old {
+    const next = sign_in_moved(t, SignCancelled, None)
+    keep_sign_in(next)
+    sign_in_changed(next.shown)
+  }
+  if !old.is_empty() { stopping_sign_in(account, old.any(t => t.shown.state == SignChecking)) }
+}
+
+/// Follows tmux now, and makes sure that the sign-in is known here. One whose start tmux hasn't answered yet is not taken up, for only that says whom it is
+/// for: it is answered as tmux shows it.
+fn refresh_sign_in(login_id: String): SignIn? throws HarnessError {
+  const s = look_at_tmux()
+  if SignIns.get(login_id) != None { return None }
+  const l = claude_login(s, login_id) ?> { Some(l) => l, None => { return None } }
+  if is_under_way(MarkStarting, l.account) { return Some({ ..adopted(s, l).shown, version: 0 }) }
+  take_up(s, l)
+  follow_tmux(s, None)
+  return None
+}
+/// The same, and waits for a start that isn't answered yet.
+fn wait_for_start(login_id: String) throws HarnessError {
+  const until = uptime() + ACCOUNTS_MS
+  while true {
+    const starting = refresh_sign_in(login_id)
+    const s = starting ?> { Some(s) => s, None => { return } }
+    if !wait_until(mark_key(MarkStarting, s.account), until, () => !is_under_way(MarkStarting, s.account)) {
+      throw rejected("busy", "The sign-in is still starting: try again.", { retry: true })
+    }
+  }
+}
+
+type SignInRefreshed = { starting: SignIn?, failed: HarnessError? }
+/// Internal (the person approves): a sign-in, as soon as its version is above the one given or wait_ms (at most 25000) runs out. gone a minute after it ended.
+export fn accounts_sign_in_status as "accounts::sign_in::status"(
+  harness: String,
+  login_id: String,
+  /// Answer once the sign-in's version is above this one.
+  version: Whole?,
+  /// How long to wait for that, at most 25,000 ms.
+  wait_ms: Whole?,
+  ..
+): SignIn throws HarnessError metadata { internal: true } {
+  const wait = if version == None { 0 } else { min(int(wait_ms.or(Whole(0))), STATUS_WAIT_MAX_MS) }
+  const served = served_by(harness, "sign in")
+  served ?> {
+    ByOwner { owned } => {
+      const answer = pass_on(owned, "sign_in::status", { login_id, version, wait_ms: wait }, max(ACCOUNTS_MS, wait + STATUS_ANSWER_MS))
+      return fitting(answer.read<SignIn>(), owner_function(owned, "sign_in::status"))
+    }
+    ByTmux => {}
+  }
+  const id = login_id.trim()
+  const until = uptime() + wait
+  while true {
+    known_sign_in(id) ?> { Some(s) if has_ended(s.state) || version.map(v => s.version > v).or(false) => { return s }, _ => {} }
+    const r: SignInRefreshed = refresh_sign_in(id) ?> { Ok(starting) => SignInRefreshed { starting }, Err(e) => { failed: Some(passed_on(e.message)) } }
+    const s = [known_sign_in(id), r.starting].compact().first() ?> { Some(s) => s, None => throw r.failed.or(no_such_sign_in()) }
+    const left = until - uptime()
+    if version.map(v => s.version > v).or(true) || left <= 0 {
+      r.failed ?> { Some(e) => throw e, None => {} }
+      return s
+    }
+    wait_until(sign_in_key(id), uptime() + min(left, STATUS_POLL_MS), () => SignIns.get(id).map(t => t.shown.version != s.version).or(false))
+  }
+}
+
+/// Internal (the person approves): give a sign-in what its page showed (or what it takes), as secret_value, and answer once it is checked. Errors invalid_code (it still waits), rejected (get a new link), expired, gone. The value is never logged or kept, and iii's traces mask it.
+export fn accounts_sign_in_input as "accounts::sign_in::input"(
+  harness: String,
+  login_id: String,
+  secret_value: String,
+  /// Defaults from the sign-in's shape.
+  as: InputAs?,
+  ..
+): SignIn throws HarnessError metadata { internal: true } {
+  const served = served_by(harness, "sign in")
+  served ?> {
+    ByOwner { owned } => {
+      const answer = pass_on(owned, "sign_in::input", also({ login_id, secret_value }, "as", as.map(a => given(a))), SIGN_IN_INPUT_MS)
+      return fitting(answer.read<SignIn>(), owner_function(owned, "sign_in::input"))
+    }
+    ByTmux => {}
+  }
+  if as.map(a => a != AsCode).or(false) { throw invalid_input("This sign-in takes the code its page shows (`as: \"code\"`).") }
+  if secret_value.trim() == "" { throw invalid_input("`secret_value` is the code the sign-in page shows.") }
+  const id = login_id.trim()
+  if known_sign_in(id) == None { wait_for_start(id) }
+  const t = SignIns.get(id) ?> { Some(t) => t, None => throw no_such_sign_in() }
+  if !is_sign_in_live(t) { return sign_in_answer(t.shown) }
+  if t.given_up { throw sign_in_cancelled() }
+  return check_code(id, t, secret_value)
+}
+/// The sign-in as it is told after a code.
+fn told_sign_in(login_id: String): SignIn throws HarnessError = known_sign_in(login_id) ?> { Some(s) => sign_in_answer(s), None => throw no_such_sign_in() }
+type CodeChecked = { call: OwnerCall, unplaced: Bool?, claimed: Bool }
+fn check_code(id: String, t: SignInTracked, code: String): SignIn throws HarnessError {
+  const began = uptime()
+  const r = code_checked(id, t, code)
+  r.call ?> {
+    Answered { value } => {
+      const until = max(began + SIGN_IN_INPUT_MS, uptime() + 2000)
+      if r.claimed { complete_sign_in(id, landed_in(value), until) }
+      const s = known_sign_in(id) ?> { Some(s) => s, None => throw no_such_sign_in() }
+      if !has_ended(s.state) { wait_until(sign_in_key(id), until, () => SignIns.get(id).map(t => t.shown.version != s.version).or(true)) }
+      return told_sign_in(id)
+    }
+    _ if r.unplaced != Some(false) => { return told_sign_in(id) }
+    OwnerRefused { body } => throw refused_value(problem_in(body))
+    _ => {}
+  }
+  const failed = tmux_refused(TMUX_LOGIN_CODE, r.call)
+  refresh_sign_in(id) ?> { Ok(_) => {}, Err(e) => log.debug("the sign-in could not be read after its code", { code: told_of(e.message).code }) }
+  throw failed
+}
+/// Passes the code on, and settles what came of it while nobody else does.
+fn code_checked(id: String, t: SignInTracked, code: String): CodeChecked {
+  using mark = marked(MarkChecking, id) then unmark(mark)
+  const next = sign_in_moved({ ..t, refused: false }, SignChecking, None)
+  keep_sign_in(next)
+  sign_in_changed(next.shown)
+  const c = pass_code(id, code)
+  const unplaced = c ?> { OwnerRefused { body } if body.text_at("code") == Some("failed") => unplaced_in_tmux(id), _ => Some(false) }
+  const claimed = (c ?> { Answered => true, _ => unplaced == Some(true) }) && claim_sign_in(id)
+  if claimed && unplaced == Some(true) { signed_in_somewhere(id) }
+  c ?> { OwnerRefused { body } if unplaced == Some(false) => value_refused(id, problem_in(body)), _ => {} }
+  return { call: c, unplaced, claimed }
+}
+fn problem_in(body: Json): SignInProblem = sign_in_problem(body.text_at("code").or(""), body.text_at("message").or(""))
+/// As `secret_code`, which the traces mask, unless tmux's schema says that it takes only `code`; once more as `code` when a tmux whose schema could not be
+/// read turns `secret_code` down.
+fn pass_code(login_id: String, code: String): OwnerCall {
+  const takes = tmux_takes(TMUX_LOGIN_CODE, "secret_code")
+  if takes == Some(false) { return call_owner(TMUX_LOGIN_CODE, { login_id, code }, SIGN_IN_INPUT_MS) }
+  const c = call_owner(TMUX_LOGIN_CODE, { login_id, secret_code: code }, SIGN_IN_INPUT_MS)
+  return if takes == None && refused_shape(c) { call_owner(TMUX_LOGIN_CODE, { login_id, code }, SIGN_IN_INPUT_MS) } else { c }
+}
+/// Whether tmux lists it as signed in on an account that nobody can tell. None: its list can't be read.
+fn unplaced_in_tmux(login_id: String): Bool? = read_claude() ?> { Ok(s) => Some(claude_login(s, login_id).map(l => is_unplaced(l)).or(false)), Err(_) => None }
+/// The account that `login_code` answers, whatever of it can be read.
+fn landed_in(answer: Json): ClaudeAccount? {
+  const account = answer.get("account")?
+  const id = account.text_at("id")?
+  return Some(account.read<ClaudeAccount>().or({ id }))
+}
+
+/// Internal (the person approves): stop a sign-in; answers how it ended ({ state }): cancelled, or done when it finished first. checking: its code was still being checked and it may be saved all the same; sign_in::status and the event say, within about 20 seconds, whether it ended done or cancelled.
+export fn accounts_sign_in_cancel as "accounts::sign_in::cancel"(harness: String, login_id: String, ..): CancelAnswer throws HarnessError metadata { internal: true } {
+  const served = served_by(harness, "sign in")
+  served ?> {
+    ByOwner { owned } => {
+      const answer = pass_on(owned, "sign_in::cancel", { login_id }, ACCOUNTS_MS)
+      return fitting(answer.read<CancelAnswer>(), owner_function(owned, "sign_in::cancel"))
+    }
+    ByTmux => {}
+  }
+  const id = login_id.trim()
+  const over = cancel_outcome(id)
+  over ?> { Some(state) => { return { state } }, None => {} }
+  using mark = marked(MarkCancelling, id) then unmark(mark)
+  return { state: cancelled_as(id) }
+}
+type CancelAnswer = {
+  /// How the sign-in ended.
+  state: SignInState,
+  ..
+}
+fn cancel_outcome(login_id: String): SignInState? {
+  purge_sign_ins()
+  return SignIns.get(login_id).filter(t => !is_sign_in_open(t) || t.given_up).map(t => sign_in_outcome(t))
+}
+fn cancelled_as(id: String): SignInState throws HarnessError {
+  wait_for_start(id)
+  const early = cancel_outcome(id)
+  early ?> { Some(state) => { return state }, None => {} }
+  const s = known_sign_in(id) ?> { Some(s) => s, None => throw no_such_sign_in() }
+  ask_tmux(TMUX_LOGIN_CANCEL, { login_id: id }, ACCOUNTS_MS)
+  stopping_sign_in(s.account, s.state == SignChecking)
+  // A code that is being checked: its answer says whether tmux took it before the cancel.
+  wait_until(mark_key(MarkChecking, id), uptime() + CODE_ANSWER_MS, () => !is_under_way(MarkChecking, id))
+  const meanwhile = cancel_outcome(id)
+  meanwhile ?> { Some(state) => { return state }, None => {} }
+  if landed_all_the_same(id) == Some(true) { complete_sign_in(id, None, uptime() + ACCOUNTS_MS) }
+  const t = SignIns.get(id) ?> { Some(t) => t, None => throw no_such_sign_in() }
+  if !is_sign_in_open(t) { return sign_in_outcome(t) }
+  if t.shown.state == SignChecking && !t.refused {
+    SignIns.set(id, { ..t, given_up: true })
+    see_given_up(id) with { wait: false }
+    return SignChecking
+  }
+  end_cancelled(id)
+  return cancel_outcome(id) ?> { Some(state) => state, None => throw no_such_sign_in() }
+}
+/// It ended as cancelled, unless it ended otherwise. The account that was made for it goes.
+fn end_cancelled(login_id: String) {
+  const t = SignIns.get(login_id).filter(t => is_sign_in_open(t)) ?> { Some(t) => t, None => { return } }
+  const next = sign_in_moved(t, SignCancelled, None)
+  keep_sign_in(next)
+  sign_in_changed(next.shown)
+  remove_later(t.shown.account, 0)
+}
+/// Whether tmux's accounts show that it finished; then it is the caller's to complete. None: they could not be read.
+fn landed_all_the_same(login_id: String): Bool? {
+  const s = read_claude() ?> { Ok(s) => s, Err(_) => { return None } }
+  const unplaced = claude_login(s, login_id).map(l => is_unplaced(l)).or(false)
+  const landed = SignIns.get(login_id).map(t => has_landed(t.before, t.shown.account, s)).or(false)
+  return Some((landed || unplaced) && claim_sign_in(login_id))
+}
+/// Follows a sign-in that was given up while its code was checked, until it is known how that ended: by the late answer to the code, or by the account, for as
+/// long as tmux lets the check go on.
+fn see_given_up(login_id: String) {
+  const until = uptime() + CHECK_GRACE_MS
+  let late = 0
+  while late < READ_TRIES {
+    sleep(STATUS_POLL_MS)
+    const t = SignIns.get(login_id).filter(t => is_sign_in_open(t)) ?> { Some(t) => t, None => { return } }
+    const over = uptime() >= until
+    landed_all_the_same(login_id) ?> {
+      Some(true) => {
+        complete_sign_in(login_id, None, uptime() + ACCOUNTS_MS)
+        return
+      }
+      Some(false) => { if over || t.refused { break } }
+      None => { if over { late += 1 } }
+    }
+  }
+  end_cancelled(login_id)
+}
+
+fn test_asked(account: String?, client_ref: String?): SignInAsked = { account, browser: NoBrowser, make_default: false, client_ref }
+test "a sign-in from its start to its end" {
+  with tmux::accounts::list = () => { available: true, global: "a", accounts: [{ id: "a", name: "A", signed_in: true, email: "x@y" }, { id: "b", name: "B" }], logins: [] }
+  with tmux::accounts::login_start = (account: String) => { login_id: "l1", account, url: "https://page", browser_url: "https://host", expires_at_ms: 600100 }
+  with tmux::accounts::login_code = (login_id: String) => { account: { id: "b", name: "B", email: "z@y" } }
+  const s = begin_sign_in(test_asked(Some("b"), Some("r1")))
+  expect s.state == SignWaiting && s.url == Some("https://page") && s.browser_url == Some("https://host") && !s.new
+  expect started_by("r1", Some("b")).map(s => s.login_id) == Some("l1")
+  expect started_by("r1", Some("a")) throws Rejected
+  expect accounts_sign_in_start(CLAUDE_CODE, None, None, None, None, None, None, None) throws Rejected
+  const t = accounts_sign_in_input(CLAUDE_CODE, "l1", "code", None)
+  expect t.state == SignDone && t.url == None && t.result.map(r => r.account) == Some("b")
+  expect accounts_sign_in_cancel(CLAUDE_CODE, "l1") == { state: SignDone }
+}
+test "a code that is refused, and a cancel" {
+  with tmux::accounts::list = () => { available: true, global: "a", accounts: [{ id: "a", signed_in: true }, { id: "b" }], logins: [{ login_id: "l1", account: "b", state: "waiting_code", url: "https://p" }] }
+  with tmux::accounts::login_cancel = (login_id: String) => { ok: true }
+  keep_sign_in(tracked_as(test_sign_in("l1", "b"), before_sign_in({ global: "a" }, "b", None)))
+  value_refused("l1", sign_in_problem("invalid_code", "no"))
+  const s = accounts_sign_in_status(CLAUDE_CODE, "l1", None, None)
+  expect s.state == SignWaiting && s.problem.map(p => p.retry) == Some(RetryInput) && s.version == 2
+  expect accounts_sign_in_cancel(CLAUDE_CODE, "l1") == { state: SignCancelled }
+  expect accounts_sign_in_input(CLAUDE_CODE, "l1", "x", None) throws Rejected
+  expect accounts_sign_in_status(CLAUDE_CODE, "nobody", None, None) throws Rejected
+}

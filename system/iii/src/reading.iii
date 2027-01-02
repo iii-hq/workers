@@ -1,0 +1,220 @@
+// One reading of the machine: what it says now, and the rates since the reading before.
+
+type Memory = { total: Int, available: Int, swap_total: Int, swap_free: Int }
+type Space = { total: Int, used: Int, avail: Int }
+type GpuNow = { busy: Float?, vram_used: Int?, power: Float? }
+type Reading = {
+  /// When it was, in ms since 1970, and by the clock that only goes forward.
+  at: Int, up: Int,
+  /// The value of each series that has one now, and `busy:<disk>`.
+  values: Map<String, Float>,
+  /// What the kernel counts from the start of the machine on.
+  counts: Map<String, Int>,
+  memory: Memory?, load: Float[], gpus: Map<String, GpuNow>, spaces: Map<String, Space>,
+}
+resource Last = memory<Reading>() aside
+/// What the slow sensors said last. Each sits behind a slow bus, and changes in seconds and not in one.
+resource Held = memory<Float>() aside
+resource HeldAt = memory<Int>() aside
+const SLOW_EVERY = 4500
+const LOOK_AGAIN = 60000
+
+/// The space of a file system. The language can't ask for it yet: None, and then the volume has no figures. See the README.
+fn space_of(mount: String): Space? = None
+
+/// Takes a sample: reads, computes the rates, and keeps it in the history. `fine`: somebody observes.
+fn take_sample(fine: Bool): Reading {
+  const d = if FoundAt.get("").map(t => uptime() - t < LOOK_AGAIN).or(false) { devices() } else { discover() }
+  const r = reading(d, Last.get(""))
+  Last.set("", r)
+  for key in series_of(d) { r.values.get(key) ?> { Some(v) => push_value(key, r.at, v, fine), None => {} } }
+  Marked.set("", max(r.at, Marked.get("").or(0)))
+  return r
+}
+
+fn reading(d: Found, before: Reading?): Reading {
+  const stat = text_of(Proc.at("stat")).or("")
+  const memory = memory_in(text_of(Proc.at("meminfo")).or(""))
+  const load = text_of(Proc.at("loadavg")).or("").words().take(3).map(w => w.float()).compact()
+  // The GPUs before the sensors: an amdgpu card keeps for a moment what it found out for the first question.
+  let gpus: Map<String, GpuNow> = map()
+  for g in d.gpus { gpus.set(g.id, gpu_now(g)) }
+  hold_sensors(d)
+  const counts = counts_now(d, stat)
+  const up = uptime()
+  let spaces: Map<String, Space> = map()
+  for v in d.volumes { spaces.fill(v.mount, space_of(v.mount)) }
+  let values = before.map(b => rates(d, b.counts, counts, float(up - b.up) / 1000.0)).or(map())
+  values.fill("ram", memory.then(m => percent(m.total - m.available, m.total)))
+  values.fill("swap", memory.then(m => percent(m.swap_total - m.swap_free, m.swap_total)))
+  values.fill("load", load.first())
+  values.fill("temp", cpu_sensor(d).then(s => Held.get("temp:cpu")))
+  for key in Held.keys() { values.fill(key, Held.get(key)) }
+  for g in d.gpus.indexed() {
+    const n = gpus.get(g.value.id).or({})
+    const vram = n.vram_used.then(u => percent(u, g.value.vram_total))
+    values.fill("gpu:${g.value.id}", n.busy)
+    values.fill("vram:${g.value.id}", vram)
+    values.fill("power.gpu:${g.value.id}", n.power)
+    if g.index == 0 { values.fill("gpu", n.busy); values.fill("vram", vram) }
+  }
+  values.fill("power.gpu", total(gpus.values().map(g => g.power)))
+  for v in d.volumes {
+    const full = spaces.get(v.mount).then(s => percent(s.used, s.used + s.avail))
+    values.fill("space:${v.mount}", full)
+    if v.mount == "/" { values.fill("space", full) }
+  }
+  return { at: now(), up, values, counts, memory, load, gpus, spaces }
+}
+/// Puts what is there.
+fn fill<T>(mut m: Map<String, T>, key: String, v: T?) { v ?> { Some(x) => m.set(key, x), None => {} } }
+fn total(parts: Float?[]): Float? = if parts.compact().is_empty() { None } else { Some(parts.compact().sum()) }
+
+/// All series of these devices.
+fn series_of(d: Found): String[] {
+  let keys = ["cpu", "ram", "swap", "load"]
+  const gpus = d.gpus.map(g => g.id)
+  keys.each_of("cpu", d.cores.map(n => "${n}"))
+  if cpu_sensor(d).is_some() { keys.push("temp") }
+  keys.each_of("temp", d.temps.map(s => s.id))
+  keys.each_of("fan", d.fans.map(s => s.id))
+  for key in ["gpu", "vram"] {
+    if !gpus.is_empty() { keys.push(key) }
+    keys.each_of(key, gpus)
+  }
+  const powered = d.gpus.filter(g => g.power.is_some()).map(g => g.id)
+  if !powered.is_empty() { keys.push("power.gpu") }
+  keys.each_of("power.gpu", powered)
+  if d.energy.is_some() { keys.push("power.cpu") }
+  for key in d.pressure { keys.push(key) }
+  if d.battery.is_some() { keys.push("battery") }
+  for key in ["disk.read", "disk.write"] {
+    if !d.disks.is_empty() { keys.push(key) }
+    keys.each_of(key, d.disks)
+  }
+  if d.volumes.any(v => v.mount == "/") { keys.push("space") }
+  keys.each_of("space", d.volumes.map(v => v.mount))
+  for key in ["net.rx", "net.tx"] {
+    if !d.nets.is_empty() { keys.push(key) }
+    keys.each_of(key, d.nets)
+  }
+  return keys
+}
+
+fn each_of(mut keys: String[], key: String, ids: String[]) { for id in ids { keys.push("${key}:${id}") } }
+
+// ── what is read
+
+type CoreLine = { n: Int, busy: Int, all: Int }
+/// user nice system idle iowait irq softirq steal. The time of guests is in `user`, and waiting for a disk counts as idle.
+fn cpu_line(line: String): CoreLine? {
+  const w = line.words()
+  const t = w.skip(1).take(8).map(x => count(x).or(0))
+  if t.len() < 4 { return None }
+  const idle = t.skip(3).take(2).sum()
+  return Some({ n: number_after(w[0], "cpu").or(-1), busy: t.sum() - idle, all: t.sum() })
+}
+/// A line for each processor that is on.
+fn core_lines(stat: String): CoreLine[] = stat.lines().filter(l => l.matches("^cpu[0-9]")).map(l => cpu_line(l)).compact()
+
+fn memory_in(meminfo: String): Memory? {
+  let found: Map<String, Int> = map()
+  for line in meminfo.lines() { found.fill(line.before(":"), line.after(":").words().first().then(w => count(w)).map(kb => kb * 1024)) }
+  return found.get("MemTotal").then(total => found.get("MemAvailable").map(available =>
+      Memory { total, available, swap_total: found.get("SwapTotal").or(0), swap_free: found.get("SwapFree").or(0) }))
+}
+
+/// A card that sleeps is not woken for a question: it does nothing, and draws next to nothing.
+fn gpu_now(g: Gpu_): GpuNow {
+  const asleep = gpu_sleeps(g)
+  return {
+    busy: if asleep { Some(0.0) } else { count_of(Sys.at("${g.at}/gpu_busy_percent")).map(v => float(min(v, 100))) },
+    vram_used: count_of(Sys.at("${g.at}/mem_info_vram_used")),
+    power: g.power.then(p => if asleep { Some(0.0) } else { count_of(Sys.at(p)).map(uw => float(uw) / 1000000.0) }),
+  }
+}
+fn gpu_sleeps(g: Gpu_): Bool = text_of(Sys.at("${g.at}/power/runtime_status")) == Some("suspended")
+fn charge(d: Found): Float? = d.battery.then(at => count_of(Sys.at("${at}/capacity"))).map(p => float(min(p, 100)))
+
+fn hold(key: String, v: Float?) { v ?> { Some(x) => Held.set(key, x), None => { const gone = Held.delete(key) } } }
+/// The processor's temperature each time, and the slow sensors when it is time for them.
+fn hold_sensors(d: Found) {
+  const due = HeldAt.get("").map(t => uptime() - t >= SLOW_EVERY).or(true)
+  for s in d.temps { if due || s.id == "cpu" { hold("temp:${s.id}", temperature(s.place)) } }
+  if !due { return }
+  HeldAt.set("", uptime())
+  for s in d.fans { hold("fan:${s.id}", speed(s.place)) }
+  hold("battery", charge(d))
+}
+
+fn counts_now(d: Found, stat: String): Map<String, Int> {
+  let c: Map<String, Int> = map()
+  const cpu = stat.lines().first().filter(l => l.starts_with("cpu ")).then(l => cpu_line(l)).map(l => [l]).or([])
+  for l in cpu.concat(core_lines(stat)) {
+    const key = if l.n < 0 { "cpu" } else { "cpu:${l.n}" }
+    c.set("${key} busy", l.busy)
+    c.set("${key} all", l.all)
+  }
+  for line in text_of(Proc.at("diskstats")).or("").lines() {
+    const w = line.words()
+    const disk = w.get(2).or("")
+    if !d.disks.contains(disk) { continue }
+    // A sector has 512 bytes in this file, whatever the disk says.
+    c.fill("disk.read:${disk}", w.get(5).then(x => count(x)).map(n => n * 512))
+    c.fill("disk.write:${disk}", w.get(9).then(x => count(x)).map(n => n * 512))
+    c.fill("busy:${disk}", w.get(12).then(x => count(x)))
+  }
+  for l in net_lines(text_of(Proc.at("net/dev")).or("")) {
+    if d.nets.contains(l.name) { c.fill("net.rx:${l.name}", l.rx); c.fill("net.tx:${l.name}", l.tx) }
+  }
+  for key in d.pressure { c.fill(key, stalled_us(key)) }
+  c.fill("energy", d.energy.then(e => count_of(Sys.at(e.place))))
+  return c
+}
+
+// ── rates
+
+const U32_MOST = 4294967295
+/// How much a count went up that may have only 32 bits. One that went down began again there, or it was set back: then nobody knows.
+fn went_up(was: Int, is_: Int): Int? = if is_ >= was { Some(is_ - was) } else if was <= U32_MOST { Some(U32_MOST - was + is_ + 1) } else { None }
+
+fn grown(was: Map<String, Int>, is_: Map<String, Int>, key: String, wraps: Bool): Int? {
+  const a = was.get(key)?
+  const b = is_.get(key)?
+  return if wraps { went_up(a, b) } else if b >= a { Some(b - a) } else { None }
+}
+fn rates(d: Found, was: Map<String, Int>, is_: Map<String, Int>, secs: Float): Map<String, Float> {
+  let out: Map<String, Float> = map()
+  if secs <= 0.0 { return out }
+  for key in ["cpu"].concat(d.cores.map(n => "cpu:${n}")) {
+    const all = was.get("${key} all").then(a => is_.get("${key} all").map(b => max(0, b - a))).or(0)
+    const busy = was.get("${key} busy").then(a => is_.get("${key} busy").map(b => max(0, b - a))).or(0)
+    out.fill(key, percent(min(busy, all), all))
+  }
+  for disk in d.disks {
+    for key in ["disk.read", "disk.write"] { out.fill("${key}:${disk}", grown(was, is_, "${key}:${disk}", false).map(n => float(n) / secs)) }
+    out.fill("busy:${disk}", grown(was, is_, "busy:${disk}", true).map(ms => min(100.0, float(ms) / secs / 10.0)))
+  }
+  for net in d.nets { for key in ["net.rx", "net.tx"] { out.fill("${key}:${net}", grown(was, is_, "${key}:${net}", true).map(n => float(n) / secs)) } }
+  for key in ["disk.read", "disk.write"] { out.fill(key, total(d.disks.map(x => out.get("${key}:${x}")))) }
+  for key in ["net.rx", "net.tx"] { out.fill(key, total(d.nets.map(x => out.get("${key}:${x}")))) }
+  for key in d.pressure { out.fill(key, grown(was, is_, key, false).map(us => min(100.0, float(us) / secs / 10000.0))) }
+  const range = d.energy.map(e => e.range).or(0)
+  const used = was.get("energy").then(a => is_.get("energy").then(b => if b >= a { Some(b - a) } else if range > a { Some(range - a + b) } else { None }))
+  out.fill("power.cpu", used.map(uj => float(uj) / 1000000.0 / secs))
+  return out
+}
+
+fn nothing(): Found = { gpus: [], disks: ["sda"], nets: ["eth0"], net_virtual: [], volumes: [], cores: [0], temps: [], fans: [], energy: Some({ place: "", range: 1000000 }), pressure: ["psi.io"], battery: None, ssd: [] }
+test "rates between two counts" {
+  const was: Map<String, Int> = { "cpu busy": 100, "cpu all": 1000, "disk.read:sda": 1000, "disk.write:sda": 9000, "busy:sda": 100, "net.rx:eth0": 4294967290, "net.tx:eth0": 9000000000, "psi.io": 0, "energy": 900000 }
+  const is_: Map<String, Int> = { "cpu busy": 150, "cpu all": 1200, "disk.read:sda": 3000, "disk.write:sda": 10, "busy:sda": 1100, "net.rx:eth0": 4, "net.tx:eth0": 5, "psi.io": 500000, "energy": 100000 }
+  const r = rates(nothing(), was, is_, 2.0)
+  expect r.get("cpu") == Some(25.0) && r.get("disk.read") == Some(1000.0) && r.get("disk.write") == None && r.get("busy:sda") == Some(50.0)
+  expect r.get("net.rx") == Some(5.0) && r.get("net.tx:eth0") == None && r.get("psi.io") == Some(25.0) && r.get("power.cpu") == Some(0.1)
+}
+test "the lines of /proc" {
+  const c = core_lines("cpu  1 2 3 4 5 6 7 8 9 9\ncpu0 1 2 3 4 5 6 7 8 9 9\nintr 5\n")
+  expect c == [{ n: 0, busy: 27, all: 36 }]
+  expect memory_in("MemTotal:  100 kB\nMemAvailable: 40 kB\nSwapTotal: 8 kB") == Some({ total: 102400, available: 40960, swap_total: 8192, swap_free: 0 })
+}

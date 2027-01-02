@@ -1,0 +1,247 @@
+// Which account a conversation, a project or a window runs on, when it is not the default one.
+
+const TMUX_SESSIONS = "tmux::sessions::list"
+/// How long `resolve` waits for the owner of a pinned account: tmux waits 2 s for its answer, with a window opening.
+const RESOLVE_WAIT = 1500
+
+enum PinnedKind { PinnedProject "project", PinnedWindow "window" }
+type PinnedTarget = {
+  kind: PinnedKind,
+  /// The project id or the pane id.
+  id: String,
+  name: String,
+  folder: String?,
+  /// A window's tmux session.
+  session: String?,
+}
+type Pin = { harness: String, target: PinnedTarget, account: String }
+
+fn readable_projects(): Project[] throws HarnessError = projects_document() ?> {
+  Ok(d) => d.projects
+  Err(e) => throw refused("failed", "The chat projects could not be read (${e.message}).")
+}
+fn tmux_sessions(): Json throws HarnessError = ask_tmux(TMUX_SESSIONS, {}, ACCOUNTS_MS)
+
+/// The projects and tmux windows pinned to an account of any family: { pins: [{ harness, target: { kind: project | window, id, name, folder?, session? }, account }] }. Takes { harness? }. Pinned conversations are counted in list's used_by, not listed here.
+export fn accounts_pins as "accounts::pins"(harness: String?, ..): { pins: Pin[] } throws HarnessError {
+  const asked_ = filled(harness)
+  const claude = if wants_family(asked_, CLAUDE_CODE) { [CLAUDE_CODE] } else { [] }
+  const held = if asked_ == Some(CLAUDE_CODE) { [] } else { owned_families().map(o => o.info.id).filter(id => wants_family(asked_, id)) }
+  const families = claude.concat(held)
+  asked_ ?> {
+    Some("codex") if families.is_empty() => { return { pins: [] } }
+    Some(h) if families.is_empty() => throw unknown_harness(h)
+    _ => {}
+  }
+  const projects = readable_projects()
+  const of_projects = families.flat_map(f => projects.map(p => project_pin(p, f)).compact())
+  if claude.is_empty() { return { pins: of_projects } }
+  const windows = tmux_sessions() ?> {
+    Ok(s) => window_pins(s)
+    Err(e) => {
+      log.debug("the pinned windows could not be listed; the projects are", { code: told_of(e.message).code })
+      []
+    }
+  }
+  return { pins: of_projects.concat(windows.map(w => { harness: CLAUDE_CODE, target: { kind: PinnedWindow, id: w.pane, name: w.name, folder: w.folder, session: w.session }, account: w.account })) }
+}
+fn project_pin(p: Project, family: String): Pin? =
+  pinned_in(p, family).map(account => { harness: family, target: { kind: PinnedProject, id: p.id, name: p.name, folder: p.folders.first() }, account })
+
+// ── pinning
+
+/// One of `conversation`, `project` or `window`.
+type PinTarget = {
+  /// A session id.
+  conversation: String?,
+  /// A chat project id.
+  project: String?,
+  /// A tmux pane id, e.g. `%5`.
+  window: String?,
+  ..
+}
+/// Why a target runs on its account.
+enum EffectiveSource { RunsByConversation "conversation", RunsByWindow "window", RunsByProject "project", RunsByDefault "default" }
+type Effective = {
+  /// An account id, or `global` when the default account cannot be read.
+  account: String,
+  source: EffectiveSource,
+  project_id: String?,
+}
+/// A window's move, as `tmux::panes::account` answers it.
+enum PinState { PaneFollowing "following", PanePinned "pinned", PaneMoved "moved", PaneAfterTurn "after_turn", PaneCancelled "cancelled" }
+type PinAnswer = {
+  target: PinTarget,
+  /// The pin now: an id, `global`, or `null` (inherits).
+  account: String??,
+  effective: Effective,
+  state: PinState?,
+}
+/// A pin asked for, checked. `default`: the family's default account, or `global` when it isn't known.
+type Pinning = { family: String, target: PinTarget, id: String, account: String?, default: String }
+type AccountsKnown = { ids: String[], default: String? }
+fn claude_known(): AccountsKnown throws HarnessError {
+  const s = read_claude()
+  return { ids: s.accounts.map(a => a.id), default: Some(s.global).filter(g => g != "") }
+}
+fn family_known(f: AccountFamily): AccountsKnown = { ids: f.accounts.map(a => a.id), default: f.default.or(None) }
+
+/// Internal (the person approves): pin a conversation, a project or a tmux window to an account. { harness, target: { conversation } | { project } | { window }, account: id | "global" | null }: global follows the default account even in a pinned project, null removes the pin. Answers the pin and the account the target runs on now.
+export fn accounts_pin as "accounts::pin"(
+  harness: String,
+  target: PinTarget,
+  /// An account id pins the target to it; `"global"` pins it to the default account, even inside a pinned project; `null` removes the pin (the target inherits).
+  account: String??,
+  ..
+): PinAnswer throws HarnessError metadata { internal: true } {
+  const served = served_by(harness, "pin")
+  const given_ = account ?> { Some(a) => a.map(x => x.trim()), None => throw invalid_input("`account` is an account id, \"global\" for the default account, or null to remove the pin.") }
+  if given_ == Some("") { throw invalid_input("`account` is empty: null removes the pin.") }
+  const at = pin_place(target)
+  const family = served ?> { ByTmux => CLAUDE_CODE, ByOwner { owned } => owned.info.id }
+  const known = accounts_known(served, at.kind) ?> {
+    Ok(k) => Some(k)
+    Err(e) => if given_.map(a => a != DEFAULT_ACCOUNT).or(false) || refusal_in(e.message).then(b => b.text_at("code")) == Some("not_supported") { throw passed_on(e.message) } else { None }
+  }
+  given_ ?> { Some(a) if a != DEFAULT_ACCOUNT && !known.map(k => k.ids.contains(a)).or(false) => throw no_such_account(a), _ => {} }
+  const pinning: Pinning = { family, target, id: at.id, account: given_, default: known.then(k => k.default).or(DEFAULT_ACCOUNT) }
+  return at.kind ?> { PinsConversation => pin_conversation(pinning), PinsProject => pin_project(pinning), PinsWindow => pin_window(pinning) }
+}
+type PinPlace = { kind: PinKind, id: String }
+fn pin_place(t: PinTarget): PinPlace throws HarnessError {
+  const given_ = [t.conversation.map(id => PinPlace { kind: PinsConversation, id: id.trim() }), t.project.map(id => PinPlace { kind: PinsProject, id: id.trim() }), t.window.map(id => PinPlace { kind: PinsWindow, id: id.trim() })].compact()
+  if given_.len() != 1 { throw invalid_input("`target` is one of { conversation }, { project } or { window }.") }
+  return given_[0]
+}
+fn accounts_known(served: ServedBy, kind: PinKind): AccountsKnown throws HarnessError = served ?> { ByTmux => claude_known(), ByOwner { owned } => owner_known(owned, kind) }
+type FamilyAnswer = { family: AccountFamily?, failed: String? }
+/// The accounts of a family that a worker holds, when it can pin that.
+fn owner_known(o: Owned, kind: PinKind): AccountsKnown throws HarnessError {
+  const answer: FamilyAnswer = read_family(o, uptime()) ?> { Ok(f) => { family: Some(f) }, Err(e) => { failed: Some(e.message) } }
+  const can = answer.family.map(f => f.can).or(o.info.can)
+  if kind == PinsWindow || !can.pin.contains(kind) {
+    answer.failed ?> { Some(why) if o.failing != None => throw passed_on(why), _ => {} }
+    throw not_supported(o.info.name, "be pinned to that")
+  }
+  return answer.family ?> { Some(f) => family_known(f), None => throw passed_on(answer.failed.or("")) }
+}
+fn unknown_target(what: String): HarnessError = refused("unknown_target", "There is no ${what}.")
+/// A refusal stays what it is; any other failure is `failed`.
+fn as_refusal(message: String): HarnessError = passed_on(message)
+
+/// The families share the field `accounts` of a conversation, so one pins at a time.
+fn pin_conversation(p: Pinning): PinAnswer throws HarnessError {
+  using t = turn("the accounts of conversations") then t.give()
+  const found = session_metadata(p.id) ?> { Ok(m) => m, Err(e) => throw as_refusal(e.message) }
+  const metadata = found ?> { Some(m) => m, None => throw unknown_target("conversation with this id") }
+  const projects = readable_projects()
+  let after_ = metadata
+  if session_choice(metadata, p.family) != p.account {
+    const change = stored_choice(metadata, p.family, p.account)
+    const patch = change.value ?> { Some(v) => setting_meta(change.key, v), None => unsetting_meta(change.key) }
+    patch_meta(p.id, { ..patch, quiet: true }) ?> { Ok(_) => {}, Err(e) => throw as_refusal(e.message) }
+    change.value ?> { Some(v) => { after_.set(change.key, v) }, None => { after_.delete(change.key) } }
+    accounts_changed(p.family, PinsChanged, about_account(p.account))
+  }
+  const pin = pin_of(p.family, after_, projects)
+  const effective = pin.id ?> {
+    Some(account) => Effective { account, source: effective_source(pin.source), project_id: pin.project_id }
+    None => Effective { account: p.default, source: RunsByDefault, project_id: pin.project_id }
+  }
+  return { target: p.target, account: Some(p.account), effective }
+}
+fn effective_source(s: AccountSource): EffectiveSource = s ?> { Session => RunsByConversation, Project => RunsByProject, _ => RunsByDefault }
+type StoredChoice = { key: String, value: Json? }
+/// The metadata field that keeps a conversation's account of a family, and what it has then. None: nothing is left in it.
+fn stored_choice(metadata: Map<String, Json>, family: String, account: String?): StoredChoice {
+  if family == CLAUDE_CODE { return { key: ACCOUNT_KEY, value: account.map(a => given(a)) } }
+  let all = metadata.get(ACCOUNTS_KEY).map(j => fields_of(j)).or(map())
+  account ?> { Some(a) => { all.set(family, a) }, None => { all.delete(family) } }
+  const left: Json = all
+  return { key: ACCOUNTS_KEY, value: if all.is_empty() { None } else { Some(left) } }
+}
+
+fn pin_project(p: Pinning): PinAnswer throws HarnessError {
+  if !readable_projects().any(x => x.id == p.id) { throw unknown_target("chat project with this id") }
+  const pinned = p.account.filter(a => a != DEFAULT_ACCOUNT)
+  const value: Json = pinned ?> { Some(id) => { mode: "pinned", account_id: id }, None => { mode: "global" } }
+  const mine = p.family == CLAUDE_CODE
+  let others: Map<String, Json> = map()
+  others.set(p.family, value)
+  projects_update(p.id, None, None, None, if mine { Some(value) } else { None }, if mine { None } else { Some(others) }, None, None, None) ?> { Ok(_) => {}, Err(e) => throw as_refusal(e.message) }
+  return { target: p.target, account: Some(pinned), effective: { account: pinned.or(p.default), source: if pinned == None { RunsByDefault } else { RunsByProject }, project_id: Some(p.id) } }
+}
+
+fn pin_window(p: Pinning): PinAnswer throws HarnessError {
+  if !has_pane(tmux_sessions(), p.id) { throw unknown_target("tmux window with this pane") }
+  if p.account == None {
+    tmux_takes(TMUX_PANE_ACCOUNT, "over_project") ?> {
+      Some(true) => {}
+      Some(false) => throw refused("not_supported", "This tmux gives the window to the default account; update tmux to give it back to its project.")
+      None => throw owner_unavailable("What the tmux worker takes could not be read: try again.")
+    }
+  }
+  const answer = ask_tmux(TMUX_PANE_ACCOUNT, pane_account_payload(p.id, p.account), SWITCH_MS)
+  const state = fitting(answer.get("state").then(s => s.read<PinState>()), TMUX_PANE_ACCOUNT)
+  const pinned = p.account.map(a => a != DEFAULT_ACCOUNT).or(false)
+  const source = answer.text_at("pinned_by") ?> { Some("project") => RunsByProject, Some("window") => RunsByWindow, _ => if pinned { RunsByWindow } else { RunsByDefault } }
+  return {
+    target: p.target, account: Some(p.account), state: Some(state),
+    effective: { account: answer.text_at("account").or(DEFAULT_ACCOUNT), source, project_id: if source == RunsByProject { answer.text_at("project_id") } else { None } },
+  }
+}
+
+// ── the account of a folder
+
+enum ResolveSource { ResolvedProject "project", ResolvedDefault "default" }
+/// Internal (tmux's): the account a window opened in a folder takes: { account: id | global, source: project | default, project_id? } from the chat project whose folder holds it (the deepest; the oldest project on a tie).
+export fn accounts_resolve as "accounts::resolve"(
+  harness: String,
+  /// An absolute folder on the engine's computer (`~` is expanded).
+  folder: String,
+  ..
+): {
+  /// The project's account, or `global` (follow the default account).
+  account: String,
+  source: ResolveSource,
+  /// The project whose folder holds `folder`, pinned or not.
+  project_id: String?,
+} throws HarnessError metadata { internal: true } {
+  const family = harness.trim()
+  if family != CLAUDE_CODE && !is_known_family(family) { served_by(family, "resolve a folder's account") }
+  const at = normal_folder(folder) ?> { Ok(f) => f, Err(_) => throw invalid_input("`folder` is an absolute folder on the engine's computer.") }
+  const project = folder_project(at, readable_projects())
+  const pinned = project.then(p => pinned_in(p, family)).filter(a => !account_is_gone(family, a))
+  return { account: pinned.or(DEFAULT_ACCOUNT), source: if pinned == None { ResolvedDefault } else { ResolvedProject }, project_id: project.map(p => p.id) }
+}
+/// The project whose folder holds this one: the deepest; of two with the same folder, the oldest project.
+fn folder_project(folder: String, projects: Project[]): Project? {
+  const all = projects.flat_map(p => p.folders.filter(f => folder_holds(f, folder)).map(f => { project: p, folder: f }))
+  const deepest = all.map(x => x.folder.len()).max()?
+  return all.filter(x => x.folder.len() == deepest).map(x => x.project).sorted_by(p => p.id).sorted_by(p => p.created_at_ms).first()
+}
+/// Whether the owner says that it has no such account. One that doesn't answer in time, or lists none, says nothing: the pin stands, for the default account
+/// may be somebody else's.
+fn account_is_gone(family: String, account: String): Bool {
+  const name = "accounts ${uuid()}"
+  const box: Mailbox<String[]> = mailbox(name)
+  put_account_ids(name, family) with { wait: false }
+  const ids = box.take(RESOLVE_WAIT).or([])
+  return !ids.is_empty() && !ids.contains(account)
+}
+fn put_account_ids(name: String, family: String) {
+  const ids = if family == CLAUDE_CODE { claude_known() ?> { Ok(k) => k.ids, Err(_) => [] } } else {
+    find_owned(family).map(o => read_family(o, uptime()) ?> { Ok(f) => if f.state == FamilyUnavailable { [] } else { f.accounts.map(a => a.id) }, Err(_) => [] }).or([])
+  }
+  const box: Mailbox<String[]> = mailbox(name)
+  box.put(ids)
+}
+
+test "where a conversation's account is kept" {
+  let m: Map<String, Json> = map()
+  m.set(ACCOUNTS_KEY, { codex: "a" })
+  expect stored_choice(m, "codex", None) == { key: ACCOUNTS_KEY, value: None }
+  expect stored_choice(m, "acp-x", Some("b")).value == Some({ codex: "a", "acp-x": "b" })
+  expect stored_choice(m, CLAUDE_CODE, Some("global")) == { key: ACCOUNT_KEY, value: Some("global") }
+  expect pin_place({ project: "p", window: "w" }) throws Rejected
+}

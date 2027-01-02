@@ -1,0 +1,151 @@
+// The processes of this machine and the ports that they listen on, out of /proc.
+
+resource Proc = folder("/proc") read
+
+type Proc_ = { pid: Int, ppid: Int, name: String, argv: String[], cwd: String? }
+/// By pid, and the children of each, in the order of their pids.
+type Table = { procs: Map<Int, Proc_>, children: Map<Int, Int[]> }
+fn table_of(all: Proc_[]): Table = { procs: all.key_by(p => p.pid), children: all.filter(p => p.ppid != p.pid).sorted_by(p => p.pid).group_by(p => p.ppid).map_values(kids => kids.map(k => k.pid)) }
+
+/// `pid (name) state ppid ..`. The name can hold blanks and brackets, so it ends at the last one.
+fn read_process(pid: Int): Proc_? {
+  const stat = text_of(Proc.at("${pid}/stat"))?
+  const from = stat.index_of("(")?
+  const to = stat.last_index_of(")")?
+  const ppid = stat.slice(to + 1, stat.len()).words().get(1)?.int()?
+  const argv = text_of(Proc.at("${pid}/cmdline")).or("").split(0.char())
+  return Some(Proc_ { pid, ppid, name: stat.slice(from + 1, to), argv: if argv.last() == Some("") { argv.take(argv.len() - 1) } else { argv } })
+}
+fn text_of(f: File): String? = f.read_text() ?> { Ok(t) => Some(t), Err(_) => None }
+fn read_processes(): Proc_[] = Proc.list() ?> { Ok(all) => all.map(f => f.name().int()).compact().map(pid => read_process(pid)).compact(), Err(_) => [] }
+
+/// Its name, and what its first two words call it: the second is the script of an interpreter, as in `node codex.js`.
+fn names_of(p: Proc_): String[] = [p.name].concat(p.argv.take(2).map(a => a.split("/").last().or(a).replace_match(r"\.m?js$", m => "")))
+
+/// A process and all below it, the nearest first.
+fn subtree(t: Table, pid: Int, deep: Int): Int[] {
+  let out: Int[] = []
+  let level = [pid]
+  for _ in 0..deep + 1 {
+    const fresh = level.filter(p => !out.contains(p)).unique()
+    if fresh.is_empty() { break }
+    for p in fresh { out.push(p) }
+    level = fresh.flat_map(p => t.children.get(p).or([]))
+  }
+  return out
+}
+/// A process and its ancestors, the nearest first.
+fn lineage(t: Table, pid: Int): Int[] {
+  let out = [pid]
+  let at = pid
+  while out.len() <= 128 {
+    const parent = t.procs.get(at).map(p => p.ppid).or(0)
+    if parent == 0 || out.contains(parent) { break }
+    out.push(parent)
+    at = parent
+  }
+  return out
+}
+
+type Row = { inode: Int, address: String, port: Int, uid: String, family: AddressFamily }
+/// The sockets that listen. The kernel writes each 32 bits of an address as the number that they are in its memory: the last byte first.
+fn listening(text: String, family: AddressFamily): Row[] = text.lines().skip(1).map(l => listening_row(l.words(), family)).compact()
+fn listening_row(f: String[], family: AddressFamily): Row? {
+  if f.len() < 10 || f[3] != "0A" { return None }
+  const at = f[1].split_once(":")?
+  const inode = f[9].int().filter(i => i != 0)?
+  const hex = at.before
+  if hex.len() != if family == Ipv4 { 8 } else { 32 } { return None }
+  let bytes: Int[] = []
+  for w in 0..hex.len() / 8 { for b in 0..4 { bytes.push(hex.slice(w * 8 + 6 - b * 2, w * 8 + 8 - b * 2).int_of(16)?) } }
+  const address = if family == Ipv4 { bytes.map(b => "${b}").join(".") } else { ipv6(bytes) }
+  return Some(Row { inode, address, port: at.after.int_of(16)?, uid: f[7], family })
+}
+const HEX = "0123456789abcdef"
+fn hex_of(n: Int): String = [n / 4096, n / 256 % 16, n / 16 % 16, n % 16].map(d => HEX.slice(d, d + 1)).join("").replace_match(r"^0{1,3}", m => "")
+/// The longest run of two zeros or more becomes `::`, the first of them when two are as long.
+fn ipv6(b: Int[]): String {
+  const groups = (0..8).map(i => b[i * 2] * 256 + b[i * 2 + 1])
+  if groups.take(6) == [0, 0, 0, 0, 0, 65535] { return "::ffff:${b.skip(12).map(x => "${x}").join(".")}" }
+  let best = { at: 0, len: 0 }
+  for i in 0..8 {
+    const n = groups.skip(i).find_index(g => g != 0).or(8 - i)
+    if n > best.len { best = { at: i, len: n } }
+  }
+  if best.len < 2 { return groups.map(g => hex_of(g)).join(":") }
+  return "${groups.take(best.at).map(g => hex_of(g)).join(":")}::${groups.skip(best.at + best.len).map(g => hex_of(g)).join(":")}"
+}
+
+type Owned = { port: Int, address: String, family: AddressFamily, pid: Int }
+type IiiEnv = { worker: String?, engine_url: String? }
+type Scanned = { at: Int, panes: String, table: Table, sockets: Owned[], env: Map<Int, IiiEnv>, error: String? }
+resource Scans = memory<Scanned>() aside
+
+/// Read again when it is old, or when other programs run in the panes.
+fn scan(panes: String): Scanned {
+  using t = turn("scan") then t.give()
+  Scans.get("") ?> { Some(s) => if s.panes == panes && uptime() - s.at < use_now().ports_interval_ms { return s } else {}, None => {} }
+  const fresh = scan_now(panes)
+  Scans.set("", fresh)
+  return fresh
+}
+const LINKS = embed("scripts/links.sh")
+/// The folder and the sockets of a process are links, and its environment is closed to a program that the system holds to its own
+/// files. So the worker `shell` reads those, on the same machine.
+fn scan_now(panes: String): Scanned {
+  const procs = read_processes()
+  const bare = table_of(procs)
+  const v4 = text_of(Proc.at("self/net/tcp"))
+  const rows = listening(v4.or(""), Ipv4).concat(listening(text_of(Proc.at("self/net/tcp6")).or(""), Ipv6))
+  const stacks_ = procs.filter(p => daemon_namespace(p) != None).flat_map(p => subtree(bare, p.pid, 8))
+  const asked = Scans.get("").map(s => s.sockets.map(o => o.pid)).or([]).concat(stacks_).unique()
+  const seen = look_at_links(asked)
+  if v4 == None || seen.error != None { return { at: uptime(), panes, table: bare, sockets: [], env: map(), error: if v4 == None { Some("cannot read /proc/net/tcp") } else { seen.error } } }
+  const table = table_of(procs.map(p => { ..p, cwd: seen.cwd.get(p.pid) }))
+  const user = place() ?> { Ok(p) => p.user, Err(_) => "" }
+  const sockets = rows.filter(r => user == "0" || r.uid == user).map(r => seen.owner.get(r.inode).map(pid => Owned { port: r.port, address: r.address, family: r.family, pid })).compact()
+  // The owners of ports that are new were not asked for their environment yet.
+  const more = sockets.map(o => o.pid).unique().filter(p => !asked.contains(p))
+  const env_ = if more.is_empty() { seen.env } else { look_at_links(asked.concat(more)).env }
+  return { at: uptime(), panes, table, sockets: sockets.key_by(o => "${o.port} ${o.pid} ${o.address}").values().sorted_by(o => o.address).sorted_by(o => if o.family == Ipv4 { 0 } else { 1 }).sorted_by(o => o.port), env: env_, error: None }
+}
+type Links = { cwd: Map<Int, String>, owner: Map<Int, Int>, env: Map<Int, IiiEnv>, error: String? }
+fn look_at_links(pids: Int[]): Links = script(LINKS, pids.map(p => "${p}"), 10000, None) ?> {
+  Ok(r) => links_in(r.stdout)
+  Err(e) => { cwd: map(), owner: map(), env: map(), error: Some("process scan failed: ${e.message}") }
+}
+fn links_in(out: String): Links {
+  let l = Links { cwd: map(), owner: map(), env: map(), error: None }
+  for line in out.lines() {
+    const f = line.split("\t")
+    if f.len() == 3 {
+      const pid = number(f[0])
+      const was = l.env.get(pid).or({})
+      const value = Some(f[2]).filter(v => v != "")
+      l.env.set(pid, if f[1] == "name" { { ..was, worker: value } } else { { ..was, engine_url: value } })
+      continue
+    }
+    if f.len() != 2 { continue }
+    const at = f[0].split("/")
+    if at.len() < 4 { continue }
+    const pid = number(at[2])
+    if at[3] == "cwd" { l.cwd.set(pid, f[1]) } else {
+      // A socket that several hold belongs to the lowest pid.
+      const inode = number(f[1].after("[").before("]"))
+      l.owner.set(inode, min(pid, l.owner.get(inode).or(pid)))
+    }
+  }
+  return l
+}
+
+test "sockets that listen" {
+  const tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:BFEE 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0 100 0 0 10 0\n   1: 0100007F:0050 00000000:0000 01 00000000:00000000 00:00000000 00000000  1000        0 4243 1 0 100 0 0 10 0\n"
+  expect listening(tcp, Ipv4) == [Row { inode: 4242, address: "127.0.0.1", port: 49134, uid: "1000", family: Ipv4 }]
+  const v6 = tcp.replace("0100007F", "00000000000000000000000001000000").replace("00000000:0000 0A", "00000000000000000000000000000000:0000 0A")
+  expect listening(v6, Ipv6).map(r => r.address) == ["::1"]
+  expect ipv6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) == "::" && ipv6([254, 128, 0, 0, 0, 0, 0, 0, 2, 66, 172, 255, 254, 17, 0, 2]) == "fe80::242:acff:fe11:2"
+}
+test "what the links say" {
+  const l = links_in("/proc/7/cwd\t/srv/a\n/proc/9/fd/3\tsocket:[42]\n/proc/7/fd/4\tsocket:[42]\n7\tname\tstate\n7\turl\tws://x:49135\n")
+  expect l.cwd.get(7) == Some("/srv/a") && l.owner.get(42) == Some(7) && l.env.get(7) == Some(IiiEnv { worker: Some("state"), engine_url: Some("ws://x:49135") })
+}

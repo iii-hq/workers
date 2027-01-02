@@ -113,7 +113,7 @@ fn is_good(status: Int): Bool = status >= 200 && status < 300
 fn credential(): Credential throws No {
   Cred.get("now") ?> { Some(c) => { return c }, None => {} }
   const conn = connection()
-  if conn.status == Waiting && conn.device != None {
+  if conn.status == ConnStatus.Waiting && conn.device != None {
     const code = conn.device.map(d => d.user_code).or("")
     throw no(trouble("NOT_CONNECTED", "Sign-in is waiting for approval of code ${code}.", fix: Some("Once the code is approved in the browser, call the function again.")))
   }

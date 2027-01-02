@@ -1,6 +1,6 @@
 # browser, in iii
 
-Tabs that agents and people share, in one Chromium (or Lightpanda, or Obscura) that this worker starts and drives over the DevTools protocol. It also reads HTML without a browser (`css`, `xpath`, `find`, `to-markdown` and others).
+Tabs that agents and people share, in one Chromium (or Lightpanda, or Obscura) that this worker starts and drives over the DevTools protocol. It also fetches, crawls and maps sites (`fetch`, `dynamic-fetch`, `crawl`, `map` and others), and reads HTML without a browser (`css`, `xpath`, `find`, `to-markdown` and others).
 
 `sh build.sh` builds it, with the pages from `../ui` and `../native-ui`. Until then `dist` holds empty stand-ins.
 
@@ -19,24 +19,30 @@ Tabs that agents and people share, in one Chromium (or Lightpanda, or Obscura) t
 - The installs run `curl`, `unzip` (`ditto` on a Mac) and `tar` through `shell`. They tell no progress while they unpack. Two workers that install at once do not wait for each other; each puts its own copy in place in one step. Windows is not supported.
 - `render-html` starts a new Chromium for each page, and talks to it over a port of this machine, not over a pipe. A script looks at its memory five times a second. The free memory is that of the whole machine or its root control group. Wrong arguments give `bad_request` in other words.
 - `kind` of `describe` and `format` of `to-markdown` take only the words in their schema. The refusal of another word reads differently, and the original read any other `kind` as `xpath`.
-- Patterns (`text_regex`, `find-by-regex`) are those of iii, not of Python: no look-around, no back references, other texts for a wrong one.
+- Patterns (`text_regex`, `find-by-regex`) are those of iii, not of Python: no look-around, back references, conditions, possessive parts or `\N{..}`, and other texts for a wrong one. The same holds for `regex`, `include_paths` and `exclude_paths`.
 - In `to-markdown`, a `plaintext` element is read once, not twice.
+- `chromium_provider`: the archive is loaded by `curl` and unpacked by a shell script of this worker. Two workers with one cache do not wait for each other. A variable that `shell` refuses (`HOME`, `PATH`) fails the launch of that build, and the browser's own Chromium starts.
+
+Fetching and scraping:
+
+- HTTP is HTTP/1.1 only. Parameters, form fields and cookies go out in the order of their names, because a `Map` has no other.
+- Pages in UTF-8, UTF-16 and the encodings of one byte are read. Shift_JIS, GBK, GB18030, Big5, EUC-JP, EUC-KR and ISO-2022-JP fail and say so.
+- A scraping Chromium listens on a free port of this machine, not on a pipe. In safe mode all it asks for goes through a gate in this worker, which checks each address and connects to the one that it checked.
+- `proxy` is a text only, not an object. The order of the stealth switches differs.
+- Parameters that the original took without naming them are in the schemas now: `auth` of `fetch`, and those of `session-open`, `session-fetch` and `crawl`.
+- `screenshot-url`: Chromium draws each tile at its size, since `image_resize::resize` can only cut out the middle.
+- `format` of PDF and Office files goes through `document::to-markdown`. Without the `document` worker it fails and says so.
+- `map` reads only the first part of a `.gz` file that has several. A `crawl` counts no `dropped_events`: a target that does not answer is only logged, as before.
+- `adaptive` keeps its elements in the file of `adaptive_storage_path`, which the `database` worker opens under the name `browser-scrapling`. The site comes from the Public Suffix List of 2026-05-13, a little newer than before. Attributes are compared in the order of their names, so a score can differ a little.
 
 ## What is not there yet
 
-A call of these says that nobody has them:
-
-- `fetch`, `auto-fetch`, `dynamic-fetch`, `stealthy-fetch`, `screenshot-url`, `session-open`, `session-list`, `session-fetch`, `session-close`, `crawl`, `crawl::items`, `map`, `on-crawl-item`.
-- `inject-guidance`: its text sends agents to those functions. `inject_guidance` and the other settings under `scrapling` change nothing.
-- The live view over WebRTC: `stream::start`, `stream::answer`, `stream::renew`, `stream::stop`. `live_view: webrtc` only logs a warning. Frames and screencasts work.
-
-These are there and do a part:
-
-- `regex`, and `regex` in the selectors of `extract` and `find-similar`: with a pattern that is in the text they fail and say so. Without one they answer as they should.
-- `adaptive: true` of `css`, `xpath` and `extract` fails and says so.
+- The live view over WebRTC: `stream::start`, `stream::answer`, `stream::renew`, `stream::stop`. Nobody has them. `live_view: webrtc` only logs a warning. Frames and screencasts work.
+- The TLS and HTTP/2 fingerprint of a browser. In `security_mode: compat`, `fetch`, `map`, HTTP sessions and the HTTP tier of `crawl` and `auto-fetch` answer `browser::fetch compat HTTP engine is not compiled into this binary`. The browser tiers work in both modes.
 - `replace()` and `tokenize()` in XPath are refused as invalid.
-- `chromium_provider` is not asked. A warning is logged, the browser starts its own Chromium, and `chromium::status` says `unasked`.
 
 ## What was tried
 
-Against a local Chrome: the functions for tabs, the screencast and the drawing of `render-html` and `render-pdf-page`. Not tried: anything that goes through `shell` (starting the browser, recordings, installs, the whole of `render-html`), `sessions::attach`, `run`, Lightpanda and Obscura. Of the 135 recorded answers for reading HTML, 113 are the same; the others are in the lists above.
+Against a local Chrome and a local web server: the functions for tabs, the screencast, the drawing of `render-html` and `render-pdf-page`, `fetch`, `map`, `crawl` over HTTP and in the browser, `dynamic-fetch`, `auto-fetch` and `screenshot-url`. Of the recorded answers for reading HTML, those that differ are in the lists above.
+
+Not tried: anything that goes through `shell` (starting the browser, recordings, installs, the whole of `render-html`), `sh/keep_build.sh`, which installs the build of a provider and removes old ones, all of `chromium_provider` but the check of its answer, `adaptive` with a real database, an observer of `on-crawl-item`, scraping sessions in a browser, `cdp_url`, the solving of Cloudflare, `document::to-markdown`, `sessions::attach`, `run`, Lightpanda and Obscura.

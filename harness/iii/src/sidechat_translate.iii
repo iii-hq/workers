@@ -1,0 +1,269 @@
+// A call of an iii function in the words of Claude Code: what a side chat would do, said so that the conversation's rules can speak
+// of it. What is judged is what runs: a command is split into its words here, the words are judged, and the function is given those
+// words; nothing splits it a second time. Each function has the list of the arguments that are understood. With any other, or with a
+// value whose effect is not in the list, the plan is not `sure`, and the person is asked whatever the rules allow.
+
+/// One call, in the words of the conversation's harness.
+type ToolCall = { tool: String, input: Json }
+/// A call as it is judged and as it runs. `calls`: one for each thing it does, and all must be allowed. Not `sure`: it may do more
+/// than that; then a refusal of one still counts, and a yes does not. `arguments`: what the function is given.
+type Plan = { calls: ToolCall[], sure: Bool, arguments: Json }
+/// `NoWords`: it has no equivalent there, or it says something that this can't read. `CantRun`: why it can't run at all.
+enum Translated { Planned { plan: Plan }, CantRun { why: String }, NoWords }
+/// What was found of it so far. None in a step: it can't be read.
+type Reading = { object: Json, root: String?, sure: Bool, calls: ToolCall[], arguments: Json }
+
+const NO_SHELL = "`shell::exec` runs one program and has no shell: it would take the operators of this line (| & ; < > ( ) $ `) as words of the first program. Make a call for each program, or quote what is meant as text. When only a shell will do, call `bash` with `args` [\"-c\", \"<line>\"]: the person is asked about it."
+const FILE_MODES = ["644", "600"]
+/// How many files and folders one search is told to leave out.
+const LEFT_OUT = 2000
+
+fn plan_in_their_words(function_id: String, args: Json, root: String?): Translated {
+  if !is_object(args) { return NoWords }
+  // A path elsewhere (a sandbox, another machine) is not the folder's.
+  const host: Json = { kind: "host" }
+  if there_in(args, "target").map(t => t != host && t.string() != Some("host")).or(false) { return NoWords }
+  const c = Reading { object: args, root, sure: true, calls: [], arguments: args }
+  if function_id == "shell::exec" || function_id == "shell::exec_bg" { return command_read(c, function_id == "shell::exec_bg") }
+  const read = if function_id == "web::fetch" { fetch_read(c) } else { files_read(c, function_id) }
+  return read.filter(r => !r.calls.is_empty()) ?> { Some(r) => planned(r), None => NoWords }
+}
+fn planned(c: Reading): Translated = Planned { plan: { calls: c.calls, sure: c.sure, arguments: c.arguments } }
+
+// ── what the steps are made of
+
+/// A field that says something: null is nothing.
+fn there_in(j: Json, key: String): Json? = j.get(key).filter(v => v != null)
+fn has_only(object: Json, keys: String[]): Bool = fields_of(object).entries().all(f => f.value == null || keys.contains(f.key))
+fn known(c: Reading, keys: String[]): Reading = { ..c, sure: c.sure && has_only(c.object, keys.concat([FS_SCOPE, "target"])) }
+fn sure_if(c: Reading, yes: Bool): Reading = { ..c, sure: c.sure && yes }
+fn own_text(c: Reading, key: String): String? = there_in(c.object, key).then(v => v.string())
+/// A path as the function takes it: from the side chat's folder.
+fn path_at(c: Reading, path: String): String? {
+  if path.starts_with("/") { return Some(path) }
+  const root = c.root?.replace_match("/+$", m => "")
+  const rest = if path.starts_with("./") { path.slice(2, path.len()) } else { path }
+  return Some(if rest == "" || rest == "." { if root == "" { "/" } else { root } } else { "${root}/${rest}" })
+}
+fn on(c: Reading, tools: String[], path: String): Reading? {
+  const file_path = path_at(c, path)?
+  return Some({ ..c, calls: c.calls.concat(tools.map(tool => ToolCall { tool, input: { file_path } })) })
+}
+/// The path of a call that may leave it out, which is then the folder itself.
+fn path_or_here(c: Reading): String? = there_in(c.object, "path") ?> { Some(p) => p.string(), None => Some("") }
+fn on_path(c: Reading, tools: String[]): Reading? = on(c, tools, path_or_here(c)?)
+fn on_own(c: Reading, tools: String[], key: String): Reading? = on(c, tools, own_text(c, key)?)
+/// The items of the list `key`: None when it is no list of records.
+fn records_in(c: Reading, key: String): Json[]? = there_in(c.object, key).filter(l => is_list(l)).map(l => l.items()).filter(l => l.all(i => is_object(i)))
+/// A mode that lets nobody else in and makes nothing run.
+fn plain_mode(c: Reading, mode: Json?, plain_: String[]): Reading = sure_if(c, mode.filter(m => m != null) ?> {
+  None => true
+  Some(m) => m.string().map(s => plain_.contains(s.replace_match("^(?:0o)+", x => "").replace_match("^0+", x => ""))).or(false)
+})
+/// Every item of a list, one after the other, each with nothing but `keys`.
+fn each_record(c: Reading, key: String, keys: String[], step: (Reading, Json) => Reading?): Reading? {
+  let now_ = c
+  for item in records_in(c, key)? { now_ = step(sure_if(now_, has_only(item, keys)), item)? }
+  return Some(now_)
+}
+fn on_field(c: Reading, tools: String[], item: Json, key: String): Reading? = on(c, tools, item.get(key).then(p => p.string())?)
+
+// ── commands
+
+fn command_read(given_: Reading, background: Bool): Translated {
+  // `env`, `stdin` and `follow_worktree` change what the words do.
+  const c = known(given_, ["command", "args", "cwd", "timeout_ms", "job_id"])
+  const command = own_text(c, "command") ?> { Some(t) => t, None => return NoWords }
+  let argv: String[] = []
+  there_in(c.object, "args") ?> {
+    None => {
+      if operates(command) { return CantRun { why: NO_SHELL } }
+      argv = shell_split(command) ?> { Some(words) => words, None => return CantRun { why: "This command cannot be read: missing closing quote" } }
+    }
+    Some(list) => {
+      if !is_list(list) || list.items().any(a => a.string() == None) { return NoWords }
+      argv = [command].concat(list.items().map(a => a.string()).compact())
+    }
+  }
+  const program = argv.first().filter(p => p != "") ?> { Some(p) => p, None => return NoWords }
+  const in_ = there_in(c.object, "cwd") ?> { Some(d) => d.string(), None => Some("") }
+  const cwd = in_.then(d => path_at(c, d)) ?> { Some(d) => d, None => return NoWords }
+  const input: Json = { argv, cwd }
+  return planned({
+    ..c,
+    // The words that were judged are the words that run.
+    arguments: c.arguments.and("command", program).and("args", argv.skip(1)),
+    calls: [{ tool: "Bash", input: if background { input.and("run_in_background", true) } else { input } }],
+  })
+}
+/// A removal is a command there: its modes treat one apart.
+fn removal(c: Reading, paths: String[]): Reading? {
+  let argv = ["rm", "-r"]
+  for p in paths { argv.push(path_at(c, p)?) }
+  if argv.len() <= 2 { return None }
+  const cwd = path_at(c, "")?
+  return Some({ ..c, calls: c.calls.concat([{ tool: "Bash", input: { argv, cwd } }]) })
+}
+
+// ── the web and the files
+
+fn fetch_read(given_: Reading): Reading? {
+  // `headers`, `body` and `json` send something.
+  const c = known(given_, ["url", "method", "timeout_ms", "max_bytes", "follow_redirects", "response_format", "format", "content_filter", "target_elements", "excluded_tags", "include_links", "include_media", "offset", "fresh"])
+  const only_gets = there_in(c.object, "method").map(m => m.string().map(s => ["GET", "HEAD"].contains(s.upper())).or(false)).or(true)
+  const url = own_text(c, "url")?
+  // Where a redirect leads is another site, which nobody judged.
+  return Some({ ..sure_if(c, only_gets), calls: [{ tool: "WebFetch", input: { url } }], arguments: c.arguments.and("follow_redirects", false) })
+}
+fn files_read(c: Reading, function_id: String): Reading? = function_id ?> {
+  "shell::fs::read" | "shell::fs::stat" => on_own(known(c, ["path"]), ["Read"], "path")
+  "shell::fs::ls" | "coder::list-folder" => on_path(known(c, ["path", "page", "page_size"]), ["Glob"])
+  "coder::tree" => on_path(known(c, ["path", "max_depth", "per_folder_limit", "use_default_excludes", "include_hidden"]), ["Glob"])
+  "coder::info" => on(known(c, []), ["Read"], "")
+  "shell::fs::grep" => on_own(known(c, ["path", "pattern", "recursive", "ignore_case", "include_glob", "exclude_glob", "max_matches", "max_line_bytes"]), ["Grep"], "path")
+  // It finds files by their names too, unless it is told not to.
+  "coder::search" => on_path(
+    known(c, ["query", "pattern", "path", "regex", "ignore_case", "include_globs", "exclude_globs", "max_matches", "max_line_bytes", "context_lines_before", "context_lines_after", "use_default_excludes", "search_content", "search_paths", "respect_gitignore", "fuzzy_paths", "include_hidden"]),
+    if c.object.bool_at("search_paths") == Some(false) { ["Grep"] } else { ["Grep", "Glob"] },
+  )
+  "coder::read-file" => many_read(known(c, ["path", "line_from", "line_to", "stat", "numbered", "max_output_bytes", "encoding", "paths"]))
+  "coder::create-file" => each_record(known(c, ["files"]), "files", ["path", "content", "mode", "parents", "overwrite", "expected_revision"], (r, f) => on_field(plain_mode(r, f.get("mode"), FILE_MODES), ["Edit"], f, "path"))
+  // It answers with the lines around the change: it reads too.
+  "coder::update-file" => each_record(known(c, ["files"]), "files", ["path", "ops"], (r, f) => on_field(r, ["Read", "Edit"], f, "path"))
+  // What has another name is not what the rules on it say.
+  "coder::move" => each_record(known(c, ["files"]), "files", ["from", "to", "overwrite", "parents"], (r, f) => on_field(r, ["Read", "Edit"], f, "from").then(n => on_field(n, ["Edit"], f, "to")))
+  "shell::fs::mv" => on_own(known(c, ["src", "dst", "overwrite"]), ["Read", "Edit"], "src").then(n => on_own(n, ["Edit"], "dst"))
+  "shell::fs::write" => many_written(plain_mode(known(c, ["path", "content", "mode", "parents", "files"]), c.object.get("mode"), FILE_MODES))
+  "shell::fs::mkdir" => on_own(plain_mode(known(c, ["path", "mode", "parents"]), c.object.get("mode"), ["755", "700"]), ["Edit"], "path")
+  // Who may read or run a file is no edit's to change.
+  "shell::fs::chmod" => on_own(sure_if(c, false), ["Edit"], "path")
+  "shell::fs::sed" => many_replaced(known(c, ["files", "path", "recursive", "include_glob", "exclude_glob", "pattern", "replacement", "regex", "first_only", "ignore_case"]))
+  "coder::delete-file" => removal(known(c, ["paths", "recursive", "include_protected"]), texts_in(there_in(c.object, "paths")?)?)
+  "shell::fs::rm" => removal(known(c, ["path", "recursive"]), [own_text(c, "path")?])
+  _ => None
+}
+/// A list of nothing but texts.
+fn texts_in(list: Json): String[]? = if !is_list(list) || list.items().any(x => x.string() == None) { None } else { Some(list.items().map(x => x.string()).compact()) }
+/// A list that may be left out, which is none.
+fn list_or_none(c: Reading, key: String): Json[]? = there_in(c.object, key) ?> { None => Some([]), Some(l) => if is_list(l) { Some(l.items()) } else { None } }
+fn many_read(c: Reading): Reading? {
+  let now_ = c
+  if there_in(c.object, "path") != None { now_ = on_own(now_, ["Read"], "path")? }
+  for item in list_or_none(c, "paths")? {
+    if item.string() == None {
+      if !is_object(item) { return None }
+      now_ = sure_if(now_, has_only(item, ["path", "line_from", "line_to", "stat", "numbered"]))
+    }
+    const named_ = item.string() ?> { Some(p) => Some(p), None => item.get("path").then(p => p.string()) }
+    const path = named_?
+    now_ = on(now_, ["Read"], path)?
+  }
+  return Some(now_)
+}
+fn many_written(c: Reading): Reading? {
+  let now_ = c
+  if there_in(c.object, "path") != None { now_ = on_own(now_, ["Edit"], "path")? }
+  if there_in(c.object, "files") == None { return Some(now_) }
+  return each_record(now_, "files", ["path", "content", "mode", "parents"], (r, f) => on_field(plain_mode(r, f.get("mode"), FILE_MODES), ["Edit"], f, "path"))
+}
+fn many_replaced(c: Reading): Reading? {
+  let now_ = c
+  // Which files it goes through is not said.
+  if there_in(c.object, "path") != None { now_ = on_own(sure_if(now_, false), ["Read", "Edit"], "path")? }
+  for item in list_or_none(c, "files")? { now_ = on(now_, ["Read", "Edit"], item.string()?)? }
+  return Some(now_)
+}
+
+// ── the words of a command line
+
+/// Whether a command line has, outside quotes, what a shell would act on.
+fn operates(line: String): Bool {
+  let quote = ""
+  let skips = false
+  for c in line.chars() {
+    if skips { skips = false } else if quote == "'" { if c == "'" { quote = "" } } else if c == "\\" { skips = true } else if quote == "\"" { if c == "\"" { quote = "" } } else if c == "'" || c == "\"" { quote = c } else if "|&;<>()$`\n\r".contains(c) { return true }
+  }
+  return false
+}
+/// The words of a line as a shell splits them, which runs nothing. None: a quote is left open.
+fn shell_split(line: String): String[]? {
+  const chars = line.chars()
+  let words: String[] = []
+  let word: String? = None
+  let quote = ""
+  let i = 0
+  while i < chars.len() {
+    const c = chars[i]
+    const next = if i + 1 < chars.len() { Some(chars[i + 1]) } else { None }
+    i += 1
+    if quote == "'" {
+      if c == "'" { quote = "" } else { word = Some(word.or("") + c) }
+    } else if quote == "\"" {
+      if c == "\"" { quote = "" } else if c == "\\" {
+        const n = next ?> { Some(n) => n, None => return None }
+        i += 1
+        if n != "\n" { word = Some(word.or("") + (if "$`\"\\".contains(n) { n } else { "\\" + n })) }
+      } else { word = Some(word.or("") + c) }
+    } else if c == "'" || c == "\"" {
+      quote = c
+      word = Some(word.or(""))
+    } else if c == "\\" {
+      i += 1
+      next ?> { None => { word = Some(word.or("") + "\\") }, Some("\n") => {}, Some(n) => { word = Some(word.or("") + n) } }
+    } else if c == " " || c == "\t" || c == "\n" {
+      word ?> { Some(w) => { words.push(w) }, None => {} }
+      word = None
+    } else if c == "#" && word == None {
+      while i < chars.len() && chars[i] != "\n" { i += 1 }
+    } else { word = Some(word.or("") + c) }
+  }
+  if quote != "" { return None }
+  word ?> { Some(w) => { words.push(w) }, None => {} }
+  return Some(words)
+}
+
+// ── what the harness changes in it
+
+/// The arguments of a command that runs `argv` and not what it was given: what was judged is what runs. Not to be had of any other function.
+fn run_as_judged(function_id: String, arguments: Json, argv: String[]): Json? {
+  const program = argv.first()?
+  if function_id != "shell::exec" && function_id != "shell::exec_bg" { return None }
+  return Some(arguments.and("command", program).and("args", argv.skip(1)))
+}
+/// The arguments of a search through `folder` that leaves `files` out, a folder ending in a slash. Not to be had when the function
+/// takes no such list, or the call wrote it in a way of its own.
+fn leaving_out(function_id: String, arguments: Json, folder: String, files: String[]): Json? {
+  if files.is_empty() { return Some(arguments) }
+  const key = function_id ?> { "coder::search" => "exclude_globs", "shell::fs::grep" => "exclude_glob", _ => return None }
+  if files.len() > LEFT_OUT { return None }
+  const was = there_in(arguments, key).or([])
+  if !is_list(was) { return None }
+  let globs = was.items()
+  const inside = "${folder.replace_match("/+$", m => "")}/"
+  for file in files {
+    const path = file.replace_match("/+$", m => "")
+    // By where it is in there; by its name when it was reached otherwise.
+    const name = if path.starts_with(inside) { path.slice(inside.len(), path.len()) } else { path.split("/").last().or("") }
+    if name == "" { return None }
+    // A character with a meaning of its own there stands for any one.
+    const glob = "**/${name.replace_match("[*?\\[\\]{}\\\\!,]", m => "?")}"
+    for g in if file.ends_with("/") { [glob, "${glob}/**"] } else { [glob] } {
+      const one: Json = g
+      if !globs.contains(one) { globs.push(one) }
+    }
+  }
+  return Some(arguments.and(key, globs))
+}
+
+test "the words that are judged are the words that run" {
+  expect shell_split("echo 'a b' \"c\"d e\\ f") == Some(["echo", "a b", "cd", "e f"]) && shell_split("echo a # b") == Some(["echo", "a"])
+  expect shell_split("echo '| x' \"$(id)\" \\;") == Some(["echo", "| x", "$(id)", ";"]) && shell_split("echo 'a") == None && shell_split("echo ''") == Some(["echo", ""])
+  for line in ["ls; rm -r x", "echo $(id)", "echo `id`", "ls\nrm x", "echo 'a'|sh", "echo \"a\"|sh"] { expect operates(line) }
+  expect !operates("echo '| x' \"$(id)\" \\;")
+}
+test "a search is told what to leave out" {
+  expect leaving_out("coder::search", { query: "x", exclude_globs: ["dist/**"] }, "/w", ["/w/.env", "/w/a/.env", "/w/a[1]*.ts", "/w/b/kept/", "/real/w/.key"]) ==
+    Some({ query: "x", exclude_globs: ["dist/**", "**/.env", "**/a/.env", "**/a?1??.ts", "**/b/kept", "**/b/kept/**", "**/.key"] })
+  expect leaving_out("coder::search", { exclude_globs: "x" }, "/w", ["/a"]) == None && leaving_out("coder::read-file", {}, "/w", ["/a"]) == None
+  expect run_as_judged("shell::exec", { command: "git status", cwd: "a", args: null }, ["git", "--no-pager", "status"]) == Some({ command: "git", args: ["--no-pager", "status"], cwd: "a" }) && run_as_judged("coder::search", {}, ["a"]) == None
+}

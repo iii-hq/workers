@@ -1,0 +1,46 @@
+// The records of a project in `state.json`, as the functions here read and change them.
+
+/// Where a call works: the worktree, the environment and its team.
+type Target = { workspace: String, env: EnvironmentInfo, team_id: String }
+
+fn items_of(all: Map<String, Json>, section: String): Json[] = all.get(section).or([]).items()
+fn map_of(all: Map<String, Json>, section: String): Map<String, Json> = all.get(section) ?> { Some(Object(m)) => m, _ => map() }
+fn in_use(): Project? = record("project").then(p => p.read<Project>())
+fn candidate(): Project? = record("candidate").then(p => p.read<Project>())
+fn recent_projects(): RecentProject[] = recent_in(records())
+fn recent_in(all: Map<String, Json>): RecentProject[] = items_of(all, "recent_projects").flat_map(r => r.read<RecentProject>() ?> { Some(r) => [r], None => [] })
+/// Changes the project in use, when there is one.
+fn change_project(change: (Project) => Project) { keep(s => s.get("project").then(p => p.read<Project>()) ?> { Some(p) => with_section(s, "project", change(p)), None => s }) }
+/// Newest first, each once, 30 at most.
+fn remembered(all: Map<String, Json>, r: RecentProject): Map<String, Json> {
+  const others = recent_in(all).filter(o => !(o.path == r.path && o.cloud_project_id == r.cloud_project_id))
+  return with_section(all, "recent_projects", [r].concat(others).take(30).map(r => record_of(r)))
+}
+fn record_of(r: RecentProject): Json = r
+fn with_compose_file(all: Map<String, Json>, environment: String, manifest: String?): Map<String, Json> = with_entry(all, "compose_files", environment, Some(json_of(manifest.or(""))))
+/// None takes the entry away.
+fn with_entry(all: Map<String, Json>, section: String, key: String, value: Json?): Map<String, Json> {
+  let m = map_of(all, section)
+  value ?> { Some(v) => m.set(key, v), None => { m.delete(key) } }
+  return with_section(all, section, m)
+}
+fn entry_text(section: String, key: String): String? = map_of(records(), section).get(key).then(v => v.string())
+
+fn no_project(): No = no(trouble("NO_PROJECT", "No environment is selected.", fix: Some("Call iii-cloud::project::use.")))
+fn selected(): Target throws No {
+  const p = in_use() ?> { Some(p) => p, None => throw no_project() }
+  const team = p.team.map(t => t.id) ?> { Some(t) => Some(t), None => connection().api_key.map(k => k.team_id) }
+  return p.workspace ?> {
+    Some(w) => p.environment ?> { Some(env) => team ?> { Some(team_id) => { workspace: w.path, env, team_id }, None => throw no_project() }, None => throw no_project() }
+    None => throw no_project()
+  }
+}
+fn environment_in_use(): String? = in_use().then(p => p.environment).map(e => e.id)
+fn stamp_now(): String = now().iso()
+
+/// The folders that the records speak of.
+fn worktrees_made(all: Map<String, Json>): String[] = map_of(all, "worktree_started").keys().map(k => k.before("\n")).concat(map_of(all, "worktree_base").keys()).concat(map_of(all, "worktree_from_head").keys())
+/// Tells everybody that a record changed.
+fn tell(kind: EventKind, id: String, terminal: Bool, summary: String, r: Json) { on_change(kind, id, terminal, summary, record: r, rev: next_rev()) }
+fn plan_file(check: String): File = Data.at("plans/${check}.json")
+fn text_of_plan(check: String): String? = plan_file(check).read_text() ?> { Ok(t) => Some(t), Err(_) => None }

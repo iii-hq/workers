@@ -1,0 +1,168 @@
+// New projects and environments in iii cloud, always on the person's explicit choice.
+
+const ENVIRONMENT_NAME = "^[a-z0-9]+(-[a-z0-9]+)*$"
+fn is_environment_name(name: String): Bool = name.len() <= 30 && name.matches(ENVIRONMENT_NAME)
+
+fn said_in(body: Json): String = "${text_at(body, "code").or("")} ${text_at(body, "message").or("")}".lower()
+/// What iii cloud's refusal means here.
+fn create_trouble(status: Int, body: Json, name_taken: String): WorkerError {
+  const text = said_in(body)
+  const code = text_at(body, "code").or("").lower()
+  const of_plan = code == "limit_exceeded" || code.contains("plan_limit") || text.contains("plan limit") || text.contains("limit of the plan")
+  const no_branch = text.contains("branch") && text.matches("not found|exist|unknown")
+  if status == 402 || (status != 429 && of_plan) { return with_cloud("PLAN_LIMIT", "The team's plan limit is reached.", status, body) }
+  if status == 403 { return with_cloud("TEAM_FORBIDDEN", "Your role in this team can't do that.", status, body) }
+  if status == 409 { return with_cloud(name_taken, "That name is already taken.", status, body) }
+  if status == 422 && text.contains("manifest") { return with_cloud("MANIFEST_NOT_FOUND", "The compose file is not in the repository on that branch.", status, body) }
+  if status == 422 && no_branch { return with_cloud("BRANCH_NOT_FOUND", "The repository does not have that branch.", status, body) }
+  if status == 422 && text.contains("branch") { return with_cloud("INVALID_BRANCH", "That is not a valid branch name.", status, body) }
+  return cloud_trouble(status, body)
+}
+fn with_cloud(code: String, message: String, status: Int, body: Json): WorkerError = trouble(code, text_at(body, "message").filter(m => m != "").map(m => "${message} (${m})").or(message), status: Some(status))
+
+// A create is sent with a key, so that a second click makes nothing twice. A refusal, or an answer about something that is gone since, uses the key up.
+fn keyed(key: String): String = "${key}:${map_of(records(), "create_attempts").get(key).then(n => n.int()).or(0)}"
+fn spent(key: String) { keep(s => with_entry(s, "create_attempts", key, Some(map_of(s, "create_attempts").get(key).then(n => n.int()).or(0) + 1))) }
+fn is_deleted(path: String): Bool = raw(get(path)) ?> { Ok(a) => a.status == 404 || (a.status == 200 && is_removed(a.body)), Err(_) => false }
+
+type Posted = { status: Int, body: Json }
+fn post_once(path: String, body: Json, key: String): Posted throws No {
+  const a = raw({ verb: Post, path, query: [], if_match: None, body: Some(body), idempotency_key: Some(keyed(key)) })
+  return { status: a.status, body: a.body }
+}
+
+/// The page's own: import the repository as a new cloud project with its first environment, on the person's explicit choice, then select it (while another project is selected, it becomes status.candidate instead). Agents never call it.
+export fn create_project as "project::create"(
+  /// A local folder inside the repository.
+  path: String,
+  team_id: String,
+  /// One of the repository's choosable compose files, relative to its root.
+  manifest: String,
+  /// Lowercase letters, digits and hyphens, at most 30.
+  environment_name: String,
+  /// The first environment is production (default true).
+  production: Bool? = None,
+): CreateResponse throws No misread (why) => invalid(why) execution { unobservable } {
+  guard("iii-cloud::project::create")
+  if !is_environment_name(environment_name) { throw invalid("environment_name must be lowercase letters, digits and hyphens, at most 30") }
+  plain_id("team_id", team_id)
+  const project = resolve_project(path, team_id: team_id)
+  const want = project.repository.lower()
+  const listed_ = read_cloud(get("/teams/${team_id}/github/repositories", query: [Param { name: "full_name", value: want }]))
+  const repo = listed_.get("repositories").or([]).items().find(r => text_at(r, "full_name").map(n => n.lower()) == Some(want)) ?> { Some(r) => r, None => throw invalid("the team's GitHub App can't see this repository; install it first") }
+  const repository_id = repository_id_of(repo)
+  const choosable = repo.get("manifests").or([]).items().any(m => text_at(m, "path") == Some(manifest) && m.get("choosable").then(c => c.bool()).or(false))
+  if !choosable { throw no(trouble("MANIFEST_NOT_FOUND", "That compose file is not one of the repository's choosable manifests.")) }
+  const key = "iii-cloud:project:${team_id}:${repository_id}:${manifest}:${environment_name}"
+  const body: Json = { repository_id, manifest, environment_name, production: production.or(true) }
+  let a = post_once("/teams/${team_id}/projects", body, key)
+  const first = a.body.get("project").then(p => text_at(p, "id"))
+  if is_good(a.status) && first.map(id => is_deleted("/teams/${team_id}/projects/${id}")).or(false) {
+    spent(key)
+    a = post_once("/teams/${team_id}/projects", body, key)
+  }
+  if !is_good(a.status) {
+    spent(key)
+    if a.status == 409 && said_in(a.body).contains("already a project") {
+      const team = project.teams.find(t => t.id == team_id).map(t => t.name).or("this team")
+      throw no(trouble("PROJECT_EXISTS", "${project.repository} already has a project in ${team}: open it from Add a project \u{2192} Use a project already in iii cloud.", status: Some(409)))
+    }
+    throw no(create_trouble(a.status, a.body, "PROJECT_NAME_TAKEN"))
+  }
+  const project_id = a.body.get("project").then(p => text_at(p, "id")).or("")
+  if project_id == "" || a.body.get("environment").then(e => text_at(e, "id")).or("") == "" { throw cloud_fault("iii cloud sent a project without its ids.") }
+  const selected_ = resolve_project(path, cloud_project_id: project_id)
+  return { cloud_projects: selected_.cloud_projects, project_id: Some(project_id), environment_id: selected_.environment.map(e => e.id), project: selected_ }
+}
+
+type StoredCloud = { project: Project, cloud: CloudProjectInfo }
+fn stored_cloud(p: Project?, id: String): StoredCloud? = p.then(p => p.cloud_projects.find(c => c.id == id).map(cloud => StoredCloud { project: p, cloud }))
+fn known_cloud(id: String): StoredCloud throws No {
+  if in_use() == None && candidate() == None { throw no_project() }
+  stored_cloud(in_use(), id) ?> { Some(f) => { return f }, None => {} }
+  stored_cloud(candidate(), id) ?> { Some(f) => { return f }, None => {} }
+  refresh_cloud_projects()
+  return stored_cloud(in_use(), id) ?> { Some(f) => f, None => throw invalid("no such cloud project for this repository") }
+}
+/// Reads the repository's cloud projects again. What can't be read stays as it was.
+fn refresh_cloud_projects() {
+  const p = in_use() ?> { Some(p) => p, None => { return } }
+  if connection().method == Some(ApiKey) { return }
+  const teams = my_teams() ?> { Ok(t) => t, Err(_) => { return } }
+  const all = read_cloud_projects(teams, p.repository.lower()) ?> { Ok(a) => a, Err(_) => { return } }
+  const mine = p.cloud_project.map(c => c.id)
+  const gone = mine != None && !all.found.any(c => Some(c.info.id) == mine)
+  // The heads and times that were read before stay until they are read again.
+  const old = p.cloud_projects
+  const fresh = all.found.map(c => { ...c.info, last_deployment_at: old.find(o => o.id == c.info.id).then(o => o.last_deployment_at) })
+  change_project(q => if q.path == p.path { { ...q, cloud_projects: fresh, other_cloud_projects: all.others } } else { q })
+  keep(s => with_section(s, "project_deleted", gone))
+}
+
+/// The page's own: make a new environment in a cloud project (branch, compose file and copy_from default sensibly), on the person's explicit choice, then select it (an environment of status.candidate's project is not selected). Agents never call it.
+export fn create_environment as "project::create_environment"(
+  cloud_project_id: String,
+  name: String? = None,
+  /// The same as `name`.
+  environment_name: String? = None,
+  /// Default: the repository's default branch.
+  branch: String? = None,
+  /// Default: the selected environment's compose file.
+  manifest: String? = None,
+  /// Default: the project's production environment, so secrets and settings carry over.
+  copy_from: String? = None,
+  production: Bool? = None,
+  /// Copy nothing: no `copy_from` default. Not with `copy_from`.
+  start_empty: Bool? = None,
+): CreateResponse throws No misread (why) => invalid(why) execution { unobservable } {
+  guard("iii-cloud::project::create_environment")
+  const called = if name != None { name } else { environment_name } ?> { Some(n) => n, None => throw invalid("missing field `name`") }
+  if !is_environment_name(called) { throw invalid("name must be lowercase letters, digits and hyphens, at most 30") }
+  const known = known_cloud(cloud_project_id)
+  const p = known.project
+  const on = if branch != None { branch } else { p.default_branch } ?> { Some(b) => b, None => throw invalid("branch is required: the repository's default branch is not known") }
+  if branch != None { must_be_on_origin(p.path, on) }
+  const empty = start_empty.or(false)
+  if empty && copy_from != None { throw invalid("start_empty and copy_from exclude each other") }
+  const from = if copy_from != None { copy_from } else { known.cloud.environments.find(e => e.production && !empty).map(e => e.id) }
+  const file = if manifest != None { manifest } else { p.environment.then(e => e.manifest) }
+  let body: Map<String, Json> = map()
+  body.set("name", called)
+  body.set("manifest", file.or("worker-compose.yaml"))
+  body.set("branch", on)
+  body.set("production", production.or(false))
+  from ?> { Some(f) => body.set("copy_from", f), None => {} }
+  const team = known.cloud.team.id
+  const key = "iii-cloud:env:${cloud_project_id}:${called}"
+  let a = post_once("/teams/${team}/projects/${cloud_project_id}/environments", body, key)
+  if is_good(a.status) && text_at(a.body, "id").map(id => is_deleted("/teams/${team}/environments/${id}")).or(false) {
+    spent(key)
+    a = post_once("/teams/${team}/projects/${cloud_project_id}/environments", body, key)
+  }
+  if !is_good(a.status) {
+    spent(key)
+    throw no(create_trouble(a.status, a.body, "ENV_NAME_TAKEN"))
+  }
+  const id = text_at(a.body, "id").filter(i => i != "") ?> { Some(i) => i, None => throw cloud_fault("iii cloud sent an environment without an id.") }
+  // The values that were made up for the one it copies are made up here too.
+  from ?> { Some(f) => keep(s => map_of(s, "auto_filled").get(f) ?> { Some(marks) => with_entry(s, "auto_filled", id, Some(marks)), None => s }), None => {} }
+  const project = resolve_project(p.path, cloud_project_id: cloud_project_id)
+  return { cloud_projects: project.cloud_projects, project_id: Some(cloud_project_id), environment_id: Some(id), project }
+}
+fn must_be_on_origin(dir: String, branch: String) throws No {
+  const r = run_program("git", ["ls-remote", "--heads", "origin", branch], Some(dir), "TOOL_MISSING")
+  if r.code == Some(0) && r.out.trim() == "" { throw no(trouble("BRANCH_NOT_FOUND", "${branch} is not on origin: push it first, or pick another branch.")) }
+}
+
+test "environment names" {
+  expect is_environment_name("staging-2")
+  expect !is_environment_name("Staging")
+  expect !is_environment_name("a--b")
+  expect !is_environment_name("-a")
+  expect !is_environment_name("")
+}
+test "a refusal says what to change" {
+  expect create_trouble(422, { message: "branch not found" }, "ENV_NAME_TAKEN").code == "BRANCH_NOT_FOUND"
+  expect create_trouble(422, { code: "PLAN_LIMIT_REACHED" }, "ENV_NAME_TAKEN").code == "PLAN_LIMIT"
+  expect create_trouble(409, { message: "taken" }, "ENV_NAME_TAKEN").message == "That name is already taken. (taken)"
+}

@@ -1,0 +1,68 @@
+// What was asked, from two places: the harness knows how it stands, and the board keeps the log of what was decided.
+
+type Question = {
+  key: String, sessionId: String, questionId: String, ticketId: String?, commentId: String?,
+  questions: Json, about: Json, askedAt: Int, state: String,
+  answerText: String?, by: Json?, outcome: String?, settledAt: Int?, recordedBy: String?,
+  harness: Json?, board: Json?,
+}
+fn is_open(state: String): Bool = ["open", "answering", "expired"].contains(state)
+fn part(j: Json, key: String): Json = j.get(key).or(null)
+/// The same, with nothing in it when it is not there.
+fn object_of(j: Json, key: String): Json {
+  const empty: Json = {}
+  return j.get(key).filter(v => v != null).or(empty)
+}
+
+/// The session of a question on the board; None for a comment that asks nothing.
+fn asked_in(view: Json): String? = part(part(view, "comment"), "question").get("session_id").then(s => s.string())
+fn from_board(view: Json): Question? {
+  const comment = part(view, "comment")
+  const q = part(comment, "question")
+  if q == null { return None }
+  const reply = part(view, "answer")
+  const answer = part(reply, "answer")
+  return Some({
+    key: "${word(q, "session_id")}/${word(q, "question_id")}",
+    sessionId: word(q, "session_id"), questionId: word(q, "question_id"),
+    ticketId: maybe(comment, "ticket_id"), commentId: maybe(comment, "id"),
+    questions: part(q, "questions"), about: object_of(q, "about"), askedAt: number(q, "asked_at"),
+    state: word(view, "state"),
+    answerText: maybe(answer, "answer_text"), by: answer.get("by"), outcome: maybe(answer, "outcome"),
+    settledAt: maybe(reply, "created_at").then(t => t.time()), recordedBy: maybe(comment, "recorded_by"),
+    harness: None, board: Some(view),
+  })
+}
+fn from_harness(ask: Json, board: Question?): Question {
+  const about = object_of(ask, "about")
+  return {
+    key: key_of_ask(ask),
+    sessionId: word(ask, "session_id"), questionId: word(ask, "question_id"),
+    ticketId: maybe(about, "ticket") ?> { Some(t) => Some(t), None => board.then(b => b.ticketId) },
+    commentId: board.then(b => b.commentId),
+    questions: part(ask, "questions"), about, askedAt: number(ask, "asked_at"),
+    state: word(ask, "state"),
+    answerText: maybe(ask, "answer_text"), by: ask.get("by"), outcome: maybe(ask, "outcome"),
+    settledAt: ask.get("settled_at").then(t => t.int()), recordedBy: board.then(b => b.recordedBy),
+    harness: Some(ask), board: board.then(b => b.board),
+  }
+}
+fn key_of_ask(ask: Json): String = "${word(ask, "session_id")}/${word(ask, "question_id")}"
+/// The newest first. What the harness says of a question wins.
+fn merged(asks: Json[], views: Json[]): Question[] {
+  let all: Map<String, Question> = map()
+  for q in views.map(from_board).compact() { all.set(q.key, q) }
+  for a in asks { all.set(key_of_ask(a), from_harness(a, all.get(key_of_ask(a)))) }
+  return all.values().sorted_by(q => -q.askedAt)
+}
+
+test "the harness says how a question stands, and the board keeps its place" {
+  const q: Json = { session_id: "s", question_id: "q", questions: [{ header: "H", question: "Old?" }], about: null, asked_at: 5 }
+  const view: Json = { state: "open", comment: { id: "c1", ticket_id: "t1", created_at: "2026-01-01T00:00:00Z", question: q }, answer: null }
+  const ask: Json = { session_id: "s", question_id: "q", questions: [], about: {}, asked_at: 6, state: "answered", answer_text: "Yes", settled_at: 9 }
+  const other: Json = { session_id: "s", question_id: "r", questions: [], about: { ticket: "KAN-1" }, asked_at: 7, state: "open" }
+  const all = merged([ask, other], [view, { state: "recorded", comment: { id: "c2" } }])
+  expect all.map(q => q.key) == ["s/r", "s/q"]
+  expect all[1].ticketId == Some("t1") && all[1].commentId == Some("c1") && all[1].state == "answered" && all[1].settledAt == Some(9) && all[1].board.is_some()
+  expect asked_in(view) == Some("s") && asked_in({ comment: { id: "c2" } }) == None
+}

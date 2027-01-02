@@ -1,0 +1,85 @@
+// The RSA keys of Flows: what is in a PEM text, and the public half of a private key. iii itself does the encryption.
+
+/// One value of DER: what it is, and where its content is.
+type Der = { tag: Int, from: Int, until: Int }
+fn der_at(b: Bytes, at: Int): Der? {
+  if at + 2 > b.len() { return None }
+  const first = b.at(at + 1)
+  const more = if first < 128 { 0 } else { first - 128 }
+  if more > 3 || first == 128 || at + 2 + more > b.len() { return None }
+  const size = if more == 0 { first } else { b.slice(at + 2, at + 2 + more).list().fold(0, (n, x) => n * 256 + int(x)) }
+  const from = at + 2 + more
+  return if from + size <= b.len() { Some({ tag: b.at(at), from, until: from + size }) } else { None }
+}
+/// All values one after the other between two places.
+fn ders(b: Bytes, from: Int, until: Int): Der[]? {
+  let all: Der[] = []
+  let at = from
+  while at < until {
+    const d = der_at(b, at) ?> { Some(d) if d.until <= until => d, _ => { return None } }
+    all.push(d)
+    at = d.until
+  }
+  return Some(all)
+}
+fn sequence_in(b: Bytes): Der[]? = der_at(b, 0).filter(d => d.tag == 48 && d.until == b.len()).then(d => ders(b, d.from, d.until))
+fn inside(b: Bytes, d: Der): Bytes = b.slice(d.from, d.until)
+
+const RSA_OID = "06092a864886f70d010101"
+const NUMBER = 2
+type RsaNumbers = { modulus: Bytes, exponent: Bytes }
+fn is_2048(n: Bytes): Bool = n.len() == 257 && n.at(0) == 0 && n.at(1) >= 128 && n.at(256) % 2 == 1
+fn numbers_of(b: Bytes, parts: Der[], first: Int): RsaNumbers? {
+  const found = RsaNumbers { modulus: inside(b, parts[first]), exponent: inside(b, parts[first + 1]) }
+  const fits = parts[first].tag == NUMBER && parts[first + 1].tag == NUMBER && is_2048(found.modulus) && found.exponent.len() >= 1 && found.exponent.len() <= 5
+  return if fits { Some(found) } else { None }
+}
+/// PKCS 1: a version, and eight numbers.
+fn pkcs1(b: Bytes): RsaNumbers? = sequence_in(b).filter(p => p.len() >= 9 && p.all(d => d.tag == NUMBER)).then(p => numbers_of(b, p, 1))
+/// PKCS 8: the same, in a text of bytes that says that it is RSA.
+fn pkcs8(b: Bytes): RsaNumbers? = sequence_in(b).filter(p => p.len() >= 3 && p[2].tag == 4 && inside(b, p[1]).hex().starts_with(RSA_OID)).then(p => pkcs1(inside(b, p[2])))
+fn spki(b: Bytes): RsaNumbers? {
+  const key = sequence_in(b).filter(p => p.len() == 2 && p[1].tag == 3 && inside(b, p[0]).hex().starts_with(RSA_OID)).map(p => inside(b, p[1])).filter(k => k.len() > 1 && k.at(0) == 0).map(k => k.slice(1, k.len()))
+  const k = key ?> { Some(k) => k, None => { return None } }
+  return sequence_in(k).filter(p => p.len() == 2).then(p => numbers_of(k, p, 0))
+}
+
+fn pem_bytes(pem: String, name: String): Bytes? {
+  const begin = "-----BEGIN ${name}-----"
+  const end = "-----END ${name}-----"
+  const t = pem.trim()
+  if pem.len() > 16384 || !t.starts_with(begin) || !t.ends_with(end) || t.len() < begin.len() + end.len() { return None }
+  const middle = t.slice(begin.len(), t.len() - end.len()).replace_match("\\s", m => "")
+  return if middle.matches("^[A-Za-z0-9+/]+={0,2}$") { middle.from_base64() } else { None }
+}
+fn private_numbers(pem: String): RsaNumbers? = if pem.trim().starts_with("-----BEGIN RSA ") { pem_bytes(pem, "RSA PRIVATE KEY").then(b => pkcs1(b)) } else { pem_bytes(pem, "PRIVATE KEY").then(b => pkcs8(b)) }
+fn is_private_key(pem: String): Bool = private_numbers(pem) != None
+fn is_public_key(pem: String): Bool = pem_bytes(pem, "PUBLIC KEY").then(b => spki(b)) != None
+
+fn der(tag: Int, content: Bytes): Bytes {
+  const n = content.len()
+  const size = if n < 128 { [n] } else if n < 256 { [129, n] } else { [130, n / 256, n % 256] }
+  return [tag].concat(size).map(x => x.text(16).pad_start(2, "0")).join("").from_hex().or("".bytes()).concat(content)
+}
+/// The public half, as others read it.
+fn public_pem(k: RsaNumbers): String {
+  const key = der(48, der(NUMBER, k.modulus).concat(der(NUMBER, k.exponent)))
+  const all = der(48, der(48, "${RSA_OID}0500".from_hex().or("".bytes())).concat(der(3, "\u{0}".bytes().concat(key))))
+  return "-----BEGIN PUBLIC KEY-----\n${all.base64().replace_match("[A-Za-z0-9+/=]{1,64}", m => "${m.text}\n")}-----END PUBLIC KEY-----\n"
+}
+
+/// A key with made-up numbers, in the form of a real one.
+fn sample_key(bytes: Int): Bytes {
+  const n = "00c1${"5b".repeat(bytes - 2)}a7".from_hex().or("".bytes())
+  const small = der(NUMBER, "03".from_hex().or("".bytes()))
+  let all = der(NUMBER, "\u{0}".bytes()).concat(der(NUMBER, n)).concat(der(NUMBER, "010001".from_hex().or("".bytes())))
+  for _ in 0..6 { all = all.concat(small) }
+  return der(48, all)
+}
+test "the public half of a private key" {
+  const pem = "-----BEGIN RSA PRIVATE KEY-----\n${sample_key(256).base64()}\n-----END RSA PRIVATE KEY-----\n"
+  const k = private_numbers(pem) ?> { Some(k) => k, None => { expect false; return } }
+  expect is_public_key(public_pem(k)) && !is_private_key(public_pem(k)) && !is_public_key(pem)
+  expect !is_private_key("-----BEGIN RSA PRIVATE KEY-----\n${sample_key(128).base64()}\n-----END RSA PRIVATE KEY-----")
+  expect !is_private_key("x${pem}") && !is_private_key("-----BEGIN PRIVATE KEY-----\n${sample_key(256).base64()}\n-----END PRIVATE KEY-----")
+}

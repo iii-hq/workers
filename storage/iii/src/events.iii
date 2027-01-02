@@ -35,9 +35,15 @@ fn admit(id: String, bucket: String, timeout: Int?, created: Bool) throws Refusa
   Watchers.set(id, { id, bucket, timeout: timeout.or(HANDLER_TIMEOUT), created })
   log.info("object event observer added", { observer: id, bucket })
 }
-/// After another configuration. They can not be refused any more, so they stay and hear nothing. See the gaps file.
-fn tell_unsourced(sourced: String[]) {
-  for w in Watchers.list() { if !sourced.contains(w.bucket) { log.warn("object event observer hears nothing: its bucket has no notifications source", { observer: w.id, bucket: w.bucket }) } }
+/// After another configuration: who observes a bucket that is gone, or whose notifications are, is told so and let go. One whose
+/// source is only broken stays.
+fn reject_unsourced(sourced: String[]) {
+  for w in Watchers.list() {
+    if sourced.contains(w.bucket) { continue }
+    log.info("object event observer rejected: its bucket has no notifications source", { observer: w.id, function: event_id(w.created), bucket: w.bucket })
+    reject(w.id, "CONFIG_ERROR", "bucket `${w.bucket}` no longer has a notifications source in the configuration")
+    Watchers.delete(w.id)
+  }
 }
 
 fn event_id(created: Bool): String = if created { "storage::on-object-created" } else { "storage::on-object-deleted" }

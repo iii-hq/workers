@@ -1,0 +1,84 @@
+// `voice::transcribe`: a whole file to text.
+
+const MAX_PATH_BYTES = 268435456
+type Heard = {
+  text: String, segments: Segment[], duration_secs: Float, model: String,
+  /// `local`, `whisper_cpp`, `openai`, or `router`.
+  backend: String,
+  /// Language detected from audio by embedded Whisper in automatic mode.
+  detected_language: String?,
+}
+fn sound_at(path: String): Bytes throws VoiceError {
+  const f = file_at(path)
+  const i = f.info() ?> {
+    Ok(Some(i)) => i
+    _ => throw Said { why: "`path` cannot be opened; a relative one starts at the project directory" }
+  }
+  if i.kind != FileKind::Plain { throw Said { why: "`path` is not a file" } }
+  if i.size > MAX_PATH_BYTES { throw Said { why: "the file is ${i.size} bytes, over the ${MAX_PATH_BYTES}-byte limit" } }
+  const b = f.read_part(0, MAX_PATH_BYTES + 1) ?> { Ok(b) => b, Err(e) => throw Said { why: "`path` cannot be read: ${e.code}" } }
+  if b.len() > MAX_PATH_BYTES { throw Said { why: "the file grew past the ${MAX_PATH_BYTES}-byte limit while it was read" } }
+  return b
+}
+fn sound_in(base64: String): Bytes throws VoiceError {
+  const most = config.max_audio_bytes
+  const t = base64.trim()
+  if t.len() > (most + 2) / 3 * 4 { throw Said { why: "audio_base64 is ${t.len()} characters, more than ${most} bytes (max_audio_bytes) encode to; pass a path instead" } }
+  const b = t.from_base64() ?> { Some(b) => b, None => throw Said { why: "audio_base64 is not valid base64" } }
+  if b.len() > most { throw Said { why: "audio is ${b.len()} bytes, over the ${most}-byte inline cap (max_audio_bytes); pass a path instead" } }
+  return b
+}
+
+/// Transcribe a WAV file to text with timestamped segments. Pass a path on the worker's host or the file itself as base64 (up to max_audio_bytes). Any sample rate and channel count; the audio is downmixed and resampled.
+export fn transcribe(
+  /// Path of a WAV file on the machine running the worker.
+  path: String?,
+  /// The WAV file itself, base64.
+  audio_base64: String?,
+  /// Language of the speech, as a BCP-47 tag: it picks the installed model that writes it, and goes to Whisper or a service as a hint.
+  language: String?,
+  /// Who the person said yes to, as in `voice::dictation::start`.
+  agreed: String[]?,
+): Heard throws VoiceError metadata { title: "Turn a recording into text" } execution { unobservable } {
+  refuse_paid_step("voice::transcribe", Side::Listening)
+  const who = held(Side::Listening, agreed)
+  if path != None && audio_base64 != None { throw Said { why: "pass either path or audio_base64, not both" } }
+  const file = path ?> {
+    Some(p) => sound_at(p)
+    None => audio_base64 ?> { Some(b) => sound_in(b), None => throw Said { why: "pass a WAV file: path (on the worker's host) or audio_base64" } }
+  }
+  const pcm = pcm_of(file)
+  if pcm.len() == 0 { throw Said { why: "the file holds no audio samples" } }
+  return who.stt ?> {
+    Router => { const r = router_writes(who, pcm, language, 300000); answer(r.transcript, "router", r.model) }
+    Openai => answer(server_writes(who.server, pcm, language, 300000), "openai", who.server.model)
+    WhisperCpp => answer(write_whisper(stt_whisper_cpp().model, pcm, language, 86400000), "whisper_cpp", stt_whisper_cpp().model)
+    Off => throw refusal(side_off(Side::Listening))
+    Local => local_words(pcm, language)
+  }
+}
+fn answer(t: Transcript, backend: String, model: String): Heard = { text: t.text, segments: t.segments, duration_secs: t.duration_secs, model, backend, detected_language: t.detected_language }
+fn planned(language: String?): Plan throws VoiceError {
+  const p = plan_for(language, installed_models())
+  return p.plan ?> { Some(plan) => plan, None => throw p.problem.map(x => refusal(x)).or(Said { why: "nobody writes" }) }
+}
+fn local_words(pcm: Bytes, language: String?): Heard throws VoiceError {
+  const plan = planned(tag_of(language))
+  if plan.writer.backend == SttBackend::WhisperCpp { return answer(write_whisper(plan.writer.whisper_model, pcm, language, 86400000), "whisper_cpp", plan.writer.whisper_model) }
+  const final_model = plan.writer.final_model
+  if final_model != "" && find_model(final_model).filter(m => is_installed(m)) != None { return answer(write_recording(final_model, pcm), "local", final_model) }
+  const m = find_model(config.stt.model).filter(_ => plan.live) ?> { Some(m) => m, None => throw Said { why: "the speech model is no longer on disk" } }
+  // The live model alone writes it, with a second of silence that lets its last words out.
+  const stream = open_stream(m)
+  using s = stream then close_stream(s)
+  let segments: Segment[] = []
+  for from in (0..samples_of(pcm) / RATE + 1) { segments = segments.concat(feed_stream(stream, cut(pcm, from * RATE, (from + 1) * RATE)).finals) }
+  segments = segments.concat(finish_stream(stream).finals)
+  return answer({ text: join_segments(segments), segments, duration_secs: secs_of(samples_of(pcm)) }, "local", m.id)
+}
+
+test "a recording goes through the model that is set, sentence by sentence" {
+  with voice-models::final::write = (pcm16_base64: String) => { text: "hello" }
+  expect sentences(voice_sound(1000, 1000)).len() == 1
+  expect transcribe(audio_base64: wav_of(voice_sound(100, 0)).base64(), path: "a.wav") throws Said
+}

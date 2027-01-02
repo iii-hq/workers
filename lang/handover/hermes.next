@@ -1,0 +1,2 @@
+Done: all of hermes/src (agent_feed, handlers, hermes_cli, hooks, iii_prompt, main).
+Left: the image; a change of inbound_api_path counts only after a restart; a run with a real hermes.

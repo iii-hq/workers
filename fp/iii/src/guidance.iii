@@ -2,7 +2,7 @@
 config "fp" metadata { ui_form: "fp" } {
   /// Append the `fp::pipe` usage guidance (~750 tokens) to every agent system prompt via `harness::hook::on-pre-generate`. On by default; turn it off to shrink prompts (the harness's `# Granted functions` catalog still advertises the `fp::*` ids) or for discovery evaluations, where an advertised worker cannot be discovered — for those, store the off value BEFORE the worker's first boot (seed `./data/configuration/fp.yaml` or call `configuration::set` first), since boot observes the hook before any later flip could land.
   inject_guidance: Bool = true,
-}
+} changed (_) => { follow_guidance() }
 
 type Mutations = {
   /// Full replacement system prompt (base + appended guidance). The harness overwrites, it does not merge.
@@ -19,8 +19,21 @@ export fn inject_guidance as "inject-guidance"(
 ): { mutations: Mutations } metadata { internal: true } = { mutations: mutations_for(generate.then(g => g.system_prompt).or("")) }
 /// Without a prompt to add to there is none to replace: the harness keeps its own.
 fn mutations_for(base: String): Mutations = if base == "" || !config.inject_guidance { {} } else { { system_prompt: Some("${base}\n\n${guidance()}") } }
-// A turn never stops because this is missing.
-harness::hook::on-pre-generate { on_error: "fail_open", input: ["generate.system_prompt"] } ~> inject_guidance
+/// The observer that stands while `inject_guidance` is on.
+resource Hook = memory<String>() aside
+fn follow_guidance() {
+  if !config.inject_guidance {
+    Hook.get("") ?> { Some(id) => { unobserve(id); Hook.delete(""); log.info("inject_guidance off: fp::pipe guidance stays out of agent system prompts") }, None => {} }
+    return
+  }
+  if Hook.get("") != None { return }
+  const id = uuid()
+  Hook.set("", id)
+  // A turn never stops because this is missing.
+  observe(id, "harness::hook::on-pre-generate", to: inject_guidance, args: { on_error: "fail_open", inject_prompt: guidance() }, capture: [])
+  log.info("inject_guidance on: appending fp::pipe guidance to agent system prompts")
+}
+fn start() { follow_guidance() }
 
 fn guidance(): String = GUIDANCE.join("\n")
 const GUIDANCE = [

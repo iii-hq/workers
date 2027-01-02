@@ -1,0 +1,291 @@
+// The names that a compose file reads, whether each has a value, and where one can come from.
+
+enum CloudRead { Read "read", Unreadable "unreadable" }
+enum SaveAllowed {
+  Ok_ "ok"
+  /// An API key can't write values.
+  ApiKey_ "api_key"
+  /// Production's values take Owner or Admin.
+  Role "role"
+}
+enum ValuesFrom {
+  /// The selected workspace (the worktree, or the checkout in "edits this folder").
+  Workspace_ "workspace"
+  /// The person's checkout.
+  Checkout_ "checkout"
+}
+enum Need {
+  /// `${X}`
+  Required "required"
+  /// `${X:-}`
+  Optional "optional"
+  /// `${X:-v}`
+  HasDefault "has_default"
+}
+enum InCloud { SetThere "set", Unset_ "unset", Unknown_ "unknown" }
+/// Whether the run here has a value for a name.
+enum Here {
+  /// In the run's `.env`.
+  SetHere "set"
+  /// Taken from an env file of the person's folder, into the run's environment only.
+  FromFile "from_file"
+  /// Nowhere here: `LOCAL_VARIABLE_UNSET`.
+  Nowhere "unset"
+  /// It has a default (or the compose file doesn't read it).
+  NotNeededHere "not_needed"
+}
+enum AutoHow { Generate "generate", Placeholder "placeholder" }
+/// An open `iii-cloud::secret` ask for the name.
+type ValueAsked = { request_id: String, description: String }
+/// Where a value can come from. Never the value itself.
+enum Suggestion by "source" {
+  /// A `.env*` file of the person's folder has the name.
+  InFile "env_file" {
+    /// From the repository root, such as `api/.env.test`.
+    file: String,
+    preselect: Bool,
+    /// The value points at this machine (`localhost`, `127.0.0.1`, ...).
+    local: Bool,
+  }
+  /// The environment's own address.
+  Address "env_url" { url: String, preselect: Bool }
+  /// Another environment of the project has it set (copied by iii cloud).
+  Elsewhere "copy" { environment_id: String, environment: String, preselect: Bool }
+}
+/// One name the compose file reads (or an agent asked for).
+type ValueItem = {
+  name: String,
+  need: Need,
+  /// The file's literal default; `""` for `${X:-}`; null for `${X}`.
+  default: String?,
+  /// Secret unless iii cloud stores it as a variable or it is the environment's address (a name
+  /// read only through the `secrets` worker stays a secret).
+  type: ValueKind,
+  /// Shaped like a database URL: iii cloud makes the database.
+  database: Bool,
+  containers: String[],
+  line: Int?,
+  in_cloud: InCloud,
+  /// Only a set variable's value in iii cloud; never a secret's.
+  value: String?,
+  updated_at: String?,
+  asked: ValueAsked?,
+  /// In preselect order: the page takes the first with `preselect: true`.
+  suggestions: Suggestion[],
+  /// Why iii cloud can't store this name (lower case, say): nothing is
+  /// preselected and `values::save` refuses the row.
+  invalid_name: String?,
+  /// Whether the run here has a value for it.
+  here: Here,
+  /// With `here: from_file`: the person's env file it comes from, such as `api/.env.test`.
+  here_file: String?,
+  /// The person skipped it for now (`values::skip`).
+  skipped: Bool,
+  /// The agent had the worker fill it (`auto::fill`): until the person saves it, it is
+  /// not a real value.
+  filled_by_agent: AutoHow?,
+  /// `secret://NAME` or `env://NAME` when a container reads it through the `secrets` worker:
+  /// iii cloud gives the value to that worker's vault, with the containers as its readers.
+  vault: String?,
+}
+/// `iii-cloud::values` answer: names, sources and flags, never a secret's value.
+type Values = {
+  environment_id: String,
+  environment: String,
+  manifest: String,
+  read_from: ValuesFrom,
+  cloud: CloudRead,
+  save: SaveAllowed,
+  items: ValueItem[],
+  /// The compose file isn't on this machine (the project has no folder here, or the folder hasn't
+  /// got the file): the names are the ones iii cloud says the environment reads.
+  names_from_cloud: Bool,
+  /// Read by an agent: how many of the values are hidden, whole or in part, each with `[redacted]` in it.
+  hidden: Int?,
+  /// The env files that are a pipe and were not opened (`unasked`): no name is said to be missing here meanwhile, for
+  /// it may be in one of them.
+  unopened: String[],
+}
+
+/// What iii cloud keeps of a name.
+type Stored = { name: String, kind: String, set: Bool, value: String?, updated_at: String?, required_by: String[], empty_default: Bool }
+/// None: iii cloud's variables can't be read.
+fn stored_of(team: String, env: String): Stored[]? = read_cloud(get("/teams/${team}/environments/${env}/variables")) ?> {
+  Ok(b) => b.get("variables") ?> { Some(List(all)) => Some(all.flat_map(v => listed_stored(v))), _ => None }
+  Err(_) => None
+}
+fn listed_stored(v: Json): Stored[] {
+  const name = text_at(v, "name") ?> { Some(n) => n, None => { return [] } }
+  const kind = text_at(v, "type").or("variable")
+  const status = text_at(v, "status")
+  return [Stored { name, kind, set: status == Some("set"), value: if kind == "variable" { text_at(v, "value") } else { None }, updated_at: text_at(v, "updated_at"), required_by: v.get("required_by").or([]).items().flat_map(c => listed(c.string())), empty_default: status == Some("empty_default") }]
+}
+fn new_item(name: String, need: Need, containers_: String[]): ValueItem = { name, need, default: None, type: ValueKind.Secret, database: false, containers: containers_, line: None, in_cloud: Unknown_, value: None, updated_at: None, asked: None, suggestions: [], invalid_name: None, here: NotNeededHere, here_file: None, skipped: false, filled_by_agent: None, vault: None }
+fn need_of(default: String?): Need = default ?> { None => Required, Some("") => Optional, Some(_) => HasDefault }
+fn weight(n: Need): Int = n ?> { Required => 0, Optional => 1, HasDefault => 2 }
+/// One row per name: the strictest use of it says what it needs.
+fn item_of(name: String, uses: VarUse[]): ValueItem {
+  let strict = uses
+  strict.sort_by(u => weight(need_of(u.default)))
+  const u = strict.first() ?> { Some(u) => u, None => { return new_item(name, Required, []) } }
+  return { ...new_item(name, need_of(u.default), uses.map(x => x.container).unique()), default: u.default, line: uses.first().then(x => x.line), vault: uses.flat_map(x => listed(x.vault)).first() }
+}
+fn of_cloud(s: Stored): ValueItem = { ...new_item(s.name, if s.empty_default { Optional } else { if s.set && s.updated_at == None { HasDefault } else { Required } }, s.required_by), default: if s.empty_default { Some("") } else { None } }
+
+/// A file of a folder, when it leads nowhere outside of that folder.
+fn env_at(root: String, rel: String): String? {
+  const top = real_path(root)?
+  const at = real_path(join_path(root, rel))?
+  return Some(at).filter(a => a.starts_with(if top == "/" { top } else { "${top}/" }))
+}
+fn pairs_at(root: String, rel: String): Pair[] = env_at(root, rel).then(p => text_of(p)).map(t => pairs_of(t)).or([])
+fn is_pipe(root: String, rel: String): Bool = env_at(root, rel).map(p => is_there(p) && !is_plain_file(p) && !is_dir(p)).or(false)
+/// Beside the compose file, else at the root.
+fn located(root: String, manifest: String, name: String): String? {
+  const beside_ = join_path(parent_of("/${manifest}").or("/"), name)
+  return [beside_.slice(1, beside_.len()), name].find(rel => env_at(root, rel) != None)
+}
+fn own_file(env: EnvironmentInfo): String[] = if env.name.matches("^[a-z0-9-]+$") && env.name != "example" { [".env.${env.name}"] } else { [] }
+type EnvSource = { file: String, preselect: Bool, pairs: Pair[] }
+fn sources_of(root: String, manifest: String, env: EnvironmentInfo): EnvSource[] {
+  const names = own_file(env).map(n => { name: n, preselect: true }).concat(if env.name == "production" { [] } else { [{ name: ".env.production", preselect: env.production }] }).concat([{ name: ".env.local", preselect: true }, { name: ".env", preselect: true }])
+  return names.flat_map(n => located(root, manifest, n.name) ?> { Some(f) => if is_pipe(root, f) { [] } else { [EnvSource { file: f, preselect: n.preselect, pairs: pairs_at(root, f) }] }, None => [] })
+}
+/// The file of the person's folder that the run would take a name from.
+fn file_with(root: String, manifest: String, env: EnvironmentInfo, name: String): String? = own_file(env).concat([".env.local", ".env", ".env.production"]).unique().flat_map(n => listed(located(root, manifest, n))).find(f => pairs_at(root, f).any(p => p.name == name))
+fn is_local(value: String): Bool = ["localhost", "127.0.0.1", "0.0.0.0", "host.docker.internal"].any(h => value.contains(h))
+fn is_address_name(name: String): Bool = name.matches("^(NEXT_PUBLIC_|VITE_|PUBLIC_)?(APP|SITE|BASE|PUBLIC)(_BASE)?_URL$")
+fn is_late(file: String): Bool = [".env", ".env.local"].contains(base_name(file))
+fn from_files(sources: EnvSource[], name: String, pick: Bool, late: Bool): Suggestion[] = sources.filter(s => is_late(s.file) == late).flat_map(s => s.pairs.reverse().find(p => p.name == name) ?> {
+  Some(p) => [InFile { file: s.file, preselect: pick && s.preselect && !(late && is_local(p.value)), local: is_local(p.value) }]
+  None => []
+})
+fn save_allowed(t: Target): SaveAllowed {
+  const c = connection()
+  if c.method == Some(ApiKey) { return ApiKey_ }
+  return if t.env.production && !c.teams.any(x => x.id == t.team_id && ["owner", "admin"].contains(x.role.lower())) { Role } else { Ok_ }
+}
+
+/// All that the rows are made of, read once.
+type Seen = { at: Chosen_, file: String, m: Manifest?, uses: VarUse[], cloud: Stored[]?, others: OtherEnvironment[], sources: EnvSource[], unopened: String[], run_has: String[], asks: SecretRequest[], marks: Json }
+type OtherEnvironment = { id: String, name: String, set: String[] }
+fn others_of(at: Chosen_, marks: Json): OtherEnvironment[] {
+  const t = at.t
+  const project = (read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")) ?> { Ok(b) => text_at(b, "project_id"), Err(_) => None }) ?> { Some(p) => p, None => { return [] } }
+  const all = read_environments(t.team_id, project) ?> { Ok(l) => l, Err(_) => [] }
+  return all.filter(e => e.id != t.env.id).map(e => {
+    const made_up = marks.get(e.id).or({})
+    return OtherEnvironment { id: e.id, name: e.name, set: stored_of(t.team_id, e.id).or([]).filter(s => s.set && made_up.get(s.name) == None).map(s => s.name) }
+  })
+}
+fn unopened_of(at: Chosen_, file: String): String[] {
+  const in_folder = at.folder.map(f => value_files(at.t.env, file).filter(x => is_pipe(f, x))).or([])
+  const beside_ = join_path(parent_of("/${file}").or("/"), ".env")
+  const in_run = if at.t.workspace == "" { [] } else { [".env", beside_.slice(1, beside_.len())].filter(x => is_pipe(at.t.workspace, x)) }
+  return in_folder.concat(in_run).unique()
+}
+/// The names of the run's own `.env`, when something runs this environment here.
+fn run_names(at: Chosen_, file: String): String[] {
+  if at.t.workspace == "" || manifest_at(at.t.workspace, Some(file)) == None { return [] }
+  const beside_ = join_path(parent_of("/${file}").or("/"), ".env")
+  return [".env", beside_.slice(1, beside_.len())].unique().flat_map(f => if is_pipe(at.t.workspace, f) { [] } else { pairs_at(at.t.workspace, f).map(p => p.name) })
+}
+fn is_given(m: Manifest?, name: String): Bool = name.starts_with("IIICLOUD_") || name.starts_with("III_") || m.map(m => is_bound(m, name)).or(false)
+fn rows_of(s: Seen): ValueItem[] {
+  const read_ = s.uses.filter(u => !is_given(s.m, u.name)).map(u => u.name).unique().map(n => item_of(n, s.uses.filter(u => u.name == n)))
+  const asked = s.asks.map(a => a.name).unique().filter(n => !is_given(s.m, n) && !read_.any(i => i.name == n)).map(n => new_item(n, Required, []))
+  const rows = read_.concat(asked)
+  if s.at.in_use { return rows }
+  let more = s.cloud.or([]).filter(c => c.kind != "builtin" && !c.required_by.is_empty() && !is_given(s.m, c.name) && !rows.any(i => i.name == c.name)).map(c => of_cloud(c))
+  more.sort_by(i => i.name)
+  return rows.concat(more)
+}
+fn filled(s: Seen, i: ValueItem): ValueItem {
+  const t = s.at.t
+  const kept = s.cloud.or([]).find(c => c.name == i.name)
+  const set = kept.filter(c => c.set)
+  const in_cloud: InCloud = if s.cloud == None { Unknown_ } else { if set != None { SetThere } else { Unset_ } }
+  const address = t.env.url != None && is_address_name(i.name) && !is_only_in_vault(s.uses, i.name)
+  const bad = !is_variable_name(i.name)
+  const open = in_cloud != SetThere
+  const pick = open && !i.database && !bad
+  const site: Suggestion[] = if address { listed(t.env.url).map(u => Address { url: u, preselect: pick }) } else { [] }
+  const copies: Suggestion[] = if open { s.others.filter(o => o.set.contains(i.name)).map(o => Elsewhere { environment_id: o.id, environment: o.name, preselect: false }) } else { [] }
+  const mark = s.marks.get(t.env.id).then(m => m.get(i.name)).then(m => m.read<AutoHow>())
+  const row: ValueItem = {
+    ...i, in_cloud, type: if address || kept.map(c => c.kind == "variable").or(false) { ValueKind.Variable } else { ValueKind.Secret },
+    value: set.then(c => c.value), updated_at: set.then(c => c.updated_at), invalid_name: if bad { Some(INVALID_NAME) } else { None },
+    asked: s.asks.find(a => a.name == i.name).map(a => ValueAsked { request_id: a.id, description: a.description }),
+    suggestions: from_files(s.sources, i.name, pick, false).concat(site).concat(from_files(s.sources, i.name, pick, true)).concat(copies),
+    filled_by_agent: mark.filter(_ => in_cloud != Unset_),
+  }
+  return with_here(s, row)
+}
+/// The run takes what the file reads without a default; an empty default only when iii cloud has a value.
+fn with_here(s: Seen, i: ValueItem): ValueItem {
+  const own = s.uses.filter(u => u.name == i.name && u.vault == None)
+  const must = own.any(u => u.default == None)
+  const applies = must || (own.any(u => u.default == Some("")) && i.in_cloud == SetThere)
+  if !applies { return i }
+  if s.run_has.contains(i.name) { return { ...i, here: SetHere } }
+  const fills = !is_database_name(i.name) || i.in_cloud == SetThere
+  const from = if fills { s.at.folder.then(f => file_with(f, s.file, s.at.t.env, i.name)) } else { None }
+  if from != None { return { ...i, here: FromFile, here_file: from } }
+  return if s.unopened.is_empty() { { ...i, here: Nowhere } } else { i }
+}
+/// An agent reads a variable without the secret in it.
+fn for_agent(i: ValueItem): ValueItem = i.value.then(v => shown_value(i.name, v)) ?> { Some(v) => { ...i, value: Some(v) }, None => i }
+
+/// The names the compose file reads (`${NAME}`, `${NAME:-}`, `${NAME:-default}` in containers, and the names of the committed example of an `env_file` the repository does not commit, such as a gitignored `.env` beside `.env.example`) for the environment in use, or the one `environment_id` names (what is in use stays): whether each is set in iii cloud, secret or variable, and where its value can come from (a .env file of the person's folder, the environment's address, a copy from another environment). Names, file names and flags only, except that a set variable's value comes back (with [redacted] where it has a secret in it; `hidden` counts those) and a secret's never does. manifest: another worker-compose*.yaml; from: checkout reads the person's folder. When the compose file isn't on this machine the names are iii cloud's (`names_from_cloud`).
+export fn values(
+  /// A `worker-compose*.yaml` from the repository root. Default: the newest
+  /// check's file when it is of this environment, else the environment's.
+  manifest: String? = None,
+  /// Default `workspace`.
+  from: ValuesFrom? = None,
+  /// The hand-off whose environment this reads; default the selected one.
+  handoff_id: String? = None,
+  /// The environment to read, whichever is in use; what is in use stays. Default: the one in use.
+  environment_id: String? = None,
+  /// Nobody asked for this, a page reads it as it opens: an env file that is a pipe (1Password's, which may ask the
+  /// person first) is not opened for it, and `unopened` names it.
+  unasked: Bool? = None,
+): Values throws No misread (why) => invalid(why) execution { unobservable } {
+  const at = values_place(environment_id, handoff_id)
+  const file = file_of(at.t, manifest)
+  const read_from: ValuesFrom = if at.t.workspace != "" && from != Some(Checkout_) { Workspace_ } else { Checkout_ }
+  const root = if read_from == Workspace_ { Some(at.t.workspace) } else { at.folder }
+  const m = root.then(r => manifest_at(r, Some(file)))
+  if m == None && at.in_use { throw no(trouble("MANIFEST_NOT_FOUND", "${file} isn't in ${root.or("")}, or isn't YAML.")) }
+  const marks: Json = map_of(records(), "auto_filled")
+  const s: Seen = {
+    at, file, m, marks, uses: m.map(m => read_of(m).uses).or([]), cloud: stored_of(at.t.team_id, at.t.env.id), others: others_of(at, marks),
+    sources: at.folder.map(f => sources_of(f, file, at.t.env)).or([]), unopened: unopened_of(at, file), run_has: run_names(at, file),
+    asks: secret_requests().filter(r => r.environment_id == at.t.env.id && r.state == SecretState.Waiting),
+  }
+  const skips = skipped_names(at.t.env.id)
+  const items = rows_of(s).map(i => { ...filled(s, i), skipped: skips.contains(i.name) })
+  const open = is_person()
+  const told_ = if open { items } else { items.map(i => for_agent(i)) }
+  const hidden = if open { None } else { Some(items.filter(i => for_agent(i) != i).len()) }
+  return { environment_id: at.t.env.id, environment: at.t.env.name, manifest: file, read_from, cloud: if s.cloud == None { Unreadable } else { Read }, save: save_allowed(at.t), items: told_, names_from_cloud: m == None, hidden, unopened: s.unopened }
+}
+fn values_place(environment_id: String?, handoff_id: String?): Chosen_ throws No {
+  if environment_id != None && handoff_id == None { return chosen_environment(environment_id) }
+  const t = target_of(handoff_id)
+  if environment_id != None && environment_id != Some(t.env.id) { throw invalid("handoff_id is of another environment than environment_id") }
+  return { t, folder: in_use().map(p => p.path), in_use: true }
+}
+
+test "the strictest use of a name says what it needs" {
+  const u: VarUse = { name: "A", default: Some("x"), container: "web", line: Some(3), vault: None }
+  const i = item_of("A", [u, { ...u, default: None, container: "api", line: Some(9) }, u])
+  expect i.need == Required && i.default == None && i.line == Some(3)
+  expect i.containers == ["web", "api"]
+}
+test "a value of this machine is not preselected" {
+  const all = [EnvSource { file: "api/.env", preselect: true, pairs: [Pair { name: "URL", value: "http://localhost:3" }] }]
+  expect from_files(all, "URL", true, true) == [InFile { file: "api/.env", preselect: false, local: true }]
+  expect from_files(all, "URL", true, false).is_empty()
+  expect is_address_name("NEXT_PUBLIC_APP_BASE_URL") && !is_address_name("API_URL")
+}

@@ -1,0 +1,143 @@
+// Flows: forms that Meta shows inside of a chat. Each one is looked up first, so that only those of the configured account are touched.
+
+const UNFIT_FLOW = "Invalid Flow request; check the function schema and supported Flow categories"
+const FLOW_FIELDS = "id,name,status,categories,validation_errors,json_version,data_api_version,endpoint_uri,whatsapp_business_account"
+const MOST_FLOW = 10000000
+type FlowId = String where it.matches("^[0-9]{1,128}$")
+type FlowName = String where it.char_count() >= 1 && it.char_count() <= 256
+type PublicKey = String where it.char_count() <= 16384
+type EndpointUri = String where it.char_count() <= 2048
+enum FlowCategory { SignUp "SIGN_UP", SignIn "SIGN_IN", AppointmentBooking "APPOINTMENT_BOOKING", LeadGeneration "LEAD_GENERATION", ContactUs "CONTACT_US", CustomerSupport "CUSTOMER_SUPPORT", Survey "SURVEY", OtherFlow "OTHER" }
+
+fn misfit_flow(ok: Bool) throws WaError { if !ok { throw bad(UNFIT_FLOW) } }
+fn owned_flow(r: Running, id: String): Json throws WaError {
+  const v = ask(r, read_at(id, [pair("fields", FLOW_FIELDS)]))
+  if text_at(v.get("whatsapp_business_account").or({}), "id") != r.cloud.business_account_id { throw NotOurs { why: "Flow does not belong to the configured WhatsApp Business Account" } }
+  return v
+}
+fn flow_done(r: Running, a: Ask): Json throws WaError {
+  const v = ask(r, a)
+  if v.get("success").then(s => s.bool()) == None { throw answer_lost(Post, "Meta did not confirm the Flow operation; inspect its state before another request") }
+  return clean(r.cloud, v)
+}
+type FlowPage = { data: Json[], next_cursor: String? }
+fn flow_page(r: Running, v: Json, as_item: (Json) => Json): FlowPage {
+  const items = list_in(v.get("data")) ?> { Ok(all) => all, Err(_) => throw BadAnswer { why: "Cloud API returned an invalid Flow collection" } }
+  if items.any(i => !is_object(i)) { throw BadAnswer { why: "Invalid Flow collection item" } }
+  const next = next_cursor(v) ?> { Ok(c) => c, Err(_) => throw BadAnswer { why: "Invalid Flow pagination cursor" } }
+  return { data: clean(r.cloud, items.map(i => as_item(i))).items(), next_cursor: next.map(c => clean_text(c, spellings(r.cloud))) }
+}
+fn flow_body(name: String, categories: FlowCategory[]?, endpoint_uri: String?): Json throws WaError {
+  misfit_flow(!name.contains("\u{0}") && (said(endpoint_uri) == "" || is_public_url(said(endpoint_uri), true)))
+  misfit_flow(categories.map(c => c.len() >= 1 && c.len() <= 8 && c.map(x => "${x}").unique().len() == c.len()).or(true))
+  return without_nulls({ name, categories, endpoint_uri: told(endpoint_uri) })
+}
+fn usable(): Running throws WaError {
+  const r = running()
+  ready(r)
+  return r
+}
+
+/// Create or clone a Flow in the configured WABA. Publishing requires an explicit publish=true. Flow JSON is bounded by max_media_bytes and 10 MB.
+export fn create_flow as "cloud::flows::create"(name: FlowName, categories: FlowCategory[], endpoint_uri: EndpointUri?, clone_flow_id: FlowId?, flow_json: Json?, publish: Bool = false): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  const first = flow_body(name, Some(categories), endpoint_uri)
+  misfit_flow(flow_json.map(j => is_object(j)).or(true))
+  if clone_flow_id != None { owned_flow(r, said(clone_flow_id)) }
+  const text = flow_json.map(j => "${j}")
+  misfit_flow(text.map(t => t.len() <= min(r.max_media_bytes, MOST_FLOW)).or(true))
+  const more: Json = { clone_flow_id, flow_json: text, publish: if publish { Some(true) } else { None } }
+  const v = ask(r, sent_to("${r.cloud.business_account_id}/flows", without_nulls(more).over(first)))
+  if !text_at(v, "id").matches("^[0-9]{1,128}$") { throw answer_lost(Post, "Flow creation returned no valid ID") }
+  return clean(r.cloud, v)
+}
+/// List Flows in the configured WABA with safe cursor pagination.
+export fn list_flows as "cloud::flows::list"(limit: PageLimit = 50, after: After?): FlowPage throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  const query = page_query(limit, after) ?> { Ok(q) => q, Err(_) => throw bad(UNFIT_FLOW) }
+  return flow_page(r, ask(r, read_at("${r.cloud.business_account_id}/flows", query.concat([pair("fields", FLOW_FIELDS)]))), i => i)
+}
+/// Read Flow details after verifying configured WABA ownership.
+export fn get_flow as "cloud::flows::get"(flow_id: FlowId): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  return clean(r.cloud, owned_flow(r, flow_id))
+}
+/// Update draft Flow metadata. Published Flows cannot be edited.
+export fn update_flow as "cloud::flows::update"(flow_id: FlowId, name: FlowName, categories: FlowCategory[]?, endpoint_uri: EndpointUri?): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  const body = flow_body(name, categories, endpoint_uri)
+  owned_flow(r, flow_id)
+  return flow_done(r, sent_to(flow_id, body))
+}
+/// Delete a draft Flow; published Flows must be deprecated.
+export fn delete_flow as "cloud::flows::delete"(flow_id: FlowId): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  owned_flow(r, flow_id)
+  return flow_done(r, { verb: Delete, path: flow_id, query: [], body: None, form: None })
+}
+/// Publish a valid Flow. Publishing is irreversible; verify the draft before invoking.
+export fn publish_flow as "cloud::flows::publish"(flow_id: FlowId): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  owned_flow(r, flow_id)
+  return flow_done(r, sent_to("${flow_id}/publish", {}))
+}
+/// Deprecate a published Flow. This cannot be undone.
+export fn deprecate_flow as "cloud::flows::deprecate"(flow_id: FlowId): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  owned_flow(r, flow_id)
+  return flow_done(r, sent_to("${flow_id}/deprecate", {}))
+}
+/// Get the Flow preview URL without invalidating existing previews.
+export fn preview_flow as "cloud::flows::preview"(flow_id: FlowId): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  owned_flow(r, flow_id)
+  return clean(r.cloud, ask(r, read_at(flow_id, [pair("fields", "preview.invalidate(false)")])))
+}
+
+// ── the file of a Flow
+
+/// List Flow asset names/types. Use assets::download to retrieve JSON bytes.
+export fn list_flow_assets as "cloud::flows::assets::list"(flow_id: FlowId): FlowPage throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  owned_flow(r, flow_id)
+  return flow_page(r, ask(r, read_at("${flow_id}/assets", [])), i => { name: i.get("name").or(null), asset_type: i.get("asset_type").or(null) })
+}
+/// Upload flow.json as application/json multipart. Bytes only; no host paths or caller URLs. Maximum min(max_media_bytes, 10000000) bytes.
+export fn upload_flow_asset as "cloud::flows::assets::upload"(flow_id: FlowId, data_base64: String where it.len() >= 1 && it.len() <= 13333336): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  const b = decoded(data_base64, min(r.max_media_bytes, MOST_FLOW), "Flow JSON exceeds the configured limit or 10 MB", UNFIT_FLOW)
+  misfit_flow(is_flow_json(b))
+  owned_flow(r, flow_id)
+  const form = form_of("flow.json", "application/json", b, [pair("name", "flow.json"), pair("asset_type", "FLOW_JSON")])
+  return flow_done(r, { verb: Post, path: "${flow_id}/assets", query: [], body: None, form: Some(form) })
+}
+fn is_flow_json(b: Bytes): Bool = b.text().then(t => json_in(t)).map(v => is_object(v)).or(false)
+/// Download the configured-account Flow JSON through a checked Meta origin; no redirects or retries.
+export fn download_flow_asset as "cloud::flows::assets::download"(flow_id: FlowId): { name: String, asset_type: String, mimetype: String, file_length: Int, data_base64: String } throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  owned_flow(r, flow_id)
+  const items = list_in(ask(r, read_at("${flow_id}/assets", [])).get("data")) ?> { Ok(all) => all, Err(_) => throw BadAnswer { why: "Invalid Flow asset collection" } }
+  const url = items.find(i => text_at(i, "name") == "flow.json" && text_at(i, "asset_type") == "FLOW_JSON").map(i => text_at(i, "download_url")).or("")
+  const b = guarded(r, download_url(url), min(r.max_media_bytes, MOST_FLOW), ["application/json", "text/plain"], "Unable to read Flow asset")
+  if !is_flow_json(b) { throw BadAnswer { why: "Downloaded Flow asset is not a JSON object" } }
+  return { name: "flow.json", asset_type: "FLOW_JSON", mimetype: "application/json", file_length: b.len(), data_base64: b.base64() }
+}
+
+// ── the key that Meta encrypts with
+
+/// Get the configured phone public encryption key and Meta signature status.
+export fn get_flow_key as "cloud::flows::encryption::get"(): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  return clean(r.cloud, ask(r, read_at("${r.cloud.phone_number_id}/whatsapp_business_encryption", [])))
+}
+/// Set the configured phone RSA-2048 public key. Omit public_key to derive it from the configured private key. Private key is never returned.
+export fn set_flow_key as "cloud::flows::encryption::set"(public_key: PublicKey?): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const r = usable()
+  const key = told(public_key) ?> {
+    Some(k) => k
+    None => private_numbers(r.cloud.flow_private_key).map(k => public_pem(k)) ?> { Some(k) => k, None => throw NotConfigured { why: "Configure a Flow private key or provide its RSA-2048 public key" } }
+  }
+  misfit_flow(is_public_key(key))
+  const body = Form { body: form([pair("business_public_key", key)]).bytes(), content_type: "application/x-www-form-urlencoded" }
+  return flow_done(r, { verb: Post, path: "${r.cloud.phone_number_id}/whatsapp_business_encryption", query: [], body: None, form: Some(body) })
+}

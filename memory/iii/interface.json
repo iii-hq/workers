@@ -19,11 +19,11 @@
     "src/index.iii": "sha256:b6ad9c686922294d72353adf17ca8e66aca4b7308bc18c98b6d4edcc111954a5",
     "src/injection.iii": "sha256:3aaac754e41de265fbbae173897b434abcccdfacd8c377ab7a462174745153ab",
     "src/items.iii": "sha256:610d302874a4f633cf9ffd1bfb0fdd792756e7d9cf550d883994f77d4b1f45e4",
-    "src/jobs.iii": "sha256:a34c9bd04b9ff5482db0d991b7b0019296fa0b21b8df0d191dfaced1a857a51e",
+    "src/jobs.iii": "sha256:d76e973597acd3ccb8b2a2c50e126acf87068748e73829c610c218daf409ce87",
     "src/journal.iii": "sha256:290be8aa963945b98e19b1b8559aa31a41b26762af20d83e6fce3e8aed971c6c",
     "src/learned.iii": "sha256:507e0854976af12766d8383e298595af7b5e612103b7f54b4fcf78cd598b9e2d",
     "src/lessons.iii": "sha256:00fcb769014567e58d8ed55367aeef80b142d712e55baf18e63421b0fe36ba1c",
-    "src/main.iii": "sha256:28713c24d8875fd58ca569ad6ec095ee5b856edf66a632e5e7b90dbc3cddcb9d",
+    "src/main.iii": "sha256:49c43eda362a9c63f99b3d2f7aa282f9f83ab56fb1c4e24416b82f718d93fc70",
     "src/models.iii": "sha256:cb41899e687cf195f177c3d209ead5855b524f2423692a3f566c99d0450dc98f",
     "src/pass.iii": "sha256:8cdf0d264ffdcb66ef2ec3aa0d07975bff799c9873a0d97b2f8e8b563c2021a6",
     "src/past.iii": "sha256:b59312cb70f399c0e8d9092177f4c86f5b2d3c8862a36c602bb1b31f98a6eb31",
@@ -6123,7 +6123,8 @@
         "type": "object",
         "properties": {
           "local_only": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "The mode in force once this answers."
           }
         },
         "required": [
@@ -7018,7 +7019,7 @@
       ]
     },
     {
-      "id": "memory::observer-28",
+      "id": "memory::observer-27",
       "description": "Runs after configuration::on-updated",
       "request": null,
       "response": {
@@ -16135,6 +16136,27 @@
           "evidence": "in code"
         },
         {
+          "kind": "observe",
+          "function": "queue::on-message",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory:env.III_WORKER_NAME",
+          "place": {
+            "variable": "III_WORKER_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "memory:Banks",
           "place": {
@@ -16622,7 +16644,6 @@
     "harness::on-turn-completed",
     "http::on-request",
     "kanban::on-change",
-    "queue::on-message",
     "session::on-deleted"
   ]
 }

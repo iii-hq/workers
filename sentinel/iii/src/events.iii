@@ -2,17 +2,14 @@
 // a thousand failures must not become a thousand deliveries, so those are told once a second for each group; a change goes out at once.
 
 /// Called when an error group is created, takes a new occurrence, or changes state. No args; filter on input.group_id or input.op (created, occurrence or status). Occurrence events are coalesced per group over one second; re-read the group rather than trusting the event.
-export event group_changed as "on-group-changed"(op: GroupChangedOp, group_id: String, status: GroupStatus, previous_status: GroupStatus?, occurrence_count: Int, reason: GroupChangeReason?) for ()
-joins (id, asked) => { Watchers.set(id, "group") }
-leaves (id, asked) => { Watchers.delete(id) } metadata { title: "A problem began, repeated or changed" }
+export event group_changed as "on-group-changed"(op: GroupChangedOp, group_id: String, status: GroupStatus, previous_status: GroupStatus?, occurrence_count: Int, reason: GroupChangeReason?) for () metadata { title: "A problem began, repeated or changed" }
 /// Called when an investigation is created, records a diagnosis, or finishes. No args; filter on input.group_id, input.investigation_id or input.op.
 export event investigation_changed as "on-investigation-changed"(op: InvestigationChangedOp, investigation_id: String, group_id: String, session_id: String, status: InvestigationStatus, error: String?) for () metadata { title: "An investigation began, moved or ended" }
 
-resource Watchers = memory<String>() aside
 resource Gathered = memory<GroupChangedEvent>() aside
 /// Nothing is gathered while nobody listens.
 fn tell_group(e: GroupChangedEvent) {
-  if Watchers.len() == 0 { return }
+  if !observed(group_changed) { return }
   if e.op == GroupChangedOp.Occurrence { Gathered.set(e.group_id, e); return }
   // It has the newer count anyway.
   Gathered.delete(e.group_id)

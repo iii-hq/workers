@@ -1,0 +1,189 @@
+// What a connection tells: kept first, told then, and only after that acknowledged to WhatsApp.
+
+type PhoneEvent = { session_id: String, sequence: Int, kind: String, timestamp_ms: Int, data: Json }
+/// Native WhatsApp session, message, receipt and group events. Observe it with filters on input.session_id and input.kind.
+export event on_phone as "on-events"(session_id: String, sequence: Int, kind: String, timestamp_ms: Int, data: Json)
+
+const MOST_EVENT = 65536
+/// An event keeps its number over a restart: numbers are taken from the disk 1024 at a time, so some may be left out.
+fn say_event(id: String, kind: String, data: Json) throws WaError {
+  using t = turn("tell ${id}") then t.give()
+  const p = Phones.get(id) ?> { Some(p) => p, None => { return } }
+  if p.next == p.reserved {
+    const reserved = p.next + 1024
+    write_meta(SessionMeta { ..p.meta, next_sequence: reserved })
+    change(id, q => Phone { ..q, reserved })
+  }
+  const e: PhoneEvent = { session_id: id, sequence: p.next, kind, timestamp_ms: now(), data }
+  const text: Json = e
+  const kept_ = if "${text}".len() > MOST_EVENT { PhoneEvent { ..e, data: { content_omitted: true } } } else { e }
+  const most = running().max_events
+  change(id, q => Phone { ..q, next: q.next + 1, events: q.events.concat([kept_]).slice(max(0, q.events.len() + 1 - most), q.events.len() + 1) })
+  on_phone(kept_.session_id, kept_.sequence, kept_.kind, kept_.timestamp_ms, kept_.data)
+}
+
+// ── listening
+
+/// One after the other: the next one is asked for when this one is kept, or could not be.
+fn listen(id: String, run: String) {
+  let done = 0
+  let ok = true
+  let silent = 0
+  while hears(id, run) {
+    link("next", { run, done, ok, wait_ms: 20000 }, 35000) ?> {
+      Ok(e) => {
+        silent = 0
+        const n = e.get("number").then(n => n.int()).or(0)
+        if n > 0 {
+          ok = heeded(id, run, e)
+          done = n
+        }
+      }
+      Err(_) => {
+        silent += 1
+        if silent > 5 { connection_failed(id, run) } else { sleep(1000) }
+      }
+    }
+  }
+}
+/// Whether the event may be acknowledged.
+fn heeded(id: String, run: String, e: Json): Bool {
+  using t = turn("events ${id}") then t.give()
+  if !hears(id, run) { return true }
+  return heed(id, e) ?> {
+    Ok(_) => true
+    Err(_) => { log.warn("WhatsApp event could not be persisted; delivery was not acknowledged"); false }
+  }
+}
+fn heed(id: String, e: Json) throws WaError {
+  const r = running()
+  text_at(e, "kind") ?> {
+    "qr" => {
+      const code = text_at(e, "code")
+      const qr = if code == "" { None } else { Some(PairingCode { code, expires_at_ms: now() + part(e, "timeout_ms").int().or(0) }) }
+      change(id, p => Phone { ..p, qr, status: if qr == None { p.status } else { PhonePairing } })
+      if qr != None { say_event(id, "pairing.qr", { available: true }) }
+    }
+    "connected" => {
+      is_account(r, id, session_box(r, id), e)
+      change(id, p => Phone { ..p, status: PhoneConnected, qr: None, pair_code: None, pair_phone: "" })
+      say_event(id, "session.connected", {})
+    }
+    "disconnected" => {
+      change(id, p => Phone { ..p, status: PhoneDisconnected, qr: None })
+      say_event(id, "session.disconnected", {})
+    }
+    "paired" => {
+      is_account(r, id, session_box(r, id), e)
+      say_event(id, "session.paired", {})
+    }
+    "logged_out" => {
+      change(id, p => Phone { ..p, status: PhoneLoggedOut, accepting: false, qr: None, pair_code: None, pair_phone: "", events: [] })
+      clear_archive(session_box(r, id))
+      say_event(id, "session.logged_out", {})
+    }
+    "failed" => {
+      change(id, p => Phone { ..p, status: PhoneFailed, accepting: false, qr: None, pair_code: None })
+      say_event(id, "session.failed", { reason: "authentication or protocol failure" })
+    }
+    "message" => heed_message(r, id, e)
+    "history" => heed_history(r, id, e)
+    "receipt" => heed_receipt(r, id, e)
+    "group" => say_event(id, "group.updated", { group: text_at(e, "group"), joined: part(e, "joined"), left: part(e, "left"), promoted: part(e, "promoted"), demoted: part(e, "demoted") })
+    "joined_group" => say_event(id, "group.joined", { group: text_at(e, "group") })
+    "chat_presence" => say_event(id, "chat.presence", { chat_id: text_at(e, "chat"), sender: text_at(e, "sender"), state: text_at(e, "state") })
+    _ => {}
+  }
+}
+fn is_kept_chat(chat: String): Bool = archive_chat(chat) ?> { Ok(_) => true, Err(_) => false }
+fn heed_message(r: Running, id: String, e: Json) throws WaError {
+  const m = part(e, "message").read<PhoneMessage>() ?> { Some(m) => m, None => throw plain("whatsapp-link gave an invalid message") }
+  const s = sight(m, "live")
+  const v = s.entry.message
+  if v.message_id == "" || v.chat_id == "" || v.kind == "unknown" || !is_kept_chat(v.chat_id) { return }
+  record(session_box(r, id), r.max_inbox_messages, [s.entry])
+  say_event(id, "message.received", received(m, s, session(id)))
+}
+/// The history comes in parts of at most 256 messages. Only the last one says how far it is.
+fn heed_history(r: Running, id: String, e: Json) throws WaError {
+  const all = part(e, "messages").items().map(m => m.read<PhoneMessage>()).flat_map(m => m.map(x => [sight(x, "history").entry]).or([]))
+  const entries = all.filter(x => x.message.message_id != "" && x.message.kind != "unknown" && is_kept_chat(x.message.chat_id))
+  let titles: Map<String, String> = map()
+  part(e, "titles") ?> {
+    Object(names) => { for n in names.entries() { if is_kept_chat(n.key) { titles.set(n.key, n.value.string().or("")) } } }
+    _ => {}
+  }
+  const progress = part(e, "progress").int()
+  record(session_box(r, id), r.max_inbox_messages, entries, titles, progress)
+  const synced = session(id).synced + entries.len()
+  change(id, p => Phone { ..p, synced: if progress == None { synced } else { 0 } })
+  progress ?> { Some(p) => say_event(id, "history.sync", { messages: synced, progress: p }), None => {} }
+}
+fn heed_receipt(r: Running, id: String, e: Json) throws WaError {
+  const status = text_at(e, "type") ?> { "" => "delivered", "read" | "read-self" => "read", "played" | "played-self" => "played", _ => "" }
+  const chat = whole(text_at(e, "chat"))
+  const ids = part(e, "message_ids").items().map(i => i.string().or(""))
+  if status != "" { record_receipt(session_box(r, id), r.max_inbox_messages, chat, ids, status) }
+  say_event(id, "message.receipt", { chat_id: chat, message_ids: ids, status })
+}
+
+// ── reading them
+
+type PhoneEventPage = {
+  events: PhoneEvent[],
+  /// Pass this value as `after_sequence` in the next poll.
+  next_sequence: Int,
+  /// Earlier events have fallen outside the bounded queue or a process restarted.
+  truncated: Bool,
+}
+fn event_page(p: Phone, after: Int, limit: Int): PhoneEventPage {
+  const events = p.events.filter(e => e.sequence > after).take(limit)
+  const first = p.events.first().map(e => e.sequence).or(p.next)
+  return { events, next_sequence: events.last().map(e => e.sequence).or(max(after, p.next - 1)), truncated: after < first - 1 }
+}
+type Count = Int where it >= 0
+/// Poll bounded session events after a sequence cursor, with retention-gap reporting
+export fn poll_events as "events::poll"(session_id: String, after_sequence: Count = 0, limit: Count = 100): PhoneEventPage throws WaError misread (why) => Bad { why: MISFIT } {
+  const p = session(session_id)
+  if limit < 1 || limit > 1000 { throw plain("limit must be 1..1000") }
+  return event_page(p, after_sequence, limit)
+}
+
+fn numbered(n: Int): PhoneEvent = { session_id: "a", sequence: n, kind: "x", timestamp_ms: 1, data: {} }
+test "a page of events, and what fell out" {
+  const p = Phone { ..phone_of({ session_id: "a", created_at_ms: 1, next_sequence: 9, backend: "whatsmeow" }), events: [numbered(5), numbered(6), numbered(7)], next: 8 }
+  expect event_page(p, 0, 2) == { events: [numbered(5), numbered(6)], next_sequence: 6, truncated: true }
+  expect event_page(p, 4, 9).truncated == false && event_page(p, 7, 9).next_sequence == 7
+  expect event_page(Phone { ..p, events: [] }, 0, 9) == { events: [], next_sequence: 7, truncated: true }
+}
+test "a phone that is linked, hears a message, and is logged out" {
+  with database::listDatabases = () => { databases: [{ name: running().database, driver: "postgres" }] }
+  with database::query = (sql: String) => { rows: [] }
+  with database::execute = (sql: String) => { affected_rows: 0 }
+  with database::transactionQuery = (sql: String) => { rows: [] }
+  with database::transactionExecute = (sql: String) => { affected_rows: 0 }
+  with database::beginTransaction = (db: String) => { transaction: { id: "t" } }
+  with database::commitTransaction = (transaction_id: String) => { committed: true }
+  with whatsapp-link::close = (run: String, logout: Bool) => { unlinked: if logout { false } else { true } }
+  with whatsapp-link::clear = (device: String) => { ok: true }
+  with whatsapp-link::send = (chat: String, message: Json) => { message_id: "s1", sender: "5@s.whatsapp.net", timestamp_ms: 5 }
+  expect create_session("line1").status == PhoneStopped
+  expect create_session("line1") throws Uncoded
+  expect phone_send_text("line1", "15550000", "hi") throws Uncoded
+  change("line1", p => Phone { ..p, run: "r1", accepting: true, status: PhoneStarting })
+  expect heeded("line1", "r1", { kind: "qr", code: "2@x", timeout_ms: 20000 }) && session_qr("line1").map(q => q.code) == Some("2@x")
+  expect heeded("line1", "r1", { kind: "connected", account: "5:3@s.whatsapp.net", lid: "9:3@lid" })
+  expect heeded("line1", "r1", { kind: "message", message: { info: { id: "m1", chat: "15550000@s.whatsapp.net", sender: "15550000@s.whatsapp.net", timestamp_ms: now() }, message: { conversation: "hello" } } })
+  expect !heeded("line1", "r1", { kind: "receipt", chat: "1@newsletter", message_ids: ["m"], type: "" })
+  expect heeded("line1", "r0", { kind: "logged_out" }) && get_session("line1").status == PhoneConnected
+  const page = poll_events("line1")
+  expect page.events.map(e => e.kind).join(" ") == "pairing.qr session.connected message.received"
+  expect part(page.events[0].data, "available") == true
+  expect part_text(page.events[2].data, "message.conversation") == "hello" && get_session("line1").status == PhoneConnected && session_qr("line1") == None
+  expect phone_send_text("line1", "15550000", "hi").message_id == "s1"
+  expect phone_send_text("line1", "status@broadcast", "hi") throws Uncoded
+  // The phone could not be told, which is said after everything here is gone.
+  expect logout_session("line1") throws Uncoded
+  expect get_session("line1").status == PhoneLoggedOut && poll_events("line1").events == []
+  expect delete_session("line1").session_id == "line1" && list_sessions() == []
+}

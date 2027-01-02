@@ -1,0 +1,18 @@
+// Whose token a call gets. `tmux` and the engine's list are played.
+
+test "a call for an account never runs on another's" {
+  with engine::functions::list = () => ({ functions: [] })
+  expect credential_for(Some("work")) ?> { Err(NoCredential { wrong }) => wrong.kind == Transient && wrong.why.contains("is not running"), _ => false }
+}
+test "the accounts of tmux, and a token that is refused" {
+  with engine::functions::list = () => ({ functions: [{ function_id: "tmux::accounts::credential" }] })
+  with tmux::accounts::list = () => ({ global: "main", accounts: [] })
+  with tmux::accounts::credential = (account: String) => ({ account, access_token: "t-${account}", expires_at_ms: now() + 3600000 })
+  const c = credential_for(None)
+  expect c.token.map(t => t.account) == Some("main") && c.cred.then(access_token) == Some("t-main")
+  expect credential_for(Some("global")).token.map(t => t.account) == Some("main")
+  expect credential_for(Some("work")).cred.then(access_token) == Some("t-work")
+  // The same token again, so the 401 stands, and nobody gets it from here any more.
+  expect ask_again({ account: "main", access_token: "t-main" }) == None && Tokens.get("main") == None
+  expect ask_again({ account: "main", access_token: "old" }).map(t => t.access_token) == Some("t-main")
+}

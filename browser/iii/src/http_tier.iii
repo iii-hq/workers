@@ -1,0 +1,320 @@
+// browser::fetch: pages over plain HTTP, each hop checked and dialed at the address that was checked.
+
+enum HttpMethod { Get "get", Post "post", Put "put", Delete "delete" }
+/// How a page is asked for over HTTP.
+type HttpAsk = {
+  method: HttpMethod?,
+  headers: Map<String, Json>?,
+  params: Map<String, Json>?,
+  data: Map<String, Json>?,
+  json: Json?,
+  cookies: Map<String, Json>?,
+  proxy: String?,
+  proxies: Map<String, Json>?,
+  proxy_auth: Json?,
+  auth: Json?,
+  impersonate: String?,
+  timeout: Float?,
+  follow_redirects: Bool?,
+  max_redirects: Int?,
+  stealthy_headers: Bool?,
+  http3: Bool?,
+  verify: Bool?,
+  retries: Int?,
+  retry_delay: Float?,
+  ..
+}
+/// The same with its defaults, checked. Times in milliseconds.
+type HttpPlan = {
+  method: String,
+  timeout: Int,
+  follow: Bool,
+  hops: Int,
+  tries: Int,
+  pause: Int,
+  headers: Header[],
+  cookies: Map<String, String>,
+  params: Header[],
+  auth: String?,
+  body: { text: String, kind: String }?,
+  /// The scraping session whose cookies go along.
+  jar: String?,
+  /// When all of it has to be over, and not only the last try begun.
+  strict: Bool,
+  /// What robots.txt says of each origin: nobody is led to an address that it does not allow.
+  robots: Map<String, Robots>?,
+}
+
+const MOST_BODY = 33554432
+const SAFE_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+const SAFE_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+const NO_COMPAT = "browser::fetch compat HTTP engine is not compiled into this binary"
+const NOT_LED = "redirect not followed: "
+
+fn scraping(): Scrapling = config.scrapling.or({})
+fn is_safe(): Bool = scraping().security_mode.or(Safe) == Safe
+fn loopback_allowed(): Bool = scraping().allow_loopback.or(false)
+fn safe_room(): Int? = if is_safe() { Some(SAFE_ROOM) } else { None }
+fn at_once(): Int = max(int(scraping().max_bulk_concurrency.or(5)), 1)
+
+/// Scrape a URL over HTTP with TLS impersonation: get/post/put/delete, extraction, bulk.
+export fn fetch(
+  url: String?,
+  urls: String[]?,
+  method: HttpMethod?,
+  headers: Map<String, Json>?,
+  params: Map<String, Json>?,
+  data: Map<String, Json>?,
+  json: Map<String, Json>?,
+  cookies: Map<String, Json>?,
+  proxy: String?,
+  /// per-scheme proxies, e.g. {"https": "http://..."}
+  proxies: Map<String, Json>?,
+  /// [user, password]
+  proxy_auth: String[]?,
+  /// [user, password] for the page itself
+  auth: String[]?,
+  /// TLS/UA fingerprint, e.g. 'chrome'
+  impersonate: String?,
+  /// seconds (HTTP fetcher)
+  timeout: Float?,
+  follow_redirects: Bool?,
+  max_redirects: Int?,
+  stealthy_headers: Bool?,
+  http3: Bool?,
+  verify: Bool?,
+  retries: Int?,
+  retry_delay: Float?,
+  selectors: Selector[]?,
+  include_html: Bool?,
+  /// add `metadata`: title, description, language, canonical_url and og:* tags of the page
+  include_metadata: Bool?,
+  /// add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates
+  include_links: Bool?,
+  /// render page body to this format
+  format: TextForm?,
+  /// strip nav/scripts/hidden before rendering
+  main_content_only: Bool?,
+  /// scope the render to this CSS subtree (e.g. a page's content div)
+  css_selector: String?,
+  ..
+): PageAnswer throws BrowserError {
+  const defaults = scraping().defaults.or({})
+  const wanted = Wanted { selectors, include_html: include_html.or(defaults.include_html.or(false)), include_metadata, include_links, format, main_content_only, css_selector }
+  const plan = http_plan({
+    method, headers, params, data, json: json.map(j => j), cookies, proxy, proxies, proxy_auth: proxy_auth.map(a => a), auth: auth.map(a => a),
+    impersonate: impersonate ?> { Some(i) => Some(i), None => defaults.impersonate }, timeout, follow_redirects, max_redirects, stealthy_headers, http3, verify, retries, retry_delay,
+  }, is_safe())
+  const asked = wanted_urls(url, urls)
+  if !asked.many { return page_answer(as_text(http_page(asked.all[0], plan), format), wanted, safe_room()) }
+  const room = safe_room().map(r => r / asked.all.len())
+  let results: PageAnswer[] = []
+  for some in asked.all.chunks(at_once()) {
+    const running = some.map(u => spawn http_answer(u, plan, wanted, room))
+    for r in running { results.push(r.join()) }
+  }
+  return { results }
+}
+/// One of many: what goes wrong with it is its answer.
+fn http_answer(url: String, plan: HttpPlan, w: Wanted, room: Int?): PageAnswer = one_http_answer(url, plan, w, room) ?> { Ok(a) => a, Err(e) => not_fetched(url, e.message) }
+fn one_http_answer(url: String, plan: HttpPlan, w: Wanted, room: Int?): PageAnswer throws BrowserError = page_answer(as_text(http_page(url, plan), w.format), w, room)
+/// A document is turned into text when text is asked for.
+fn as_text(p: Fetched, form: TextForm?): Fetched throws BrowserError = if form != None && is_document(p) { converted_document(p) } else { p }
+
+// ── what is asked
+
+fn http_plan(a: HttpAsk, safe: Bool): HttpPlan throws BrowserError {
+  if !safe { throw failed(NO_COMPAT) }
+  refuse_unsafe(a)
+  const seconds = a.timeout.filter(t => t > 0.0).or(30.0)
+  const hops = a.max_redirects.or(30)
+  if hops < 0 { throw failed("safe mode refuses `max_redirects:${hops}`: unlimited or invalid redirect counts exceed the bounded request policy; use a non-negative limit") }
+  const method = a.method.or(Get)
+  const body = a.json.filter(j => j != null) ?> {
+    Some(j) => Some({ text: j.text(), kind: "application/json" })
+    None => a.data.map(d => { text: form_text(d.entries().map(e => { name: e.key, value: plain_value(e.value) })), kind: "application/x-www-form-urlencoded" })
+  }
+  // The proxy's login is refused before, so only that it is well written is left to say.
+  const auth = login(a.auth, "auth").map(l => "Basic ${l.base64()}")
+  return {
+    method: method ?> { Get => "GET", Post => "POST", Put => "PUT", Delete => "DELETE" },
+    timeout: int(min(seconds, 3600.0) * 1000.0), follow: a.follow_redirects.or(true), hops: min(hops, 100), tries: max(a.retries.or(3), 0),
+    pause: int(clamp(a.retry_delay.or(1.0), 0.0, 60.0) * 1000.0),
+    headers: with_usual(a), cookies: plain_values(a.cookies), params: param_pairs(a.params), auth, body: if method == Get { None } else { body }, jar: None, strict: false, robots: None,
+  }
+}
+fn refuse_unsafe(a: HttpAsk) throws BrowserError {
+  const why = [
+    { field: "impersonate", on: !["", "chrome"].contains(a.impersonate.or("")), why: "the safe engine implements only its bounded Chrome header profile" },
+    { field: "http3", on: a.http3.or(false), why: "the safe reqwest engine has no certified HTTP/3 transport" },
+    { field: "verify:false", on: a.verify == Some(false), why: "TLS certificate verification cannot be disabled" },
+    { field: "proxy", on: a.proxy.or("") != "", why: "a caller proxy can resolve or route to addresses outside the egress policy" },
+    { field: "proxies", on: a.proxies.map(p => p.len() > 0).or(false), why: "per-scheme proxies bypass address pinning" },
+    { field: "proxy_auth", on: a.proxy_auth.filter(p => p != null) != None, why: "proxy authentication is unavailable when caller proxies are refused" },
+    { field: "stealthy_headers:true", on: a.stealthy_headers == Some(true), why: "the safe reqwest engine cannot reproduce BrowserForge's generated header fingerprint" },
+  ].find(r => r.on)
+  why ?> { Some(r) => throw failed("safe mode refuses `${r.field}`: ${r.why}; use a certified compat build or remove the option"), None => {} }
+}
+fn login(pair: Json?, field: String): Bytes? throws BrowserError {
+  const p = pair.filter(x => x != null) ?> { Some(p) => p.items(), None => return None }
+  if p.len() < 2 { throw failed("not enough values to unpack (expected 2, got ${p.len()})") }
+  if p.len() > 2 { throw failed("too many values to unpack (expected 2)") }
+  const parts = p.map(x => x.string()).compact()
+  if parts.len() < 2 { throw failed("${field} must be [username, password]") }
+  return Some("${parts[0]}:${parts[1]}".bytes())
+}
+fn plain_value(v: Json): String = v.string() ?> { Some(s) => s, None => v.text() }
+fn plain_values(m: Map<String, Json>?): Map<String, String> {
+  let out: Map<String, String> = map()
+  m ?> { Some(all) => { for e in all.entries() { out.set(e.key, plain_value(e.value)) } }, None => {} }
+  return out
+}
+/// The headers of the caller, and under them those of a browser unless `stealthy_headers` is false.
+fn with_usual(a: HttpAsk): Header[] {
+  const own = plain_values(a.headers).entries().map(e => Header { name: e.key, value: e.value })
+  if a.stealthy_headers == Some(false) { return own }
+  const usual = [Header { name: "user-agent", value: SAFE_AGENT }, { name: "accept", value: SAFE_ACCEPT }, { name: "accept-language", value: "en-US,en;q=0.9" }]
+  return own.concat(usual.filter(u => !own.any(o => o.name.lower() == u.name)))
+}
+/// A list stands for one parameter with many values. Others are written as Python writes them.
+fn param_pairs(m: Map<String, Json>?): Header[] = m.map(all => all.entries().flat_map(e => {
+  if e.value.text().starts_with("[") { return e.value.items().map(v => Header { name: e.key, value: python_value(v) }) }
+  return [Header { name: e.key, value: if ["true", "false"].contains(e.value.text()) || e.value.text().starts_with("{") { python_json(e.value) } else { python_value(e.value) } }]
+})).or([])
+fn python_value(v: Json): String = if v.text().starts_with("[") || v.text().starts_with("{") { python_literal(v) } else { python_text(v) }
+/// As `repr` writes it.
+fn python_literal(v: Json): String throws Never {
+  v.string() ?> {
+    Some(s) => {
+      const mark = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }
+      return "${mark}${s.replace("\\", "\\\\").replace(mark, "\\${mark}")}${mark}"
+    }
+    None => {}
+  }
+  if v.text().starts_with("[") { return "[${v.items().map(x => python_literal(x)).join(", ")}]" }
+  if !v.text().starts_with("{") { return python_text(v) }
+  return "{${v.read<Map<String, Json>>().or(map()).entries().map(e => "${python_literal(e.key)}: ${python_literal(e.value)}").join(", ")}}"
+}
+/// As `json.dumps` writes it, with a blank after each mark.
+fn python_json(v: Json): String throws Never {
+  if v.text().starts_with("[") { return "[${v.items().map(x => python_json(x)).join(", ")}]" }
+  if !v.text().starts_with("{") { return v.text() }
+  return "{${v.read<Map<String, Json>>().or(map()).entries().map(e => { const key: Json = e.key; return "${key.text()}: ${python_json(e.value)}" }).join(", ")}}"
+}
+fn form_text(pairs: Header[]): String = pairs.map(p => "${form_part(p.name)}=${form_part(p.value)}").join("&")
+fn form_part(t: String): String = t.replace_match(r"[^A-Za-z0-9*\-._ ]+", m => percent(m.text)).replace(" ", "+")
+
+// ── one page
+
+/// Tries again when the connection fails. A status is an answer and not tried again.
+fn http_page(url: String, plan: HttpPlan): Fetched throws BrowserError {
+  const end = uptime() + plan.timeout * 3
+  let last: BrowserError? = None
+  for i in 0..plan.tries {
+    if uptime() >= end { throw last.or(failed("exceeded the total budget of ${time_text(plan.timeout * 3)} fetching ${url}")) }
+    const e = http_try(url, plan, end) ?> { Ok(p) => { return p }, Err(Final { why }) => throw failed(why), Err(e) => e }
+    last = Some(failed(e.message))
+    if i + 1 < plan.tries && plan.pause > 0 { sleep(plan.pause) }
+  }
+  throw last.or(failed("No active session available."))
+}
+enum Unfetched {
+  /// Another try would say the same.
+  Final { why: String } says "${why}"
+  Flake { why: String } says "${why}"
+}
+/// As the original writes a time in its errors.
+fn time_text(ms: Int): String = if ms >= 1000 { "${ms / 1000}${if ms % 1000 == 0 { "" } else { ".${"${ms % 1000}".pad_start(3, "0").replace_match("0+$", "")}" }}s" } else { "${ms}ms" }
+
+fn http_try(url: String, plan: HttpPlan, end: Int): Fetched throws Unfetched | BrowserError {
+  const origin = target_url(url)
+  let at = origin
+  let method = plan.method
+  let body = plan.body
+  let cookies: Map<String, String> = map()
+  let by_host: Map<String, Map<String, String>> = map()
+  for hop in 0..plan.hops + 1 {
+    if uptime() >= end { throw Flake { why: "exceeded the total budget while following redirects (hop ${hop}) fetching ${url}" } }
+    const ip = checked_address(at, loopback_allowed()) ?> { Ok(ip) => ip, Err(BlockedHost { why }) => throw Final { why }, Err(e) => throw Flake { why: e.message } }
+    // Other origins never see what the caller gave for this one.
+    const home = at.scheme == origin.scheme && at.host == origin.host && at.port == origin.port
+    const sent_to = if hop == 0 && plan.params.len() > 0 { { ..at, query: Some(at.query.filter(q => q != "").map(q => "${q}&${form_text(plan.params)}").or(form_text(plan.params))) } } else { at }
+    const headers = hop_headers(plan, sent_to, home, by_host.get(at.host).or(map()), body)
+    const got = ask({ method, url: sent_to, headers, body: body.map(b => b.text) }, ip, if plan.strict { max(min(plan.timeout, end - uptime()), 1) } else { plan.timeout }, MOST_BODY) ?> {
+      Ok(g) => g
+      Err(NoAnswer) => throw Flake { why: "timeout after ${time_text(plan.timeout)} fetching ${url_text(at)}" }
+      Err(Unreachable { why }) => throw Flake { why: "transport error fetching ${url_text(at)}: ${unsent(sent_to, why)}" }
+      Err(Disconnected { why }) => throw Flake { why: "transport error fetching ${url_text(at)}: ${unsent(sent_to, why)}" }
+      Err(e) => throw Flake { why: "transport error fetching ${url_text(at)}: ${e.message}" }
+    }
+    const told = got.head.headers.filter(h => h.name == "set-cookie").map(h => h.value)
+    plan.jar ?> { Some(jar) => keep_cookies(jar, sent_to, told), None => {} }
+    let here = by_host.get(at.host).or(map())
+    for c in told { c.before(";").split_once("=") ?> { Some(p) => { here.set(p.before.trim(), p.after.trim()); cookies.set(p.before.trim(), p.after.trim()) }, None => {} } }
+    by_host.set(at.host, here)
+    const status = got.head.status
+    const leads = if plan.follow && status >= 300 && status < 400 { header(got.head, "location") } else { None }
+    const to = leads ?> { Some(l) => l, None => { return page_of(got, sent_to, cookies) } }
+    if status >= 301 && status <= 303 {
+      if method == "POST" { method = "GET" }
+      body = None
+    }
+    const next = parsed(to, Some(at)) ?> {
+      HttpUrl { url: u } => u
+      OtherScheme { scheme } => throw Final { why: "scheme not allowed: ${scheme}: (only http: and https: are permitted)" }
+      NotUrl => throw Flake { why: "bad redirect target ${to}: invalid URL" }
+    }
+    if plan.robots.map(r => !hop_allowed(r, next)).or(false) { throw Final { why: "${NOT_LED}${url_text(next)}" } }
+    at = next
+  }
+  throw Flake { why: "too many redirects (>${plan.hops}) starting at ${url}" }
+}
+fn target_url(url: String): Web throws Unfetched = parsed(url) ?> {
+  HttpUrl { url: u } => u
+  OtherScheme { scheme } => throw Final { why: "scheme not allowed: ${scheme}: (only http: and https: are permitted)" }
+  NotUrl => throw Final { why: "url is not a valid absolute URL" }
+}
+const SECRET_HEADERS = ["authorization", "cookie", "proxy-authorization", "www-authenticate"]
+fn hop_headers(plan: HttpPlan, at: Web, home: Bool, set_here: Map<String, String>, body: { text: String, kind: String }?): Header[] {
+  let out = plan.headers.filter(h => home || !SECRET_HEADERS.contains(h.name.lower()))
+  let jar: Map<String, String> = plan.jar.map(j => cookies_for(j, at)).or(map())
+  if home { for c in plan.cookies.entries() { jar.set(c.key, c.value) } }
+  // What a server set on the way here is newer than what the caller gave.
+  for c in set_here.entries() { jar.set(c.key, c.value) }
+  if jar.len() > 0 { out.push({ name: "cookie", value: jar.entries().map(c => "${c.key}=${c.value}").join("; ") }) }
+  plan.auth ?> { Some(a) if home => out.push({ name: "authorization", value: a }), _ => {} }
+  body ?> { Some(b) if !out.any(h => h.name.lower() == "content-type") => out.push({ name: "content-type", value: b.kind }), _ => {} }
+  return out
+}
+fn page_of(got: Got, at: Web, cookies: Map<String, String>): Fetched throws Unfetched | BrowserError {
+  const url = url_text({ ..at, user: "", password: "" })
+  if got.cut {
+    const size = header(got.head, "content-length").then(n => n.int()).filter(n => n > MOST_BODY)
+    throw Flake { why: size ?> { Some(n) => "response body is ${n} bytes, over the ${MOST_BODY}-byte cap (${url_text(at)})", None => "response body exceeded the ${MOST_BODY}-byte cap while streaming (${url_text(at)})" } }
+  }
+  let headers: Map<String, String> = map()
+  for h in got.head.headers { headers.set(h.name, headers.get(h.name) ?> { Some(v) => "${v}, ${h.value}", None => h.value }) }
+  const kind = header(got.head, "content-type")
+  const encoding = charset_in(kind) ?> { Some(c) => Some(c), None => if kind == None || is_html(media_type(kind)) { meta_charset(got.body) } else { None } }
+  return { status: Some(got.head.status), url, headers, cookies, encoding, html: decoded_body(got.body, encoding), raw: if has_signature(got.body) { Some(got.body) } else { None }, document: None, caught: false }
+}
+/// The robots.txt of an address, and the part of the address that its rules are about.
+fn robots_place(u: Web): { file: String, path: String } = { file: "${u.scheme}://${authority(u)}/robots.txt", path: target_of(u) }
+/// Only when the robots.txt of the origin was read, and allows it.
+fn hop_allowed(rules: Map<String, Robots>, to: Web): Bool {
+  const p = robots_place(to)
+  return rules.get(p.file).map(r => robots_allow(r, p.path)).or(false)
+}
+
+test "what safe mode refuses, and how a request is written" {
+  expect http_plan({ verify: Some(false) }, true) throws Failed
+  expect http_plan({ impersonate: Some("firefox") }, true) throws Failed
+  expect http_plan({ max_redirects: Some(-1) }, true) throws Failed
+  let params: Map<String, Json> = map()
+  params.set("a", [1, "x y", null])
+  params.set("b", true)
+  params.set("c", { k: ["v'"] })
+  expect form_text(param_pairs(Some(params))) == "a=1&a=x+y&a=None&b=true&c=%7B%22k%22%3A+%5B%22v%27%22%5D%7D"
+  expect time_text(90000) == "90s" && time_text(1500) == "1.5s" && time_text(200) == "200ms"
+  expect python_literal({ a: ["it's", null, true] }) == "{'a': [\"it's\", None, True]}"
+}

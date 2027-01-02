@@ -1,0 +1,115 @@
+// WhatsApp's channels, which it calls newsletters, as a linked phone sees them.
+
+type Channel = {
+  newsletter_id: String, name: String, description: String?, subscriber_count: Int, verification: String, state: String, picture_url: String?, preview_url: String?,
+  invite_code: String?, role: String?, creation_time: Int?, muted: Bool?, follower_activity_muted: Bool?,
+}
+fn channel_view(v: Json): Channel throws WaError {
+  if text_at(v, "id") == "" { throw plain("whatsapp-link gave an invalid channel") }
+  const mute = text_at(v, "mute")
+  return {
+    newsletter_id: text_at(v, "id"), name: text_at(v, "name"), description: word_in(v, "description"), subscriber_count: part(v, "subscribers").int().or(0), verification: text_at(v, "verification"), state: text_at(v, "state"), picture_url: word_in(v, "picture_url"), preview_url: word_in(v, "preview_url"),
+    invite_code: word_in(v, "invite_code"), role: word_in(v, "role"), creation_time: part(v, "created").int(), muted: if mute == "" { None } else { Some(mute == "on") }, follower_activity_muted: None,
+  }
+}
+fn channel_line(session_id: String, newsletter_id: String): GroupLine throws WaError {
+  known(session_id)
+  const j = jid(newsletter_id)
+  if !is_channel(j) { throw plain("newsletter_id must end in @newsletter") }
+  return { line: phone(session_id), group: j }
+}
+fn ask_channel(c: GroupLine, name: String, more: Json = {}): Json throws WaError = ask_phone(c.line, name, more.over({ channel: c.group }))
+
+/// List subscribed channels.
+export fn list_channels as "newsletters::list"(session_id: String): Channel[] throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  return part(ask_phone(phone(session_id), "channels", {}), "channels").items().map(c => channel_view(c))
+}
+/// Create a channel with a name and optional description.
+export fn create_channel as "newsletters::create"(session_id: String, name: String, description: String?): Channel throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  phone_text(name, "name", 100)
+  phone_text(said(description), "description", 2048, may_be_empty: true)
+  return channel_view(ask_phone(phone(session_id), "create_channel", { name, description: said(description) }))
+}
+/// Look up channel metadata using its invite code.
+export fn channel_by_invite as "newsletters::get_by_invite"(session_id: String, invite_code: String): Channel throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  phone_text(invite_code, "invite_code", 256)
+  return channel_view(ask_phone(phone(session_id), "channel_by_invite", { code: invite_code }))
+}
+/// Fetch channel metadata.
+export fn get_channel as "newsletters::get"(session_id: String, newsletter_id: String): Channel throws WaError misread (why) => Bad { why: MISFIT } = channel_view(ask_channel(channel_line(session_id, newsletter_id), "channel"))
+/// Subscribe to a channel.
+export fn join_channel as "newsletters::join"(session_id: String, newsletter_id: String): Channel throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = channel_line(session_id, newsletter_id)
+  ask_channel(c, "follow", { on: true })
+  return channel_view(ask_channel(c, "channel")) ?> { Ok(v) => v, Err(_) => throw plain("channel was followed but metadata could not be loaded; do not retry the follow automatically") }
+}
+/// Unsubscribe from a channel.
+export fn leave_channel as "newsletters::leave"(session_id: String, newsletter_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  ask_channel(channel_line(session_id, newsletter_id), "follow", { on: false })
+  return applied()
+}
+/// Mute or unmute channel updates for this account.
+export fn mute_channel as "newsletters::mute_updates"(session_id: String, newsletter_id: String, muted: Bool): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  ask_channel(channel_line(session_id, newsletter_id), "mute_channel", { on: muted })
+  return applied()
+}
+/// Subscribe to channel counters and return the server's renewal interval.
+export fn watch_channel as "newsletters::subscribe_updates"(session_id: String, newsletter_id: String): { duration_seconds: Int } throws WaError misread (why) => Bad { why: MISFIT } = { duration_seconds: part(ask_channel(channel_line(session_id, newsletter_id), "watch_channel"), "seconds").int().or(0) }
+/// Set or remove a channel reaction using its server-assigned message id.
+export fn react_channel as "newsletters::react"(session_id: String, newsletter_id: String, server_id: Count, emoji: String): { stanza_id: String } throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = channel_line(session_id, newsletter_id)
+  if server_id <= 0 { throw plain("server_id must be positive") }
+  phone_text(emoji, "emoji", 64, may_be_empty: true)
+  return { stanza_id: text_at(ask_channel(c, "react_channel", { server_id, emoji }), "message_id") }
+}
+/// Edit a channel text message using its stanza message id, not server id.
+export fn edit_channel_message as "newsletters::edit"(session_id: String, newsletter_id: String, message_id: String, text: String): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = channel_line(session_id, newsletter_id)
+  stanza_id(message_id)
+  phone_text(text, "text", 65536)
+  send_out(c.line, c.group, edit_of(c.group, message_id, text), { id: message_id })
+  return applied()
+}
+/// Revoke a channel message using its stanza message id, not server id.
+export fn revoke_channel_message as "newsletters::revoke"(session_id: String, newsletter_id: String, message_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = channel_line(session_id, newsletter_id)
+  stanza_id(message_id)
+  send_out(c.line, c.group, revoke_of(session(session_id), c.group, "", message_id), { id: message_id })
+  return applied()
+}
+
+/// Only what the library tells. The rest is always null.
+type ChannelMessage = {
+  message_id: String, server_id: Int, timestamp: Int?, message_type: String,
+  /// Null when the native client does not expose this value.
+  is_sender: Bool?,
+  /// Native protobuf JSON content; absent on revoked messages.
+  content: Json,
+  reactions: { emoji: String, count: Int }[]?,
+  votes: Json, forwards_count: Int?, views_count: Int?, responses_count: Int?, original_timestamp: Int?, last_edit_timestamp_ms: Int?, media_type: String?, poll_type: String?, admin_profile: Json,
+}
+fn channel_message(v: Json): ChannelMessage {
+  const reactions = part(v, "reactions") ?> { Object(all) => Some(all.entries().map(e => { emoji: e.key, count: e.value.int().or(0) }).sorted_by(r => r.emoji)), _ => None }
+  return {
+    message_id: text_at(v, "id"), server_id: part(v, "server_id").int().or(0), timestamp: part(v, "timestamp").int(), message_type: text_at(v, "type"), is_sender: None, content: part(v, "message"), reactions, votes: null, forwards_count: None,
+    // The library says 0 both for none and for unknown.
+    views_count: part(v, "views").int().filter(n => n > 0), responses_count: None, original_timestamp: None, last_edit_timestamp_ms: None, media_type: None, poll_type: None, admin_profile: null,
+  }
+}
+/// Fetch a bounded page of channel messages with typed envelope metadata and protobuf JSON content.
+export fn channel_messages as "newsletters::messages"(session_id: String, newsletter_id: String, count: Count, before_server_id: Count?): ChannelMessage[] throws WaError misread (why) => Bad { why: MISFIT } {
+  const c = channel_line(session_id, newsletter_id)
+  if count < 1 || count > 100 { throw plain("count must be between 1 and 100") }
+  return part(ask_channel(c, "channel_messages", { count, before: before_server_id.or(0) }), "messages").items().map(m => channel_message(m))
+}
+
+test "a channel and its messages" {
+  const c = channel_view({ id: "1@newsletter", name: "News", subscribers: 3, mute: "off" })
+  expect c.muted == Some(false) && c.role == None && c.subscriber_count == 3
+  const m = channel_message({ id: "m", server_id: 7, views: 0, reactions: { b: 1, a: 2 } })
+  expect m.views_count == None && m.reactions == Some([{ emoji: "a", count: 2 }, { emoji: "b", count: 1 }])
+  expect channel_message({ id: "m" }).reactions == None
+}

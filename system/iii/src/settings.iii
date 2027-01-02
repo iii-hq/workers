@@ -1,0 +1,49 @@
+// The settings.
+
+/// Which devices count: names, in which `*` stands for anything and `?` for one character.
+type Select = { include: String[] = [], exclude: String[] = [] }
+type Exclude = { exclude: String[] = [] }
+
+/// What the worker measures, and how often.
+config "System" {
+  /// Milliseconds between two samples while `system::on-sample` is observed.
+  observed_interval_ms: Int = 1000,
+  /// Milliseconds between two samples otherwise.
+  idle_interval_ms: Int = 10000,
+  /// Names of network interfaces. Nothing in `include`: the physical ones.
+  net: Select = {},
+  /// Names of block devices. Nothing in `include`: whole physical disks.
+  disks: Select = {},
+  /// Mount points to leave out.
+  volumes: Exclude = {},
+}
+changed (was) => {
+  Devices.delete("")
+  ring()
+}
+
+const FASTEST = 100
+const SLOWEST = 600000
+fn observed_every(): Int = config.observed_interval_ms.clamp(FASTEST, SLOWEST)
+fn idle_every(): Int = config.idle_interval_ms.clamp(observed_every(), SLOWEST)
+
+/// Whether a whole name is as the pattern says it.
+fn glob(pattern: String, name: String): Bool {
+  const safe = pattern.replace_match(r"[\\.+()\[\]{}|^$*?]", m => m.text ?> { "*" => "(?s:.*)", "?" => "(?s:.)", c => "\\" + c })
+  return "^(?:${safe})$".pattern().map(p => p.fits(name)).or(false)
+}
+fn admits(s: Select, name: String, physical: Bool): Bool {
+  const included = if s.include.is_empty() { physical } else { s.include.any(g => glob(g, name)) }
+  return included && !s.exclude.any(g => glob(g, name))
+}
+
+test "names with stars" {
+  expect glob("veth*", "veth12ab") && glob("*", "") && glob("en??s0", "enp8s0") && glob("a*b*c", "aXXbYYc")
+  expect !glob("en?s0", "enp8s0") && !glob("br-*", "xbr-0a1b") && !glob("eth0", "eth01") && !glob("a*b*c", "aXXbYY")
+  expect glob("/run/media/*", "/run/media/user/usb") && !glob("a.c", "abc")
+}
+test "the physical ones count when nothing is included" {
+  expect admits({}, "enp8s0", true) && !admits({}, "docker0", false)
+  const s = Select { include: ["tailscale0", "en*"], exclude: ["enx*"] }
+  expect admits(s, "tailscale0", false) && admits(s, "enp8s0", true) && !admits(s, "enx00e04c", true) && !admits(s, "wlp9s0", true)
+}

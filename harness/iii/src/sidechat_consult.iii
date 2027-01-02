@@ -1,10 +1,19 @@
-// A side chat of a conversation that another harness runs: it looks things up there with a model of its own, and may do what that
-// conversation may. All of it is NOT here yet: reading the conversation, asking its harness what it may, the cards, the talk.
-// What stands here fails closed: such a side chat starts nothing and calls nothing, and no ordinary one is taken for it.
+// The side chat of a conversation that another harness runs: a session of iii that consults the conversation and never becomes part of
+// it. Nothing is copied. A record in this worker's own state says which conversation it consults: what it may read and do is taken from
+// there, never from what the model or a client writes. `sidechat_source`: the conversation as text. `sidechat_judge`: what each call may
+// do, in the words of `sidechat_translate`. `sidechat_mask`: secrets that show. `sidechat_talk`: what a voice talk writes and takes back.
 
+/// The model that looks things up and answers what is typed, unless the side chat's own setting names another one.
+const CONSULT_MODEL = { model: "gpt-6-luna", provider: "openai" }
 const CONSULT_SCOPE = "harness_side_chat_consult"
+/// Of the session, for display: `{ harness, name, model?, provider? }`. In a turn's options: `true`.
 const SIDE_CHAT_CONSULTS = "side_chat_consults"
-const CONSULT_HOLDER = "harness::side-chat::judge"
+/// The first entry of such a side chat: one to go back to when the first words of a talk are taken back.
+const SIDE_CHAT_OPENED = "side_chat_opened"
+/// What a side chat never calls, whatever the conversation may do: it does not write to the conversation, answer its cards, steer or stop
+/// it, start sub-agents, or change a rule. The functions of its harness come to these.
+const NEVER_BY_SIDE_CHATS = ["harness::*", "session::*", "approval::*", "router::*", "provider::*", "configuration::*", "tmux::*"]
+
 type ConsultModel = { model: String, provider: String, .. }
 type ConsultRecord = {
   session_id: String,
@@ -12,6 +21,7 @@ type ConsultRecord = {
   conversation_id: String,
   harness: String,
   name: String,
+  /// The side chat's own setting. None: `CONSULT_MODEL`.
   model: ConsultModel?,
   /// Providers the person agreed to for this side chat.
   agreed: String[]?,
@@ -21,30 +31,249 @@ type ConsultRecord = {
   created_at_ms: Int,
   ..
 }
+
+// ── the record
+
+/// Those read so far: most sessions have none, and each is asked about once. Only this worker writes them.
+type KnownConsult = { record: ConsultRecord? }
+resource ConsultsKnown = memory<KnownConsult>() aside
+
+/// None for a session that consults nothing. A state that can't be read is a failure: a session that may be one must not run as one that is not.
 fn consultation(session_id: String): ConsultRecord? throws HarnessError {
+  ConsultsKnown.get(session_id) ?> { Some(k) => { return k.record }, None => {} }
   const kept = state_get(CONSULT_SCOPE, session_id)
-  if kept == null { return None }
-  return kept.read<ConsultRecord>() ?> { Some(r) => Some(r), None => throw State { why: "side chat consult ${session_id}: ${kept.misread<ConsultRecord>().or("unreadable")}" } }
+  const record = if kept == null { None } else {
+    kept.read<ConsultRecord>() ?> { Some(r) => Some(r), None => throw State { why: "side chat consult ${session_id}: ${kept.misread<ConsultRecord>().or("unreadable")}" } }
+  }
+  ConsultsKnown.set(session_id, { record })
+  return record
 }
 fn is_consultation(session_id: String): Bool throws HarnessError = consultation(session_id) != None
-fn drop_consultation(session_id: String) throws HarnessError { state_delete(CONSULT_SCOPE, session_id) }
-fn no_consult_record(session_id: String): HarnessError = rejected("side_chat_no_record", "This side chat no longer knows which conversation it is about, so it can do nothing. Open a new one from the conversation.", { session_id })
-fn consult_not_here(name: String, harness: String): HarnessError = rejected("side_chat_unsupported", "A side chat of a conversation that ${name} runs can't be used here yet.", { harness })
-
-/// Whose record can't be read counts as one: nothing of it runs.
-/// This comes before the hooks. Any other session goes on to them.
-fn consults_in(r: TurnRecord): Bool = consultation(r.session_id) ?> { Ok(c) => c != None, Err(_) => true }
-fn consult_pre_call(r: TurnRecord, c: PreCall, may_hold: Bool): PreCallOutcome = if consults_in(r) {
-  Deny { why: "${c.function_id} did not run: a side chat of another harness's conversation can't ask that harness here yet what it may do${if may_hold { "." } else { ", and nobody can be asked." }}" }
-} else { run_pre_call(r, c, None) }
-/// The hooks that run when a held call goes on: those after the one that held it, and all of them when this held it, before any hook.
-fn resumes_after(held_by: String): String? = if held_by == CONSULT_HOLDER { None } else { Some(held_by) }
-fn consult_release(r: TurnRecord, c: PreCall): Release = if consults_in(r) { StillHeld { why: "${c.function_id} stays held: what this side chat may do can't be asked here yet" } } else { Released { arguments: c.arguments } }
-fn consult_answered(e: AskEntry): Bool {
-  log.warn("a card of a consulting side chat was answered, which is not here yet", { session_id: e.session_id })
-  return false
+/// A turn of a side chat that consults says so itself.
+fn says_it_consults(r: TurnRecord): Bool = r.options.metadata.then(m => m.get(SIDE_CHAT_CONSULTS)) != None
+/// That of the session a turn runs in. Without the record (its session was deleted while it ran) nothing says what it may do: that is a
+/// failure, and never an ordinary session.
+fn consultation_of(r: TurnRecord): ConsultRecord? throws HarnessError {
+  const c = consultation(r.session_id)
+  if c == None && says_it_consults(r) { throw no_consult_record(r.session_id) }
+  return c
 }
-fn withdraw_consult_cards(session_id: String, turn_id: String) { log.debug("no cards of a consulting side chat to withdraw", { session_id, turn_id }) }
-fn is_consult_source(id: String): Bool = id == "harness::side-chat::source::search" || id == "harness::side-chat::source::read"
-/// What a function answered in such a side chat, without the secrets of the conversation. Nothing can tell them here yet, so nothing is shown.
-fn consult_masked(r: TurnRecord, content: ContentBlock[]): ContentBlock[] = if consults_in(r) { [said("This result is not shown: a side chat of another harness's conversation can't mask its secrets here yet.")] } else { content }
+fn consulting(session_id: String): ConsultRecord throws HarnessError {
+  const c = consultation(session_id)
+  return c ?> { Some(c) => c, None => throw rejected("not_a_consulting_side_chat", "This is not a side chat of another harness's conversation.", { session_id }) }
+}
+fn no_consult_record(session_id: String): HarnessError = rejected("side_chat_no_record", "This side chat no longer knows which conversation it is about, so it can do nothing. Open a new one from the conversation.", { session_id })
+fn save_consultation(c: ConsultRecord) throws HarnessError execution { in_order } {
+  const lean = ConsultRecord { ..c, agreed: some_of(c.agreed.or([])), allowed: some_of(c.allowed.or([])), allowed_functions: some_of(c.allowed_functions.or([])) }
+  state_set(CONSULT_SCOPE, c.session_id, lean)
+  ConsultsKnown.set(c.session_id, { record: Some(lean) })
+}
+/// Changes the record as it is by now, and only what `edit` does to it: two changes at once both stay. None: its side chat was deleted.
+fn change_consultation(session_id: String, edit: (ConsultRecord) => ConsultRecord): ConsultRecord? {
+  using t = turn("consult ${session_id}") then t.give()
+  const before = consultation(session_id)? ?> { Some(c) => c, None => { return None } }
+  const after = edit(before)
+  if after != before { save_consultation(after) }
+  return Some(after)
+}
+fn drop_consultation(session_id: String) throws HarnessError execution { in_order } {
+  using t = turn("consult ${session_id}") then t.give()
+  state_delete(CONSULT_SCOPE, session_id)
+  ConsultsKnown.delete(session_id)
+}
+
+// ── open
+
+/// Opens a side chat of a conversation that `target` runs.
+fn open_consulting(target: ForeignTarget, parent: SessionSummary, entry_id: String?, quote: SideChatQuote?): { session_id: String, meta: Json } throws HarnessError execution { in_order } {
+  const parent_id = parent.session_id
+  if !target.side_chats { throw rejected("side_chat_unsupported", "${target.name} conversations have no side chat.", { harness: target.harness }) }
+  const at = filled(entry_id) ?> { Some(e) => e, None => last_spoken_entry(parent_id, None)? ?> { Some(e) => e, None => throw nothing_to_fork(parent_id) } }
+  const about = metadata_of(parent)
+  let meta: Map<String, Json> = map()
+  meta.set(SIDE_CHAT_OF, parent_id)
+  meta.set(SIDE_CHAT_CONSULTS, { harness: target.harness, name: target.name })
+  meta.set(SIDE_CHAT_FORK_POINT, { entry_id: at, message_count: 0 })
+  quote ?> { Some(q) => { meta.set(SIDE_CHAT_QUOTES, [q]) }, None => {} }
+  // Where it works and where a client files it are the conversation's.
+  for key in [FS_SCOPE, PROJECT_KEY] { about.get(key) ?> { Some(v) => { meta.set(key, v) }, None => {} } }
+  const id = create_session("iii", Some(SIDE_CHAT_TITLE), Some(meta), None)
+  return begun_consulting(id, parent_id, target) ?> {
+    Ok(shown) => { session_id: id, meta: shown }
+    Err(e) => {
+      // Without its record it would be an ordinary conversation that nothing judges.
+      discard_fork(id)
+      drop_consultation(id) ?> { Ok(_) => {}, Err(_) => {} }
+      throw e
+    }
+  }
+}
+fn begun_consulting(id: String, parent_id: String, target: ForeignTarget): Json throws HarnessError execution { in_order } {
+  save_consultation({ session_id: id, conversation_id: parent_id, harness: target.harness, name: target.name, created_at_ms: now() })
+  append_custom(id, SIDE_CHAT_OPENED, { conversation_id: parent_id, harness: target.harness }, "e_opened_${id}", None)
+  return ask_sessions("session::get", { session_id: id }).get("meta").or(null)
+}
+
+// ── the model that consults
+
+fn consult_model(c: ConsultRecord): ConsultModel = c.model.or({ model: CONSULT_MODEL.model, provider: CONSULT_MODEL.provider })
+/// Whether a provider has the conversations of a harness already: its own, or another one of the same company.
+fn has_the_conversation(harness: String, provider: String): Bool = harness ?> {
+  "claude-code" => provider == "claude-code" || provider == "anthropic"
+  "codex" => ["codex", "openai-codex", "openai"].contains(provider)
+  _ => harness == provider
+}
+fn needs_yes(c: ConsultRecord, provider: String): Bool = !has_the_conversation(c.harness, provider) && !c.agreed.or([]).contains(provider)
+/// `openai/gpt-6-luna`; the ids of some routers carry the provider already.
+fn model_label(m: ConsultModel): String = if m.model.starts_with("${m.provider}/") { m.model } else { "${m.provider}/${m.model}" }
+fn no_consult_model(m: ConsultModel): HarnessError =
+  rejected("side_chat_no_model", "The model that looks things up in this side chat, ${model_label(m)}, is not available. Set up its provider, or choose another model.", { model: m.model, provider: m.provider })
+/// Its name in the catalog. None: the router does not list it.
+fn consult_listed(m: ConsultModel): String? throws HarnessError = model_lookup(Some(m.provider), m.model) ?> {
+  Found { model } => Some(model.display_name.or(model_label(m)))
+  Shared { models: _ } => None
+  Unlisted => None
+  NoCatalog { why } => throw Dependency { why: "the router could not say whether ${model_label(m)} is available: ${why}" }
+}
+
+/// Internal control-plane: the model that consults the conversation in a side chat of another harness's conversation. With `model` it is set, else only read: `available` says whether the router lists it, and `needs_yes` whether its provider is not the conversation's own and has no yes in this side chat yet (a send then names it in `options.consult.agreed`, or fails `not_agreed`).
+export fn side_chat_consult as "side-chat::consult"(
+  /// The side chat.
+  session_id: String,
+  /// The router's id of the model that consults from now on. Omit to only read the setting.
+  model: String?,
+  /// The provider that serves `model`.
+  provider: String?,
+  ..
+): {
+  model: String,
+  provider: String,
+  /// The name on screen, when the router knows the model.
+  display_name: String?,
+  /// Nobody chose it: it is this version's default.
+  is_default: Bool,
+  /// The router lists it.
+  available: Bool,
+  /// Its provider is not the conversation's own and has no yes in this side chat yet.
+  needs_yes: Bool,
+  /// The conversation's harness, by id and name.
+  harness: String,
+  harness_name: String,
+} throws HarnessError metadata { internal: true } execution { in_order } {
+  let c = consulting(session_id)
+  model.filter(m => m.trim() != "") ?> {
+    Some(m) => { c = choose_model(c, { model: m, provider: provider ?> { Some(p) => p, None => throw InvalidRequest { why: "`model` needs the `provider` that serves it" } } }) }
+    None => {}
+  }
+  const chosen = consult_model(c)
+  const display_name = consult_listed(chosen)
+  return {
+    model: chosen.model, provider: chosen.provider, display_name, is_default: c.model == None, available: display_name != None, needs_yes: needs_yes(c, chosen.provider), harness: c.harness, harness_name: c.name,
+  }
+}
+/// Keeps it as the side chat's setting, and shows it.
+fn choose_model(c: ConsultRecord, chosen: ConsultModel): ConsultRecord throws HarnessError execution { in_order } {
+  if consult_model(c) == chosen { return c }
+  if consult_listed(chosen) == None { throw no_consult_model(chosen) }
+  const changed = change_consultation(c.session_id, x => { ..x, model: Some(chosen) })
+  const kept = changed ?> { Some(k) => k, None => throw no_consult_record(c.session_id) }
+  show_lock(c.session_id, { ..setting_meta(SIDE_CHAT_CONSULTS, { harness: c.harness, name: c.name, model: chosen.model, provider: chosen.provider }), quiet: true })
+  return kept
+}
+
+// ── the send
+
+/// Everything, by leave of the judge, but what is not a side chat's to do.
+fn consult_policy(harness: String): FunctionPolicy = FunctionPolicy { allow: Some(["*"]), deny: Some(NEVER_BY_SIDE_CHATS.concat(["${harness}::*"])) }
+/// What the consulting model is told of itself. The conversation comes in notices, never here.
+fn consult_prompt(name: String): String = [
+  "You are a side chat about a conversation the person has with ${name}, which goes on elsewhere. You are not ${name}: you read what the two said and did, and answer the person about it.\n",
+  "- Answer in the language the person uses. The first sentence is already the answer.",
+  "- What was said is in the outline of the conversation, and what came later in the notices after it. When they do not say it, call `${SEARCH_SOURCE_ID}` before you answer, and `${READ_SOURCE_ID}` for one message in full. Never guess, and never say that something did not happen before you searched.",
+  "- Say a file as its name and line.",
+  "- You may read the project's files and run commands with `agent_call` (`coder::read-file`, `coder::search`, `coder::tree`, `shell::exec`, `web::fetch`). What the conversation may do without asking, you may too; for anything else the person gets a card, and you wait.",
+  "- `shell::exec` runs one program and has no shell: no pipes, no `&&`, no redirects. A search leaves out the files the conversation may not read. A fetch follows no redirect: when it answers with another address, fetch that one.",
+  "- Do not carry on the conversation's work, and change nothing, unless the person asks you to: ${name} works in the same folder at the same time.",
+  "- You cannot write to the conversation, answer its questions or stop it. When something should be said there, say what, and the person takes it there.",
+].join("\n")
+fn consult_fixed(field: String): HarnessError = rejected("side_chat_locked", "A side chat of this conversation keeps its own instructions, functions and folder.", { field })
+/// The folder that the conversation works in now.
+fn consulted_folder(c: ConsultRecord): String? throws HarnessError =
+  session_metadata(c.conversation_id).then(m => m.get(FS_SCOPE)).then(s => s.text_at("root")) ?> { Some(root) => Some(root), None => default_root() }
+/// Writes into a send what the side chat runs on: its consulting model, the conversation's folder, and at its first message its
+/// instructions and what it may call. Refused before anything is stored: a model that is not there, a provider without the person's yes,
+/// and what is not a setting.
+fn prepared_consult(record: ConsultRecord, r: SendRequest): SendRequest throws HarnessError execution { in_order } {
+  let c = record
+  let o = opts(r)
+  if o.agent != None { throw consult_fixed("agent") }
+  if o.system_prompt != None { throw consult_fixed("system_prompt") }
+  if o.functions != None { throw consult_fixed("functions") }
+  const folder = consulted_folder(c)
+  const asked_root = o.metadata.then(m => m.get(FS_SCOPE)).then(s => s.text_at("root"))
+  if asked_root != None && asked_root != folder { throw consult_fixed("fs_scope") }
+  r.model ?> { Some(m) => { c = choose_model(c, { model: m, provider: r.provider.or(consult_model(c).provider) }) }, None => {} }
+  const chosen = consult_model(c)
+  if consult_listed(chosen) == None { throw no_consult_model(chosen) }
+  if needs_yes(c, chosen.provider) {
+    if o.consult.then(x => x.text_at("agreed")) != Some(chosen.provider) {
+      throw rejected("not_agreed", "${model_label(chosen)} would read this conversation, and nobody agreed to that yet.", { for: "consult", provider: chosen.provider, model: chosen.model })
+    }
+    const agreed = change_consultation(c.session_id, x => { ..x, agreed: Some(with_one(x.agreed, chosen.provider)) })
+    if agreed == None { throw no_consult_record(c.session_id) }
+  }
+  const prev = get_turn_unhydrated(c.session_id)
+  const same = prev.map(p => p.options.model == chosen.model && p.options.provider == Some(chosen.provider)).or(false)
+  // Looking something up is short work, and in a talk somebody waits: the model's lowest effort, unless the send names one.
+  if !same && o.thinking_level == None && o.provider_options == None && o.reasoning == None { o = { ..o, reasoning: Some(Lowest) } }
+  if prev == None { o = { ..o, system_prompt: Some(consult_prompt(c.name)), system_prompt_strategy: Some(SystemPromptStrategy::Override), functions: Some(consult_policy(c.harness)) } }
+  const marked = o.metadata.filter(m => is_object(m)).or({}).and(SIDE_CHAT_CONSULTS, true)
+  const metadata = folder ?> { Some(root) => marked.and(FS_SCOPE, { root }), None => marked }
+  return { ..r, model: Some(chosen.model), provider: Some(chosen.provider), options: Some({ ..o, metadata: Some(metadata) }) }
+}
+
+// ── the source at each step
+
+/// The conversation as it is now.
+fn read_consulted(c: ConsultRecord): Source throws HarnessError = consulted_text(messages_without_images(c.conversation_id), c.name)
+/// What a step of this turn is told of the conversation: the outline when the window holds none (the first step, or a compaction took
+/// it), or what was added since the last notice. Nothing in any other session.
+fn source_notices(r: TurnRecord, entries: LoadedEntry[], w: Window): Notice[] throws HarnessError {
+  const c = consultation_of(r)? ?> { Some(c) => c, None => return [] }
+  const s = read_consulted(c)
+  const told = latest_notice_text(entries, w, SOURCE_KIND).then(t => position_in(t))
+  const first = told ?> { Some(p) => p, None => return outline_notice(s) }
+  const later = latest_notice_text(entries, w, SOURCE_ADDED_KIND).then(t => position_in(t)).filter(p => p.n > first.n)
+  const last = later.or(first)
+  // It went back to an earlier message: what was told is not it.
+  return items_after(s, last) ?> { None => outline_notice(s), Some(items) => [added_to(s, items, last).map(t => as_notice(SOURCE_ADDED_KIND, t))].compact() }
+}
+fn outline_notice(s: Source): Notice[] = [outline_of(s).map(t => as_notice(SOURCE_KIND, t))].compact()
+/// What a turn of such a side chat is offered beside its other tools.
+fn consult_tools(r: TurnRecord): AgentFunction[] throws HarnessError = if consultation_of(r) == None { [] } else { source_tools() }
+/// Answers a call of the search or the reader in the turn of a side chat. None: this turn consults nothing, and the call is refused as any other.
+fn source_answer(r: TurnRecord, function_id: String, arguments: Json): ResultData? throws HarnessError {
+  const c = consultation_of(r)? ?> { Some(c) => c, None => { return None } }
+  const found = answer_from(c, function_id, arguments) ?> { Ok(v) => v, Err(e) => return Some(source_failed(e.message)) }
+  return Some(if found.why != "" { source_failed(found.why) } else { { content: [said(found.value.text())], is_error: false, details: null } })
+}
+type SourceFound = { value: Json, why: String }
+type SourceSearchRequest = { query: String, .. }
+fn answer_from(c: ConsultRecord, function_id: String, arguments: Json): SourceFound throws HarnessError {
+  const s = read_consulted(c)
+  if function_id == SEARCH_SOURCE_ID {
+    return arguments.read<SourceSearchRequest>() ?> { Some(q) => { value: search_source(s, q.query), why: "" }, None => { value: null, why: "invalid arguments: ${arguments.misread<SourceSearchRequest>().or("unreadable")}" } }
+  }
+  const asked = arguments.read<SourceReadRequest>() ?> { Some(q) => q, None => return { value: null, why: "invalid arguments: ${arguments.misread<SourceReadRequest>().or("unreadable")}" } }
+  const read = read_source(s, asked)
+  return read.found ?> { Some(f) => { value: f, why: "" }, None => { value: null, why: read.why } }
+}
+fn source_failed(message: String): ResultData = { content: [said(message)], is_error: true, details: { error: "source", message } }
+
+test "who needs a yes, and what a side chat never calls" {
+  const c = ConsultRecord { session_id: "s", conversation_id: "p", harness: "claude-code", name: "Claude Code", created_at_ms: 1 }
+  expect needs_yes(c, "openai") && !needs_yes(c, "anthropic") && !needs_yes({ ..c, agreed: Some(["openai"]) }, "openai") && needs_yes({ ..c, harness: "cursor" }, "openai")
+  expect model_label(consult_model(c)) == "openai/gpt-6-luna" && model_label({ model: "openai/x", provider: "openai" }) == "openai/x"
+  const p = Some(consult_policy("claude-code"))
+  expect policy_allows(p, "shell::exec") && !policy_allows(p, "harness::send") && !policy_allows(p, "claude-code::permissions::check")
+}

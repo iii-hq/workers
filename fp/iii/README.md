@@ -9,9 +9,6 @@ The same functions, answers, refusals, limits and guidance as the Rust worker, f
 ## What differs
 - `fs_scope` is in the published schemas of `fp::pipe` and `fp::batch`, as iii can not hide a field. The harness still overwrites
   or takes away what a model writes there.
-- The observer that adds the guidance is always there. With `inject_guidance` off it changes nothing. The original takes the
-  observer away. The original also gives the guidance to the harness as `inject_prompt`; here the function answers with the
-  whole prompt, and so the harness calls it at each turn.
 - With `concurrency`, the calls of a batch are dealt out to so many lanes. A slow call holds up the later ones of its lane, where
   the original gives the next call to whoever is free. Never more run at once than asked for.
 - What is wrong with the arguments of a step is said in iii's words.

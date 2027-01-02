@@ -21,7 +21,6 @@ or Cloudflare, and never with a real service account. Moving a local object by a
 - Of the places where AWS looks for keys, these are missing: SSO, assumed roles, web identity and `credential_process`.
 - The options `--config`, `--manifest`, `--relay-max-sessions` and `--relay-memory-mib`. The last two are the environment
   variables `STORAGE_RELAY_MAX_SESSIONS` and `STORAGE_RELAY_MEMORY_MIB`.
-- An observer of a bucket that loses its source is not rejected later. It stays and hears nothing, and the log says so.
 
 ## What is different
 

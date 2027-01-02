@@ -1,0 +1,106 @@
+// What a compose file says: its containers, and the variables that they read.
+
+/// A compose file that could be read, at its place in the repository.
+type Manifest = { root: String, path: String, yaml: Json, text: String }
+fn manifest_at(root: String, path: String?): Manifest? {
+  const p = path.or("worker-compose.yaml")
+  const yaml = compose_of(root, p)?
+  const text = text_of(join_path(root, p))?
+  return Some({ root, path: p, yaml, text })
+}
+fn folder_of(m: Manifest): String = parent_of(join_path(m.root, m.path)).or(m.root)
+type Container = { name: String, it: Json }
+fn containers(m: Manifest): Container[] = m.yaml.get("containers") ?> { Some(Object(all)) => all.entries().map(e => Container { name: e.key, it: e.value }), _ => [] }
+fn cloud_block(m: Manifest): Json = m.yaml.get("cloud").or(null)
+fn part(j: Json, path: String[]): Json? {
+  let at: Json = j
+  for p in path { at = at.get(p)? }
+  return Some(at).filter(a => a != null)
+}
+fn text_in(j: Json, path: String[]): String? = part(j, path).then(v => v.string())
+const REGISTRY = ["", "api.workers.iii.dev"]
+fn is_package(c: Json, name: String): Bool {
+  const at = text_at(c, "worker").or("")
+  if !at.starts_with("package://") { return false }
+  const whole = at.slice(10, at.len()).before("@")
+  return REGISTRY.any(host => whole == if host == "" { name } else { "${host}/${name}" })
+}
+fn path_folder(m: Manifest, c: Json): String? {
+  const at = text_at(c, "worker").filter(w => w.starts_with("path://"))?
+  const p = at.slice(7, at.len()).replace_match("^[.]/", m => "")
+  return Some(if p.starts_with("/") { p } else { if p == "" || p == "." { folder_of(m) } else { join_path(folder_of(m), p) } })
+}
+fn release_of(m: Manifest, worker: String): String? = if text_in(cloud_block(m), ["release", "worker"]) == Some(worker) { text_in(cloud_block(m), ["release", "command"]) } else { None }
+
+fn database_binding(alias: String): String = "DATABASE_${alias.upper().replace("-", "_")}_URL"
+fn database_aliases(m: Manifest): String[] = containers(m).filter(c => is_package(c.it, "database")).flat_map(c => part(c.it, ["config_override", "databases"]) ?> {
+  Some(Object(all)) => if all.keys().is_empty() { ["primary"] } else { all.keys() }
+  _ => ["primary"]
+})
+fn declares(m: Manifest, package: String): Bool = containers(m).any(c => is_package(c.it, package))
+/// iii cloud gives this one itself.
+fn is_bound(m: Manifest, name: String): Bool {
+  const databases = database_aliases(m).map(a => database_binding(a))
+  return databases.contains(name) || databases.contains(name.replace("_DIRECT_URL", "_URL")) || (name == "STATE_URL" && declares(m, "state")) || (name == "QUEUE_URL" && declares(m, "queue")) || (is_storage_name(name) && declares(m, "storage"))
+}
+fn is_storage_name(name: String): Bool = name.matches("^STORAGE_.+_(BUCKET|REGION|ENDPOINT|ACCESS_KEY_ID|SECRET_ACCESS_KEY)$")
+fn is_database_name(name: String): Bool = name.upper().matches("DATABASE_URL$|DB_URL$|^DATABASE_.*_URL$|^POSTGRES.*URL|^PG.*URL$")
+
+/// A variable that a container reads. `vault`: through the `secrets` worker, as it is written.
+type VarUse = { name: String, default: String?, container: String, line: Int?, vault: String? }
+type Oddity = { written: String, container: String, line: Int? }
+type Reading = { uses: VarUse[], odd: Oddity[] }
+const REFERENCE = r"\$\$|\$\{(?<body>[^}]*)\}"
+fn read_of(m: Manifest): Reading {
+  let uses: VarUse[] = []
+  let odd: Oddity[] = []
+  for c in containers(m).filter(c => !is_package(c.it, "sandbox-libkrun")) {
+    const fields = c.it ?> { Object(all) => all.entries(), _ => [] }
+    for f in fields {
+      for t in texts_in(f.value) {
+        for r in t.match_all(REFERENCE) {
+          const body = r.body ?> { Some(b) => b, None => { continue } }
+          const line = line_of(m.text, r.text)
+          const split = if body.contains(":-") { body.split_once(":-") } else { if f.key == "config_override" { body.split_once(":") } else { None } }
+          const name = split.map(s => s.before).or(body).trim()
+          if name.matches("^[A-Za-z_][A-Za-z0-9_]*$") { uses.push({ name, default: split.map(s => s.after), container: c.name, line, vault: None }); continue }
+          if body.matches("^[A-Za-z_][A-Za-z0-9_]*(:[?]|[?]|-)") { odd.push({ written: r.text, container: c.name, line }) }
+        }
+      }
+    }
+    uses = uses.concat(vault_uses(m, c))
+  }
+  return { uses, odd }
+}
+fn texts_in(j: Json): String[] throws Never = j ?> {
+  Text(t) => [t]
+  List(all) => all.flat_map(x => texts_in(x))
+  Object(all) => all.entries().flat_map(e => texts_in(e.value))
+  _ => []
+}
+fn line_of(text: String, written: String): Int? = text.index_of(written).map(at => text.take(at).split("\n").len())
+fn vault_uses(m: Manifest, c: Container): VarUse[] {
+  if ["database", "storage", "queue", "state"].any(p => is_package(c.it, p)) { return [] }
+  return ["config_override", "environment"].flat_map(f => c.it.get(f).map(v => texts_in(v)).or([])).flat_map(t => t.trim().find_match("^(?i)(?<scheme>secret|env)://(?<name>[A-Za-z_][A-Za-z0-9_]*)$") ?> {
+    Some(r) => [VarUse { name: r.name, default: None, container: c.name, line: line_of(m.text, "://${r.name}"), vault: Some("${r.scheme.lower()}://${r.name}") }]
+    None => []
+  })
+}
+/// The names that only default to nothing.
+fn empty_defaults(uses: VarUse[]): String[] = uses.filter(u => u.default == Some("") && !uses.any(x => x.name == u.name && x.default == None)).map(u => u.name).unique()
+/// The names that a container can't do without.
+fn required(uses: VarUse[]): String[] = uses.filter(u => u.default == None && u.vault == None).map(u => u.name).unique()
+fn is_only_in_vault(uses: VarUse[], name: String): Bool = uses.any(u => u.name == name) && !uses.any(u => u.name == name && u.vault == None)
+
+test "the variables of a compose file" {
+  const text = "containers:\n  web:\n    worker: path://./web\n    environment:\n      A: \${STRIPE_KEY}\n      B: \${PORT:-80}\n      C: \${X:?no}\n      D: secret://MAILER\n    config_override:\n      url: \${LEVEL:info}\n  db:\n    worker: package://database@1\n"
+  const m: Manifest = { root: "/r", path: "worker-compose.yaml", yaml: text.yaml().or(null), text }
+  const r = read_of(m)
+  expect r.uses.map(u => u.name).unique().len() == 4
+  expect r.uses.find(u => u.name == "LEVEL").then(u => u.default) == Some("info")
+  expect r.uses.find(u => u.name == "STRIPE_KEY").then(u => u.line) == Some(5)
+  expect r.odd.map(o => o.written) == ["\${X:?no}"]
+  expect required(r.uses) == ["STRIPE_KEY"]
+  expect is_bound(m, "DATABASE_PRIMARY_DIRECT_URL")
+  expect is_only_in_vault(r.uses, "MAILER")
+}

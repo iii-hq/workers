@@ -15,13 +15,25 @@ fn added_to(generate: Generate?, more: String?): { mutations: Mutations } {
   return if base == "" || more == None { { mutations: {} } } else { { mutations: { system_prompt: Some("${base}\n\n${more.or("")}") } } }
 }
 /// Internal pre_generate hook: appends workflow orchestration guidance to the agent system prompt. The target of the worker's harness::hook::on-pre-generate observer; not called directly.
-export fn inject_guidance as "inject-guidance"(generate: Generate?, session_id: String = "", agent_id: String?, ..): { mutations: Mutations } metadata { internal: true } {
-  // A node is inside a workflow already, and the profile `workflow` says itself how to run one.
-  const wants = config.inject_guidance && !is_node_session(session_id) && agent_id != Some("workflow")
-  return added_to(generate, if wants { Some(GUIDANCE) } else { None })
+export fn inject_guidance as "inject-guidance"(generate: Generate?, ..): { mutations: Mutations } metadata { internal: true } {
+  return added_to(generate, Some(GUIDANCE))
 }
-// A turn never stops because this is missing.
-harness::hook::on-pre-generate { on_error: "fail_open" } ~> workflow::inject-guidance
+/// The observer of each hook or clock that `start` or the settings make, by what it is for.
+resource Own = memory<String>() aside
+/// Only while `inject_guidance` is on. A node is inside a workflow already, and the profile `workflow` says itself how to run one.
+fn follow_guidance() {
+  if !config.inject_guidance {
+    Own.get("guidance") ?> { Some(id) => { unobserve(id); Own.delete("guidance"); log.info("inject_guidance off: workflow guidance stays out of agent system prompts") }, None => {} }
+    return
+  }
+  if Own.get("guidance") != None { return }
+  const id = uuid()
+  Own.set("guidance", id)
+  // A turn never stops because this is missing.
+  observe(id, "harness::hook::on-pre-generate", to: inject_guidance, args: { on_error: "fail_open", inject_prompt: GUIDANCE }, capture: [],
+    when: { "$and": [{ "$not": { "input.session_id": { "$prefix": "wf_" } } }, { "input.agent_id": { "$nin": ["workflow"] } }] })
+  log.info("inject_guidance on: appending workflow guidance to agent system prompts")
+}
 
 /// Internal pre_generate hook on workflow node sessions: appends a JSON node's result contract (deliver with workflow-result::submit, and the output schema) to its system prompt. Not called directly.
 export fn inject_result_contract as "inject-result-contract"(session_id: String = "", generate: Generate?, ..): { mutations: Mutations } metadata { internal: true } {
@@ -102,23 +114,23 @@ fn stamped(args: Map<String, Json>, session_id: String?, metadata: Json?, descri
   session_id.filter(s => s != "") ?> { Some(s) => { all.set("caller_session_id", s) }, None => {} }
   return all
 }
-// Without it an agent could name the folder in which its nodes run, so a call that it can't look at is refused.
-harness::hook::on-pre-call { functions: ["workflow::start", "workflow::list", "workflow-result::submit"], on_error: "fail_closed", timeout_ms: 30000 } ~> workflow::stamp-reply
+/// Without it an agent could name the folder in which its nodes run, so a call that it can't look at is refused.
+fn watch_calls() {
+  const id = uuid()
+  observe(id, "harness::hook::on-pre-call", to: stamp_reply, args: { functions: ["workflow::start", "workflow::list", "workflow-result::submit"], on_error: "fail_closed", timeout_ms: 30000 }, capture: [])
+  Own.set("calls", id)
+}
 
 /// `start` and `list` trust the session and the folder in their arguments, so they refuse every call when the harness has refused
 /// the observer above. Without a harness no agent can call, and then it only waits.
 fn check_gate(function_id: String): Unit throws Refusal {
-  const rows = call("engine::observers::list", { function_id: "harness::hook::on-pre-call" }) with { timeout: 5000 } ?> {
-    Ok(v) => v.get("observers").map(o => o.items()).or([])
-    Err(e) => throw refuse("${function_id} is not ready: the workflow worker is still starting. Retry in a few seconds.")
-  }
-  const own = rows.find(r => r.get("target").then(t => t.text_at("function_id")) == Some("workflow::stamp-reply")) ?> {
-    Some(r) => r
+  const why = Own.get("calls").then(id => observer_state(id)) ?> {
+    Some(Observing) => { return }
+    Some(Pending) => { return }
+    Some(Failed { code: _, message }) => message
+    Some(Over { code: _, message }) => message
     None => throw refuse("${function_id} is not ready: the workflow worker is still starting. Retry in a few seconds.")
   }
-  const state = own.text_at("state").or("")
-  if state == "active" || state == "pending" { return }
-  const why = own.get("reason").then(r => r.text_at("message")).or(state)
   throw refuse("${function_id} is disabled: the harness refused the workflow::stamp-reply pre-call hook (${why}). Fix the hook, then restart the workflow worker.")
 }
 
@@ -181,3 +193,11 @@ test "an agent can't say who it is, nor in which folder it works" {
 }
 
 const GUIDANCE = "When a task is a MULTI-AGENT PIPELINE you could diagram before starting — fan-out (one sub-agent per item of a list), barrier/join (wait for several sub-agents, then synthesize), or a multi-stage / multi-round flow such as draft → adversarial critique → revise — prefer the workflow worker over orchestrating sub-agents by hand. A workflow is a declarative DAG of agents the orchestrator drives to completion, giving you fan-out, barrier joins, retries, result-collection, and crash-resumability for free — the run survives even if this session ends. `workflow::start` returns a run_id and `next`. To get the result: make the call `next` gives (workers: pass `notify`) and then END YOUR TURN — do NOT claim the result was delivered or guess one, it arrives as a `[notification]` when the run finishes. After `workflow::start`, never poll `workflow::status` in a loop. Fetch the contract via `engine::functions::info { function_id: \"workflow::start\" }` before its first call in this session. A node names what it reads: `\"reads\":\"<id>\"`, or an array of ids for a JOIN, which arrives as one object keyed by node id. Omit a node's `model` to run it on your own model; never guess a model id. Node functions INHERIT BY DEFAULT: a node that omits `functions` inherits your reach MINUS workflow's own control plane (`workflow::*`, `configuration::*`, `approval::*`, harness hooks, `harness::send`, and the `router::chat`/`router::complete` generate calls), so you rarely set it. Set a node's `functions` only to NARROW it (e.g. `[\"web::fetch\"]` for least privilege) or `{ \"allow\": [] }` to lock it down. One-off sub-agent spawns are still fine for work you reason between step by step (not for fan-out or multi-stage orchestration): before `harness::spawn`, pick a state scope/key, tell the child to write its result there, observe it (`harness::observe` on `state::on-changed` filtered on `input.scope` and `input.key`, with a `lifecycle.expires_in_ms` deadline), then end your turn until its observer notifies you."
+
+test "a call waits for the hook that stamps it" {
+  expect check_gate("workflow::start") throws Refused
+  with harness::hook::on-pre-call = (x: Int) => null
+  watch_calls()
+  settle()
+  check_gate("workflow::start")?
+}

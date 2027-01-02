@@ -1,0 +1,54 @@
+// A conversation with limits in another harness: a message goes there only when its worker holds the agent to them, or when its sender
+// knows that nobody does.
+
+const LIMITS_NOT_HELD = "limits_not_held"
+
+/// The limits that a conversation has after a message that brings `sent`.
+fn limits_in_force(kept: FunctionPolicy?, sent: FunctionPolicy?): FunctionPolicy? {
+  const s = sent ?> { Some(s) => s, None => { return kept } }
+  return kept.filter(k => !s.replaces(k)) ?> { Some(k) => Some(k), None => Some(s) }
+}
+/// The tools of another harness don't go through the engine, which holds the effects.
+fn may_run_there(t: ForeignTarget, limits: FunctionPolicy?): Bool = limits.map(l => is_set(l.unheld) || t.limits && !l.has_effects()).or(true)
+/// What it says of itself now, when it held nobody before: the person may have taken away the rule that let it past their limits.
+fn target_now(t: ForeignTarget): ForeignTarget throws HarnessError {
+  const first = foreign_in(resolve_route(Some(t.harness), None).route)
+  if first.map(x => x.limits).or(false) { return first.or(t) }
+  forget_routes()
+  return foreign_in(resolve_route(Some(t.harness), None).route).or(t)
+}
+fn foreign_in(r: Route): ForeignTarget? = r ?> { Foreign { target } => Some(target), OwnLoop => None }
+fn not_held_message(t: ForeignTarget): String {
+  const all = ["iii"].concat(harnesses_holding())
+  const last_ = all.last().or("iii")
+  const can = if all.len() == 1 { last_ } else { "${all.take(all.len() - 1).join(", ")} and ${last_}" }
+  return t.limits_detail ?> {
+    Some(why) => "Nothing would hold ${t.name} to this conversation's limits, so it didn't get the message. ${why} ${can} can hold it to them."
+    None => "${t.name} can't hold this conversation to its limits: it would do what has to wait for your yes. So it didn't get the message. ${can} can."
+  }
+}
+/// Refuses what would start a turn, or join one, that nothing holds to its limits.
+fn refuse_unheld(t: ForeignTarget, limits: FunctionPolicy?) throws HarnessError {
+  if may_run_there(t, limits) { return }
+  const fresh = target_now(t)
+  if may_run_there(fresh, limits) { return }
+  throw rejected(LIMITS_NOT_HELD, not_held_message(fresh), { harness: fresh.harness, to_send_all_the_same: "options.functions.unheld: true, where the person was told that nothing holds it" })
+}
+/// The same where nobody is there to refuse: for a message that waited, or a notification.
+fn unheld_end(t: ForeignTarget, limits: FunctionPolicy?): ForeignEnd? {
+  if may_run_there(t, limits) { return None }
+  return target_now(t) ?> {
+    Ok(fresh) => if fresh.limits { None } else { Some(refused_end(not_held_message(fresh), { code: LIMITS_NOT_HELD, retryable: true }, None)) }
+    Err(e) => Some(not_started(t, e.message))
+  }
+}
+
+test "limits stay until newer ones come" {
+  const a = FunctionPolicy { ask: Some(["a::*"]), rev: Some(2) }
+  const older = FunctionPolicy { ask: Some(["b::*"]), rev: Some(1) }
+  const newer = FunctionPolicy { ask: Some(["b::*"]), rev: Some(3) }
+  expect limits_in_force(Some(a), Some(older)) == Some(a) && limits_in_force(Some(a), Some(newer)) == Some(newer) && limits_in_force(Some(a), None) == Some(a) && limits_in_force(None, Some(a)) == Some(a)
+  const t = external_target(bare_external("s", "t"))
+  expect may_run_there(t, None) && !may_run_there(t, Some(a)) && may_run_there(t, Some({ ..a, unheld: Some(true) })) && may_run_there({ ..t, limits: true }, Some(a))
+  expect !may_run_there({ ..t, limits: true }, Some({ ..a, allowed_effects: Some([{ name: "pure", effects: ["fx.pure"] }]) }))
+}

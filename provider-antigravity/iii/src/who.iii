@@ -140,7 +140,7 @@ fn known_version(bin: String): String? {
 fn sign_out(): String? {
   const at = bin()
   const old = known_version(at).filter(too_old)
-  old ?> { Some(v) => { return Some("The Antigravity CLI on ${host()} (${v}) can't be signed in from here: run `${shell_word(at)} update` in a terminal there, then try again.") }, None => {} }
+  old ?> { Some(v) => { return Some(update_first(v, at)) }, None => {} }
   const trouble = agy_output(at, ["logout"], 12000) ?> { Err(e) => Some(e.message), Ok(o) => if o.ok { None } else { Some(clipped("agy didn't sign out: ${error_line(o.err)}")) } }
   sign_in_may_differ()
   // Its word alone is not enough: it can say that it did, past a keyring that it could not open, and it can fail after it did.

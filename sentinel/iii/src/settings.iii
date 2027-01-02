@@ -218,6 +218,7 @@ fn reload() {
       hear_again(before.ignore_services, c.ignore_services, now())
       InUse.set("", c)
       Refused.delete("")
+      if is_ready() { follow_sources() }
       log.info("sentinel configuration reloaded")
     }
     Err(e) => { Refused.set("", e.message); log.warn("refused an invalid sentinel configuration; the last good one stays live", { error: e.message }) }

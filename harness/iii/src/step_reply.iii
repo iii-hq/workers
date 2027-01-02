@@ -1,0 +1,238 @@
+// The reply of a step: what is set aside for it, the place it is written to, and what is kept of it.
+
+/// Sets the budget aside and opens the place of the reply. From here on, whatever fails gives the budget back.
+fn pay_and_open(fit: FittedRequest, entries: LoadedEntry[], strategy: OutputStrategy, q: FitAsk, split: PromptSplit): StepBegun throws HarnessError execution { in_order } {
+  const r = fit.record
+  if is_fired(r.turn_id) { return stopped_here(r) }
+  const room = reserve_budget(r, fit.tokens, fit.max_output)
+  const reservation = room ?> {
+    NoBudget => None
+    SetAside { r: held } => Some(held)
+    BudgetCancelled => { return stopped_here(r) }
+    NoRoomLeft { why, exceeded } => { return over(finalize_failed(r, why, if exceeded { budget_exceeded() } else { budget_unavailable() })) }
+  }
+  const asked = opened_reply(fit, entries, strategy, q, split, reservation) ?> {
+    Ok(a) => a
+    Err(e) => {
+      give_back(reservation)
+      throw e
+    }
+  }
+  if is_fired(r.turn_id) {
+    give_back(reservation)
+    return stopped_here(asked.record)
+  }
+  return StepReady { asked }
+}
+fn stopped_here(r: TurnRecord): StepBegun throws HarnessError = over(finalize_cancelled({ ..r, abort: true }, "cancelled"))
+fn give_back(held: BudgetReservation?) throws HarnessError { held ?> { Some(b) => { release_budget(b) }, None => {} } }
+
+fn opened_reply(fit: FittedRequest, entries: LoadedEntry[], strategy: OutputStrategy, q: FitAsk, split: PromptSplit, reservation: BudgetReservation?): ReadyStep throws HarnessError execution { in_order } {
+  const r = fit.record
+  const rows = fit.messages.map(m => json_of(m))
+  const origin = reply_origin(r, fit, q.tools)
+  open_reply(r, entries, origin)
+  log.info("prompt cache sections", { session_id: r.session_id, turn_id: r.turn_id, step: r.step, surface_digest: split.digest.or("-"), fallback: split.fallback.or("-") })
+  const change = prefix_change(r.session_id, fit.prompt, rows)
+  change ?> {
+    Some(c) => log.warn("request rewrote an already-sent context row; the provider prompt cache stops reusing there", {
+      session_id: r.session_id, turn_id: r.turn_id, step: r.step, index: c.index, prev_len: c.prev_len, role: c.role, call_id: c.call_id.or("-"), cause: change_cause(c, fit.pruned).or("-"),
+    })
+    None => {}
+  }
+  const request_id = "${r.turn_id}:${r.step}"
+  const next: TurnRecord = {
+    ..r, stream_request_id: Some(request_id), skills_started: r.skills_started || r.options.skill_context != None,
+    function_contract_ledger: with_visible_sources(r.function_contract_ledger, rows),
+    context_snapshot: r.context_snapshot.map(s => { ..s, prompt_surface_digest: split.digest, prompt_sections_fallback: split.fallback }),
+  }
+  put_turn(next)
+  return {
+    record: next, strategy, origin, reservation, watermark: entries.last().map(e => e.entry_id), change, pruned: fit.pruned,
+    request: {
+      turn_id: r.turn_id, step: r.step, request_id, session_id: r.session_id, model: r.options.model, provider: r.options.provider, system_prompt: fit.prompt,
+      messages: fit.messages, tools: q.tools, response_format: q.response_format, max_output_tokens: r.options.max_output_tokens.map(_ => fit.max_output),
+      thinking_level: r.options.thinking_level, provider_options: r.options.provider_options.map(o => options_json(o)), system_sections: split.sections,
+      cache_intent: split.digest.map(d => surface_intent(d)),
+    },
+  }
+}
+fn surface_intent(digest: String): Json = { surface_digest: digest }
+/// What the reply came from, by digests: two requests that were the same can be told.
+fn reply_origin(r: TurnRecord, fit: FittedRequest, tools: AgentFunction[]): Json {
+  const own: Json = fit.annotations
+  const tools_json: Json = tools
+  const sent: Json = fit.messages.map(m => for_model(m, Some(r.session_id), []))
+  return own.and("turn_id", r.turn_id).and("req", { system_sha: json_sha(or_null(fit.prompt)), tools_sha: json_sha(tools_json), messages_sha: json_sha(sent), n: fit.messages.len() })
+}
+fn json_sha(j: Json): String = j.text().sha256().hex()
+fn change_cause(c: RowChange, pruned: Bool): String? = if c.index == 0 { Some("system_prompt") } else if pruned { Some("prune") } else { None }
+
+/// The place that the reply streams into. A step that comes again writes over its first reply; what that one cost stays in a row of its own.
+fn open_reply(r: TurnRecord, entries: LoadedEntry[], origin: Json) throws HarnessError execution { in_order } {
+  const id = assistant_entry_id(r.turn_id, r.step)
+  billed_before(entries, id) ?> {
+    Some(row) => {
+      const revision = entry_revision(r.session_id, id)
+      append_custom(r.session_id, SUPERSEDED_GENERATION, row, "${superseded_generation_entry_prefix(r.turn_id, r.step)}${revision}", Some(origin_of(r.turn_id)))
+      update_message(r.session_id, id, { content: [], usage: Some({}), streaming: true, origin: Some(origin) })
+    }
+    None => {}
+  }
+  const empty = { ..empty_assistant(r.options.provider.or(""), r.options.model), streaming: Some(true) }
+  append_message(r.session_id, empty, Some(id), None, Some(origin))
+}
+fn billed_before(entries: LoadedEntry[], id: String): Json? {
+  const m = entries.find(e => e.entry_id == id).then(e => e.message).filter(m => m.role == Assistant)?
+  const usage = m.usage.filter(u => u != Usage {})?
+  return Some({ usage, model: m.model.or(""), provider: m.provider.or(""), timestamp: m.timestamp })
+}
+
+// ── the model answers
+
+type Generated_ = { record: TurnRecord, outcome: ChatOutcome }
+fn generated(q: ReadyStep): Generated_ throws HarnessError execution { in_order } {
+  const r = q.record
+  set_session_status(r.session_id, "working", Some("waiting for ${r.options.model}")) ?> { Ok(_) => {}, Err(_) => {} }
+  const raw = chat(q.request, m => show_reply(r, m)) ?> {
+    Ok(o) => o
+    Err(e) => {
+      q.reservation ?> { Some(b) => { settle_budget(b, None) }, None => {} }
+      throw e
+    }
+  }
+  q.reservation ?> { Some(b) => { settle_send(b, raw) }, None => {} }
+  record_usage(r, raw.message)
+  record_generation(r, raw.message, raw.ok)
+  const outcome = { ..raw, message: as_recorded(raw.message, expose_of(r)) }
+  const counted_ = with_cost(q, outcome.message)
+  const next: TurnRecord = { ..r, watermark_entry_id: q.watermark, context_snapshot: counted_ }
+  const m = outcome.message
+  update_message(r.session_id, assistant_entry_id(r.turn_id, r.step), {
+    content: m.content, usage: m.usage, stop_reason: m.stop_reason, streaming: false, timestamp: Some(now()), origin: Some(q.origin), provider: if r.options.provider == None { m.provider } else { None },
+  })
+  run_post_generate(next, next.step, json_of(m))
+  return { record: next, outcome }
+}
+fn show_reply(r: TurnRecord, m: Message) {
+  update_message(r.session_id, assistant_entry_id(r.turn_id, r.step), { content: m.content, usage: m.usage, streaming: true, origin: Some(origin_of(r.turn_id)) }) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("stream update-message failed", { session_id: r.session_id, error: e.message })
+  }
+}
+/// A stop leaves no call that was not written yet. Every other call is kept as one through `agent_call`.
+fn as_recorded(m: Message, expose: ExposeMode): Message {
+  const content = if m.stop_reason == Some(Aborted) { m.content.filter(b => !is_empty_call(b)) } else { m.content }
+  return { ..m, content: recorded_calls(content, expose).or(content) }
+}
+fn is_empty_call(b: ContentBlock): Bool = b ?> {
+  FunctionCall { arguments } => given(arguments) ?> { Null => true, Text(t) => t == "", Object(o) => o.is_empty(), _ => false }
+  _ => false
+}
+/// `known`: the one before could be read.
+type PriorCost = { known: Bool, snapshot: ContextSnapshot? }
+/// The snapshot with what the provider counted, stored for whoever shows it.
+fn with_cost(q: ReadyStep, m: Message): ContextSnapshot? execution { in_order } {
+  const s = q.record.context_snapshot?
+  const read_ = session_snapshot(s.session_id) ?> {
+    Ok(p) => PriorCost { known: true, snapshot: p }
+    Err(e) => {
+      log.warn("prior context snapshot read failed; session cost total unknown this step", { session_id: s.session_id, error: e.message })
+      PriorCost { known: false }
+    }
+  }
+  const prior = read_.snapshot
+  const spent = m.usage.then(u => u.cost_usd).or(0.0)
+  const cost = if read_.known { Some(prior.then(p => p.session_cost_usd).or(0.0) + spent) } else { None }
+  const next = with_divergence(carried_forward({ ..s, usage: m.usage, session_cost_usd: cost }, prior), q, m)
+  const exact = exact_snapshot(next, q.request.system_prompt, skills_part(q.record), q.request.tools)
+  put_snapshot(exact) ?> { Ok(_) => {}, Err(e) => log.warn("context snapshot store failed", { session_id: s.session_id, turn_id: s.turn_id, error: e.message }) }
+  note_model(exact.provider, exact.model, exact.usable)
+  return Some(exact)
+}
+fn with_divergence(s: ContextSnapshot, q: ReadyStep, m: Message): ContextSnapshot {
+  const note = m.warnings.or([]).find(w => w.starts_with(PROVIDER_PREFIX_NOTE))
+  if q.change == None && note == None { return s }
+  const c = q.change
+  const one: PrefixDivergence = {
+    turn_id: s.turn_id, step: s.step, index: c.map(x => x.index), prev_len: c.map(x => x.prev_len), role: c.map(x => x.role), call_id: c.then(x => x.call_id),
+    cause: c.then(x => change_cause(x, q.pruned)), provider_note: note, cache_read: s.usage.then(u => u.cache_read),
+  }
+  const all = s.prefix_divergences.or([]).concat([one])
+  return { ..s, prefix_divergences: Some(all.skip(max(0, all.len() - MAX_PREFIX_DIVERGENCES))) }
+}
+
+// ── a reply whose calls ran already
+
+type Replay = { record: TurnRecord, reply: Message }
+fn is_sent(r: TurnRecord, id: String): Bool = r.calls.get(id).map(c => c.state == Dispatched).or(false)
+/// The stored reply of this step, when one of its calls was sent and never came back. Calls are sent only once the whole reply is written.
+fn dispatched_reply(r: TurnRecord): Replay? throws HarnessError {
+  if !r.calls.keys().any(id => is_sent(r, id)) { return None }
+  const entries = session_messages(r.session_id, false)
+  const own = assistant_entry_id(r.turn_id, r.step)
+  const ran = entries.any(e => e.entry_id == own && e.message.map(m => m.role == Assistant && call_ids(m).any(id => is_sent(r, id))).or(false))
+  return if ran { restored_reply(r, entries) } else { None }
+}
+fn replay_in(r: TurnRecord, entries: LoadedEntry[]): Replay? = if is_dispatched(entries, assistant_entry_id(r.turn_id, r.step)) { restored_reply(r, entries) } else { None }
+/// An older copy of the record can lack calls that ran: they come back from their results. One that has neither counts as sent, for
+/// nobody knows. Only when everything before it is known, and another one is on its way, it was never reached: calls run in order.
+fn restored_reply(r: TurnRecord, entries: LoadedEntry[]): Replay? {
+  const l = logged_results(entries, assistant_entry_id(r.turn_id, r.step))?
+  const all = call_ids(l.reply)
+  const own = l.reply.content.map(b => b ?> { FunctionCall { id, function_id } if function_id != SUBMIT_RESULT => Some(id), _ => None }).compact()
+  const answered = l.results.map(x => x.message.function_call_id).compact().set()
+  const in_flight = all.any(id => !answered.has(id) && is_sent(r, id))
+  let next: TurnRecord = if all.any(id => r.calls.has(id)) { r } else { { ..r, turn_count: r.turn_count + 1 } }
+  let stale = false
+  let behind = false
+  for x in l.results {
+    const id = x.message.function_call_id.filter(i => own.contains(i)) ?> { Some(i) => i, None => { continue } }
+    const state = next.calls.get(id).map(c => c.state)
+    if state == None { stale = true }
+    if state == Some(Done) { continue }
+    behind = true
+    next = with_logged(next, id, x.message)
+  }
+  if behind || !in_flight { for id in own { if !answered.has(id) && !next.calls.has(id) { next = next.with_call(id, call_state(Dispatched, None, None)) } } }
+  if stale && l.at > 0 { next = { ..next, watermark_entry_id: Some(entries[l.at - 1].entry_id) } }
+  return Some({ record: next, reply: l.reply })
+}
+fn with_logged(r: TurnRecord, id: String, result: Message): TurnRecord {
+  const done = with_call_done(r, id)
+  const details = result.details.or(None).or(null)
+  const c = done.calls.get(id).or(call_state(Done, None, None))
+  const named_ = { ..c, function_id: if c.function_id == None { result.function_id } else { c.function_id } }
+  if result.function_id == Some("harness::spawn") {
+    return done.with_call(id, { ..named_, child_session_id: details.text_at("child_session_id"), child_turn_id: details.text_at("child_turn_id"), child_session_reused: details.bool_at("reused") == Some(true) })
+  }
+  const next = done.with_call(id, named_)
+  return if result.function_id == Some(ASK_ID) && details.text_at("status") == Some("awaiting_answer") { { ..next, ask_step: Some(r.step), ask_seen_step: Some(r.step) } } else { next }
+}
+/// Ends the step with the reply that it has. The caller holds the session.
+fn replayed_step(x: Replay): StepDone throws HarnessError =
+  finish_step(x.record, strategy_of(x.record), { message: x.reply, ok: true, stop_reason: x.reply.stop_reason, streamed: false }, true)
+
+// ── skills
+
+/// Tells the session of a list of skills that changed. Until its first reply, the list goes into the prompt.
+fn synced_skills(r: TurnRecord, policy: CompiledPolicy): TurnRecord throws HarnessError execution { in_order } {
+  const context = r.options.skill_context ?> { Some(c) => c, None => { return r } }
+  const view = skill_view(context.filter, policy)
+  const generation = view ?> { SkillsShown { view: v } => v.generation, SkillsRemoved { generation } => generation, SkillsUnknown => skills_now().generation }
+  const first = context.baseline.map(body => SkillAck { generation, fingerprint: Some("sha256:${body.sha256().hex()}"), ids: listed_skills(body) })
+  const ack_ = if r.skill_ack == None { first } else { r.skill_ack }
+  return plan_skills(ack_, r.skills_started, view) ?> {
+    Settled => { ..r, skill_ack: ack_ }
+    Acknowledge { ack } => { ..r, skill_ack: Some(ack) }
+    Freeze { body, ack } => { ..r, skill_ack: Some(ack), options: { ..r.options, skill_context: Some({ ..context, baseline: Some(body) }) } }
+    Tell { message, ack } => {
+      const id = skill_update_entry_id(r.turn_id, r.turn_count)
+      const origin: Json = { skill_update: true }
+      append_message(r.session_id, user_message(message), Some(id), None, Some(origin))
+      // A step that came again can have written another list there.
+      update_message(r.session_id, id, { content: [said(message)], streaming: false, origin: Some(origin) })
+      { ..r, skill_ack: Some(ack) }
+    }
+  }
+}

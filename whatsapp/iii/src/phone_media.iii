@@ -1,0 +1,105 @@
+// Files of a linked phone. They are encrypted by `whatsapp-link`, which also brings them to WhatsApp's servers and back.
+
+enum PhoneMediaKind { PhoneImage "image", PhoneVideo "video", PhoneAudio "audio", PhoneDocument "document", PhoneSticker "sticker" }
+type PhoneMedia = {
+  media_type: PhoneMediaKind, data_base64: String, mimetype: String?, caption: String?, file_name: String?, duration_seconds: Count?, thumbnail_base64: String?,
+  /// Audio is already encoded; the worker never invokes codecs.
+  voice_note: Bool = false,
+  gif_playback: Bool = false,
+}
+type PhoneUpload = { url: String, direct_path: String, media_key_base64: String, file_sha256_base64: String, file_enc_sha256_base64: String, file_length: Int, media_key_timestamp: Int, media_type: PhoneMediaKind }
+/// How the protocol encrypts it: a sticker as an image.
+fn sealed_as(k: PhoneMediaKind): String = if k == PhoneSticker { "image" } else { "${k}" }
+
+fn put_file(l: Line, data: Bytes, kind: PhoneMediaKind): PhoneUpload throws WaError {
+  // The address of an upload carries a token, so nothing of an error is told.
+  const a = ask_phone(l, "upload", { data: data.base64(), type: sealed_as(kind) }, "native media upload failed")
+  return { url: text_at(a, "url"), direct_path: text_at(a, "direct_path"), media_key_base64: text_at(a, "media_key"), file_sha256_base64: text_at(a, "file_sha256"), file_enc_sha256_base64: text_at(a, "file_enc_sha256"), file_length: data.len(), media_key_timestamp: now() / 1000, media_type: kind }
+}
+/// Encrypt and upload bounded base64 media to WhatsApp's CDN.
+export fn phone_upload as "media::upload"(session_id: String, media_type: PhoneMediaKind, data_base64: String): PhoneUpload throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  const data = bytes_in(data_base64, running().max_media_bytes)
+  return put_file(phone(session_id), data, media_type)
+}
+
+fn check_mimetype(kind: PhoneMediaKind, mime: String) throws WaError {
+  phone_text(mime, "mimetype", 200)
+  if !mime.contains("/") || mime.contains("\r") || mime.contains("\n") { throw plain("invalid mimetype") }
+  const start = kind ?> { PhoneImage => "image/", PhoneVideo => "video/", PhoneAudio => "audio/", PhoneSticker => "image/webp", PhoneDocument => "" }
+  if !mime.starts_with(start) { throw plain("mimetype does not match media_type") }
+}
+fn check_media(m: PhoneMedia) throws WaError {
+  phone_text(said(m.caption), "caption", 65536, may_be_empty: true)
+  phone_text(said(m.file_name), "file_name", 255, may_be_empty: true)
+  m.mimetype ?> { Some(t) => check_mimetype(m.media_type, t), None => {} }
+  if m.voice_note && m.media_type != PhoneAudio { throw plain("voice_note requires audio") }
+  if m.gif_playback && m.media_type != PhoneVideo { throw plain("gif_playback requires video") }
+  if m.caption != None && (m.media_type == PhoneAudio || m.media_type == PhoneSticker) { throw plain("captions are supported only for images, videos and documents") }
+}
+fn media_message(m: PhoneMedia, u: PhoneUpload, thumbnail: Bytes?): Json throws Never {
+  const usual = m.media_type ?> { PhoneImage => "image/jpeg", PhoneVideo => "video/mp4", PhoneAudio => "audio/ogg; codecs=opus", PhoneDocument => "application/octet-stream", PhoneSticker => "image/webp" }
+  const file: Json = { URL: u.url, directPath: u.direct_path, mediaKey: u.media_key_base64, fileSHA256: u.file_sha256_base64, fileEncSHA256: u.file_enc_sha256_base64, fileLength: u.file_length, mediaKeyTimestamp: u.media_key_timestamp, mimetype: if m.media_type == PhoneSticker { usual } else { told(m.mimetype).or(usual) } }
+  const caption = said(m.caption)
+  const JPEGThumbnail = thumbnail.map(t => t.base64())
+  const seconds = m.duration_seconds.or(0)
+  const own: Json = m.media_type ?> {
+    PhoneImage => { caption, JPEGThumbnail }
+    PhoneVideo => { caption, JPEGThumbnail, seconds, gifPlayback: m.gif_playback }
+    PhoneAudio => { seconds, PTT: m.voice_note }
+    PhoneDocument => { caption, JPEGThumbnail, fileName: said(m.file_name) }
+    PhoneSticker => no_fields()
+  }
+  let out: Map<String, Json> = map()
+  out.set("${m.media_type}Message", without_nulls(own.over(file)))
+  return out
+}
+/// Upload and send encoded image/video/audio/document/WebP media; no URL fetching or codec processes.
+export fn phone_send_media as "media::send"(session_id: String, chat_id: String, media: PhoneMedia): PhoneSent throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  const chat = jid(chat_id)
+  if !is_chat(chat) { throw plain("media sending requires a person or group") }
+  const most = running().max_media_bytes
+  check_media(media)
+  const data = bytes_in(media.data_base64, most)
+  const thumbnail = media.thumbnail_base64 ?> { Some(t) => Some(bytes_in(t, min(most, 524288))), None => None }
+  const line = phone(session_id)
+  return as_sent(send_out(line, chat, media_message(media, put_file(line, data, media.media_type), thumbnail)))
+}
+
+fn digest_in(value: String?, name: String): String throws WaError = bytes_in(said(value), 32) ?> { Ok(b) if b.len() == 32 => b.base64(), _ => throw plain("${name} must encode exactly 32 bytes") }
+fn is_media_path(p: String): Bool = p.len() <= 8192 && (p.starts_with("/mms/") || p.starts_with("/v/")) && !p.contains("\\") && !p.contains("#") && !has_space(p) && !has_control(p)
+/// Download bounded media through native CDN routing and verify its supplied hashes.
+export fn phone_download as "media::download"(
+  session_id: String, media_type: PhoneMediaKind, direct_path: String, file_sha256_base64: String, file_length: Count,
+  /// Omit both encryption fields only for plaintext channel media.
+  media_key_base64: String?,
+  file_enc_sha256_base64: String?,
+): { data_base64: String, file_length: Int } throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  if !is_media_path(direct_path) { throw plain("invalid media direct_path") }
+  if file_length <= 0 || file_length > running().max_media_bytes { throw plain("file_length must be positive and within max_media_bytes") }
+  const sha256 = digest_in(Some(file_sha256_base64), "file_sha256_base64")
+  const key = if said(media_key_base64) == "" { None } else { Some(digest_in(media_key_base64, "media_key_base64")) }
+  const enc_sha256 = if said(file_enc_sha256_base64) == "" { None } else { Some(digest_in(file_enc_sha256_base64, "file_enc_sha256_base64")) }
+  if (key == None) != (enc_sha256 == None) { throw plain("media_key_base64 and file_enc_sha256_base64 must be supplied together") }
+  // Encrypted, a file is up to 26 bytes longer.
+  const a = ask_phone(phone(session_id), "download", { path: direct_path, type: sealed_as(media_type), sha256, key, enc_sha256, most_bytes: file_length + if key == None { 0 } else { 26 } }, "native media download failed")
+  const data = text_at(a, "data").from_base64() ?> { Some(b) => b, None => throw plain("native media download failed") }
+  if data.len() != file_length { throw plain("downloaded media length does not match file_length") }
+  return { data_base64: data.base64(), file_length: data.len() }
+}
+
+test "what a file may be" {
+  const m = PhoneMedia { media_type: PhoneSticker, data_base64: "eA==", mimetype: Some("image/webp"), caption: None, file_name: None, duration_seconds: None, thumbnail_base64: None }
+  check_media(m)
+  expect check_media(PhoneMedia { ..m, mimetype: Some("image/png") }) throws Uncoded
+  expect check_media(PhoneMedia { ..m, caption: Some("") }) throws Uncoded
+  expect check_media(PhoneMedia { ..m, voice_note: true }) throws Uncoded
+  expect is_media_path("/v/t62/a?b=1") && !is_media_path("https://example.com/v/") && !is_media_path("/v/a b") && !is_media_path("/v/#a")
+  const u = PhoneUpload { url: "u", direct_path: "/v/1", media_key_base64: "k", file_sha256_base64: "s", file_enc_sha256_base64: "e", file_length: 3, media_key_timestamp: 1, media_type: PhoneAudio }
+  const sent = media_message(PhoneMedia { ..m, media_type: PhoneAudio, mimetype: None, voice_note: true }, u, None)
+  expect part(sent, "audioMessage.PTT") == true && part_text(sent, "audioMessage.mimetype") == "audio/ogg; codecs=opus"
+  expect bytes_in("eA==", 1).len() == 1
+  expect bytes_in("eB==", 1) throws Uncoded
+}

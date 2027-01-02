@@ -8,7 +8,7 @@ same engine.
 
 ## What differs
 
-- The schema of an argument or answer with a shape of its own (`ops`, `device`, the board's views) says "any JSON". The
+- The schema of an argument or answer with a shape of its own (`ops`, the board's views) says "any JSON". The
   descriptions say the shape. What is refused, and with which words, is the same.
 - What an error carries besides its text (`earlier`, `last`, `problem`, `worker`) comes as the error's details. The original put
   it as JSON in the error's `stacktrace`.

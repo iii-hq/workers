@@ -87,7 +87,47 @@ export fn extract_job as "extract-job"(
   release_job(job)
   return { ok: true }
 }
-queue::on-message { topic: "memory-extraction", max_retries: 3, backoff_ms: 2000 } ~> memory::extract-job
+
+/// Under one id for every process of this worker, so that a new one takes the jobs that the one before left.
+fn consume_queue() {
+  observe(extraction_observer(env("III_NAMESPACE").filter(n => n != ""), env("III_WORKER_NAME").filter(n => n != "").or("memory"), QUEUE), "queue::on-message", to: extract_job,
+    args: { topic: QUEUE, max_retries: 3, backoff_ms: 2000 }, capture: [], news: consumer_told)
+}
+resource Refusals = memory<Int>() aside
+/// An id that another connection still holds is asked for again. That one is a process before this one, or soon gone.
+fn consumer_told(id: String, state: ObserverState) {
+  state ?> {
+    Failed { code, message } => {
+      const held = code == "OBSERVER_ID_CONFLICT"
+      const tries = Refusals.get(id).or(0)
+      const wait = if held { Some(observe_again_after(tries)) } else { None }
+      log.warn("observer refused", { function_id: "queue::on-message", target: "memory::extract-job", observer_id: id, code, error: message, retry_in_secs: wait })
+      if !held { return }
+      Refusals.set(id, tries + 1)
+      sleep(wait.or(30).seconds())
+      consume_queue()
+    }
+    Observing => { Refusals.delete(id) }
+    _ => {}
+  }
+}
+/// 5, 10 and 20 s, then 30 each time.
+fn observe_again_after(tries: Int): Int = if tries == 0 { 5 } else if tries == 1 { 10 } else if tries == 2 { 20 } else { 30 }
+/// The engine takes 128 bytes. A longer id is the start of the worker's name with a digest of the whole.
+fn extraction_observer(namespace: String?, worker: String, topic: String): String {
+  const id = "${namespace.map(n => "${n}/").or("")}${worker}:queue:${topic}"
+  if id.len() <= 128 { return id }
+  let name = worker
+  while name.len() > 97 { name = name.chars().take(name.char_count() - 1).join("") }
+  return "${name}:queue:fnv1a64:${fnv64(id)}"
+}
+test "the observer of the queue has the same id in each process" {
+  expect extraction_observer(None, "memory", "memory-extraction") == "memory:queue:memory-extraction"
+  expect extraction_observer(Some("ops"), "memory-2", "memory-extraction") == "ops/memory-2:queue:memory-extraction"
+  const long = extraction_observer(Some("n".repeat(120)), "é".repeat(60), "memory-extraction")
+  expect long.len() <= 128 && long.starts_with("${"é".repeat(48)}:queue:fnv1a64:")
+  expect [0, 1, 2, 3, 9].map(n => observe_again_after(n)) == [5, 10, 20, 30, 30]
+}
 
 /// A queue that is not defined takes nothing, and its worker may start after this one.
 fn define_queue() {

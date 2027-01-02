@@ -1,0 +1,156 @@
+// What the machine has: looked for at the start, every minute, and for each snapshot.
+
+type Gpu_ = { id: String, name: String, vram_total: Int, at: String, hwmon: String?, power: String? }
+type Mount = { mount: String, fs: String }
+/// The CPU package's count of energy, and where it starts again.
+type Energy = { place: String, range: Int }
+type Found = {
+  /// The one with the most memory first.
+  gpus: Gpu_[], disks: String[], nets: String[], net_virtual: String[], volumes: Mount[], cores: Int[],
+  /// The processor's first, when there is one.
+  temps: Sensor[], fans: Sensor[], energy: Energy?, pressure: String[], battery: String?, ssd: String[],
+}
+fn cpu_sensor(d: Found): Sensor? = d.temps.first().filter(s => s.id == "cpu")
+fn has_power(d: Found): Bool = d.energy.is_some() || d.gpus.any(g => g.power.is_some())
+
+resource Devices = memory<Found>() aside
+resource FoundAt = memory<Int>() aside
+
+/// The devices as they are now.
+fn discover(): Found {
+  const d = find_devices()
+  FoundAt.set("", uptime())
+  HeldAt.delete("")
+  if Devices.get("") == Some(d) { return d }
+  Devices.set("", d)
+  keep_series(series_of(d))
+  log.info("devices found", {
+    gpus: d.gpus.len(), disks: d.disks, nets: d.nets, volumes: d.volumes.map(v => v.mount), cores: d.cores.len(), sensors: d.temps.len(),
+    fans: d.fans.len(), pressure: d.pressure, battery: d.battery.is_some(),
+  })
+  return d
+}
+/// The devices as they were found last.
+fn devices(): Found = Devices.get("").or_else(() => discover())
+
+fn find_devices(): Found {
+  const stat = text_of(Proc.at("stat")).or("")
+  const nets = find_nets(text_of(Proc.at("net/dev")).or(""))
+  return {
+    gpus: find_gpus(), disks: find_disks(text_of(Proc.at("diskstats")).or("")), nets: nets.yes, net_virtual: nets.no.sorted(),
+    volumes: find_volumes(text_of(Proc.at("self/mountinfo")).or("")), cores: core_lines(stat).map(c => c.n), temps: find_temps(), fans: find_fans(),
+    energy: find_energy(), pressure: PRESSURES.filter(k => stalled_us(k).is_some()), battery: find_battery(), ssd: find_ssd(),
+  }
+}
+
+// ── disks and networks
+
+fn find_disks(diskstats: String): String[] = diskstats.lines().map(l => l.words().get(2)).compact().unique()
+  .filter(d => admits(config.disks, d, Sys.at("block/${d}/device").exists()))
+type NetLine = { name: String, rx: Int?, tx: Int? }
+fn net_lines(netdev: String): NetLine[] = netdev.lines().map(l => l.split_once(":")).compact().filter(p => !p.before.contains("|") && p.before.trim() != "")
+  .map(p => { const f = p.after.words(); return NetLine { name: p.before.trim(), rx: f.get(0).then(x => count(x)), tx: f.get(8).then(x => count(x)) } })
+fn find_nets(netdev: String): { yes: String[], no: String[] } = net_lines(netdev).map(l => l.name)
+  .partition(n => admits(config.net, n, Sys.at("class/net/${n}/device").exists()))
+
+// ── volumes
+
+const REAL = ["ext4", "ext3", "xfs", "btrfs", "zfs", "f2fs", "bcachefs", "vfat", "exfat", "ntfs3"]
+/// What Docker and Podman put into a container from the disk of the host: it would stand for that disk.
+const INJECTED = ["/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/run/.containerenv"]
+
+/// A path in which `\040` is a blank.
+fn plain_path(field: String): String {
+  let out: U8[] = []
+  let i = 0
+  while i < field.len() {
+    const code = field.slice(i + 1, min(i + 4, field.len()))
+    if field.byte(i) == 92 && code.matches("^[0-3][0-7]{2}$") {
+      out.push(u8(code.int_of(8).or(0)))
+      i += 4
+    } else {
+      out.push(u8(field.byte(i)))
+      i += 1
+    }
+  }
+  return out.bytes().text().or(field)
+}
+/// The real file systems, one for each device with its shortest mount point, and `/` first.
+fn find_volumes(mountinfo: String): Mount[] {
+  let chosen: Map<String, Mount> = map()
+  for line in mountinfo.lines() {
+    const sides = line.split_once(" - ") ?> { Some(s) => s, None => continue }
+    const mount = sides.before.words().get(4) ?> { Some(m) => plain_path(m), None => continue }
+    const right = sides.after.words()
+    if right.len() < 2 || !REAL.contains(right[0]) || INJECTED.contains(mount) || config.volumes.exclude.any(g => glob(g, mount)) { continue }
+    if chosen.get(right[1]).map(c => mount.len() < c.mount.len()).or(true) { chosen.set(right[1], { mount, fs: right[0] }) }
+  }
+  return chosen.values().sorted_by(m => if m.mount == "/" { "" } else { m.mount })
+}
+
+// ── the battery, energy, pressure
+
+fn find_battery(): String? = names_in(Sys.at("class/power_supply")).sorted().map(n => "class/power_supply/${n}").find(at =>
+    text_of(Sys.at("${at}/type")) == Some("Battery") && text_of(Sys.at("${at}/scope")) != Some("Device") && Sys.at("${at}/capacity").exists())
+/// Since 2020 only root can read it on most systems: then there is no `power.cpu`.
+fn find_energy(): Energy? {
+  const at = "class/powercap/intel-rapl:0"
+  if !text_of(Sys.at("${at}/name")).or("").starts_with("package") || count_of(Sys.at("${at}/energy_uj")) == None { return None }
+  return Some(Energy { place: "${at}/energy_uj", range: count_of(Sys.at("${at}/max_energy_range_uj")).or(0) })
+}
+const PRESSURES = ["psi.cpu", "psi.mem", "psi.io"]
+fn pressure_file(key: String): String = key ?> { "psi.cpu" => "cpu", "psi.mem" => "memory", _ => "io" }
+/// For how many millionths of a second some task has waited since the start of the machine.
+fn stalled_us(key: String): Int? = text_of(Proc.at("pressure/${pressure_file(key)}")).then(t => stalled_in(t))
+fn stalled_in(text: String): Int? = text.lines().find(l => l.starts_with("some ")).then(l => l.after("total=").find_match("^[0-9]+")).then(m => count(m.text))
+fn find_ssd(): String[] = names_in(Sys.at("class/nvme")).filter(n => number_after(n, "nvme").is_some()).sorted_by(n => number_after(n, "nvme").or(0))
+
+// ── GPUs
+
+/// AMD's cards. NVIDIA's need its library (see the README), and Intel's do not say how busy they are.
+fn find_gpus(): Gpu_[] {
+  const cards = names_in(Sys.at("class/drm")).filter(n => number_after(n, "card").is_some()).sorted_by(n => number_after(n, "card").or(0))
+  return cards.map(c => amd_card(c)).compact().sorted_by(g => g.id).sorted_by(g => -g.vram_total)
+}
+fn amd_card(card: String): Gpu_? {
+  const at = "class/drm/${card}/device"
+  const about = text_of(Sys.at("${at}/uevent")).or("").lines()
+  if !about.contains("DRIVER=amdgpu") || !Sys.at("${at}/gpu_busy_percent").exists() { return None }
+  const pci = about.find(l => l.starts_with("PCI_ID=")).map(l => l.after("=")).or("1002:0000").lower()
+  const hwmon = names_in(Sys.at("${at}/hwmon")).first().map(h => "${at}/hwmon/${h}")
+  const power = hwmon.then(h => ["${h}/power1_average", "${h}/power1_input"].find(p => count_of(Sys.at(p)).is_some()))
+  return Some(Gpu_ { id: card, name: pci_name(pci), vram_total: count_of(Sys.at("${at}/mem_info_vram_total")).or(0), at, hwmon, power })
+}
+/// Names that were looked up once.
+resource PciNames = memory<String>() aside
+fn pci_name(pci: String): String = PciNames.get(pci).or_else(() => {
+  const ids = pci.split_once(":").or({ before: "1002", after: "0000" })
+  const known = [PciMisc, PciData].map(f => text_of(f).then(t => name_in(t, ids.before, ids.after))).compact().first()
+  const name = known.map(n => "AMD ${n}").or("AMD GPU (${pci})")
+  PciNames.set(pci, name)
+  return name
+})
+/// What `pci.ids` calls a device: what stands in brackets, when something does.
+fn name_in(ids: String, vendor: String, device: String): String? {
+  const from = "\n${ids}".index_of("\n${vendor} ") ?> { Some(i) => i, None => return None }
+  const rest = ids.slice(from, ids.len())
+  const section = rest.find_match(r"\n[^\t#\n]").map(m => rest.slice(0, m.start)).or(rest)
+  const line = section.lines().find(l => l.lower().starts_with("\t${device} ")).map(l => l.slice(5, l.len()).trim()) ?> { Some(l) => l, None => return None }
+  return Some(line.find_match(r"\[(?<name>[^\]]*)\]").map(m => m.name).or(line))
+}
+
+test "the file systems that are real" {
+  const text = "22 1 259:2 / / rw - ext4 /dev/nvme0n1p2 rw\n23 22 0:5 / /dev rw - devtmpfs udev rw\n30 22 259:2 /x /home/a\\040b rw - ext4 /dev/nvme0n1p2 rw\n31 22 259:1 / /boot/efi rw - vfat /dev/nvme0n1p1 rw\n32 22 8:1 /h /etc/hosts rw - ext4 /dev/sda1 rw\n33 22 8:2 / /my\\040disk rw - xfs /dev/sda2 rw"
+  expect find_volumes(text) == [{ mount: "/", fs: "ext4" }, { mount: "/boot/efi", fs: "vfat" }, { mount: "/my disk", fs: "xfs" }]
+}
+test "the name of a card" {
+  const ids = "# a list\n1001  Other\n\t7550  Wrong [Wrong]\n1002  Advanced Micro Devices\n\t7550  Navi 48 [Radeon RX 9070/9070 XT/9070 GRE]\n\t\t148c 2435  Board\n\t164e  Raphael\n1003  ULSI\n\t9999  None\n"
+  expect name_in(ids, "1002", "7550") == Some("Radeon RX 9070/9070 XT/9070 GRE")
+  expect name_in(ids, "1002", "164e") == Some("Raphael")
+  expect name_in(ids, "1002", "9999") == None
+}
+test "pressure and interfaces" {
+  expect stalled_in("some avg10=0.14 avg60=1.19 avg300=1.37 total=91227637948\nfull avg10=0.00 total=7") == Some(91227637948)
+  const net = net_lines("Inter-|   Receive  |  Transmit\n face |bytes    packets|bytes\n enp8s0: 1150426317662 885980274 0 2336 4822 0 0 2965220 215983537383 484764678 0 13 0 0 0 0")
+  expect net == [{ name: "enp8s0", rx: Some(1150426317662), tx: Some(215983537383) }]
+}

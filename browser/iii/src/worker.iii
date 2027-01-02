@@ -2,6 +2,8 @@
 
 fn start() {
   show_screens()
+  note_limits()
+  follow_guidance()
   restore_tabs()
   for t in Tabs.list() { expire_later(t.id) with { wait: false } }
   // Said now, and not when the first tab opens.
@@ -18,6 +20,8 @@ fn tell_chromium() {
 fn stop() {
   Stopping.set("", true)
   for id in Drawings.keys() { end_drawing(id, STOPPING) }
+  for s in ScrapeSessionsOpen.list() { ScrapeSessionsOpen.delete(s.id) }
+  end_scrapers()
   using t = turn("browser") then t.give()
   for p in Pages.list() { put_to_sleep(p.id, "stopped") }
   close_browser()

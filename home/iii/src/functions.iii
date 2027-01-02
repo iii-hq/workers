@@ -127,7 +127,7 @@ export fn apply(
   /// What it is for, in a few words; devices show it: "A view for release 2.4".
   note: String?,
   /// The device it is done on, when a device does it: its id or name, or `{id, name}` as it says it itself.
-  device: Json?,
+  device: Which?,
   /// `false` leaves out the ops that cannot be done and does the rest: for a device that was offline. `true` when left out: all or nothing.
   strict: Bool?,
   /// Refuses the change when the board is at another revision.
@@ -138,23 +138,22 @@ export fn apply(
 ): Answer metadata { title: "Change Home" } throws Refusal misread (why) => unreadable(why) {
   return applied(ops, change_id, note, device, strict.or(true), if_rev, session_id) ?> { Ok(a) => a, Err(No { code, why, data }) => throw refusal(code, why, data) }
 }
-fn applied(ops: Json[], change_id: String?, note: String?, device: Json?, strict: Bool, if_rev: Int?, session_id: String?): Answer throws No {
+fn applied(ops: Json[], change_id: String?, note: String?, device: Which?, strict: Bool, if_rev: Int?, session_id: String?): Answer throws No {
   const c = calling(session_id)
   const stored = stored_now()
-  const which = which_of(device)
   const looking = looking_at(stored.board)
   const all = known_devices(looking, stored)
   const sent = print_of(ops)
   // Before any name is looked up: a device that a repeat names may be gone, or have another name.
   change_id ?> {
     Some(id) => {
-      const named = device_of(all, c, which) ?> { Ok(d) => d, Err(_) => None }
+      const named = device_of(all, c, device) ?> { Ok(d) => d, Err(_) => None }
       const before = answered(id, by_of(c, named), sent)
       before ?> { Some(a) => { return a }, None => {} }
     }
     None => {}
   }
-  const on = device_of(all, c, which)
+  const on = device_of(all, c, device)
   // A person's app knows its own id better than this worker does, which may not have heard of it since it started.
   const clean = with_devices(all, ops, c.who == Person && !strict).map(o => clean_names(o))
   const kinds = if strict { kinds_with(clean.flat_map(o => kinds_in(o))) } else { catalog().kinds }
@@ -178,7 +177,7 @@ export fn undo(
   /// The change to take back. Left out: the last one of your chat, or of `device` when a device asks, that was not undone yet.
   change_id: String?,
   /// The device it is done on, when a device does it: its id or name, or `{id, name}` as it says it itself.
-  device: Json?,
+  device: Which?,
   /// Your chat, if you are an agent that runs outside iii.
   session_id: String?,
   ..
@@ -190,9 +189,9 @@ export fn undo(
     Err(No { code, why, data }) => throw if c.who == Agent { to_agent(code, why, data) } else { refusal(code, why, data) }
   }
 }
-fn undone_by(c: Calling, device: Json?): By throws No {
+fn undone_by(c: Calling, device: Which?): By throws No {
   const stored = stored_now()
-  return by_of(c, device_of(known_devices(looking_at(stored.board), stored), c, which_of(device)))
+  return by_of(c, device_of(known_devices(looking_at(stored.board), stored), c, device))
 }
 
 // ---- pointing
@@ -212,7 +211,7 @@ export fn show(
   /// How long they are lit. 8000 when left out.
   for_ms: Natural?,
   /// A device's id or name, from home::look. Left out: the one looking last.
-  device: Json?,
+  device: Which?,
   /// Puts out what is lit.
   clear: Bool?,
   /// Your chat, if you are an agent that runs outside iii.
@@ -221,14 +220,14 @@ export fn show(
 ): ShowAnswer metadata { title: "Point at something on Home" } throws Refusal misread (why) => unreadable(why) {
   return point_at(view, widgets.filter(w => !w.is_empty()), for_ms.map(n => int(n)).or(LIT_FOR), device, clear.or(false), session_id) ?> { Ok(a) => a, Err(No { code, why, data }) => throw refusal(code, why, data) }
 }
-fn point_at(named: String?, ids: String[]?, for_ms: Int, device: Json?, clear: Bool, session_id: String?): ShowAnswer throws No {
+fn point_at(named: String?, ids: String[]?, for_ms: Int, device: Which?, clear: Bool, session_id: String?): ShowAnswer throws No {
   const c = calling(session_id)
   if named == None && ids == None && !clear { throw bad_op("show needs a view, widgets, or clear: true") }
   const stored = stored_now()
   const b = stored.board
   const looking = looking_at(b)
-  const wanted = device_said(known_devices(looking, stored), which_of(device))
-  const target = if device.filter(d => d != null) == None { looking.first() } else { looking.find(d => Some(d.id) == wanted.map(w => w.id)) }
+  const wanted = device_said(known_devices(looking, stored), device)
+  const target = if device == None { looking.first() } else { looking.find(d => Some(d.id) == wanted.map(w => w.id)) }
   const view = named ?> { Some(n) => Some(b.views[find_view(b, n)]), None => None }
   const shown_there = view ?> { Some(v) => Some(v), None => open_on(b, target) }
   shown_there ?> {
@@ -309,13 +308,18 @@ fn here_from(device: Device): Device throws No {
 // ---- the devices this worker heard of
 
 /// A device that a call names: by its id or name, or as it says it itself.
-enum Which { Nobody, Named(String), Own(Device) }
-fn which_of(j: Json?): Which throws No {
-  return j.or(null) ?> {
-    Null => Nobody
-    Text(named) => Named(named)
-    d => d.read<Device>() ?> { Some(d) => Own(d), None => throw bad_op("this cannot be read: `device` is a device's id or name, or {id, name}") }
-  }
+enum Which by fields {
+  /// Its id or name.
+  Named(String),
+  Own {
+    /// The same for as long as the iii app is installed on it.
+    id: String,
+    /// What the person calls it. Without one, its form is its name: "Phone".
+    name: String?,
+    /// `phone` for a window under 600 points wide, `computer` for any other; `tablet` is a computer that is called "Tablet" when it has no name.
+    form: String?,
+    ..
+  },
 }
 fn known_devices(looking: Looking[], stored: Stored): DeviceName[] = looking.map(d => DeviceName { id: d.id, name: d.name }).concat(stored.devices.entries().map(e => DeviceName { id: e.key, name: e.value.name }))
 /// The device with this id, or this name.
@@ -327,14 +331,14 @@ fn device_named(all: DeviceName[], named: String): DeviceName throws No {
     None => throw bad_op("no device is called \"${n}\": ${if names.is_empty() { "no device has opened Home yet" } else { "the devices of Home are ${quoted(names)}" }}. Leave it out for the one that is looking")
   }
 }
-fn device_said(all: DeviceName[], which: Which): DeviceName? throws No = which ?> {
-  Nobody => None
-  Named(n) => Some(device_named(all, n))
-  Own(d) => Some(device_name(itself(d)))
+fn device_said(all: DeviceName[], which: Which?): DeviceName? throws No = which ?> {
+  None => None
+  Some(Named(n)) => Some(device_named(all, n))
+  Some(Own { id, name, form }) => Some(device_name(itself(Device { id, name, form })))
 }
 /// The device the caller says it does something on. Only a person's app can be one that nobody heard of; what another says of such
 /// a one is left out, and it does not rename one there is.
-fn device_of(all: DeviceName[], c: Calling, which: Which): DeviceName? throws No {
+fn device_of(all: DeviceName[], c: Calling, which: Which?): DeviceName? throws No {
   const said_ = device_said(all, which)
   return if c.who == Person { said_ } else { said_.then(s => all.find(d => d.id == s.id)) }
 }

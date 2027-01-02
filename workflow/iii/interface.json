@@ -9,8 +9,8 @@
     "src/checks.iii": "sha256:584abc086f1f568e14886ea8b75df7ee447db0833e8422b2567b50053607f60f",
     "src/conditions.iii": "sha256:996ccdf9d5e8cbfc763a25de9febd7a464d987f46b910b4b0fdcdd52e785ef90",
     "src/definition.iii": "sha256:f2fb3dc1fb4dff76e5c1961faf7b85ff33977f0d5d2586ab4908ebec9ba17f31",
-    "src/events.iii": "sha256:e726251df18d7654533b6e2955308f84e85d5f7f8e4ddce6d2bfae9d83e3207a",
-    "src/gate.iii": "sha256:992bf6e60055c28ebc2b5f3ffe465203891ab35006c4c3b96a6c1c0745483649",
+    "src/events.iii": "sha256:2be66cd64705c6964e6ea66b9a6bec10bb0dbc5fcdf8bb0a8b0e68d65bcd7fb3",
+    "src/gate.iii": "sha256:7666d143a1d0ce8864bec97216fd24d14a40539979f94f21b574f2d9b29244cd",
     "src/graph.iii": "sha256:2cd36145299c47f81d6e7409e55650157cfeef96db6746fbddbbd4c81898a2c3",
     "src/holds.iii": "sha256:6b0003947522fcc214593b0e1f07496fb104169b86afa556c3dbf4f94feac962",
     "src/ids.iii": "sha256:aa09c42dd24c1cea329e2d08a26e2870f094d151e453bb1aa29428ad62763a5b",
@@ -23,9 +23,9 @@
     "src/schema.iii": "sha256:0d1ec39b6de87aa201db945b478e8df54b38189f0698a893efa88e5c714193bc",
     "src/screens.iii": "sha256:e92d2cdbe8cabaef971ab71939cf104e662e9efbf06c62a56531899b987e3412",
     "src/sending.iii": "sha256:75ded31f5eea6d1f7a2ce4783a11a151359966ad6c1c18fc90dd144378374630",
-    "src/settings.iii": "sha256:2c593457413c65675d91f90f6f08bae487b24f9ebf5b1b14ae4b7883cf537159",
+    "src/settings.iii": "sha256:d0eb20d4e64186498fbc120b8274b440ba223b4e20c2eeababbe49c494b5bea7",
     "src/shapes.iii": "sha256:560c6428d2bdb7f47127cee5394ce520238228f227536e42722ffd5e3ca7e7f3",
-    "src/start.iii": "sha256:69045f0edbd05577b03fe1a59df2d38f280e99344c6d1477a44c8e4302b3d72d",
+    "src/start.iii": "sha256:50b489a00522d373bdd93c2f6b959bf645613f440b1f38187632ca7dd35a6a90",
     "src/starting.iii": "sha256:efdb647684ccf74ed15f5b5b6757373853c028fef1424f1f41539f714ebff079",
     "src/status.iii": "sha256:107ebe9dd4ab6ac2502559255f13ddf34efcb97bd9d0e7abae45ca94c4ce46f8",
     "src/stopping.iii": "sha256:795a810222b5e14b0cf7faa6183fcaf739e13276fa19e860615f642ace63dd6e",
@@ -356,21 +356,12 @@
             },
             "required": [],
             "title": "Generate"
-          },
-          "session_id": {
-            "type": "string",
-            "description": "`` when it is left out"
-          },
-          "agent_id": {
-            "type": "string"
           }
         },
         "required": [],
         "title": "inject_guidance input",
         "x-iii-args": [
-          "generate",
-          "session_id",
-          "agent_id"
+          "generate"
         ]
       },
       "response": {
@@ -401,16 +392,7 @@
       },
       "grade": "confirmed",
       "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "workflow:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        }
-      ]
+      "effects": []
     },
     {
       "id": "::inject-result-contract",
@@ -568,7 +550,6 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `engine::observers::list` does",
           "nobody says what `harness::session-tree` does",
           "nobody says what `state::list` does"
         ],
@@ -578,8 +559,11 @@
       "laws": [],
       "effects": [
         {
-          "kind": "call",
-          "function": "engine::observers::list",
+          "kind": "read",
+          "name": "workflow:Own",
+          "place": {
+            "memory": "Own"
+          },
           "evidence": "in code"
         },
         {
@@ -599,14 +583,6 @@
             "memory": "Iii_config"
           },
           "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "engine::observers::list",
-          "from": {
-            "function": "engine::observers::list",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "unknown",
@@ -1028,7 +1004,7 @@
       ]
     },
     {
-      "id": "::observer-4",
+      "id": "::observer-3",
       "description": "Runs after harness::on-turn-completed",
       "request": null,
       "response": {
@@ -1348,6 +1324,40 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "workflow:Own",
+          "place": {
+            "memory": "Own"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "workflow:Own",
+          "place": {
+            "memory": "Own"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "workflow:Own",
+          "place": {
+            "memory": "Own"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "harness::hook::on-pre-generate",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "configuration::get",
           "from": {
@@ -1490,10 +1500,6 @@
               "type": "string"
             },
             "description": "`node '<uid>': <error>` per node that failed in a completed run (a tolerated `on_error: continue` failure); omitted when none."
-          },
-          "again": {
-            "type": "boolean",
-            "description": "Told once more, for who came after the end. Only observers of this one run hear it."
           }
         },
         "required": [
@@ -1509,8 +1515,7 @@
           "loop_ends",
           "result",
           "result_error",
-          "failed_nodes",
-          "again"
+          "failed_nodes"
         ]
       },
       "response": {
@@ -1643,10 +1648,6 @@
               "type": "string"
             },
             "description": "`node '<uid>': <error>` per node that failed in a completed run (a tolerated `on_error: continue` failure); omitted when none."
-          },
-          "again": {
-            "type": "boolean",
-            "description": "Told once more, for who came after the end. Only observers of this one run hear it."
           }
         },
         "required": [
@@ -2902,7 +2903,6 @@
           "nobody says what `*` does",
           "nobody says what `approval::list-pending` does",
           "nobody says what `engine::functions::info` does",
-          "nobody says what `engine::observers::list` does",
           "nobody says what `harness::budget::delete` does",
           "nobody says what `harness::budget::get` does",
           "nobody says what `harness::budget::raise` does",
@@ -2921,8 +2921,11 @@
       "laws": [],
       "effects": [
         {
-          "kind": "call",
-          "function": "engine::observers::list",
+          "kind": "read",
+          "name": "workflow:Own",
+          "place": {
+            "memory": "Own"
+          },
           "evidence": "in code"
         },
         {
@@ -3085,14 +3088,6 @@
           "function": "engine::functions::info",
           "from": {
             "function": "engine::functions::info",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "engine::observers::list",
-          "from": {
-            "function": "engine::observers::list",
             "grade": "unknown"
           }
         },
@@ -5016,6 +5011,40 @@
     "start": {
       "effects": [
         {
+          "kind": "observe",
+          "function": "harness::hook::on-pre-call",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "workflow:Own",
+          "place": {
+            "memory": "Own"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "workflow:Own",
+          "place": {
+            "memory": "Own"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "workflow:Own",
+          "place": {
+            "memory": "Own"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "harness::hook::on-pre-generate",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "iii:functions",
           "place": {
@@ -5039,6 +5068,11 @@
         {
           "kind": "call",
           "function": "state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
           "evidence": "in code"
         },
         {
@@ -5271,9 +5305,7 @@
   "observes": [
     "ade::ui::asset",
     "configuration::on-updated",
-    "cron::on-tick",
     "harness::hook::on-post-turn",
-    "harness::hook::on-pre-call",
     "harness::hook::on-pre-generate",
     "harness::on-turn-completed"
   ]

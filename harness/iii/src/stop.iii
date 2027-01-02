@@ -1,0 +1,172 @@
+// `harness::stop`: a turn, and everything that it started, ends as soon as it can.
+
+/// The shell only marks the jobs and never waits for them. A slow answer means that it is not well.
+const KILL_JOBS = "shell::kill-session-jobs"
+const KILL_JOBS_WITHIN = 5000
+
+/// Request cancellation of an in-flight turn (cascades to spawned children).
+export fn stop(
+  session_id: String,
+  /// Omit to stop the current turn.
+  turn_id: String?,
+  /// For a stop that means no more turns: a session parked while observing has no turn to cancel, so also record the stop on it. Its observer's deadline then retires it without starting a turn, and the last one ends the session as cancelled; a delivery still notifies it. Omit to leave a parked session to end on its observer's next notification, its deadline included.
+  quiet_deadlines: Bool = false,
+  ..
+): { stopping: Bool } throws HarnessError metadata { internal: true } execution { in_order } {
+  const asked_at = tick()
+  stop_foreign(session_id, turn_id)? ?> { Some(stopping) => { return { stopping } }, None => {} }
+  if turn_id != None {
+    const current = get_turn_unhydrated(session_id)
+    if current.map(r => r.turn_id) != turn_id { return { stopping: false } }
+  }
+  note_stop(session_id, asked_at)
+  const tree = whole_tree(session_id) ?> {
+    Ok(ids) => ids
+    Err(e) => {
+      forget_stop(session_id, asked_at)
+      throw e
+    }
+  }
+  // First of all, so that no end of a child starts a new turn of its parent.
+  const dropped = tree.map(id => DroppedReports { session_id: id, reports: drop_own_reports(id) })
+  const marked = tree.map(id => mark_stopped(id, asked_at))
+  const ended = marked.map(m => stop_member(m, session_id, quiet_deadlines, asked_at))
+  for d in dropped { close_parked(d.session_id, d.reports) }
+  kill_session_jobs(tree)
+  const errors = marked.map(m => m.error).concat(ended.map(e => e.error)).compact()
+  if !errors.is_empty() { throw Dependency { why: errors.join("; ") } }
+  return { stopping: marked.any(m => m.stopping) || ended.any(e => e.stopping) }
+}
+type DroppedReports = { session_id: String, reports: Binding[] }
+fn whole_tree(session_id: String): String[] throws HarnessError {
+  const t = session_tree_of(session_id)
+  if !t.complete && !t.sessions.is_empty() { throw InvalidRequest { why: "incomplete cancellation tree" } }
+  return t.sessions.map(s => s.session_id)
+}
+/// `at`: when this session counts as stopped. `read`: its record could be read.
+type Marked = { session_id: String, at: Int, read: Bool, stopping: Bool, error: String? }
+/// Every turn of the tree hears of the stop before any of them ends: a child that ends first would wake its parent.
+fn mark_stopped(session_id: String, asked_at: Int): Marked execution { in_order } {
+  note_stop(session_id, asked_at)
+  const found = get_turn_unhydrated(session_id) ?> { Ok(r) => r, Err(e) => { return { session_id, at: asked_at, read: false, stopping: false, error: Some(e.message) } } }
+  const r = found ?> { Some(r) => r, None => { return { session_id, at: asked_at, read: true, stopping: false } } }
+  const at = later_than(asked_at, r.written_at)
+  const runs = !is_over(r.status) && !r.began_after(at)
+  if runs { stop_turn(r.turn_id, at) }
+  return { session_id, at, read: true, stopping: runs }
+}
+type MemberStop = { stopping: Bool, error: String? }
+fn stop_member(m: Marked, root: String, quiet: Bool, asked_at: Int): MemberStop = stopped_member(m, root, quiet, asked_at) ?> {
+  Ok(stopping) => MemberStop { stopping }
+  Err(e) => MemberStop { stopping: false, error: Some(e.message) }
+}
+fn stopped_member(m: Marked, root: String, quiet: Bool, asked_at: Int): Bool throws HarnessError execution { in_order } {
+  if m.session_id != root { stop_foreign(m.session_id, None)? ?> { Some(stopping) => { return stopping }, None => {} } }
+  if !m.read {
+    get_turn_unhydrated(m.session_id) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        forget_stop(m.session_id, asked_at)
+        throw e
+      }
+    }
+  }
+  const o = stop_at(m.session_id, None, quiet, m.at)
+  for why in o.unsure { log.warn("stop not confirmed", { session_id: m.session_id, reason: why }) }
+  return o.stopping
+}
+/// Jobs in the background outlive their turn, and a session that waits is the one that has some. The stop itself stands already.
+fn kill_session_jobs(session_ids: String[]) {
+  if session_ids.is_empty() { return }
+  const own = resolve_namespace(KILL_JOBS)
+  const others = functions_now().functions.filter(f => f.function_id == "shell::exec_bg" && f.namespace != own).map(f => f.namespace).unique()
+  for namespace in [own].concat(others) {
+    call(KILL_JOBS, { session_ids }) with { timeout: KILL_JOBS_WITHIN, namespace } ?> { Ok(_) => {}, Err(e) => log.warn("shell::kill-session-jobs failed", { namespace, error: e.message }) }
+  }
+}
+
+// ── one session
+
+/// `unsure`: why it can't be said that everything stopped. The stop is written down in any case.
+type StopOutcome = { stopping: Bool, unsure: String[] }
+fn not_stopping(): StopOutcome = { stopping: false, unsure: [] }
+fn is_stopping(unsure: String[] = []): StopOutcome = { stopping: true, unsure }
+/// For a deletion, which needs to know what may still run. Gives the reasons why that is not sure.
+fn stop_one(session_id: String, turn_id: String): String[] throws HarnessError = stop_at(session_id, Some(turn_id), false, tick()).unsure
+
+fn stop_at(session_id: String, turn_id: String?, quiet: Bool, asked_at: Int): StopOutcome throws HarnessError execution { in_order } {
+  const stored = get_turn_unhydrated(session_id)
+  const r = stored ?> { Some(r) => r, None => {
+    reconcile_status_aside(session_id)
+    return not_stopping()
+  } }
+  if turn_id.map(id => id != r.turn_id).or(false) { return not_stopping() }
+  const at = later_than(asked_at, r.written_at)
+  if is_over(r.status) { return stop_ended(r, quiet, at) }
+  return if r.began_after(at) { not_stopping() } else { stop_running(r, quiet, at) }
+}
+/// A turn that is over can still promise the next one.
+fn stop_ended(r: TurnRecord, quiet: Bool, at: Int): StopOutcome throws HarnessError execution { in_order } {
+  project_status(r) with { wait: false }
+  if r.continues && (r.compaction_stopped || r.written_since(at)) { return is_stopping() }
+  if !quiet && !r.continues { return not_stopping() }
+  const next = settle_ended(r, quiet)
+  return next ?> {
+    Settled_here { stopping } => { stopping, unsure: [] }
+    Went_on { turn_id } => stop_at(r.session_id, Some(turn_id), quiet, at)
+  }
+}
+enum EndedNow { Settled_here { stopping: Bool }, Went_on { turn_id: String } }
+fn settle_ended(seen: TurnRecord, quiet: Bool): EndedNow throws HarnessError execution { in_order } {
+  using t = turn(seen.session_id) then t.give()
+  const stored = get_turn_unhydrated(seen.session_id)
+  const r = stored ?> { Some(r) => r, None => { return Settled_here { stopping: false } } }
+  if r.turn_id == seen.turn_id && is_over(r.status) {
+    if r.continues {
+      cancel_continuation(r)
+      return Settled_here { stopping: true }
+    }
+    if quiet { flag_parked(r) }
+    return Settled_here { stopping: false }
+  }
+  return if seen.continues && !is_over(r.status) { Went_on { turn_id: r.turn_id } } else { Settled_here { stopping: false } }
+}
+/// The end of an observer finds the mark. The next send makes a new record, and with it the mark is gone.
+fn flag_parked(r: TurnRecord) throws HarnessError { if !r.abort && session_observing(r.session_id, r.created_at, r.fired_observers) { put_turn({ ..r, abort: true }) } }
+
+fn stop_running(seen: TurnRecord, quiet: Bool, at: Int): StopOutcome throws HarnessError execution { in_order } {
+  stop_turn(seen.turn_id, at)
+  const unsure = [seen.stream_request_id.then(id => abort_failure(id))].compact()
+  using t = turn(seen.session_id) then t.give()
+  const stored = get_turn_unhydrated(seen.session_id)
+  const r = stored ?> { Some(r) => r, None => { return not_stopping() } }
+  if r.turn_id != seen.turn_id { return { stopping: seen.compacting != None, unsure: [] } }
+  if is_over(r.status) {
+    if r.continues { if !r.compaction_stopped && !r.written_since(at) { cancel_continuation(r) } } else if quiet { flag_parked(r) }
+    return is_stopping(unsure)
+  }
+  const next: TurnRecord = { ..r, abort: true, stopped_at: later_of(r.stopped_at, Some(at)), updated_at: now() }
+  put_turn(next)
+  const outside = next.status == TurnStatus::AwaitingFunctions && waits_for_outside(next)
+  if next.status == TurnStatus::AwaitingFunctions && !outside {
+    finalize_cancelled(next, "cancelled by user")
+    deletion_moved()
+    return is_stopping(unsure)
+  }
+  set_session_status(r.session_id, "working", Some("stopping")) ?> { Ok(_) => {}, Err(_) => {} }
+  const lost = redrive_if_idle(next) ?> {
+    Ok(_) => []
+    Err(e) => {
+      log.warn("could not enqueue a step to observe the stop; the orphan sweep will retry", { session_id: r.session_id, turn_id: r.turn_id, error: e.message })
+      ["could not enqueue a step to observe the stop: ${e.message}"]
+    }
+  }
+  return is_stopping(unsure.concat(if outside { ["pending external function call has no confirmed cancellation"] } else { [] }).concat(lost))
+}
+fn abort_failure(request_id: String): String? = call("router::abort", { request_id }) with { timeout: int(config.session_timeout_ms) } ?> {
+  Ok(_) => None
+  Err(e) => {
+    log.warn("router::abort failed", { request_id, error: e.message })
+    Some("router::abort ${request_id}: ${e.message}")
+  }
+}

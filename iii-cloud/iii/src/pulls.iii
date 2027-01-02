@@ -1,0 +1,40 @@
+// The pull request of the fix branch, as the person's `gh` tells it.
+
+const PR_FIELDS = "number,url,title,state,body,headRefName,headRefOid,baseRefName,mergeable,statusCheckRollup,createdAt"
+const BAD_ENDS = ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED"]
+fn rollup(checks: Json[]): PrChecks {
+  if checks.is_empty() { return PrChecks.NoChecks }
+  if checks.any(c => BAD_ENDS.contains(text_at(c, "conclusion").or("")) || ["FAILURE", "ERROR"].contains(text_at(c, "state").or(""))) { return PrChecks.Failing }
+  const waits = checks.any(c => ["IN_PROGRESS", "QUEUED", "PENDING", "WAITING"].contains(text_at(c, "status").or("")) || text_at(c, "state") == Some("PENDING"))
+  return if waits { PrChecks.Pending } else { PrChecks.Passing }
+}
+fn gh_trouble(err: String): WorkerError = if err.lower().matches("gh auth login|not logged into any github hosts|authentication") {
+  trouble("GH_NOT_LOGGED_IN", "The GitHub CLI is not signed in. Run `gh auth login` in a terminal, then check again.")
+} else {
+  trouble("GH_FAILED", cut(err.trim(), 2048))
+}
+/// The open or merged pull request of the copy's branch. One of an earlier try, or of commits that the copy has not got, is none.
+fn read_pr(w: Workspace, repository: String, env_branch: String, check_base: String?): PullRequest? throws No {
+  const r = run_program(config.gh_bin, ["pr", "view", w.branch, "--repo", repository, "--json", PR_FIELDS], Some(w.path), "GH_FAILED")
+  if r.code != Some(0) { if r.err.contains("no pull requests found") { return None } else { throw no(gh_trouble(r.err)) } }
+  const v = r.out.json() ?> { Some(j) => j, None => throw no(trouble("GH_FAILED", "gh printed no JSON.")) }
+  const state = text_at(v, "state").or("")
+  const head_sha = text_at(v, "headRefOid").or("")
+  if !["OPEN", "MERGED"].contains(state) || text_at(v, "headRefName") != Some(w.branch) || !is_ancestor(w.path, head_sha, "HEAD") { return None }
+  const began = entry_text("worktree_started", "${w.path}\n${w.branch}").then(t => t.time())
+  const made = text_at(v, "createdAt").then(t => t.time())
+  if began != None && made != None && made.or(now()) < began.or(now()) { return None }
+  const base = check_base.filter(b => b != "")
+  return Some({
+    number: v.get("number").then(n => n.int()).or(0), url: text_at(v, "url").or(""), title: text_at(v, "title").or(""), state: if state == "MERGED" { Merged } else { Open }, head: w.branch, head_sha,
+    base: text_at(v, "baseRefName").or(""), body: text_at(v, "body").or(""), checks: rollup(v.get("statusCheckRollup").or([]).items()), mergeable: text_at(v, "mergeable"),
+    main_moved: base != None && (remote_head(w.path, env_branch) ?> { Some(h) => Some(h) != base, None => false }),
+  })
+}
+fn remote_head(dir: String, branch: String): String? = git_word(dir, ["ls-remote", "origin", "refs/heads/${branch}"]).then(o => o.split_match(r"\s+").first())
+
+test "the checks of a pull request" {
+  expect rollup([]) == PrChecks.NoChecks
+  expect rollup([{ status: "COMPLETED", conclusion: "SUCCESS" }, { state: "PENDING" }]) == PrChecks.Pending
+  expect rollup([{ status: "IN_PROGRESS" }, { conclusion: "FAILURE" }]) == PrChecks.Failing
+}

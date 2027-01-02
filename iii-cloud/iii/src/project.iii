@@ -1,0 +1,274 @@
+// A folder of the person, its project and environment in iii cloud, and which of them is in use.
+
+const MOST_FOLDERS = 300
+fn owner_said(t: WorkerError): WorkerError = t
+
+fn checkout_facts(dir: String): Checkout throws No {
+  const head = git_word(dir, ["rev-parse", "--verify", "--quiet", "HEAD"]) ?> { Some(h) => h, None => throw no(trouble("NO_COMMITS", "This folder has no commits yet. Commit something, then pick the folder again.")) }
+  const changed_files = git(dir, ["status", "--porcelain"]).lines().filter(l => l.len() > 3).map(l => l.slice(3, l.len()))
+  const ahead = git_word(dir, ["rev-list", "--count", "@{u}..HEAD"]).then(n => n.int()).or(0)
+  return { branch: git_word(dir, ["rev-parse", "--abbrev-ref", "HEAD"]).filter(b => b != "HEAD"), head, changed_files, ahead, not_served: None, branches: [] }
+}
+fn toplevel(path: String): String throws No {
+  const dir = under_home(path.trim())
+  if !is_dir(dir) { throw no(trouble("NOT_A_GIT_REPO", "The folder does not exist. Pick another one.")) }
+  const r = run_program("git", ["rev-parse", "--show-toplevel"], Some(dir), "TOOL_MISSING")
+  if r.code != Some(0) { throw no(trouble("NOT_A_GIT_REPO", "The folder is not inside a git repository. Pick the folder of your project's code, or run git init in this one and commit first.")) }
+  return r.out.trim()
+}
+/// The copy that an agent works in is no folder of the person's.
+fn refuse_agent_copy(path: String) throws No {
+  const top = toplevel(path)
+  const dirs = git(top, ["rev-parse", "--git-dir", "--git-common-dir"]).lines()
+  if dirs.len() < 2 { return }
+  const whole = dirs.map(d => if d.starts_with("/") { d } else { join_path(top, d) }).map(d => real_path(d).or(d))
+  if whole[0] == whole[1] { return }
+  if !worktrees_made(records()).contains(top) && !branch_here(top).starts_with("iii-cloud/") { return }
+  const main = if base_name(whole[1]) == ".git" { parent_of(whole[1]).or(whole[1]) } else { whole[1] }
+  throw no(trouble("AGENT_COPY", "This is the copy your agent works in. Pick your own folder: ${main}", fix: Some(main)))
+}
+
+fn env_info(v: Json): EnvironmentInfo? = Some({ id: text_at(v, "id")?, name: text_at(v, "name")?, production: v.get("production").then(p => p.bool()).or(true), branch: text_at(v, "branch")?, manifest: text_at(v, "manifest"), url: text_at(v, "url") })
+fn env_brief(e: EnvironmentInfo): EnvironmentBrief = { id: e.id, name: e.name, production: e.production, branch: e.branch }
+fn is_removed(v: Json): Bool = v.get("delete_after").filter(d => d != null) != None || ["deleting", "deleted"].contains(text_at(v, "status").or(""))
+fn read_environments(team: String, project: String): EnvironmentInfo[] throws No {
+  const body = read_cloud(get("/teams/${team}/projects/${project}/environments"))
+  return body.get("environments").or([]).items().filter(e => !is_removed(e)).flat_map(e => env_info(e) ?> { Some(i) => [i], None => [] })
+}
+/// Production, else the one on the default branch, else the first.
+fn default_environment(all: EnvironmentInfo[], branch: String): EnvironmentInfo? = all.find(e => e.production) ?> {
+  Some(e) => Some(e)
+  None => all.find(e => e.branch == branch) ?> { Some(e) => Some(e), None => all.first() }
+}
+type Candidate = { team: TeamRef, info: CloudProjectInfo, default_branch: String, envs: EnvironmentInfo[] }
+type CloudProjects = { found: Candidate[], others: OtherCloudProject[] }
+fn my_teams(): TeamRef[] throws No = read_cloud(get("/me")).get("teams").or([]).items().flat_map(t => team_of(t) ?> { Some(t) => [TeamRef { id: t.id, name: t.name, slug: t.slug }], None => [] })
+fn read_cloud_projects(teams: TeamRef[], repository: String): CloudProjects throws No {
+  let found: Candidate[] = []
+  let others: OtherCloudProject[] = []
+  for t in teams {
+    const team: TeamName = { id: t.id, name: t.name }
+    for p in read_cloud(get("/teams/${t.id}/projects")).get("projects").or([]).items() {
+      if is_removed(p) { continue }
+      const repo = p.get("repository").or(null)
+      const id = text_at(p, "id").or("")
+      const name = text_at(p, "name").or("")
+      if text_at(repo, "full_name").map(n => n.lower()) != Some(repository) {
+        others.push({ id, name, team, repository: text_at(repo, "full_name").or("") })
+        continue
+      }
+      const envs = read_environments(t.id, id)
+      const environments = envs.map(e => EnvironmentFull { id: e.id, name: e.name, branch: e.branch, manifest: e.manifest, production: e.production, head: None })
+      const info: CloudProjectInfo = { id, name, slug: text_at(p, "endpoint_slug").or(""), team, environments, created_at: text_at(p, "created_at"), last_deployment_at: None }
+      found.push({ team: t, info, default_branch: text_at(repo, "default_branch").or(""), envs })
+    }
+  }
+  return { found, others }
+}
+fn last_deployment_at(team: String, project: String): String? {
+  const envs = read_environments(team, project) ?> { Ok(e) => e, Err(_) => { return None } }
+  let newest = ""
+  for e in envs {
+    const list = read_cloud(get("/teams/${team}/environments/${e.id}/deployments")) ?> { Ok(b) => b, Err(_) => { return None } }
+    for d in list.get("deployments").or([]).items() { if text_at(d, "created_at").or("") > newest { newest = text_at(d, "created_at").or("") } }
+  }
+  return Some(newest).filter(n => n != "")
+}
+
+type Asked = { path: String, team_id: String?, cloud_project_id: String? }
+fn read_project(a: Asked): Project throws No {
+  refuse_agent_copy(a.path)
+  const top = toplevel(a.path)
+  const origin = git_word(top, ["config", "--get", "remote.origin.url"])
+  const repository = origin.then(o => parse_remote(o)) ?> {
+    Some(r) => r
+    None => throw no(trouble("NO_GITHUB_REMOTE", origin.map(o => "This folder's origin remote is ${without_sign_in(o)}, which is not on GitHub. iii cloud builds from GitHub.").or("This folder has no origin remote. Add one (git remote add origin <url>) and pick the folder again.")))
+  }
+  const empty: Project = { path: top, repository, checkout: checkout_facts(top), team: None, teams: [], cloud_project: None, cloud_projects: [], other_cloud_projects: [], default_branch: None, environment: None, environments: [], importable: None, github_access: None, workspace: None, fell_back_from: None }
+  const conn = connection()
+  credential()
+  const p = if conn.method == Some(ApiKey) { conn.api_key ?> { Some(k) => of_key_alone(empty, k), None => empty } } else { in_cloud(empty, a) }
+  return { ...p, default_branch: default_branch_of(top, p.default_branch) }
+}
+fn of_key_alone(p: Project, k: ApiKeyRef): Project throws No = env_info(read_cloud(get("/teams/${k.team_id}/environments/${k.environment_id}"))) ?> {
+  Some(e) => { ...p, environments: [env_brief(e)], environment: Some(e) }
+  None => p
+}
+fn in_cloud(p: Project, a: Asked): Project throws No {
+  const teams = my_teams().filter(t => a.team_id == None || a.team_id == Some(t.id))
+  const all = read_cloud_projects(teams, p.repository.lower())
+  const q = { ...p, other_cloud_projects: all.others }
+  a.cloud_project_id ?> { Some(id) => refuse_other(p, id, all, teams, a.team_id != None), None => {} }
+  if all.found.is_empty() { return with_importable(q, teams) }
+  const many = all.found.len() > 1
+  const found = all.found.map(c => if many { { ...c, info: { ...c.info, last_deployment_at: last_deployment_at(c.team.id, c.info.id) } } } else { c })
+  const c = chosen_of(found, a.cloud_project_id) ?> { Some(c) => c, None => throw invalid("no such cloud project (or environment) for this repository") }
+  const i = c.info
+  return {
+    ...q, cloud_projects: found.map(c => c.info), cloud_project: Some({ id: i.id, name: i.name, slug: i.slug, created_at: i.created_at, last_deployment_at: i.last_deployment_at }), team: Some(c.team),
+    github_access: Some(true), default_branch: Some(c.default_branch).filter(b => b != ""), environment: default_environment(c.envs, c.default_branch), environments: c.envs.map(e => env_brief(e)),
+  }
+}
+/// The one that was asked for, else the one that was deployed last.
+fn chosen_of(found: Candidate[], id: String?): Candidate? = if id != None { found.find(c => Some(c.info.id) == id) } else { found.max_by(c => "${c.info.last_deployment_at.or("")}\t${c.info.created_at.or("")}") }
+fn refuse_other(p: Project, id: String, all: CloudProjects, teams: TeamRef[], one_team: Bool) throws No {
+  all.others.find(o => o.id == id) ?> { Some(o) => throw no(trouble("REPOSITORY_MISMATCH", "This folder is ${p.repository}. ${o.name} is built from ${o.repository}: pick a folder of that repository.")), None => {} }
+  if one_team || all.found.any(c => c.info.id == id) { return }
+  const recent = recent_projects().find(r => r.cloud_project_id == id)
+  const name = recent.map(r => r.cloud_project_name).or("That cloud project")
+  recent.then(r => r.team_id) ?> {
+    Some(team) => {
+      if !teams.any(t => t.id == team) { throw no(trouble("NO_ACCESS", "You're no longer in the team that owns ${name}.")) }
+      keep(s => with_section(s, "recent_projects", recent_in(s).filter(r => r.cloud_project_id != id).map(r => record_of(r))))
+    }
+    None => {}
+  }
+  throw no(trouble("PROJECT_DELETED", "${name} no longer exists in iii cloud."))
+}
+/// No project of it yet: which team could import it, and with which compose file.
+fn with_importable(p: Project, teams: TeamRef[]): Project throws No {
+  const want = p.repository.lower()
+  let access: Bool? = None
+  for t in teams {
+    const a = raw(get("/teams/${t.id}/github/repositories", query: [Param { name: "full_name", value: want }]))
+    if a.status != 200 { continue }
+    access = Some(access.or(false))
+    const repo = a.body.get("repositories").or([]).items().find(r => text_at(r, "full_name").map(n => n.lower()) == Some(want)) ?> { Some(r) => r, None => { continue } }
+    const repository_id = repository_id_of(repo)
+    const manifests = repo.get("manifests").or([]).items().filter(m => text_at(m, "path") != None).map(m => importable_manifest(p.path, m))
+    return { ...p, github_access: Some(true), team: Some(t), importable: Some({ team_id: t.id, repository_id, manifests }) }
+  }
+  return { ...p, github_access: access, team: if teams.len() == 1 { teams.first() } else { None }, teams: if teams.len() == 1 { [] } else { teams } }
+}
+fn repository_id_of(repo: Json): Int throws No = repo.get("id").then(i => i.int()) ?> { Some(i) => i, None => throw cloud_fault("iii cloud sent the repository without an id.") }
+fn importable_manifest(top: String, m: Json): ImportableManifest {
+  const path = text_at(m, "path").or("")
+  const facts = compose_facts(top, path)
+  const listed = m.get("workers") ?> { Some(List(all)) => Some(all.len()), _ => None }
+  return { path, choosable: m.get("choosable").then(c => c.bool()).or(false), suggested_environment: text_at(m, "suggested_environment"), issue: text_at(m, "issue"), workers: if facts.workers == None { listed } else { facts.workers }, has_cloud_block: facts.has_cloud_block }
+}
+/// While a project with a workspace is in use, a folder that was only read waits beside it.
+fn store_project(p: Project) {
+  const waits = in_use().then(u => u.workspace) != None
+  if waits { keep(s => with_section(s, "candidate", p)); return }
+  keep(s => with_section(with_section(s, "project", p), "candidate", null))
+  tell(ProjectKind, "current", true, "project ${p.repository}", p)
+}
+
+/// Read the local folder and find its project and environment in iii cloud. While a project with a workspace is selected, the folder is kept as status.candidate, not selected: project::use selects it.
+export fn resolve_project as "project::resolve"(
+  /// A local folder inside the repository.
+  path: String,
+  /// Look only in this team.
+  team_id: String? = None,
+  /// Several cloud projects use the repository: take this one.
+  cloud_project_id: String? = None,
+): Project throws No misread (why) => invalid(why) execution { unobservable } {
+  const p = read_project({ path, team_id, cloud_project_id })
+  store_project(p)
+  return p
+}
+
+/// Select the environment and prepare a worktree for you to work in. `path` and `mode` (`worktree`, recommended, or `checkout`) are required.
+export fn use_project as "project::use"(
+  path: String,
+  /// `worktree` (recommended) or `checkout`.
+  mode: WorkspaceMode,
+  /// The environment; or only `cloud_project_id`, for that project's default one.
+  environment_id: String? = None,
+  /// Several cloud projects use the repository: take this one.
+  cloud_project_id: String? = None,
+  /// Where the worktree's commits come from. `environment` (default): the environment's branch. `checkout`: the person's own HEAD with the environment's head: a fast-forward when one contains the other, else a merge commit made in the worktree (never in the checkout); a conflict leaves the worktree as it was (`MERGE_CONFLICT`, the files in the message). Only commits move: nothing uncommitted is copied. Never for production, which goes through a pull request.
+  from: UseFrom? = None,
+  /// With `from: checkout`: take this branch (`main`, `origin/feature-x`, one of `checkout.branches`) instead of the checkout's HEAD, by the same rule.
+  source: String? = None,
+): Project throws No misread (why) => invalid(why) execution { unobservable } {
+  if environment_id.map(e => !e.matches(UUID)).or(false) { throw invalid("environment_id must be a UUID") }
+  if !is_there(under_home(path.trim())) { throw no(trouble("FOLDER_MISSING", "The folder is no longer at ${path}: put it back, or remove the project from this list.")) }
+  const u = with_environment({ path, team_id: None, cloud_project_id }, environment_id)
+  const team_id = u.project.team.map(t => t.id).or(connection().api_key.map(k => k.team_id).or(""))
+  if team_id == "" { throw invalid("the team is not known; pass team_id to project::resolve first") }
+  const body = read_cloud(get("/teams/${team_id}/environments/${u.environment_id}"))
+  if is_removed(body) { throw no(trouble("ENVIRONMENT_DELETED", "This environment was removed in iii cloud; choose another.")) }
+  const env = env_info(body) ?> { Some(e) => e, None => throw cloud_fault("iii cloud sent an environment without a branch.") }
+  if source != None && from != Some(UseFrom.Checkout) { throw invalid("source is for from: checkout") }
+  if from == Some(UseFrom.Checkout) && env.production { throw invalid("production deploys through a pull request: use from: environment") }
+  const environments = if u.project.environments.any(e => e.id == env.id) { u.project.environments } else { u.project.environments.concat([env_brief(env)]) }
+  const p = { ...u.project, environments, environment: Some(env) }
+  using t = turn("worktree ${p.path}") then t.give()
+  exclude_run_files(p.path)
+  const made = if mode == WorkspaceMode.Checkout { { workspace: checkout_space(p), start: Reused } } else { prepare_worktree({ top: p.path, env, env_branches: environments.map(e => e.branch), default_branch: p.default_branch, from_checkout: from == Some(UseFrom.Checkout), source, ours: worktrees_made(records()) }) }
+  const workspace = if made.start == Reused { with_taken(made.workspace) } else { made.workspace }
+  const label = workspace.source.or(p.checkout.branch.or("HEAD"))
+  const base = if made.start == Fresh { fresh_base(p.path, workspace, label, env.branch) } else { None }
+  const ready = with_not_served({ ...p, workspace: Some(workspace) })
+  take_in_use(ready, env, mode, workspace, made.start, base)
+  tell(ProjectKind, "current", true, "project ${p.repository} on ${env.name}", ready)
+  return { ...ready, fell_back_from: u.fell_back_from }
+}
+type Chosen = { project: Project, environment_id: String, fell_back_from: String? }
+/// The project with the environment that was asked for. One that iii cloud no longer lists gives the default one.
+fn with_environment(a: Asked, environment_id: String?): Chosen throws No {
+  const p = read_project(a)
+  const default = p.environment.map(e => e.id)
+  const id = environment_id ?> {
+    Some(id) => id
+    None => default ?> {
+      Some(d) => { return { project: p, environment_id: d, fell_back_from: None } }
+      None => if p.cloud_project != None { throw no(trouble("NO_ENVIRONMENT", "This project has no environment yet. Create one first.")) } else { throw invalid("environment_id (or a cloud_project_id with environments) is required") }
+    }
+  }
+  if p.cloud_project == None || p.environments.any(e => e.id == id) { return { project: p, environment_id: id, fell_back_from: None } }
+  const owner = p.cloud_projects.find(c => c.environments.any(e => e.id == id)).map(c => c.id)
+  if owner != None && a.cloud_project_id == None { return { project: read_project({ ...a, cloud_project_id: owner }), environment_id: id, fell_back_from: None } }
+  if owner != None || a.cloud_project_id == None { throw invalid("the environment does not belong to that cloud project") }
+  return default ?> { Some(d) => { project: p, environment_id: d, fell_back_from: Some(id) }, None => throw no(trouble("NO_ENVIRONMENT", "This project has no environment yet. Create one first.")) }
+}
+fn checkout_space(p: Project): Workspace = { mode: WorkspaceMode.Checkout, path: p.path, branch: p.checkout.branch.or("HEAD"), from_head: None, source: None, source_sha: None }
+fn take_in_use(p: Project, env: EnvironmentInfo, mode: WorkspaceMode, w: Workspace, start: Start, base: Base?) {
+  keep(all => {
+    let s = p.cloud_project ?> {
+      Some(c) => remembered(all, { path: p.path, repository: p.repository, cloud_project_id: c.id, cloud_project_name: c.name, team_id: p.team.map(t => t.id), team_name: p.team.map(t => t.name), environment_id: Some(env.id), environment_name: Some(env.name), mode, used_at: stamp_now(), missing: false })
+      None => all
+    }
+    s = with_compose_file(s, env.id, env.manifest)
+    s = with_section(s, "project", p)
+    s = with_section(s, "check", items_of(s, "checks").find(c => text_at(c, "environment_id") == Some(env.id)).or(null))
+    for name in ["candidate", "pr", "pr_error"] { s = with_section(s, name, null) }
+    for name in ["project_deleted", "environment_deleted"] { s = with_section(s, name, false) }
+    s = with_section(s, "variables", [])
+    return with_worktree(s, w, start, base)
+  })
+}
+/// The commits of the checkout that the environment does not serve, as far as a deployment is known here.
+fn with_not_served(p: Project): Project {
+  const env = p.environment.map(e => e.id).or("")
+  const served = items_of(records(), "deploys").find(d => text_at(d, "environment_id") == Some(env) && text_at(d, "outcome") == Some("ready")).then(d => d.get("commit")).then(c => text_at(c, "sha"))
+  const tip = p.workspace.then(w => w.source).or("HEAD")
+  return { ...p, checkout: { ...p.checkout, not_served: served.then(s => not_served(p.path, s, tip)) } }
+}
+fn not_served(dir: String, served: String, tip: String): CommitLine[]? {
+  if !git_ok(dir, ["cat-file", "-e", "${served}^{commit}"]) {
+    git_ok(dir, ["fetch", "origin", served])
+    if !git_ok(dir, ["cat-file", "-e", "${served}^{commit}"]) { return None }
+  }
+  return Some(commits_between(dir, served, tip))
+}
+/// Newest first, at most 50.
+fn commits_between(dir: String, base: String, commit: String): CommitLine[] {
+  if base == "" { return [] }
+  const out = git(dir, ["log", "--format=%H%x1f%s", "-n", "50", "${base}..${commit}"]) ?> { Ok(t) => t, Err(_) => "" }
+  return out.lines().flat_map(l => l.split_once("\u{1f}") ?> { Some(s) => [CommitLine { sha: s.before, message: s.after }], None => [] })
+}
+/// Local branches and those of origin, newest first, at most 30. A local one hides its twin on origin.
+fn branches_of(dir: String, env_branch: String): BranchRef[] {
+  const out = git(dir, ["for-each-ref", "--sort=-committerdate", "--format=%(refname)%1f%(objectname)%1f%(committerdate:iso-strict)", "refs/heads", "refs/remotes/origin"]) ?> { Ok(t) => t, Err(_) => { return [] } }
+  const rows = out.lines().map(l => l.split("\u{1f}")).filter(f => f.len() == 3 && f[0] != "refs/remotes/origin/HEAD")
+  const local = rows.filter(f => f[0].starts_with("refs/heads/")).map(f => f[0].slice(11, f[0].len()))
+  const base = "refs/remotes/origin/${env_branch}"
+  const has_base = git_ok(dir, ["rev-parse", "--verify", "--quiet", base])
+  return rows.map(f => { remote: !f[0].starts_with("refs/heads/"), short: f[0].replace_match("^refs/(heads|remotes/origin)/", m => ""), sha: f[1], at: f[2] }).filter(r => !(r.remote && local.contains(r.short))).take(30).map(r => BranchRef {
+    name: if r.remote { "origin/${r.short}" } else { r.short }, remote: r.remote, sha: r.sha, committed_at: r.at,
+    ahead: if has_base { git_word(dir, ["rev-list", "--count", "${base}..${r.sha}"]).then(n => n.int()) } else { None }, is_env_branch: r.short == env_branch,
+  })
+}

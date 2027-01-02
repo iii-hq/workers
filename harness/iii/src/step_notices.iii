@@ -1,0 +1,157 @@
+// What the harness tells a model between two of its replies. Each notice is written down behind the messages, and stays there.
+
+const REGISTRY_CHANGED_KIND = "registry-changed"
+const PRELOADED_STALE_KIND = "preloaded-stale"
+const RUNTIME_CHANGED_KIND = "runtime-context"
+const HOOK_KIND = "hook"
+const PARALLEL_KIND = "parallel-request"
+const FILE_CHANGED_KIND = "file-changed"
+const TODO_NOTICE_KIND = "todo"
+const LENGTH_CUT_KIND = "output-limit"
+const LENGTH_CUT_NOTICE = "NOTE: your previous reply reached the maximum output length before it made a function call or wrote any text, so none of it was kept. Go on with the work, and make your next call with less deliberation."
+const PARALLEL_REQUEST_KEY = "parallel_request"
+const PARALLEL_NOTICE = "The person asked to run this request in parallel: split it into the independent parts it names and start one sub-agent per part with harness::spawn in this turn."
+
+fn as_notice(kind: String, text: String): Notice = { kind, message: json_of(user_message(text)) }
+/// What a step has to work with. `partial`: the entries are the end of the path only.
+type StepView = { entries: LoadedEntry[], partial: Bool, anchor: CompactionAnchor, window: Window, policy: CompiledPolicy }
+
+fn step_notices(r: TurnRecord, v: StepView, aid_changed: String?): Notice[] throws HarnessError execution { in_order } {
+  // A side chat that can not read what it consults must not answer from memory.
+  const consulted = source_notices(r, v.entries, v.window)
+  const known = functions_snapshot()
+  const before = [
+    { kind: REGISTRY_CHANGED_KIND, text: registry_changed(r.functions_acknowledged, offered_digests(functions_now(), v.policy), v.policy, known) },
+    { kind: PRELOADED_STALE_KIND, text: preloaded_changed(r, v, known) },
+    { kind: RUNTIME_CHANGED_KIND, text: aid_changed },
+    { kind: FILE_CHANGED_KIND, text: changed_files_notice(r, r.step) },
+    { kind: PARALLEL_KIND, text: parallel_notice(r, v) },
+  ]
+  const after_ = [
+    { kind: VOICE_NOTICE_KIND, text: voice_notice(r, v.entries, v.window) },
+    { kind: VOICE_CUT_NOTICE_KIND, text: voice_cut_notice(r, r.step, v.entries) },
+    { kind: SUMMARY_NOTICE_KIND, text: summary_notice(r, r.step, v.entries) },
+    { kind: TODO_NOTICE_KIND, text: open_todo(r.session_id, v) },
+  ]
+  return before.map(n => n.text.map(t => as_notice(n.kind, t))).compact().concat(consulted).concat(after_.map(n => n.text.map(t => as_notice(n.kind, t))).compact())
+}
+
+// ── contracts that changed
+
+/// Names the function for contracts only when this session can call it.
+fn refetch_hint(policy: CompiledPolicy, known: FunctionsSnapshot): String =
+  if effective_contract("engine::functions::info", policy, known) != None { "Re-fetch the contracts you rely on with engine::functions::info before calling them." } else {
+    "This session cannot re-fetch contracts; if you need one that changed, say so rather than guessing its schema."
+  }
+/// Only for a contract that changed or left: of one that came nothing was read before.
+fn registry_changed(acknowledged: Int[]?, current: Int[], policy: CompiledPolicy, known: FunctionsSnapshot): String? {
+  const here = current.set()
+  if !acknowledged.map(all => all.any(d => !here.has(d))).or(false) { return None }
+  return Some("NOTE: the function registry changed during this conversation. Function contracts fetched earlier may be stale. ${refetch_hint(policy, known)}")
+}
+/// The contracts that stand in the prompt stay there as they are, for the prompt cache. So the correction comes as a notice.
+fn preloaded_changed(r: TurnRecord, v: StepView, known: FunctionsSnapshot): String? {
+  const frozen_ = r.options.preloaded_contracts?
+  const unlisted = frozen_.entries().filter(e => e.value.string() != None && offers(v.policy, e.key) && effective_contract(e.key, v.policy, known) == None).map(e => e.key)
+  const read = if unlisted.is_empty() { None } else { Some(lookup_contracts(unlisted, v.policy)) }
+  const live = read.map(l => without_keys(l.digests, l.unread)).or(map())
+  return stale_contracts(frozen_, known, v.policy, live).filter(t => latest_notice_text(v.entries, v.window, PRELOADED_STALE_KIND) != Some(t))
+}
+fn without_keys(all: Map<String, Json>, gone: String[]): Map<String, Json> {
+  let out = all
+  for k in gone { out.delete(k) }
+  return out
+}
+enum Staleness { Fresh, WasChanged, WasRemoved, IsAvailable, IsDenied }
+/// `live`: what the engine said of an id that the catalog does not list; null when it is gone. Without a schema nothing is judged.
+fn staleness(id: String, digest: String?, known: FunctionsSnapshot, policy: CompiledPolicy, live: Map<String, Json>): Staleness {
+  if !offers(policy, id) { return if digest == None { Fresh } else { IsDenied } }
+  const now_ = effective_contract(id, policy, known) ?> { Some(c) => c, None => {
+    if digest == None { return Fresh }
+    return live.get(id) ?> {
+      None => Fresh
+      Some(Null) => WasRemoved
+      Some(d) => if d.string() == digest { Fresh } else { WasChanged }
+    }
+  } }
+  if now_.request_schema == None { return Fresh }
+  return digest ?> { None => IsAvailable, Some(d) => if preloaded_digest(now_) == d { Fresh } else { WasChanged } }
+}
+type JudgedContract = { id: String, now_: Staleness }
+fn ids_that(judged: JudgedContract[], s: Staleness): String[] = judged.filter(j => j.now_ == s).map(j => j.id)
+fn stale_contracts(frozen_: Map<String, Json>, known: FunctionsSnapshot, policy: CompiledPolicy, live: Map<String, Json>): String? {
+  const ids = frozen_.keys().sorted()
+  const judged = ids.map(id => JudgedContract { id, now_: staleness(id, frozen_.get(id).then(d => d.string()), known, policy, live) })
+  const parts = [
+    { what: "changed", ids: ids_that(judged, WasChanged) }, { what: "no longer registered", ids: ids_that(judged, WasRemoved) },
+    { what: "now available", ids: ids_that(judged, IsAvailable) }, { what: "not permitted in this session", ids: ids_that(judged, IsDenied) },
+  ].filter(p => !p.ids.is_empty()).map(p => "${p.what}: ${ticked(p.ids)}")
+  if parts.is_empty() { return None }
+  return Some("NOTE: preloaded function contracts in your instructions are out of date — ${parts.join("; ")}. ${refetch_hint(policy, known)} Do not call removed or denied functions.")
+}
+
+// ── the session itself
+
+/// The first one stays in the prompt for good. What changes is told behind it, against what the model read last.
+fn aid_changed(first: String, current: String, latest: String?): String? {
+  const text = "NOTE: the session context changed since the system prompt was written. It now reads as follows and replaces the session context there:\n${current}"
+  return if latest.map(l => l != text).or(first != current) { Some(text) } else { None }
+}
+fn with_parallel_request(o: TurnOptions): TurnOptions {
+  const marks = o.metadata.filter(m => is_object(m)).or({})
+  return { ..o, metadata: Some(marks.and(PARALLEL_REQUEST_KEY, true)) }
+}
+/// Once, at the first step, and when the session may start a sub-agent.
+fn parallel_notice(r: TurnRecord, v: StepView): String? {
+  const asked_ = r.options.metadata.then(m => m.get(PARALLEL_REQUEST_KEY)) == Some(true)
+  if r.step != 0 || !asked_ || r.depth + 1 > config.max_depth || !offers(v.policy, "harness::spawn") { return None }
+  const prefix = notice_entry_prefix(r.turn_id, 0)
+  const told = v.entries.any(e => e.entry_id.starts_with(prefix) && custom_data(e).text_at("kind") == Some(PARALLEL_KIND))
+  return if told { None } else { Some(PARALLEL_NOTICE) }
+}
+/// The list, when a summary took its call away. With only the end of the path at hand, the sessions are asked whether there ever was one.
+fn open_todo(session_id: String, v: StepView): String? {
+  const in_sight = log_holds_successful_result(v.entries, TODO_ID)
+  const is_open = v.anchor.summary != None && !holds_successful_call(v.window, TODO_ID) && latest_notice_text(v.entries, v.window, TODO_NOTICE_KIND) == None
+  if !is_open || !in_sight && !v.partial { return None }
+  const text = get_todo(session_id) ?> {
+    Ok(list) => list.then(l => todo_notice(l))
+    Err(e) => {
+      log.warn("todo list read failed; no list notice this step", { session_id, error: e.message })
+      None
+    }
+  }
+  if text == None || in_sight { return text }
+  return path_has_result(session_id, TODO_ID, v.entries.last().map(e => e.entry_id)) ?> {
+    Ok(had) => if had { text } else { None }
+    Err(e) => {
+      log.warn("todo result lookup failed; no list notice this step", { session_id, error: e.message })
+      None
+    }
+  }
+}
+
+// ── written down
+
+/// Gives how many this step has already.
+fn notices_written(entries: LoadedEntry[], r: TurnRecord): Int = entries.filter(e => e.entry_id.starts_with(notice_entry_prefix(r.turn_id, r.step))).len()
+fn write_notices(r: TurnRecord, entries: LoadedEntry[], notices: Notice[]) throws HarnessError execution { in_order } {
+  const from = notices_written(entries, r)
+  for n in notices.indexed() {
+    log.info("notice appended to the generate request", { session_id: r.session_id, turn_id: r.turn_id, step: r.step, kind: n.value.kind })
+    append_custom(r.session_id, MODEL_NOTICE, notice_data(n.value.kind, n.value.message), notice_entry_id(r.turn_id, r.step, from + n.index), Some(origin_of(r.turn_id)))
+  }
+}
+
+test "a change of a contract is told once, and a new function never" {
+  const p = compiled(Some({ allow: Some(["*"]) }))
+  const nothing = FunctionsSnapshot { functions: [], internal_ids: set([]) }
+  expect registry_changed(None, [1], p, nothing) == None && registry_changed(Some([1]), [1, 2], p, nothing) == None
+  expect registry_changed(Some([1, 3]), [1, 2], p, nothing).map(t => t.contains("cannot re-fetch")) == Some(true)
+  const frozen_: Map<String, Json> = { "a::b": "x", "a::c": null }
+  const gone: Map<String, Json> = { "a::b": null }
+  expect stale_contracts(frozen_, nothing, p, map()) == None
+  expect stale_contracts(frozen_, nothing, p, gone).map(t => t.contains("no longer registered: `a::b`.")) == Some(true)
+  expect stale_contracts(frozen_, nothing, nothing_allowed(), map()).map(t => t.contains("not permitted in this session: `a::b`")) == Some(true)
+  expect aid_changed("a", "a", None) == None && aid_changed("a", "b", None) != None && aid_changed("a", "b", aid_changed("a", "b", None)) == None
+}

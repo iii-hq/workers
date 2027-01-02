@@ -1,0 +1,17 @@
+iii: v1
+name: voice
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [voice, speech, dictation, transcription, stt, tts, audio]
+description: Speak to the console — bundled streaming speech-to-text for live dictation, embedded whisper.cpp for final-pass and file transcription, read-aloud, and remote speech providers, with a mic chip and a voice page.
+
+scripts:
+  build: iiic build .
+  start: ./build/voice
+
+dependencies:
+  configuration: "latest"
+  # shell::program runs the system's voice and Piper.
+  ide: "latest"
+  # The speech models themselves are to come from `voice-models`, which does not exist yet.

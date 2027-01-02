@@ -8,6 +8,8 @@ fn default_prompt(): DefaultPrompt = stored_default().filter(b => b.trim() != ""
   Some(identity) => { identity, stored: true }
   None => { identity: DEFAULT_PROMPT, stored: false }
 }
+/// What a turn without a prompt of its own begins with.
+fn effective_identity(): String = default_prompt().identity
 /// It asks first whether there is a directory, and then whether it has the entry: a call that fails would mark every send as an error.
 fn stored_default(): String? {
   const functions = quiet_call("engine::functions::list", { prefix: "directory::system-prompts::get" })?
@@ -58,7 +60,7 @@ fn named_default(): PromptPart {
   return { kind: BuiltIn, name: Some(if d.stored { "stored default (system-prompts/default)" } else { "embedded harness default" }), body: d.identity }
 }
 fn injected_parts(session_id: String, record: TurnRecord?): PromptPart[] {
-  const hooks = record ?> { Some(r) => static_injections(r, r.step), None => static_injections_for(session_id) }
+  const hooks = record ?> { Some(r) => static_injections(r, r.step), None => taking_part(PreGenerate, { point: "pre_generate", session_id }) }
   return hooks.map(h => h.args.inject_prompt.map(body => PromptPart { kind: Injected, name: Some(h.target.before("::")), body })).compact()
 }
 /// A chosen prompt stands after the built-in one, or in its place.

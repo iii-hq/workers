@@ -1,0 +1,81 @@
+// The speech models, which the worker `voice-models` runs: one function for each call of a model. It is not written yet, and
+// `/gaps/voice.md` of the conversion describes it. Without it each of these fails with a clear error.
+
+type Segment = { segment: Int, text: String, start_secs: Float?, end_secs: Float? }
+type Transcript = { text: String, segments: Segment[], duration_secs: Float, detected_language: String? }
+fn join_segments(all: Segment[]): String = all.map(s => s.text.trim()).filter(t => t != "").join(" ")
+
+/// When a model was last used, as long as one may be in memory.
+resource Used = memory<Int>()
+fn native(id: String, input: Json, within: Int): Json throws VoiceError = call("voice-models::${id}", input) with { timeout: within } ?> {
+  Ok(r) => r
+  Err(e) if e.code.lower() == "function_not_found" => throw Said { why: "the speech models of the engine need the worker voice-models, which is not on this engine" }
+  Err(e) => throw Said { why: e.message }
+}
+fn converted(wav: Bytes): Bytes throws VoiceError {
+  const r = native("sound::convert", { wav_base64: wav.base64() }, 60000)
+  return word(r, "pcm16_base64").from_base64() ?> { Some(b) => b, None => throw Said { why: "voice-models answered no sound" } }
+}
+fn files_of(m: ModelSpec): Json = { encoder: m.encoder, decoder: m.decoder, joiner: m.joiner, tokens: m.tokens }
+
+/// One sentence, by the second-pass model.
+fn write_final(model: String, pcm: Bytes, within: Int): String throws VoiceError {
+  if pcm.len() == 0 { return "" }
+  const m = find_model(model).filter(m => is_installed(m)) ?> { Some(m) => m, None => throw Said { why: "the speech model is no longer on disk" } }
+  Used.set("last", uptime())
+  const r = native("final::write", { model: m.id, dir: folder_of(m).path, files: files_of(m), threads: config.stt.num_threads, pcm16_base64: pcm.base64() }, within)
+  return word(r, "text").trim()
+}
+/// A whole recording, cut by its volume: a stretch around the live model's own cuts holds words of the sentence before.
+fn write_recording(model: String, pcm: Bytes): Transcript throws VoiceError {
+  let segments: Segment[] = []
+  for s in sentences(pcm) {
+    const text = write_final(model, cut(pcm, s.start - PAD, s.end), 300000)
+    if text != "" { segments.push({ segment: segments.len(), text, start_secs: secs_of(s.start), end_secs: secs_of(s.end) }) }
+  }
+  return { text: join_segments(segments), segments, duration_secs: secs_of(samples_of(pcm)) }
+}
+/// Whisper: inside `voice-models`, as long as the settings name no command of their own.
+fn write_whisper(model: String, pcm: Bytes, language: String?, within: Int): Transcript throws VoiceError {
+  const command = stt_whisper_cpp().command.trim()
+  if command != "" && command != "whisper-cli" { throw Said { why: "an external stt.whisper_cpp.command is not in this worker yet; clear it to use embedded Whisper" } }
+  const spec = find_model(model.trim()).filter(m => m.kind == ModelKind::WhisperGgml)
+  const file = spec ?> { Some(m) => folder_of(m).at(m.files[0].name), None => file_at(model) }
+  if !file.exists() { throw Said { why: "the speech model is no longer on disk" } }
+  const asked = language.map(l => l.trim()).filter(l => l != "").or(stt_whisper_cpp().language.trim())
+  const limit = min(stt_whisper_cpp().timeout_secs * 1000, within)
+  Used.set("last", uptime())
+  const r = native("whisper::write", { file: file.path, device: stt_whisper_cpp().device, language: if asked == "" { "auto" } else { asked }, threads: config.stt.num_threads, timeout_ms: limit, pcm16_base64: pcm.base64() }, limit + 1000)
+  const segments: Segment[] = r.get("segments").then(s => s.read<Segment[]>()).or([])
+  return { text: word(r, "text"), segments, duration_secs: secs_of(samples_of(pcm)), detected_language: r.get("detected_language").then(l => l.string()) }
+}
+/// The words, without what Whisper writes of a sound that is none: "[BLANK_AUDIO]", "(door closes)".
+fn words_said(t: Transcript): String = join_segments(t.segments.filter(s => !s.text.trim().matches(r"^(\[[^\]]*\]|\([^)]*\))\.*$")))
+
+/// A stream of the live model for one dictation.
+fn open_stream(m: ModelSpec): String throws VoiceError {
+  Used.set("last", uptime())
+  const r = native("live::open", {
+    model: m.id, dir: folder_of(m).path, files: files_of(m), threads: config.stt.num_threads, max_utterance_secs: config.stt.max_utterance_secs,
+    silence_without_speech_secs: config.stt.silence_without_speech_secs, silence_after_speech_secs: config.stt.silence_after_speech_secs,
+  }, 120000)
+  return word(r, "stream_id")
+}
+type Step = { partial: String?, finals: Segment[] = [], has_words: Bool = false, segment: Int = 0 }
+fn feed_stream(stream_id: String, pcm: Bytes): Step throws VoiceError = native("live::feed", { stream_id, pcm16_base64: pcm.base64() }, 30000).read<Step>().or(Step {})
+fn finish_stream(stream_id: String): Step throws VoiceError = native("live::finish", { stream_id }, 30000).read<Step>().or(Step {})
+fn forget_stream(stream_id: String) { native("live::forget", { stream_id }, 5000) ?> { _ => {} } }
+fn close_stream(stream_id: String) { native("live::close", { stream_id }, 5000) ?> { _ => {} } }
+/// The models leave memory, since one of them changed or nobody used them for a while.
+fn forget_idle_models() {
+  const idle = Used.get("last").map(t => uptime() - t).or(0)
+  if config.unload_after_minutes == 0 || idle < config.unload_after_minutes * 60000 { return }
+  Used.delete("last")
+  forget_models()
+}
+fn forget_models() { native("models::unload", {}, 10000) ?> { _ => {} } }
+
+test "what Whisper writes of a sound that is none is no word" {
+  const t = Transcript { text: "", segments: [{ segment: 0, text: " [Music]" }, { segment: 1, text: "Hello" }, { segment: 2, text: "(door closes)." }], duration_secs: 1.0 }
+  expect words_said(t) == "Hello"
+}

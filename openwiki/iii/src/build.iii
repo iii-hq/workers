@@ -74,6 +74,7 @@ fn build(id: String, url: String, model: String, ref: String, steer: Json?) thro
   // Who set a schedule meanwhile keeps it.
   const before = wiki(id)
   save_wiki(Wiki { ..done, updated_at: stamp(), generating: false, content_hash: content_hash(id), refresh_schedule: before.then(w => w.refresh_schedule).filter(s => s != "").or(words(config.refresh_default)), last_refresh_at: before.then(w => w.last_refresh_at) })
+  apply_schedule(id, wiki(id).then(w => w.refresh_schedule).or("off"))
   save_status(id, Status { phase: "ready", progress: 1.0, message: "Wiki ready" })
   note(id, "Wiki ready.")
   lint_of(id) ?> { Ok(l) => if !l.issues.is_empty() { note(id, "lint: ${l.issues.len()} issue(s) flagged") } else {}, Err(e) => note(id, "lint skipped: ${e.message}") }
@@ -221,7 +222,8 @@ fn start() {
 fn clean_up() {
   const all = all_wikis() ?> { Ok(a) => a, Err(e) => { log.warn("what a restart cut off was not looked at", { error: e.message }); return } }
   for w in all {
-    w.refresh_schedule.filter(s => cron_of(s) == None && s != "off" && s != "") ?> { Some(s) => log.warn("this schedule does not run: only the named ones do", { id: w.id, schedule: s }), None => {} }
+    // Observers live as long as this worker, so what is stored is observed again.
+    if Clocks.get(w.id) == None { apply_schedule(w.id, w.refresh_schedule.or("off")) }
     if !w.generating || Running.get(w.id) != None { continue }
     give_up(w) ?> { Ok(_) => {}, Err(e) => log.warn("a wiki that was cut off stays marked", { id: w.id, error: e.message }) }
   }

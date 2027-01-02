@@ -1,0 +1,198 @@
+// Where the pages of a crawl go besides its answer: to whoever observes it, one after the other, and into a store that browser::crawl::items reads.
+
+const MOST_CRAWL_OBSERVERS = 64
+/// How long the function of one observer may take.
+const HEARD_WITHIN = 5000
+const LONGEST_CRAWL_ID = 256
+
+type CrawlStats = { crawled: Int, items: Int, errors: Int, stopped: String }
+/// What `browser::on-crawl-item` tells.
+type CrawlEvent = { crawl_id: String, event: String, seq: Int, item: Json?, truncated: Bool?, stats: CrawlStats?, retained: Int?, dropped_events: Int? }
+
+/// One page of a browser::crawl was crawled (event: item, in seq order), or the crawl ended (event: done). Its handler returns the CrawlItemEvent it is called with. Args { crawl_id? }: observe with the crawl_id before calling browser::crawl; without it, every crawl. The worker delivers each call itself: every matching target receives the CrawlItemEvent and has 5 s to answer, and the call returns null once each target answered or timed out. The crawl awaits every call, so a slow target slows the crawl. Missed items are read back with browser::crawl::items. Private: only the browser worker calls it.
+export event on_crawl_item as "on-crawl-item"(
+  crawl_id: String,
+  /// `item` for one crawled page, `done` once when the crawl ended.
+  event: String,
+  /// 1-based position in the crawl. Items carry 1..=n in completion order; `done` carries n + 1. A gap means a dropped event: read the missing positions with `browser::crawl::items`.
+  seq: Int,
+  /// `item` only: the crawl item, page-derived fields cut to 64 KiB.
+  item: Json?,
+  /// `item` only: true when `item` was cut; the full one is retained.
+  truncated: Bool?,
+  /// `done` only: the crawl's final `stats`.
+  stats: CrawlStats?,
+  /// `done` only: items retained for `browser::crawl::items`.
+  retained: Int?,
+  /// `done` only: item events whose call of `browser::on-crawl-item` failed.
+  dropped_events: Int?,
+) for (
+  /// Only this crawl's events (the `crawl_id` passed to, or returned as `crawl.id` by, `browser::crawl`).
+  crawl_id: String?,
+) if asked.crawl_id.or(crawl_id) == crawl_id
+joins (id, asked) => {
+  admit_crawl_observer(id, asked.crawl_id)
+  log.info("crawl-item observer added", { observer_id: id })
+}
+leaves (id, asked) => {
+  CrawlObservers.delete(id)
+  log.info("crawl-item observer removed", { observer_id: id })
+}
+
+enum CrawlObserverRefused {
+  WrongCrawl "INVALID_ARGS" { why: String } says "browser::on-crawl-item: ${why}"
+  TooManyWatch "OBSERVER_LIMIT" says "too many browser::on-crawl-item observers (max 64); dispose unused ones"
+}
+type CrawlObserver = { id: String, crawl_id: String? }
+resource CrawlObservers = memory<CrawlObserver>() aside
+fn admit_crawl_observer(id: String, crawl_id: String?) throws CrawlObserverRefused {
+  crawl_id.then(c => wrong_crawl_id(c)) ?> { Some(why) => throw WrongCrawl { why }, None => {} }
+  if CrawlObservers.get(id) == None && CrawlObservers.list().len() >= MOST_CRAWL_OBSERVERS { throw TooManyWatch }
+  CrawlObservers.set(id, { id, crawl_id })
+}
+fn wrong_crawl_id(id: String): String? = if id == "" { Some("`crawl_id` must not be empty") } else if id.len() > LONGEST_CRAWL_ID { Some("`crawl_id` is longer than 256 bytes") } else { None }
+
+/// Waits until everyone who observes this crawl has answered, so that they get its pages in order and a slow one holds it back.
+fn tell_crawl(e: CrawlEvent) {
+  const running = CrawlObservers.list().filter(o => o.crawl_id.or(e.crawl_id) == e.crawl_id).map(o => spawn tell_one_of(o.id, e))
+  for r in running { r.join() }
+}
+fn tell_one_of(observer_id: String, e: CrawlEvent) {
+  call("browser::on-crawl-item", e) with { through: observer_id, timeout: HEARD_WITHIN } ?> { Ok(_) => {}, Err(why) => log.debug("crawl-item delivery failed", { observer_id, error: why.message }) }
+}
+fn tell_item(crawl_id: String, seq: Int, item: PageAnswer) {
+  if !CrawlObservers.list().any(o => o.crawl_id.or(crawl_id) == crawl_id) { return }
+  const held = held_to(item, SAFE_ROOM)
+  tell_crawl({ crawl_id, event: "item", seq, item: Some(held), truncated: Some(held != item) })
+}
+
+// ── the store
+
+type KeptCrawl = {
+  id: String,
+  /// Always the first ones of the crawl: after one that did not fit none is kept.
+  count: Int,
+  size: Int,
+  started: Int,
+  finished: Int?,
+  truncated: Bool,
+  stats: CrawlStats?,
+}
+type KeptItem = { item: Json, size: Int }
+resource KeptCrawls = memory<KeptCrawl>() aside
+/// By crawl, under the number of the item.
+resource KeptItems = groups<KeptItem>() aside
+const MOST_CRAWLS = 32
+const CRAWLS_KEPT = 3600000
+const MOST_OF_A_CRAWL = 33554432
+const MOST_OF_ALL_CRAWLS = 134217728
+
+fn forget_crawl(c: KeptCrawl) {
+  for n in 1..c.count + 1 { KeptItems.delete(c.id, "${n}") }
+  KeptCrawls.delete(c.id)
+}
+fn forget_old_crawls() {
+  for c in KeptCrawls.list() { if c.finished.map(f => uptime() - f >= CRAWLS_KEPT).or(false) { forget_crawl(c) } }
+}
+/// Makes room with the crawl that ended first. False when all are still running.
+fn forget_one_crawl(): Bool {
+  forget_crawl(KeptCrawls.list().filter(c => c.finished != None).min_by(c => c.finished.or(0)) ?> { Some(c) => c, None => return false })
+  return true
+}
+fn begin_crawl(id: String) throws BrowserError {
+  forget_old_crawls()
+  KeptCrawls.get(id) ?> {
+    Some(c) => {
+      if c.finished == None { throw failed("crawl_id `${id}` is already running; pick another crawl_id") }
+      forget_crawl(c)
+    }
+    None => {}
+  }
+  // When every one is running, one more may: the sizes still hold.
+  while KeptCrawls.list().len() >= MOST_CRAWLS && forget_one_crawl() {}
+  KeptCrawls.set(id, { id, count: 0, size: 0, started: uptime(), finished: None, truncated: false, stats: None })
+}
+fn kept_size(): Int = KeptCrawls.list().map(c => c.size).sum()
+fn keep_item(id: String, item: Json) {
+  const size = item.text().len()
+  const c = KeptCrawls.get(id) ?> { Some(c) => c, None => return }
+  if c.truncated || c.size + size > MOST_OF_A_CRAWL { return KeptCrawls.set(id, { ..c, truncated: true }) }
+  while kept_size() + size > MOST_OF_ALL_CRAWLS && forget_one_crawl() {}
+  if kept_size() + size > MOST_OF_ALL_CRAWLS { return KeptCrawls.set(id, { ..c, truncated: true }) }
+  KeptItems.set(id, "${c.count + 1}", { item, size })
+  KeptCrawls.set(id, { ..c, count: c.count + 1, size: c.size + size })
+}
+/// Without `stats` the crawl was given up. Gives how many items were kept.
+fn finish_crawl(id: String, stats: CrawlStats?): Int {
+  const c = KeptCrawls.get(id) ?> { Some(c) => c, None => return 0 }
+  KeptCrawls.set(id, { ..c, finished: Some(uptime()), stats })
+  return c.count
+}
+
+const MOST_ON_A_PAGE = 100
+const PAGE_SIZE = 4194304
+/// Page through every item a recent browser::crawl retained (by crawl.id, in seq order).
+export fn crawl_items as "crawl::items"(
+  /// crawl.id from browser::crawl
+  crawl_id: String,
+  /// return items with seq greater than this (default 0); pass next_after to continue
+  after: Int?,
+  /// items per page, 1-100 (default 20)
+  limit: Int?,
+  ..
+): {
+  crawl_id: String,
+  /// retained items in crawl order; seq matches the browser::on-crawl-item events
+  items: { seq: Int, item: Json }[],
+  /// present when more retained items follow
+  next_after: Int?,
+  retained: Int,
+  /// the crawl is still in progress
+  running: Bool,
+  /// a retention cap was hit; items after the retained ones were not kept
+  truncated: Bool,
+  /// the crawl's final stats, once it finished
+  stats: CrawlStats?,
+} throws BrowserError {
+  const start = after.or(0)
+  if start < 0 { throw failed("`after` must be a non-negative integer (a seq)") }
+  if limit.or(1) < 1 { throw failed("`limit` must be an integer from 1 to 100") }
+  forget_old_crawls()
+  const c = KeptCrawls.get(crawl_id) ?> { Some(c) => c, None => throw failed("unknown or expired crawl_id `${crawl_id}`: crawls are retained in memory for 3600 s after they finish (at most 32 crawls) and not across worker restarts") }
+  let items: { seq: Int, item: Json }[] = []
+  let size = 0
+  let next = start
+  while next < c.count && items.len() < min(limit.or(20), MOST_ON_A_PAGE) {
+    const k = KeptItems.get(crawl_id, "${next + 1}") ?> { Some(k) => k, None => break }
+    // One always fits, however large it is.
+    if items.len() > 0 && size + k.size > PAGE_SIZE { break }
+    size += k.size
+    next += 1
+    items.push({ seq: next, item: k.item })
+  }
+  return { crawl_id, items, next_after: if next < c.count { Some(next) } else { None }, retained: c.count, running: c.finished == None, truncated: c.truncated, stats: c.stats }
+}
+
+test "the store of crawls gives pages, and forgets the oldest that ended" {
+  begin_crawl("a")
+  expect begin_crawl("a") throws Failed
+  for i in 0..5 { keep_item("a", { n: i }) }
+  const one = crawl_items("a", None, Some(2))
+  expect one.items.map(i => i.seq) == [1, 2] && one.next_after == Some(2) && one.running && one.retained == 5
+  const rest = crawl_items("a", Some(2), None)
+  expect rest.items.map(i => i.seq) == [3, 4, 5] && rest.next_after == None
+  keep_item("a", "x".repeat(MOST_OF_A_CRAWL))
+  keep_item("a", 1)
+  expect finish_crawl("a", None) == 5
+  expect crawl_items("a", Some(9), None).truncated
+  expect crawl_items("a", Some(-1), None) throws Failed
+  for i in 0..MOST_CRAWLS { begin_crawl("r${i}") }
+  expect crawl_items("a", None, None) throws Failed
+  expect crawl_items("r0", None, None).running
+}
+test "who may observe crawls" {
+  expect admit_crawl_observer("o", Some("")) throws WrongCrawl
+  for i in 0..64 { admit_crawl_observer("o${i}", None) }
+  admit_crawl_observer("o1", Some("c"))
+  expect admit_crawl_observer("p", None) throws TooManyWatch
+}

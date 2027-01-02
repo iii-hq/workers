@@ -1,0 +1,108 @@
+// git, gh and the files of the person's folders. Programs run through `shell::program::run`, which nobody can observe: a remote's
+// address and a compose file can carry a secret.
+
+resource Disk = folder("/")
+/// The most of a program's run, for what reads and for what goes to GitHub.
+const PROGRAM_WITHIN = 600000
+/// The largest file that is read whole.
+const MOST_FILE = 4194304
+
+type Ran = { code: Int?, out: String, err: String, timed_out: Bool }
+fn run_program(program: String, args: String[], cwd: String?, missing: String, within: Int = PROGRAM_WITHIN): Ran throws No {
+  const said: Json = call("shell::program::run", { program, args, cwd, env: { GIT_TERMINAL_PROMPT: "0" }, timeout_ms: within }) with { timeout: within + 5000 } ?> {
+    Ok(v) => v
+    Err(e) => throw no(trouble(missing, "could not start `${program}`: ${cut(e.message, 300)}"))
+  }
+  if said.get("stdout_truncated").then(t => t.bool()).or(false) { throw no(trouble("GIT_FAILED", "${program} said more than can be read here.")) }
+  return { code: said.get("exit_code").then(c => c.int()), out: text_at(said, "stdout").or(""), err: text_at(said, "stderr").or(""), timed_out: said.get("timed_out").then(t => t.bool()).or(false) }
+}
+fn must_run(program: String, args: String[], cwd: String, code: String, missing: String): String throws No {
+  const r = run_program(program, args, Some(cwd), missing)
+  if r.code == Some(0) { return r.out }
+  const why = if r.err.trim() == "" { r.out.trim() } else { r.err.trim() }
+  throw no(trouble(code, cut("${program} ${args.find(a => !a.starts_with("-")).or("")}: ${why}", 2048)))
+}
+fn git(cwd: String, args: String[]): String throws No = must_run("git", args, cwd, "GIT_FAILED", "TOOL_MISSING")
+fn gh(cwd: String, args: String[]): String throws No = must_run(config.gh_bin, args, cwd, "GH_FAILED", "GH_FAILED")
+/// What git says, without the line's end; None when it does not.
+fn git_word(cwd: String, args: String[]): String? = git(cwd, args) ?> { Ok(t) => Some(t.trim()).filter(w => w != ""), Err(_) => None }
+fn git_ok(cwd: String, args: String[]): Bool = run_program("git", args, Some(cwd), "TOOL_MISSING") ?> { Ok(r) => r.code == Some(0), Err(_) => false }
+
+fn on_disk(path: String): File = Disk.at(path.replace_match("^/+", m => ""))
+fn is_dir(path: String): Bool = path.starts_with("/") && (on_disk(path).info() ?> { Ok(i) => i.map(i => i.kind == Folder).or(false), Err(_) => on_disk("${path}/.").exists() })
+fn is_there(path: String): Bool = path.starts_with("/") && on_disk(path).exists()
+/// The path itself, without links.
+fn real_path(path: String): String? = if path.starts_with("/") { on_disk(path).real() ?> { Ok(f) => Some(f.path), Err(_) => None } } else { None }
+fn same_path(a: String, b: String): Bool = a == b || real_path(a).or(a) == real_path(b).or(b)
+fn base_name(path: String): String = path.split("/").filter(p => p != "").last().or("")
+fn parent_of(path: String): String? {
+  const at = path.replace_match("/+$", m => "").last_index_of("/")?
+  return Some(if at == 0 { "/" } else { path.slice(0, at) })
+}
+fn join_path(folder: String, name: String): String = if folder == "/" { "/${name}" } else { "${folder}/${name}" }
+/// Also behind a link. A pipe is not one: reading it can wait for ever, or ask the person something.
+fn is_plain_file(path: String): Bool = real_path(path).map(p => on_disk(p).info() ?> { Ok(i) => i.map(i => i.kind == Plain).or(false), Err(_) => false }).or(false)
+/// A file's text when it is a plain file that is not too long.
+fn text_of(path: String): String? {
+  const f = on_disk(path)
+  const info = (f.info() ?> { Ok(i) => i, Err(_) => None })?
+  if info.size > MOST_FILE || !is_plain_file(path) { return None }
+  return f.read_text() ?> { Ok(t) => Some(t), Err(_) => None }
+}
+fn home_folder(): String throws No = env("HOME").then(h => real_path(h)) ?> { Some(h) => h, None => throw invalid("no home folder") }
+fn under_home(path: String): String {
+  const home = env("HOME").or("")
+  return if home == "" { path } else if path == "~" { home } else if path.starts_with("~/") { "${home}/${path.slice(2, path.len())}" } else { path }
+}
+
+/// `owner/name` when a remote is on GitHub: iii cloud builds only from there.
+fn parse_remote(url: String): String? {
+  const web = url.trim().find_match(r"^(?<scheme>(?i)https?|ssh|git|git\+ssh)://(?<host>[^/]*)/(?<path>.*)$")
+  const short = if url.contains("://") { None } else { url.trim().find_match("^(?<host>[^:]*):(?<path>.*)$") }
+  const host_ = (web ?> { Some(w) => Some(w.host), None => short.map(s => s.host) })?.lower().split("@").last().or("")
+  const port = host_.contains(":")
+  if port && !host_.matches("^[^:]*:[0-9]*$") { return None }
+  const host = host_.before(":")
+  const ssh = web.map(w => w.scheme.lower().ends_with("ssh")).or(true)
+  if !["github.com", "www.github.com"].contains(host) && !(ssh && (host == "ssh.github.com" || host.starts_with("github.com-") || host.starts_with("github-"))) { return None }
+  const path = (web ?> { Some(w) => Some(w.path), None => short.map(s => s.path) })?
+  const m = path.replace_match("/+$", m => "").replace_match("[.]git$", m => "").find_match(r"^(?<owner>[^/\s]+)/(?<name>[^/\s]+)$")?
+  return Some("${m.owner}/${m.name}")
+}
+fn without_sign_in(url: String): String = url.replace_match("^(?<scheme>[^:/]*://)[^/]*@", m => m.scheme)
+fn has_repository(dir: String, repository: String): Bool = is_dir(dir) && git_word(dir, ["config", "--get", "remote.origin.url"]).then(u => parse_remote(u)).map(r => r.lower() == repository.lower()).or(false)
+
+// ── compose files
+
+type ComposeFacts = { workers: Int?, has_cloud_block: Bool }
+/// A path that stays in its repository.
+fn is_confined(path: String): Bool = !path.contains("\\") && !path.starts_with("/") && !path.split("/").contains("..")
+fn is_manifest_path(path: String): Bool = base_name(path).matches("^worker-compose.*[.]yaml$") && path.len() <= 1024 && !path.matches(r"\p{Cc}") && !path.split("/").any(p => p == "" || p == "." || p == "..")
+fn compose_of(root: String, path: String): Json? = if is_confined(path) { text_of(join_path(root, path)).then(t => t.yaml()).filter(j => j.get("containers") != None || j.get("cloud") != None) } else { None }
+fn compose_facts(root: String, path: String): ComposeFacts = compose_of(root, path) ?> {
+  Some(j) => { workers: Some(j.get("containers").map(c => c ?> { Object(all) => all.len(), _ => 0 }).or(0)), has_cloud_block: j.get("cloud").filter(c => c != null) != None }
+  None => { workers: None, has_cloud_block: false }
+}
+/// The tracked compose files that declare `containers:`, the ones that look like a test last.
+fn compose_files(worktree: String): String[] {
+  const all = git(worktree, ["ls-files", "-z", "--", "*compose*.yaml", "*compose*.yml"]) ?> { Ok(t) => t.split("\u{0}"), Err(_) => { return [] } }
+  let files = all.filter(f => f != "" && text_of(join_path(worktree, f)).map(t => t.matches(r"(^|\n)containers:")).or(false))
+  files.sort_by(f => "${if f.lower().matches("(^|/)(test|tests|__tests__|fixtures|examples|e2e)/") { 1 } else { 0 }}${"${f.count("/")}".pad_start(4, "0")}${f}")
+  return files
+}
+fn manifest_choices(root: String): ImportableManifest[] = compose_files(root).map(path => manifest_choice(root, path))
+fn manifest_choice(root: String, path: String): ImportableManifest {
+  const facts = compose_facts(root, path)
+  const choosable = is_manifest_path(path)
+  return { path, choosable, suggested_environment: None, issue: if choosable { None } else { Some("NOT_WORKER_COMPOSE") }, workers: facts.workers, has_cloud_block: facts.has_cloud_block }
+}
+
+test "a remote on GitHub" {
+  for u in ["https://github.com/acme/shop.git", "git@github.com:acme/shop", "ssh://git@ssh.github.com:443/acme/shop.git", "git@github-work:acme/shop.git", "https://ana:pw@www.github.com/acme/shop/"] { expect parse_remote(u) == Some("acme/shop") }
+  for u in ["https://gitlab.com/acme/shop", "file:///acme/shop", "https://github.com/acme", "https://github.com/a/b/c", "https://github.com.evil.test/a/b", "https://github-x/a/b"] { expect parse_remote(u) == None }
+  expect without_sign_in("https://ana:pw@gitlab.com/a") == "https://gitlab.com/a"
+}
+test "paths" {
+  expect parent_of("/a/b") == Some("/a") && parent_of("/a") == Some("/") && base_name("/a/b/") == "b"
+  expect is_manifest_path("apps/worker-compose.dev.yaml") && !is_manifest_path("compose.yaml") && !is_manifest_path("../worker-compose.yaml") && !is_confined("a/../../b")
+}

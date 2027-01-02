@@ -17,7 +17,7 @@ export event on_ask as "on-ask"(
   /// The root session of the asking session's tree (itself for a root session), for an observer's `input.root_session_id` filter. Absent when the harness could not resolve the tree.
   root_session_id: String?,
 ) for ()
-joins (id, _asked) => { refuse_spawning(id) }
+joins (_id, _asked, to) => { refuse_spawn_target(to) }
 
 /// A durable ask was accepted or changed state. Carries the whole entry, and root_session_id when the session tree resolved. For UIs and infrastructure only (filter on input.root_session_id or input.session_id): agents cannot observe it.
 export event on_ask_settled as "on-ask-settled"(
@@ -36,7 +36,7 @@ export event on_ask_settled as "on-ask-settled"(
   /// The root session of the asking session's tree (itself for a root session), for an observer's `input.root_session_id` filter. Absent when the harness could not resolve the tree.
   root_session_id: String?,
 ) for ()
-joins (id, _asked) => { refuse_spawning(id) }
+joins (_id, _asked, to) => { refuse_spawn_target(to) }
 
 /// The worker an answered card's answer went to reported how it is reaching its agent: relay.state applying, applied or failed (with attach, the command that opens the agent's terminal). Not a second settle: harness::on-ask-settled stays once per card. For UIs and infrastructure only (filter on input.root_session_id or input.session_id): agents cannot observe it.
 export event on_ask_relay as "on-ask-relay"(
@@ -46,7 +46,7 @@ export event on_ask_relay as "on-ask-relay"(
   /// As on `harness::on-ask`: absent when the tree could not be resolved.
   root_session_id: String?,
 ) for ()
-joins (id, _asked) => { refuse_spawning(id) }
+joins (_id, _asked, to) => { refuse_spawn_target(to) }
 
 fn announce_asked(e: AskEntry) {
   on_ask(
@@ -68,5 +68,12 @@ fn announce_relay(e: AskEntry) {
   e.relay ?> {
     Some(relay) => on_ask_relay(session_id: e.session_id, question_id: e.question_id, relay, root_session_id: ask_root(e.session_id, e.question_id))
     None => {}
+  }
+}
+
+/// A delivery never makes an agent: whoever observes an event of ours with `harness::spawn` as what it runs is refused.
+fn refuse_spawn_target(to: String) throws HarnessError {
+  if to == "harness::spawn" {
+    throw rejected("FORBIDDEN", "harness::spawn is not an observer target: delivery never creates an agent. Spawn children directly and watch what they write.", {})
   }
 }

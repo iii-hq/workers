@@ -14,18 +14,16 @@ export event on_run_completed as "on-run-completed"(
   result_error: String??,
   /// `node '<uid>': <error>` per node that failed in a completed run (a tolerated `on_error: continue` failure); omitted when none.
   failed_nodes: String[]?,
-  /// Told once more, for who came after the end. Only observers of this one run hear it.
-  again: Bool?,
 ) for (
   /// The one run to report; a run that already ended is replayed at once. Omit it to report every run.
   run_id: String?,
-) if asked.run_id == Some(run_id) || asked.run_id == None && again != Some(true)
+) if asked.run_id == Some(run_id) || asked.run_id == None
 joins (id, asked) => {
   asked.run_id ?> {
     Some(wanted) => {
       if !may_exist(wanted) { throw UnknownRun { run_id: wanted } }
       Waiting.set(id, wanted)
-      tell_late(wanted) with { wait: false }
+      tell_late(id, wanted) with { wait: false }
     }
     None => {}
   }
@@ -51,10 +49,9 @@ fn may_exist(run_id: String): Bool {
     }
   }
 }
-/// Tells the end of a run to who began to observe it after that. An event can't go to one observer alone, so all who wait for
-/// this run hear it again. A little later: one hears only what is told after it was let in.
-fn tell_late(run_id: String): Unit {
-  sleep(500)
+/// Tells the end of a run to the one who began to observe it after that. He can only hear it once the engine let him in, which is
+/// a little later than `joins`.
+fn tell_late(id: String, run_id: String): Unit {
   const r = ended_run(run_id) ?> {
     Ok(r) => r ?> { Some(r) => r, None => { return } }
     Err(e) => {
@@ -62,9 +59,23 @@ fn tell_late(run_id: String): Unit {
       return
     }
   }
-  tell(r, true)
-  log.info("replayed the run's end", { run_id })
+  for _ in 0..LET_IN_TRIES {
+    if Waiting.get(id) == None { return }
+    const e = call("workflow::on-run-completed", ended(r)) with { through: id, timeout: 30000 } ?> {
+      Ok(_) => {
+        log.info("replayed the run's end", { run_id })
+        return
+      }
+      Err(e) => e
+    }
+    if e.code != "OBSERVER_NOT_ACTIVE" {
+      log.warn("replay not delivered", { run_id, error: e.message })
+      return
+    }
+    sleep(250)
+  }
 }
+const LET_IN_TRIES = 40
 /// The run when it is over. While it runs, its turn is waited for: a step has it from reading the run until it is told and
 /// stored, so this is before or after that and never between.
 fn ended_run(run_id: String): Run? throws Trouble {
@@ -95,15 +106,15 @@ fn ended(r: Run): Ended = {
   result_error: Some(r.result_error),
   failed_nodes: if r.status == RunStatus.Completed { unless_empty(errors_of(r, [NodeState.Failed])) } else { None },
 }
-fn tell(r: Run, again: Bool): Unit {
+fn tell(r: Run): Unit {
   const e = ended(r)
-  on_run_completed(run_id: e.run_id, status: e.status, acceptance: e.acceptance, loop_ends: e.loop_ends, result: e.result, result_error: e.result_error, failed_nodes: e.failed_nodes, again: only_true(again))
+  on_run_completed(run_id: e.run_id, status: e.status, acceptance: e.acceptance, loop_ends: e.loop_ends, result: e.result, result_error: e.result_error, failed_nodes: e.failed_nodes)
 }
 fn tell_end(r: Run): Unit {
   if r.caller_session_id != None && r.notify == None && !Waiting.list().contains(r.run_id) {
     log.warn("run ended with no observer of its outcome and no notify", { run_id: r.run_id, caller_session_id: r.caller_session_id })
   }
-  tell(r, false)
+  tell(r)
   const n = r.notify.filter(n => n.function_id.trim() != "") ?> { Some(n) => n, None => { return } }
   const queue = n.queue.or("workflow-notify")
   call(n.function_id, ended(r)) with { queue } ?> { Ok(v) => {}, Err(e) => log.warn("notify enqueue failed", { run_id: r.run_id, queue, error: e.message }) }

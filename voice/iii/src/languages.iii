@@ -1,0 +1,164 @@
+// Languages: their tags, and which installed model writes or reads one.
+
+/// The languages that Whisper writes, in its own order, and their names.
+const WHISPER_LANGUAGES = "en:English,zh:Chinese,de:German,es:Spanish,ru:Russian,ko:Korean,fr:French,ja:Japanese,pt:Portuguese,tr:Turkish,pl:Polish,ca:Catalan,nl:Dutch,ar:Arabic,sv:Swedish,it:Italian,id:Indonesian,hi:Hindi,fi:Finnish,vi:Vietnamese,he:Hebrew,uk:Ukrainian,el:Greek,ms:Malay,cs:Czech,ro:Romanian,da:Danish,hu:Hungarian,ta:Tamil,no:Norwegian,th:Thai,ur:Urdu,hr:Croatian,bg:Bulgarian,lt:Lithuanian,la:Latin,mi:Maori,ml:Malayalam,cy:Welsh,sk:Slovak,te:Telugu,fa:Persian,lv:Latvian,bn:Bengali,sr:Serbian,az:Azerbaijani,sl:Slovenian,kn:Kannada,et:Estonian,mk:Macedonian,br:Breton,eu:Basque,is:Icelandic,hy:Armenian,ne:Nepali,mn:Mongolian,bs:Bosnian,kk:Kazakh,sq:Albanian,sw:Swahili,gl:Galician,mr:Marathi,pa:Punjabi,si:Sinhala,km:Khmer,sn:Shona,yo:Yoruba,so:Somali,af:Afrikaans,oc:Occitan,ka:Georgian,be:Belarusian,tg:Tajik,sd:Sindhi,gu:Gujarati,am:Amharic,yi:Yiddish,lo:Lao,uz:Uzbek,fo:Faroese,ht:Haitian Creole,ps:Pashto,tk:Turkmen,nn:Nynorsk,mt:Maltese,sa:Sanskrit,lb:Luxembourgish,my:Myanmar,bo:Tibetan,tl:Tagalog,mg:Malagasy,as:Assamese,tt:Tatar,haw:Hawaiian,ln:Lingala,ha:Hausa,ba:Bashkir,jw:Javanese,su:Sundanese,yue:Cantonese"
+fn whisper_codes(): String[] = WHISPER_LANGUAGES.split(",").map(l => l.before(":"))
+fn whisper_name(code: String): String? = WHISPER_LANGUAGES.split(",").find(l => l.before(":") == code).map(l => l.after(":"))
+fn named(tag: String): String = whisper_name(primary(tag)).or(tag)
+fn primary(tag: String): String = tag.before("-").lower()
+/// The language that was asked for, as a tag. None: any.
+fn tag_of(language: String?): String? throws VoiceError {
+  const tag = language.or("").trim().replace("_", "-")
+  if tag == "" || tag.lower() == "auto" { return None }
+  if tag.len() > 35 || !tag.matches("^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$") { throw Said { why: "`language` must be a BCP-47 tag such as `en` or `pt-BR`" } }
+  return Some(tag)
+}
+/// 2: the tag itself, 1: another country of its language, 0: another language.
+fn closeness(languages: String[], tag: String): Int = if languages.any(l => l.lower() == tag.lower()) { 2 } else if languages.any(l => primary(l) == primary(tag)) { 1 } else { 0 }
+/// `pt-BR` of a tag that names a country. No region stands behind a variant (`de-1901`) or a letter alone (`en-u-ca-gregory`).
+fn with_region(asked: String): String? {
+  const tag = tag_of(Some(asked)) ?> { Ok(Some(t)) => t, _ => { return None } }
+  for part in tag.split("-").skip(1) {
+    if part.matches("^([A-Za-z]{2}|[0-9]{3})$") { return Some("${primary(tag)}-${part.upper()}") }
+    if part.len() == 1 || part.len() > 4 || part.matches("^[0-9].{3}$") { return None }
+  }
+  return None
+}
+/// The country that was chosen for the language of a text.
+fn accent_for(language: String?): String? {
+  const tag = tag_of(language) ?> { Ok(Some(t)) => t, _ => { return None } }
+  return config.tts.accents.or([]).find(a => primary(a) == primary(tag)).then(a => with_region(a))
+}
+
+const WHERE = "Say yes to it, or choose another, in Voice's setup."
+fn offer_of(m: ModelSpec): ModelOffer = { id: m.id, name: m.name, size_bytes: size_of(m) }
+fn missing(language: String, m: ModelSpec): Problem = {
+  code: "model_missing", language, model: offer_of(m), size_bytes: size_of(m), ways_out: [WayOut::Download, WayOut::Choose],
+  message: "${m.name} is not on this engine yet. It takes a download of ${said(size_of(m))}. ${WHERE}",
+}
+fn nothing_does(what: String, language: String, m: ModelSpec): Problem = {
+  ..missing(language, m),
+  message: "Nothing on this engine ${what} yet. ${m.name} would, with a download of ${said(size_of(m))}. ${WHERE}",
+}
+fn unsupported(message: String, language: String): Problem = { code: "language_unsupported", message, language, ways_out: [WayOut::Choose] }
+
+/// Who writes: the settings, with the models that are there for this language.
+type Writer = { backend: SttBackend, final_model: String, whisper_model: String }
+type Plan = {
+  /// The streaming model shows words as they are said.
+  live: Bool,
+  writer: Writer,
+}
+type Found = { writer: Writer?, problem: Problem? }
+fn set_writer(): Writer = { backend: config.stt.backend, final_model: config.stt.final_model, whisper_model: stt_whisper_cpp().model }
+fn whisper_writes(tag: String): Bool = whisper_name(primary(tag)) != None
+
+fn writer_for(tag: String, there: String[]): Found = config.stt.backend ?> {
+  Local => local_writer(tag, there)
+  WhisperCpp => if !whisper_writes(tag) {
+    { problem: unsupported("Whisper does not write ${named(tag)}.", tag) }
+  } else {
+    // A file of the person's own is checked when it loads.
+    find_model(stt_whisper_cpp().model).filter(m => !there.contains(m.id)) ?> { Some(m) => { problem: missing(tag, m) }, None => { writer: set_writer() } }
+  }
+  // The service knows its own languages; nobody writes for `off`.
+  _ => { writer: set_writer() }
+}
+fn local_writer(tag: String, there: String[]): Found {
+  const able = catalog().filter(m => m.kind == ModelKind::OfflineNemoTransducer && closeness(m.languages, tag) > 0)
+  const configured = able.find(m => m.id == config.stt.final_model)
+  const second = first_model(configured.filter(m => there.contains(m.id)), able.find(m => there.contains(m.id)))
+  second ?> { Some(m) => { return { writer: { ..set_writer(), final_model: m.id } } }, None => {} }
+  if whisper_writes(tag) {
+    const order = [stt_whisper_cpp().model, "whisper-small", "whisper-large-v3-turbo", "whisper-medium", "whisper-base", "whisper-tiny"]
+    const found = order.map(id => find_model(id)).compact().find(m => m.kind == ModelKind::WhisperGgml && there.contains(m.id))
+    found ?> { Some(m) => { return { writer: { ..set_writer(), backend: SttBackend::WhisperCpp, whisper_model: m.id } } }, None => {} }
+  }
+  // The default nobody picked is not what a chooser offers.
+  const own = configured.filter(m => config.stt.chosen.or(false) || m.id != "parakeet-tdt-0.6b-v2")
+  const offer = first_model(first_model(own, able.find(m => m.id == "parakeet-tdt-0.6b-v3")), find_model("whisper-small").filter(_ => whisper_writes(tag)))
+  return offer ?> {
+    Some(m) => { problem: nothing_does("writes ${named(tag)}", tag, m) }
+    None => { problem: unsupported("No model of the engine writes ${named(tag)}. A service may.", tag) }
+  }
+}
+fn first_model(a: ModelSpec?, b: ModelSpec?): ModelSpec? = if a != None { a } else { b }
+fn installed_models(): String[] = catalog().filter(m => is_installed(m)).map(m => m.id)
+/// The service that shows words as they are said: the one that listens, when it was asked to.
+fn live_service(): String? {
+  const from = config.stt.live_words_from.or("").trim()
+  const model = stt_router().model.trim()
+  if !from.starts_with("service:") || !model.contains("::") || !config.stt.live_words || config.stt.backend != SttBackend::Router { return None }
+  return Some(model.before("::")).filter(p => from == "service:${p}")
+}
+fn plan_for(language: String?, there: String[]): { plan: Plan?, problem: Problem? } throws Never {
+  const local = config.stt.backend == SttBackend::Local
+  const alone = local && config.stt.final_model.trim() == ""
+  const streaming = find_model(config.stt.model).filter(m => m.kind == ModelKind::StreamingTransducer && there.contains(m.id))
+  const live = (config.stt.live_words && live_service() == None || alone) && streaming.filter(m => language.map(t => closeness(m.languages, t) > 0).or(true)) != None
+  if !local && config.stt.backend != SttBackend::WhisperCpp || live && alone { return { plan: { live, writer: set_writer() } } }
+  const tag = language.or("en")
+  let found = writer_for(tag, there)
+  // The smallest Whisper is here to tell languages apart. It never writes English in place of a model for it.
+  const detector = local && primary(tag) == "en" && found.writer.map(w => w.backend == SttBackend::WhisperCpp && w.whisper_model == "whisper-tiny").or(false)
+  if detector { found = writer_for(tag, there.filter(id => id != "whisper-tiny")) }
+  found.writer ?> { Some(writer) => { return { plan: { live, writer } } }, None => {} }
+  if live { return { plan: { live, writer: { ..set_writer(), backend: SttBackend::Local, final_model: "" } } } }
+  const problem = found.problem ?> { Some(p) => p, None => { return {} } }
+  const nobody_chose = !listening_is_set() && (language == None || plan_for(None, there).plan == None)
+  problem.model.filter(_ => nobody_chose) ?> {
+    Some(m) => {
+      const message = "Nobody writes what you say on this engine yet. Choose who does in Voice's setup: ${m.name}, a download of ${said(m.size_bytes)}, or another."
+      return { problem: { ..problem, message, ways_out: [WayOut::Choose] } }
+    }
+    None => { return { problem } }
+  }
+}
+fn listening_is_set(): Bool {
+  const as_one = config.setup_completed && !config.stt.chosen.or(false) && !config.tts.chosen.or(false)
+  return config.stt.backend != SttBackend::Local || config.stt.chosen.or(false) || as_one || config.stt.model != "zipformer-en-20m" || config.stt.final_model != "parakeet-tdt-0.6b-v2"
+}
+
+/// The best voice of Piper for a tag: one that is there, of the same country, the configured one, one of those that lead, a medium one.
+fn voice_for(tag: String, there: String[]): ModelSpec? {
+  let best: ModelSpec? = None
+  let held = -1
+  for m in catalog().filter(m => m.kind == ModelKind::PiperOnnx) {
+    const close = closeness(m.languages, tag)
+    if close == 0 { continue }
+    const leads = ["piper-en-us-amy-medium", "piper-de-de-thorsten-medium", "piper-fr-fr-siwis-medium"].contains(m.id)
+    const rank = bit(there.contains(m.id)) * 32 + close * 8 + bit(m.id == tts_piper().model.trim()) * 4 + bit(leads) * 2 + bit(m.id.ends_with("-medium"))
+    if rank > held { best = Some(m); held = rank }
+  }
+  return best
+}
+fn bit(b: Bool): Int = if b { 1 } else { 0 }
+fn piper_voice(id: String): ModelSpec? = find_model(id.trim()).filter(m => m.kind == ModelKind::PiperOnnx)
+/// The voice of Piper that reads: the one that was asked for, or an installed one of the language.
+fn reader_for(voice: String?, language: String?, there: String[]): String throws VoiceError {
+  voice.then(v => piper_voice(v)) ?> {
+    Some(m) if there.contains(m.id) => { return m.id }
+    Some(m) => throw refusal(missing(language.or(m.languages.first().or("")), m))
+    None => {}
+  }
+  const tag = language ?> { Some(t) => t, None => { return tts_piper().model } }
+  const configured = piper_voice(tts_piper().model).filter(m => closeness(m.languages, tag) > 0)
+  configured.filter(m => there.contains(m.id)) ?> { Some(_) => { return tts_piper().model }, None => {} }
+  const nearest = voice_for(tag, there)
+  nearest.filter(m => there.contains(m.id)) ?> { Some(m) => { return m.id }, None => {} }
+  first_model(configured, nearest) ?> {
+    Some(m) => throw refusal(nothing_does("reads ${named(tag)}", tag, m))
+    None => throw refusal(unsupported("No voice of Piper reads ${named(tag)}.", tag))
+  }
+}
+
+test "tags are checked and their language found" {
+  expect tag_of(Some("pt_BR")) == Some("pt-BR") && tag_of(Some(" auto ")) == None && primary("PT-br") == "pt"
+  expect with_region("pt-Latn-br") == Some("pt-BR") && with_region("de-1901") == None && with_region("en-u-ca-gregory") == None
+}
+test "a language goes to the model that writes it" {
+  expect plan_for(Some("pt"), ["parakeet-tdt-0.6b-v3"]).plan.map(p => p.writer.final_model) == Some("parakeet-tdt-0.6b-v3")
+  expect plan_for(Some("ja"), ["whisper-base"]).plan.map(p => p.writer.whisper_model) == Some("whisper-base")
+  expect plan_for(Some("en"), ["whisper-tiny"]).problem.map(p => p.code) == Some("model_missing")
+  expect plan_for(None, []).problem.map(p => p.ways_out) == Some(Some([WayOut::Choose]))
+}

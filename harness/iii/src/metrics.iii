@@ -1,0 +1,358 @@
+// `harness::metrics`: what the models of a session tree used and how its calls ended, read from the transcripts, and what the engine's
+// traces say of it. Not `complete`: the answer is how far a tree that still runs has come.
+
+/// What the steps one model generated used.
+type ModelSpent = {
+  provider: String,
+  model: String,
+  /// Model steps (assistant messages) this model generated.
+  turns: Int,
+  function_calls: Int,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  input_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  output_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  cache_read_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  cache_write_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  reasoning_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  cost_usd: Float??,
+  /// Generations stored with no usage at all: a stream cut before the provider reported, a request refused before a provider saw it, or one still streaming. The transcript does not say which, so none counts as zero: while this is non-zero every counter is a lower bound. Absent when zero.
+  unreported_generations: Int?,
+}
+type TreeSpent = {
+  sessions: Int,
+  turns: Int,
+  function_calls: Int,
+  function_call_errors: Int,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  input_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  output_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  cache_read_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  cache_write_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  reasoning_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  cost_usd: Float??,
+  /// Generations stored with no usage at all: a stream cut before the provider reported, a request refused before a provider saw it, or one still streaming. The transcript does not say which, so none counts as zero: while this is non-zero every counter is a lower bound. Absent when zero.
+  unreported_generations: Int?,
+  /// The same counters per model that generated a step, ordered by provider then model. Absent when nothing generated, and from a harness that predates it.
+  by_model: ModelSpent[]?,
+}
+/// The usage of the history a fork copied. A counter no copied generation reported is 0.
+type ForkedUsage = {
+  /// Model steps in the copied history.
+  turns: Int, function_calls: Int, input_tokens: Int, output_tokens: Int, cache_read_tokens: Int, cache_write_tokens: Int, cost_usd: Float,
+}
+type SessionSpent = {
+  session_id: String,
+  parent_session_id: String?,
+  depth: Int,
+  turns: Int,
+  function_calls: Int,
+  function_call_errors: Int,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  input_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  output_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  cache_read_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  cache_write_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  reasoning_tokens: Int??,
+  /// Summed over the generations that reported usage. One of them may lack this counter and is left out; `null` means none reported it or more than one lacked it — never a measured zero, so the key is always present and a reader can tell the two apart. A generation with no usage at all is counted in `unreported_generations` instead and makes this a lower bound.
+  cost_usd: Float??,
+  /// Generations stored with no usage at all: a stream cut before the provider reported, a request refused before a provider saw it, or one still streaming. The transcript does not say which, so none counts as zero: while this is non-zero every counter is a lower bound. Absent when zero.
+  unreported_generations: Int?,
+  /// The same counters per model that generated a step, ordered by provider then model. Absent when nothing generated, and from a harness that predates it.
+  by_model: ModelSpent[]?,
+  /// The session's latest per-generation context snapshot (categories, budget, usage) — absent for sessions that have not generated since snapshots landed.
+  context: ContextSnapshot?,
+  /// For a session `session::fork` created (a side chat): the usage of the history it copied, which its source already counted. The counters above and the tree's `totals` leave it out. Present on every fork, zeros included; absent otherwise and from an older harness (which counted the copied history in the counters).
+  forked: ForkedUsage?,
+}
+type SessionTraces = {
+  session_id: String,
+  parent_session_id: String?,
+  depth: Int,
+  trace_count: Int,
+  span_count: Int,
+  error_span_count: Int,
+  /// Elapsed window from the session's first observed span to its last.
+  duration_ms: Int,
+}
+type TreeTraces = {
+  /// Distinct traces across the root session and all descendants.
+  trace_count: Int,
+  span_count: Int,
+  error_span_count: Int,
+  /// Elapsed window from the first observed span to the last observed span.
+  duration_ms: Int,
+  by_session: SessionTraces[],
+}
+
+// ── the sums
+
+/// `reported`: the generations that had this counter. `missing`: those that had others and not this one.
+type Counted = { value: Float, reported: Int, missing: Int }
+type StepSums = { turns: Int, calls: Int, unreported: Int, input: Counted, output: Counted, cache_read: Counted, cache_write: Counted, reasoning: Counted, cost: Counted }
+type ModelSums = { provider: String, model: String, sums: StepSums }
+/// What a session, or a tree, used. Every field is a sum, so their order does not matter.
+type Spent = { steps: StepSums, errors: Int, models: Map<String, ModelSums> }
+
+fn no_count(): Counted = { value: 0.0, reported: 0, missing: 0 }
+fn no_steps(): StepSums = { turns: 0, calls: 0, unreported: 0, input: no_count(), output: no_count(), cache_read: no_count(), cache_write: no_count(), reasoning: no_count(), cost: no_count() }
+fn nothing_spent(): Spent = { steps: no_steps(), errors: 0, models: map() }
+fn plus_count(a: Counted, b: Counted): Counted = { value: a.value + b.value, reported: a.reported + b.reported, missing: a.missing + b.missing }
+fn plus_steps(a: StepSums, b: StepSums): StepSums = {
+  turns: a.turns + b.turns, calls: a.calls + b.calls, unreported: a.unreported + b.unreported, input: plus_count(a.input, b.input), output: plus_count(a.output, b.output),
+  cache_read: plus_count(a.cache_read, b.cache_read), cache_write: plus_count(a.cache_write, b.cache_write), reasoning: plus_count(a.reasoning, b.reasoning), cost: plus_count(a.cost, b.cost),
+}
+fn plus_model(all: Map<String, ModelSums>, m: ModelSums): Map<String, ModelSums> {
+  let out = all
+  const key = "${m.provider}\n${m.model}"
+  out.set(key, { ..m, sums: plus_steps(out.get(key).map(x => x.sums).or(no_steps()), m.sums) })
+  return out
+}
+fn plus_spent(a: Spent, b: Spent): Spent = { steps: plus_steps(a.steps, b.steps), errors: a.errors + b.errors, models: b.models.values().fold(a.models, (all, m) => plus_model(all, m)) }
+fn counted_one(v: Int?): Counted = counted_cost(v.map(n => float(n)))
+fn counted_cost(v: Float?): Counted = v ?> { Some(x) => { value: x, reported: 1, missing: 0 }, None => { value: 0.0, reported: 0, missing: 1 } }
+/// What one generation reported. No counter at all is unknown spend, and not a gap in each counter.
+fn reported_usage(u: Usage?): StepSums {
+  const given_ = u.filter(x => x.input != None || x.output != None || x.cache_read != None || x.cache_write != None || x.reasoning != None || x.cost_usd != None) ?> { Some(x) => x, None => return { ..no_steps(), unreported: 1 } }
+  return {
+    ..no_steps(), input: counted_one(given_.input), output: counted_one(given_.output), cache_read: counted_one(given_.cache_read), cache_write: counted_one(given_.cache_write), reasoning: counted_one(given_.reasoning),
+    cost: counted_cost(given_.cost_usd),
+  }
+}
+fn with_steps(s: Spent, provider: String, model: String, sums: StepSums): Spent = { ..s, steps: plus_steps(s.steps, sums), models: plus_model(s.models, { provider, model, sums }) }
+fn with_entry(s: Spent, e: LoadedEntry): Spent {
+  const after = e.message ?> {
+    Some(m) => if m.role == Assistant {
+      with_steps(s, m.provider.or(""), m.model.or(""), { ..reported_usage(m.usage), turns: 1, calls: m.content.count(b => b ?> { FunctionCall => true, _ => false }) })
+    } else if m.role == Role::FunctionResult && is_set(m.is_error) { { ..s, errors: s.errors + 1 } } else { s }
+    None => s
+  }
+  if !is_custom(e, SUPERSEDED_GENERATION) { return after }
+  // A generation that another one overwrote was paid for, but its step is counted by the reply that replaced it.
+  const d = custom_data(e)
+  return with_steps(after, d.text_at("provider").or(""), d.text_at("model").or(""), reported_usage(d.get("usage").then(u => u.read<Usage>())))
+}
+fn spent_in(before: Spent, entries: LoadedEntry[]): Spent = entries.fold(before, (s, e) => with_entry(s, e))
+
+/// One generation may lack a counter, and it is still summed: a stream cut before its last count. More than one is a gap, not a sum.
+fn told_cost(c: Counted): Float? = if c.reported > 0 && c.missing <= 1 { Some(c.value) } else { None }
+fn told_count(c: Counted): Int? = told_cost(c).map(v => int(v))
+fn more_than_none(n: Int): Int? = if n == 0 { None } else { Some(n) }
+fn models_told(s: Spent): ModelSpent[]? = some_of(s.models.values().sorted_by(m => m.model).sorted_by(m => m.provider).map(m => ModelSpent {
+  provider: m.provider, model: m.model, turns: m.sums.turns, function_calls: m.sums.calls, input_tokens: Some(told_count(m.sums.input)), output_tokens: Some(told_count(m.sums.output)),
+  cache_read_tokens: Some(told_count(m.sums.cache_read)), cache_write_tokens: Some(told_count(m.sums.cache_write)), reasoning_tokens: Some(told_count(m.sums.reasoning)), cost_usd: Some(told_cost(m.sums.cost)),
+  unreported_generations: more_than_none(m.sums.unreported),
+}))
+fn totals_told(s: Spent, sessions: Int): TreeSpent = {
+  sessions, turns: s.steps.turns, function_calls: s.steps.calls, function_call_errors: s.errors, input_tokens: Some(told_count(s.steps.input)), output_tokens: Some(told_count(s.steps.output)),
+  cache_read_tokens: Some(told_count(s.steps.cache_read)), cache_write_tokens: Some(told_count(s.steps.cache_write)), reasoning_tokens: Some(told_count(s.steps.reasoning)), cost_usd: Some(told_cost(s.steps.cost)),
+  unreported_generations: more_than_none(s.steps.unreported), by_model: models_told(s),
+}
+fn session_told(n: SessionNode, s: Spent, context: ContextSnapshot?, forked: Spent?): SessionSpent = {
+  session_id: n.session_id, parent_session_id: n.parent_session_id, depth: n.depth, turns: s.steps.turns, function_calls: s.steps.calls, function_call_errors: s.errors,
+  input_tokens: Some(told_count(s.steps.input)), output_tokens: Some(told_count(s.steps.output)), cache_read_tokens: Some(told_count(s.steps.cache_read)), cache_write_tokens: Some(told_count(s.steps.cache_write)),
+  reasoning_tokens: Some(told_count(s.steps.reasoning)), cost_usd: Some(told_cost(s.steps.cost)), unreported_generations: more_than_none(s.steps.unreported), by_model: models_told(s), context,
+  forked: forked.map(f => ForkedUsage {
+    turns: f.steps.turns, function_calls: f.steps.calls, input_tokens: int(f.steps.input.value), output_tokens: int(f.steps.output.value), cache_read_tokens: int(f.steps.cache_read.value),
+    cache_write_tokens: int(f.steps.cache_write.value), cost_usd: f.steps.cost.value,
+  }),
+}
+
+// ── one session
+
+/// `forked`: the history that a fork copied. `read_back`: the turn carried no snapshot, so the kept one is read at the end. `settled`:
+/// its last turn is over and nothing will wake it.
+type SessionRead = { spent: Spent, forked: Spent?, context: ContextSnapshot?, read_back: Bool, settled: Bool }
+/// What a settled session used up to an entry. Its transcript only grows past that one, so the next read asks for what came after.
+type KeptSpent = { last_entry_id: String, spent: Spent, forked: Spent? }
+resource SpentKept = memory<KeptSpent>() aside
+
+/// A fork copies entries with their own timestamps, all before it was made. A kept generation has that of its reply.
+fn is_copied(e: LoadedEntry, forked_at: Int): Bool {
+  const at = e.message ?> { Some(m) => Some(m.timestamp), None => e.custom.then(c => custom_data(e).int_at("timestamp")) }
+  return at.map(t => t < forked_at).or(false)
+}
+fn with_read(before: KeptSpent, entries: LoadedEntry[], forked_at: Int?): KeptSpent {
+  const last_entry_id = entries.last().map(e => e.entry_id).or(before.last_entry_id)
+  const at = forked_at ?> { Some(at) => at, None => return { last_entry_id, spent: spent_in(before.spent, entries) } }
+  return {
+    last_entry_id, spent: spent_in(before.spent, entries.filter(e => !is_copied(e, at))),
+    forked: Some(spent_in(before.forked.or(nothing_spent()), entries.filter(e => is_copied(e, at)))),
+  }
+}
+fn read_spent(session_id: String, settled: Bool, forked_at: Int?): KeptSpent throws HarnessError {
+  const nothing: KeptSpent = { last_entry_id: "", spent: nothing_spent() }
+  const kept = if settled { SpentKept.get(session_id) } else { None }
+  kept ?> {
+    Some(k) => messages_from(session_id, Some(k.last_entry_id), true) ?> {
+      Ok(entries) => { return with_read(k, entries, forked_at) }
+      // The path went elsewhere, or the read failed: all of it again.
+      Err(_) => {}
+    }
+    None => {}
+  }
+  return with_read(nothing, messages_from(session_id, None, true), forked_at)
+}
+fn is_settled_turn(r: TurnRecord, observing: Bool): Bool = is_over(r.status) && !r.continues && !observing
+/// What settled a session with no turn of iii: its ended turn in another harness, or an empty text for the sub-agent that an agent there
+/// started itself and whose worker wrote that it ended. None: it is not settled. Read under the session's lock, which the end of a turn
+/// holds until the next queued one is recorded. It never waits for it, because the end of a turn reads metrics too.
+fn settled_there(session_id: String, s: SessionSummary): String? {
+  using t = free_turn(session_id)? then t.give()
+  const ended = ["done", "error"].contains(s.status.or("")) && run_by_another_agent(s)
+  const found = get_external(session_id) ?> { Ok(r) => r, Err(_) => { return None } }
+  const r = found ?> { Some(r) => r, None => { return if ended { Some("") } else { None } } }
+  if !is_over(r.status) || holds_queue(r) { return None }
+  return if list_queued(session_id) ?> { Ok(q) => q.is_empty(), Err(_) => false } { Some(r.turn_id) } else { None }
+}
+/// None: the session is gone.
+fn read_session_spent(session_id: String, omit_context: Bool, observing: Bool): SessionRead? throws HarnessError execution { in_order } {
+  const s = session_summary(session_id)? ?> { Some(s) => s, None => { return None } }
+  const forked_at = if s.forked_from == None { None } else { Some(s.created_at.or(0)) }
+  const r = get_turn_unhydrated(session_id)
+  const there_ = if r == None && !observing { settled_there(session_id, s) } else { None }
+  const settled = r ?> { Some(x) => is_settled_turn(x, observing), None => there_ != None }
+  const read = read_spent(session_id, settled && r != None, forked_at)
+  // A turn that began meanwhile left entries whose usage is not stamped yet. They are kept only when the same turn is still the last, and over.
+  const still = if settled && r != None { get_turn_unhydrated(session_id) ?> { Ok(n) => n.map(x => Some(x.turn_id) == r.map(y => y.turn_id) && is_settled_turn(x, observing)).or(false), Err(_) => false } } else { false }
+  if still && read.last_entry_id != "" { SpentKept.set(session_id, read) } else { SpentKept.delete(session_id) }
+  const now_settled = if there_ == None { settled } else {
+    (session_summary(session_id) ?> { Ok(n) => n.then(x => settled_there(session_id, x)), Err(_) => None }) == there_
+  }
+  const own = r.then(x => x.context_snapshot)
+  return Some({ spent: read.spent, forked: read.forked, context: if omit_context { None } else { own }, read_back: !omit_context && r != None && own == None, settled: now_settled })
+}
+
+// ── the tree
+
+/// Aggregate durable model usage, function outcomes, and available trace/span observability for the session tree `root_session_id` belongs to (`session_id` is accepted as an alias, and a sub-agent id is resolved to its root). `complete` is true only after every session in the durable tree has reached a terminal turn. Pass `omit_context: true` when you only need the counters and cost: each session's context snapshot is then left out. A forked session (a side chat) does not count the history it copied: its row reports it apart as `forked`, and `totals` leave it out.
+export fn metrics(
+  /// Any session in the tree. `session_id` is accepted as an alias, and a child id is walked up to its root, so the id that addresses `harness::status` addresses the tree here too.
+  root_session_id: String?,
+  /// Any session in the tree. `session_id` is accepted as an alias, and a child id is walked up to its root, so the id that addresses `harness::status` addresses the tree here too.
+  session_id: String?,
+  /// Leave each session's context snapshot out of `by_session` (and skip reading it). For callers that only need the counters and cost. Default false.
+  omit_context: Bool = false,
+  /// Report the given session and its descendants only, instead of walking up to the root first: the response's root is the given session (depth 0), which keeps its own `parent_session_id`. Default false.
+  subtree: Bool = false,
+  /// Skip the trace/span aggregation (`traces` stays absent). It scans the engine's trace store and is the slowest part of a complete answer. Default false.
+  omit_traces: Bool = false,
+  ..
+): {
+  root_session_id: String,
+  complete: Bool,
+  totals: TreeSpent,
+  by_session: SessionSpent[],
+  /// Trace/span aggregates when the engine's in-memory observability exporter is available. Usage metrics remain available when it is not.
+  traces: TreeTraces?,
+} throws HarnessError {
+  const asked = [root_session_id, session_id].compact()
+  if asked.len() != 1 { throw InvalidRequest { why: if asked.is_empty() { "missing field `root_session_id`" } else { "duplicate field `root_session_id`" } } }
+  const root = if subtree { asked[0] } else { resolve_root(asked[0]) }
+  const tree = session_tree_of(root)
+  // The tree is cut below the given session, and not detached from its parent.
+  const above = if subtree { session_metadata(root).then(m => m.get("parent_session_id")).then(p => p.string()).filter(p => p != "") } else { None }
+  const nodes = if subtree { tree.sessions.map(n => if n.session_id == root { SessionNode { ..n, parent_session_id: above } } else { n }) } else { tree.sessions }
+  // Listed once for the whole tree. When it can't be read, every session counts as observing, so the answer is not complete.
+  const observing = list_bindings() ?> { Ok(all) => Some(all.filter(b => is_active_observer(b)).map(b => b.owner.session_id).set()), Err(_) => None }
+  const reads = nodes.at_once(n => read_session_spent(n.session_id, omit_context, observing.map(o => o.has(n.session_id)).or(true)))
+  let complete = tree.complete && reads.all(r => r.map(x => x.settled).or(false))
+  let total = nothing_spent()
+  let by_session: SessionSpent[] = []
+  for p in nodes.zip(reads) {
+    const read = p.right ?> { Some(r) => r, None => { continue } }
+    total = plus_spent(total, read.spent)
+    // Only for the last answer, so that a tree that is asked about again and again does not pay for it each time.
+    const kept = if complete && read.read_back { session_snapshot(p.left.session_id) ?> { Ok(s) => s, Err(_) => None } } else { None }
+    by_session.push(session_told(p.left, read.spent, if read.context == None { kept } else { read.context }, read.forked))
+  }
+  return { root_session_id: root, complete, totals: totals_told(total, nodes.len()), by_session, traces: if complete && !omit_traces { read_traces(nodes, root) } else { None } }
+}
+
+type TraceGroup = { value: String, trace_ids: String[], span_count: Int, first_seen_ms: Int, last_seen_ms: Int, duration_ms: Int, error_count: Int, .. }
+type TraceGroups = { groups: TraceGroup[], .. }
+fn read_traces(nodes: SessionNode[], root: String): TreeTraces? {
+  const answer = call("engine::traces::group_by", { attribute: "iii.session.id", limit: 4294967295, include_internal: true }) with { timeout: int(config.dispatch_timeout_ms) } ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.warn("harness::metrics: trace metrics unavailable", { root_session_id: root, error: in_words(e.code, e.message) })
+      return None
+    }
+  }
+  const read = answer.read<TraceGroups>() ?> { Some(r) => r, None => {
+    log.warn("harness::metrics: invalid trace metrics response", { root_session_id: root, error: answer.misread<TraceGroups>().or("it does not fit") })
+    return None
+  } }
+  return Some(traces_told(nodes, read.groups))
+}
+fn traces_told(nodes: SessionNode[], groups: TraceGroup[]): TreeTraces {
+  const of = groups.key_by(g => g.value)
+  const here = nodes.map(n => of.get(n.session_id)).compact()
+  const window = here.map(g => g.first_seen_ms).min().then(first => here.map(g => g.last_seen_ms).max().map(last => max(last - first, 0)))
+  return {
+    trace_count: here.flat_map(g => g.trace_ids).unique().len(), span_count: here.map(g => g.span_count).sum(), error_span_count: here.map(g => g.error_count).sum(), duration_ms: window.or(0),
+    by_session: nodes.map(n => {
+      const g = of.get(n.session_id)
+      SessionTraces {
+        session_id: n.session_id, parent_session_id: n.parent_session_id, depth: n.depth, trace_count: g.map(x => x.trace_ids.len()).or(0), span_count: g.map(x => x.span_count).or(0),
+        error_span_count: g.map(x => x.error_count).or(0), duration_ms: g.map(x => x.duration_ms).or(0),
+      }
+    }),
+  }
+}
+
+/// The usage that a forked session copied from its source. None for a session that is no fork.
+fn forked_spent(session_id: String): SessionSpent? throws HarnessError {
+  const at = session_summary(session_id).filter(s => s.forked_from != None).map(s => s.created_at.or(0))?
+  return Some(session_told({ session_id, depth: 0 }, spent_in(nothing_spent(), messages_from(session_id, None, true).filter(e => is_copied(e, at))), None, None))
+}
+
+// ── the card of a conversation
+
+/// Link the calling session tree's root to a kanban card without replacing other session metadata.
+export fn link_card as "link-card"(
+  /// Stamped by the harness for an agent call; operators supply it explicitly.
+  session_id: String = "",
+  ticket: String,
+  ..
+): { session_id: String, ticket: String } throws HarnessError execution { in_order } {
+  if ticket.trim() == "" || ticket.char_count() > 64 { throw InvalidRequest { why: "ticket must be non-empty and at most 64 characters" } }
+  const root = resolve_root(session_id)
+  const about = session_metadata(root)? ?> { Some(m) => m, None => throw InvalidRequest { why: "session `${root}` does not exist" } }
+  // A merge, and not a write of it all: a change of something else at the same time stays.
+  if about.get("kanban_ticket").then(t => t.string()) != Some(ticket) { patch_meta(root, setting_meta("kanban_ticket", ticket)) }
+  return { session_id: root, ticket }
+}
+
+// ── tests
+
+fn spent_entry(usage: Usage?): LoadedEntry = { entry_id: "e", message: Some(Message { role: Assistant, content: [], timestamp: 5, model: Some("m"), provider: Some("p"), usage }) }
+test "one generation may lack a counter, two are a gap, and none at all is counted apart" {
+  const whole = spent_entry(Some({ input: Some(10), output: Some(2), cost_usd: Some(0.5) }))
+  const cut = spent_entry(Some({ input: Some(7) }))
+  const one = totals_told(spent_in(nothing_spent(), [whole, cut, spent_entry(None)]), 1)
+  expect one.input_tokens == Some(Some(17)) && one.output_tokens == Some(Some(2)) && one.reasoning_tokens == Some(None) && one.unreported_generations == Some(1) && one.turns == 3
+  expect totals_told(spent_in(nothing_spent(), [whole, cut, cut]), 1).output_tokens == Some(None) && one.by_model.map(m => m.len()) == Some(1)
+}
+test "a fork counts what it copied apart" {
+  const at_9 = LoadedEntry { entry_id: "n", message: Some(Message { role: Assistant, content: [], timestamp: 9, usage: Some({ input: Some(3) }) }) }
+  const read = with_read({ last_entry_id: "", spent: nothing_spent() }, [spent_entry(Some({ input: Some(10) })), at_9], Some(8))
+  expect read.spent.steps.input.value == 3.0 && read.forked.map(f => f.steps.input.value) == Some(10.0) && read.last_entry_id == "n"
+}
+test "traces of other sessions are left out" {
+  const t = traces_told([{ session_id: "a", depth: 0 }, { session_id: "b", depth: 1 }], [{ value: "a", trace_ids: ["1", "2"], span_count: 3, first_seen_ms: 10, last_seen_ms: 30, duration_ms: 20, error_count: 1 }, { value: "x", trace_ids: ["9"], span_count: 9, first_seen_ms: 1, last_seen_ms: 99, duration_ms: 98, error_count: 0 }])
+  expect t.trace_count == 2 && t.span_count == 3 && t.duration_ms == 20 && t.by_session.map(s => s.span_count) == [3, 0]
+}

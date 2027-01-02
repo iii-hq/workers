@@ -1,0 +1,132 @@
+// The speech models and voices: what there is, what is installed, and how one comes.
+
+enum ModelKind {
+  /// Streaming zipformer transducer: partial text as audio arrives.
+  StreamingTransducer "streaming_transducer",
+  /// NeMo offline transducer: one decode per finished utterance.
+  OfflineNemoTransducer "offline_nemo_transducer",
+  /// GGML weights loaded by embedded Whisper or a configured external command.
+  WhisperGgml "whisper_ggml",
+  /// Neural text-to-speech loaded by the separately installed Piper process.
+  PiperOnnx "piper_onnx",
+}
+type ModelFile = { name: String, url: String, sha256: String, size_bytes: Int }
+type ModelSpec = {
+  id: String, name: String, kind: ModelKind = PiperOnnx, languages: String[], license: String, author: String, source: String,
+  files: ModelFile[], encoder: String = "", decoder: String = "", joiner: String = "", tokens: String = "",
+}
+// `models.json` has the models of the original's `models.rs`, each file with its checksum.
+const MODELS = embed("models.json")
+const PIPER_VOICES = embed("piper-catalog.json")
+resource Catalog = memory<ModelSpec[]>() aside
+fn catalog(): ModelSpec[] {
+  Catalog.get("all") ?> { Some(all) => { return all }, None => {} }
+  const own = specs_of(MODELS, "models")
+  const ids = own.map(m => m.id).set()
+  const all = own.concat(specs_of(PIPER_VOICES, "voices").filter(v => !ids.has(v.id)))
+  Catalog.set("all", all)
+  return all
+}
+fn specs_of(text: String, field: String): ModelSpec[] = text.json().then(j => j.get(field)).map(j => j.items()).or([]).map(j => spec_of(j)).compact()
+fn spec_of(j: Json): ModelSpec? {
+  const m: ModelSpec? = j.read()
+  return m
+}
+fn find_model(id: String): ModelSpec? = catalog().find(m => m.id == id)
+fn size_of(m: ModelSpec): Int = m.files.map(f => f.size_bytes).sum()
+fn folder_of(m: ModelSpec): File = file_at(config.models_dir).at(m.id)
+/// The hash is checked when it comes: reading hundreds of megabytes at each start is not worth it.
+fn has_file(m: ModelSpec, f: ModelFile): Bool = folder_of(m).at(f.name).info() ?> { Ok(Some(i)) => i.kind == FileKind::Plain && i.size == f.size_bytes, _ => false }
+fn is_installed(m: ModelSpec): Bool = m.files.all(f => has_file(m, f))
+/// Bytes as the screens say them, and as `size` of a download repeats them.
+fn said(bytes: Int): String = if bytes < 995000000 { "${(bytes + 999999) / 1000000} MB" } else { "${(float(bytes) / 1e9).text(1)} GB" }
+
+/// Bytes received while a speech model downloads, one event per megabyte and a final done event (with error when the download failed). Filter on input.id.
+export event on_model_progress as "on-model-progress"(id: String, file: String, received_bytes: Int, total_bytes: Int, done: Bool, error: String?) metadata { title: "A model's download moved on or ended" }
+
+/// Every file that is missing, and the bytes that came.
+fn install(m: ModelSpec): Int throws VoiceError {
+  const dir = folder_of(m)
+  dir.make_folder() ?> { Ok(_) => {}, Err(e) => throw Said { why: "create ${dir.path}: ${e.message}" } }
+  let written = 0
+  for f in m.files {
+    if has_file(m, f) { continue }
+    written += download_file(m, f, dir) ?> {
+      Ok(n) => n
+      Err(e) => {
+        on_model_progress(m.id, f.name, 0, f.size_bytes, true, Some(e.message))
+        throw Said { why: e.message }
+      }
+    }
+  }
+  return written
+}
+/// It lands beside its place under another name, and takes its name once its checksum is right.
+fn download_file(m: ModelSpec, f: ModelFile, dir: File): Int throws VoiceError {
+  const partial = dir.at(".tmp${uuid().slice(0, 6)}.part")
+  const got = written_to(partial, m, f) ?> { Ok(g) => g, Err(e) => { partial.remove() ?> { _ => {} }; throw Said { why: e.message } } }
+  const wrong = if got.sha256 != f.sha256 {
+    Some("${f.name} failed its checksum (got ${got.sha256}, expected ${f.sha256}); the download was discarded")
+  } else if got.bytes != f.size_bytes { Some("${f.name} is ${got.bytes} bytes, expected ${f.size_bytes}") } else { None }
+  wrong ?> { Some(why) => { partial.remove() ?> { _ => {} }; throw Said { why } }, None => {} }
+  const target = dir.at(f.name)
+  partial.move(target) ?> { Ok(_) => {}, Err(e) => { partial.remove() ?> { _ => {} }; throw Said { why: "rename ${target.path}: ${e.message}" } } }
+  on_model_progress(m.id, f.name, got.bytes, f.size_bytes, true, None)
+  return got.bytes
+}
+const SILENT = 120000
+const PIECE = 1048576
+/// The answer to a GET that may be sent on to other machines, as a store of files does.
+fn opened(url: String): Answer throws VoiceError {
+  let at = url
+  for hop in 0..10 {
+    const u = url_of(at) ?> { Some(u) => u, None => throw Said { why: "GET ${url}: sent on to what is no address" } }
+    const to = connection_to(u) ?> { Ok(c) => c, Err(e) => throw Said { why: "GET ${url}: ${e.message}" } }
+    const r = Request { method: "GET", url: u, headers: [{ name: "user-agent", value: "iii-voice" }], body: "".bytes() }
+    const a = asked_on(to.c, to.place, to.proxied, r, uptime() + SILENT) ?> { Ok(a) => a, Err(e) => { to.c.close(); throw Said { why: "GET ${url}: ${e.message}" } } }
+    if is_good(a.head) { return a }
+    a.c.close()
+    const next = header(a.head, "location").filter(_ => a.head.status >= 300 && a.head.status < 400) ?> { Some(l) => l, None => throw Said { why: "GET ${url}: ${status(a.head)}" } }
+    at = if next.starts_with("/") { text(Url { ..u, path: next }) } else { next }
+    // A file that is checked by its hash could come without TLS, but who listens would see what is asked for.
+    if u.tls && !at.lower().starts_with("https://") { throw Said { why: "GET ${url}: sent on to an address without https" } }
+  }
+  throw Said { why: "GET ${url}: sent on too often" }
+}
+fn written_to(partial: File, m: ModelSpec, f: ModelFile): { bytes: Int, sha256: String } throws VoiceError {
+  let a = opened(f.url)
+  let hash = sha256_steps()
+  let received = 0
+  let told_at = 0
+  let held: Bytes[] = []
+  let held_bytes = 0
+  while true {
+    const b = next_piece(mut a, SILENT) ?> { Ok(b) => b, Err(e) => { a.c.close(); throw Said { why: "read ${f.url}: ${e.message}" } } }
+    b ?> { Some(piece) => { hash.add(piece); held.push(piece); held_bytes += piece.len(); received += piece.len() }, None => {} }
+    if held_bytes >= PIECE || b == None && held_bytes > 0 {
+      partial.append(joined(held)) ?> { Ok(_) => {}, Err(e) => { a.c.close(); throw Said { why: "write ${partial.path}: ${e.message}" } } }
+      held = []
+      held_bytes = 0
+    }
+    if b == None { break }
+    if received > f.size_bytes { a.c.close(); break }
+    if received - told_at >= PIECE || received == f.size_bytes {
+      told_at = received
+      on_model_progress(m.id, f.name, received, f.size_bytes, false, None)
+    }
+  }
+  give_back(a)
+  return { bytes: received, sha256: hash.done().hex() }
+}
+
+test "every model has its files, each with a checksum" {
+  const own = specs_of(MODELS, "models")
+  expect own.len() == 11
+  expect own.filter(m => m.kind == ModelKind::WhisperGgml).len() == 5
+  expect catalog().all(m => m.files.len() > 0 && m.files.all(f => f.sha256.matches("^[0-9a-f]{64}$") && f.size_bytes > 0))
+  expect catalog().filter(m => m.id == "piper-pt-br-faber-medium").len() == 1
+}
+test "the size of a download as a person reads it" {
+  expect said(43649301) == "44 MB"
+  expect said(1624555275) == "1.6 GB"
+}

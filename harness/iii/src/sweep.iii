@@ -1,0 +1,61 @@
+// `harness::sweep-pending`: once a day it ends what nobody ended, and takes away what nobody uses.
+
+/// Internal cron sweep: resolve pending function calls past their timeout and re-enqueue the step of running turns left without one, so a turn never wedges; then move finished turn records' inline prompts to shared bodies and delete unused bodies. Not called directly.
+export fn sweep_pending as "sweep-pending"(scheduled_at: Int?, ..): {
+  ok: Bool,
+  /// Number of expired pending calls resolved this sweep.
+  resolved: Whole,
+  /// Number of orphaned running turns whose step was re-enqueued.
+  redriven: Whole,
+  /// Finished turn records rewritten with prompt refs.
+  converted: Whole,
+  /// Unreferenced prompt bodies deleted.
+  prompts_collected: Whole,
+} throws HarnessError metadata { internal: true } execution { in_order } {
+  const listing = list_turns()
+  own_turns_listed(listing)
+  const resolved = sweep_expired(listing.records)
+  const redriven = redrive_orphans() ?> {
+    Ok(d) => d.redriven
+    Err(e) => {
+      log.warn("orphaned-turn redrive sweep failed", { error: e.message })
+      0
+    }
+  }
+  const converted = listing.records.filter(r => holds_its_prompt(r)).count(r => converted_or_warn(r))
+  const used = listing.records.flat_map(r => used_bodies(r)).concat(listing.strange_refs).set()
+  const prompts_collected = collect_bodies(used, now() - BODY_KEPT_UNUSED) ?> {
+    Ok(n) => n
+    Err(e) => {
+      log.warn("prompt body collection failed", { error: e.message })
+      0
+    }
+  }
+  return { ok: true, resolved: Whole(resolved), redriven: Whole(redriven), converted: Whole(converted), prompts_collected: Whole(prompts_collected) }
+}
+/// A send stores a text before the record that uses it.
+const BODY_KEPT_UNUSED = 86400000
+
+type FrozenText = { text: String?, ref: String? }
+fn frozen_texts(r: TurnRecord): FrozenText[] =
+  [Some(FrozenText { text: r.options.system_prompt, ref: r.options.system_prompt_ref }), r.options.skill_context.map(c => FrozenText { text: c.baseline, ref: c.baseline_ref })].compact()
+fn used_bodies(r: TurnRecord): String[] = frozen_texts(r).map(t => if t.ref != None { t.ref } else { t.text.map(x => prompt_digest(x)) }).compact()
+/// A record that an older harness wrote, with its prompt in it.
+fn holds_its_prompt(r: TurnRecord): Bool = is_over(r.status) && frozen_texts(r).any(t => t.text != None && t.ref == None)
+fn converted_or_warn(r: TurnRecord): Bool = convert_record(r) ?> {
+  Ok(done) => done
+  Err(e) => {
+    log.warn("could not convert a turn record to prompt refs", { session_id: r.session_id, error: e.message })
+    false
+  }
+}
+/// Writing the record moves its texts out of it. Only when it is still the one that was listed.
+fn convert_record(seen: TurnRecord): Bool throws HarnessError execution { in_order } {
+  if runs_here(seen.session_id) { return false }
+  using t = turn(seen.session_id) then t.give()
+  if runs_here(seen.session_id) { return false }
+  const stored = get_turn(seen.session_id)
+  const r = stored.filter(r => r.turn_id == seen.turn_id && r.updated_at == seen.updated_at && holds_its_prompt(r)) ?> { Some(r) => r, None => { return false } }
+  put_turn(slim(r))
+  return true
+}

@@ -1,0 +1,98 @@
+// Which processes are iii's: the workers of this engine, and the engine itself.
+
+/// A process of iii's. It must have started before `since`, in ms since 1970, when its worker came to the engine; 0 is unknown.
+type Member = { name: String, pid: Int, engine: Bool, since: Int }
+type WorkerSummary = { id: String, name: String?, namespace: String?, runtime: String?, isolation: String?, connected_at_ms: Int = 0, .. }
+type WorkerList = { workers: WorkerSummary[], .. }
+
+/// The process of each connected worker that was asked for, and 0 for one without a process here.
+resource Pids = memory<Int>() aside
+resource EnginePid = memory<{ at: Int, pid: Int? }>() aside
+/// Each engine leaves a file `engine-<pid>-<port>.json` here, for `iii ps`.
+resource Home = folder(env "HOME", "/nonexistent") read
+const CALL_WITHIN = 2000
+const ENGINE_EVERY = 60000
+
+fn forget_roster() {
+  for id in Pids.keys() { Pids.delete(id) }
+  EnginePid.delete("")
+}
+/// The workers that can run on this machine. Those inside the engine are its process, and those in a virtual machine or a
+/// container tell a number of their own system.
+fn local_workers(list: Json): WorkerSummary[] {
+  const all: WorkerList? = list.read()
+  return all.map(l => l.workers.filter(w => w.runtime != Some("engine") && w.isolation.or("") == "" && w.name.is_some())).or([])
+}
+fn pid_in(info: Json): Int? {
+  const w = info.get("worker")?
+  return if w.get("internal").then(i => i.bool()) == Some(true) { None } else { w.get("pid").then(p => p.int()).filter(p => p >= 0 && p <= U32_MOST) }
+}
+fn url_port(url: String): Int? {
+  const host = (if url.contains("://") { url.after("://") } else { url }).before("/")
+  return host.last_index_of(":").then(i => count(host.slice(i + 1, host.len())))
+}
+fn is_alive(pid: Int): Bool = Scan.get("").map(t => t.procs.any(p => p.pid == pid)).or(false)
+
+/// The engine's process. Of two files for the port the newer number is likelier to be the one that lives.
+fn engine_pid(): Int? {
+  const known = EnginePid.get("").filter(e => uptime() - e.at < ENGINE_EVERY && e.pid.map(p => is_alive(p)).or(true))
+  return known ?> {
+    Some(e) => e.pid
+    None => {
+      const port = url_port(env("III_URL").or("ws://127.0.0.1:49134"))
+      const pid = port.then(p => names_in(Home.at(".iii/run")).map(n => n.find_match("^engine-(?<pid>[0-9]+)-(?<port>[0-9]+)\\.json$")).compact()
+          .filter(m => m.port == "${p}").map(m => count(m.pid)).compact().filter(x => is_alive(x)).max())
+      EnginePid.set("", { at: uptime(), pid })
+      return pid
+    }
+  }
+}
+
+/// All of them; None when the engine does not answer.
+fn members(): Member[]? {
+  const list: Json = call("engine::workers::list", {}) with { timeout: CALL_WITHIN } ?> {
+    Ok(l) => l
+    Err(e) => { log.debug("engine call failed", { error: e.message }); return None }
+  }
+  const workers = local_workers(list)
+  for id in Pids.keys() { if !workers.any(w => w.id == id) { Pids.delete(id) } }
+  let found: Member[] = []
+  for w in workers {
+    const name = w.name.or("")
+    if Pids.get(w.id) == None { Pids.set(w.id, ask_pid(name, w.namespace).or(0)) }
+    const pid = Pids.get(w.id).or(0)
+    if pid > 0 { found.push({ name, pid, engine: false, since: w.connected_at_ms }) }
+  }
+  engine_pid() ?> { Some(pid) => found.push({ name: "engine", pid, engine: true, since: 0 }), None => {} }
+  return Some(found)
+}
+fn ask_pid(name: String, namespace: String?): Int? {
+  const asked: Json = namespace ?> { Some(ns) => { name, namespace: ns }, None => { name } }
+  const info: Json = call("engine::workers::info", asked) with { timeout: CALL_WITHIN } ?> { Ok(i) => i, Err(e) => return None }
+  return pid_in(info)
+}
+
+/// What each member uses. One whose number runs nothing here, or something that started after it came, is not on this machine.
+/// Two members of one process are one row.
+fn worker_rows(t: Table, people: Member[]): WorkerRow[] {
+  const here = people.filter(m => t.procs.find(p => p.pid == m.pid).map(p => m.since <= 0 || p.start_ms <= m.since + 2000).or(false))
+  const roots = here.map(m => m.pid).unique()
+  return roots.map(root => {
+    const ours = here.filter(m => m.pid == root)
+    return tree(t, root, roots).map(x => WorkerRow {
+      name: ours.map(m => m.name).unique().join(", "), kind: if ours.any(m => m.engine) { "engine" } else { "worker" },
+      pids: x.pids.map(p => u32(p)), cpu: x.cpu.round(1), mem: u64(x.rss),
+    })
+  }).compact().sorted_by(w => w.name).sorted_by(w => -int(w.mem)).sorted_by(w => -w.cpu)
+}
+
+test "who is here" {
+  const t = Table { at: 0, procs: [named(10, 1, 5), named(11, 10, 50), { ..named(12, 1, 7), start_ms: 9000 }], cpu: { "11": 3.0 }, measured: true }
+  const people = [Member { name: "a", pid: 10, engine: false, since: 1 }, { name: "b", pid: 10, engine: false, since: 1 }, { name: "late", pid: 12, engine: false, since: 5000 }, { name: "gone", pid: 99, engine: false, since: 0 }, { name: "engine", pid: 11, engine: true, since: 0 }]
+  const rows = worker_rows(t, people)
+  expect rows.map(r => r.name) == ["engine", "a, b"] && rows[1].pids == [u32(10)] && rows[0].kind == "engine"
+  expect url_port("ws://localhost:49134/x") == Some(49134) && url_port("ws://localhost") == None
+  const list = "{\"workers\":[{\"id\":\"1\",\"name\":\"a\",\"pid\":3},{\"id\":\"2\",\"name\":\"b\",\"runtime\":\"engine\"},{\"id\":\"3\",\"name\":\"c\",\"isolation\":\"libkrun\"},{\"id\":\"4\"}]}"
+  expect local_workers(list.json()?).map(w => w.id) == ["1"]
+  expect pid_in({ worker: { pid: 7 } }) == Some(7) && pid_in({ worker: { pid: 7, internal: true } }) == None
+}

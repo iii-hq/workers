@@ -3,16 +3,6 @@
 enum NotThere { NotThere { what: String } says "acp-client ${what}" }
 const NO_SIGN_IN = "cannot sign agents in or out yet: run the agent's own sign-in in a terminal of the computer that it runs on, then check the agent again."
 
-/// The end of a session an ACP agent lists, as the agent replays it on ACP session/load, for the ADE's import dialog: {status: ok, messages: [{id, role, text, calls?, call_id?, function_id?, is_error?}], truncated} (the last 50 messages, at most 1 MiB) or {status: unsupported | continued | failed, message}. Answers failed for now.
-export fn sessions_preview as "sessions::preview"(
-  /// `acp-<agent>`, as `<harness>::harness::sessions` is named.
-  harness: String,
-  /// The agent's own id, as its list gave it.
-  agent_session_id: String,
-  /// The folder the session ran in, as its list gave it: the agent starts there.
-  cwd: String,
-  ..
-): Json metadata { internal: true } = told("failed", "acp-client cannot show the messages of a session yet.")
 /// Start the agent's own sign-in, or give the one that runs for it. Fails for now.
 export fn sign_in_start as "sign_in::start"(
   /// The key of the agent's entry.

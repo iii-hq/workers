@@ -1,0 +1,129 @@
+// Everything at once: the sessions with their windows and panes, what runs in them, and the ports.
+
+const S_FIELDS = ["S", "#{session_id}", "#{session_name}", "#{session_created}", "#{session_activity}", "#{session_attached}"]
+const W_FIELDS = ["W", "#{session_id}", "#{window_id}", "#{window_index}", "#{window_active}", "#{window_activity}", "#{window_bell_flag}", "#{window_zoomed_flag}", "#{window_name}"]
+const P_FIELDS = ["P", "#{session_id}", "#{window_id}", "#{pane_id}", "#{pane_index}", "#{pane_active}", "#{pane_pid}", "#{pane_width}", "#{pane_height}", "#{pane_dead}", "#{pane_current_command}", "#{pane_current_path}", "#{pane_title}"]
+const C_FIELDS = ["C", "#{client_tty}", "#{session_id}", "#{client_pid}"]
+const X_FIELDS = ["X", "#{socket_path}", "#{pid}", "#{version}"]
+/// One run of tmux for all of it.
+fn list_all(): String[] = ["list-sessions", "-F", format_of(S_FIELDS), ";", "list-windows", "-a", "-F", format_of(W_FIELDS), ";", "list-panes", "-a", "-F", format_of(P_FIELDS), ";", "list-clients", "-F", format_of(C_FIELDS), ";", "display-message", "-p", format_of(X_FIELDS)]
+
+type Raw = { sessions: String[][], windows: String[][], panes: String[][], clients: String[][], server: String[]? }
+fn raw_in(out: String): Raw {
+  const rows = out.lines().map(l => raw_separators(l))
+  return { sessions: rows_of(rows, S_FIELDS), windows: rows_of(rows, W_FIELDS), panes: rows_of(rows, P_FIELDS), clients: rows_of(rows, C_FIELDS), server: rows_of(rows, X_FIELDS).first() }
+}
+/// The last field of a line can hold anything, a separator too.
+fn rows_of(rows: String[], fields: String[]): String[][] = rows.filter(r => r.starts_with(fields[0] + SEP)).map(r => split_most(r, fields.len())).filter(f => f.len() == fields.len())
+
+/// The ttys of the clients that this worker runs for the console.
+resource ConsoleTtys = memory<Bool>() aside
+
+fn nothing_yet(): TmuxInfo = { available: false, path: Some(None), version: Some(None), socket_path: Some(None), server_running: false, error: Some(None), installable: false, claude_path: Some(claude_path()) }
+fn overview(): Overview {
+  // One at a time: two would only read the same things twice.
+  using turn_ = turn("overview") then turn_.give()
+  const at = now()
+  let info = nothing_yet()
+  let raw = raw_in("")
+  let found: Tmux? = None
+  binary() ?> {
+    Found { path, version } => {
+      info = { ..info, available: true, path: Some(Some(path)), version: Some(Some(version)) }
+      const t = Tmux { path, socket: socket_args(), version: ServerVersion.get("").or(version) }
+      run(t, list_all()) ?> {
+        Ok(out) => {
+          raw = raw_in(out)
+          info = { ..info, server_running: true, socket_path: Some(raw.server.map(s => s[1])) }
+          raw.server.map(s => s[3].trim()).filter(v => v != "") ?> { Some(v) => ServerVersion.set("", v), None => { ServerVersion.delete("") } }
+          found = Some(t)
+        }
+        Err(NoServer) => { ServerVersion.delete("") }
+        Err(e) => { info = { ..info, error: Some(Some(e.message)) } }
+      }
+    }
+    Missing(why) => { info = { ..info, error: Some(Some(why)) } }
+  }
+  const s = scan(raw.panes.map(p => "${p[3]} ${p[6]} ${p[10]}").join("\n"))
+  const places = pane_places(raw)
+  const listeners = s.sockets.map(o => listener_of(s, o, places))
+  const composes = stacks(s).map(c => { ..c, location: Some(place_of(s, c.pid, places)) })
+  const agents_ = found ?> { Some(t) => agents_of(t, raw, s.table, at), None => map() }
+  for pane in Tracks.keys() { if agents_.get(pane) == None { Tracks.delete(pane) } }
+  return {
+    sessions: { tmux: info, sessions: raw.sessions.map(f => session_of(f, raw, agents_, composes, listeners)).sorted_by(x => x.name), generated_at_ms: at },
+    ports: { supported: true, error: Some(s.error), composes, listeners, generated_at_ms: at },
+  }
+}
+fn pane_places(raw: Raw): Map<Int, PaneRef> {
+  let out: Map<Int, PaneRef> = map()
+  for p in raw.panes {
+    const name = raw.sessions.find(s => s[1] == p[1]) ?> { Some(s) => s[2], None => continue }
+    const index = raw.windows.find(w => w[1] == p[1] && w[2] == p[2]) ?> { Some(w) => number(w[3]), None => continue }
+    out.set(number(p[6]), { session: name, session_id: p[1], window_index: index, window_id: p[2], pane_id: p[3] })
+  }
+  return out
+}
+fn place_of(s: Scanned, pid: Int, places: Map<Int, PaneRef>): PaneRef? = lineage(s.table, pid).map(p => places.get(p)).compact().first()
+fn listener_of(s: Scanned, o: Owned, places: Map<Int, PaneRef>): Listener {
+  const by = owner_of(s, o.pid)
+  return { port: o.port, address: o.address, family: o.family, pid: o.pid, process: s.table.procs.get(o.pid).map(p => p.name).or(""), worker: Some(by.worker), compose: Some(by.compose), role: by.role, location: Some(place_of(s, o.pid, places)) }
+}
+/// Each pane with an agent is looked at, all at the same time.
+fn agents_of(t: Tmux, raw: Raw, table: Table, at: Int): Map<String, AgentStatus> {
+  const known = use_now().agents
+  const host = place() ?> { Ok(p) => p.host, Err(_) => "" }
+  const found = raw.panes.filter(p => !flag(p[9])).key_by(p => p[3]).values().map(p => agent_in(table, number(p[6]), known).map(a => { pane: p[3], title: p[12], agent: a.agent, pid: a.pid })).compact()
+  const screens = found.map(f => spawn screen_of(t, f.pane)).map(w => w.join())
+  let out: Map<String, AgentStatus> = map()
+  for i in 0..found.len() {
+    const f = found[i]
+    const now_ = track(f.pane, f.agent, f.pid, screens[i], at)
+    out.set(f.pane, { id: f.agent.id, label: f.agent.label, pid: f.pid, state: now_.state, since_ms: now_.since, title: Some(title_in(f.agent, f.title, host)), subagents: [] })
+  }
+  return out
+}
+fn screen_of(t: Tmux, pane: String): String? = run(t, ["capture-pane", "-p", "-t", pane]) ?> { Ok(s) => Some(s), Err(_) => None }
+
+fn session_of(f: String[], raw: Raw, agents_: Map<String, AgentStatus>, composes: ComposeStack[], listeners: Listener[]): Session = {
+  id: f[1], name: f[2], created_at_ms: number(f[3]) * 1000, activity_at_ms: number(f[4]) * 1000, attached: number(f[5]),
+  console_attached: raw.clients.filter(c => c[2] == f[1] && ConsoleTtys.get(c[1]) != None).len(),
+  windows: raw.windows.filter(w => w[1] == f[1]).map(w => Window {
+    id: w[2], index: number(w[3]), name: w[8], active: flag(w[4]), activity_at_ms: number(w[5]) * 1000, bell: flag(w[6]), zoomed: flag(w[7]),
+    panes: raw.panes.filter(p => p[1] == f[1] && p[2] == w[2]).map(p => pane_of(p, agents_, composes, listeners)).sorted_by(p => p.index),
+  }).sorted_by(w => w.index),
+}
+fn is_in(at: PaneRef??, pane: String): Bool = at.or(None).map(l => l.pane_id) == Some(pane)
+fn pane_of(p: String[], agents_: Map<String, AgentStatus>, composes: ComposeStack[], listeners: Listener[]): Pane = {
+  id: p[3], index: number(p[4]), active: flag(p[5]), pid: number(p[6]), command: p[10], cwd: p[11], title: p[12], width: number(p[7]), height: number(p[8]), dead: flag(p[9]),
+  agent: Some(agents_.get(p[3])), compose: Some(composes.find(c => is_in(c.location, p[3])).map(c => ComposeRef { namespace: c.namespace, pid: c.pid })), ports: listeners.filter(l => is_in(l.location, p[3])),
+}
+
+/// Whether tmux is installed, its version and path, and whether a tmux server is running on the configured socket.
+export fn status(): TmuxInfo {
+  const info = nothing_yet()
+  return binary() ?> {
+    Missing(why) => { ..info, error: Some(Some(why)) }
+    Found { path, version } => {
+      const known = TmuxInfo { ..info, available: true, path: Some(Some(path)), version: Some(Some(version)) }
+      run({ path, socket: socket_args(), version }, ["display-message", "-p", "#{socket_path}"]) ?> {
+        Ok(out) => { ..known, server_running: true, socket_path: Some(Some(out.trim()).filter(p => p != "")) }
+        Err(NoServer) => known
+        Err(e) => { ..known, error: Some(Some(e.message)) }
+      }
+    }
+  }
+}
+/// Every tmux session with its windows and panes: foreground command, cwd, title, size, the agent CLI running in the pane (claude, codex, … with state working / waiting / idle), the `iii compose` daemon it runs and the ports its processes listen on.
+export fn sessions_list as "sessions::list"(): SessionsSnapshot = overview().sessions
+/// Every TCP port this user's processes listen on, with process, iii role (engine / worker / compose), worker name, compose namespace and the tmux pane the process runs in; plus each running `iii compose` stack with its engine WebSocket port and workers' ports.
+export fn ports_list as "ports::list"(): PortsSnapshot = overview().ports
+
+test "a listing of tmux" {
+  const line = ["P", "$1", "@2", "%3", "0", "1", "77", "80", "24", "0", "zsh", "/srv", "a${SEP}b"].join(SEP)
+  const raw = raw_in("${["S", "$1", "main", "10", "20", "1"].join("\\037")}\n${["W", "$1", "@2", "0", "1", "20", "0", "0", "one"].join(SEP)}\n${line}\nnoise\n${["C", "/dev/pts/4", "$1", "9"].join(SEP)}\n${["X", "/tmp/s", "5", "3.6"].join(SEP)}\n")
+  ConsoleTtys.set("/dev/pts/4", true)
+  const s = session_of(raw.sessions[0], raw, map(), [], [])
+  expect s.name == "main" && s.console_attached == 1 && s.created_at_ms == 10000 && s.windows[0].panes[0].title == "a${SEP}b"
+  expect pane_places(raw).get(77).map(p => p.session) == Some("main") && raw.server.map(x => x[3]) == Some("3.6")
+}

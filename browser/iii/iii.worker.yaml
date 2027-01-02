@@ -16,3 +16,7 @@ dependencies:
   ui-runtime: "latest"
   # Chromium runs as a program of this one.
   shell: "latest"
+  # Keeps the elements of `adaptive`.
+  database: "latest"
+  # Reads PDF and Office files for `format`.
+  document: "latest"

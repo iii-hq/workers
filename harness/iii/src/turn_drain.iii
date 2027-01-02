@@ -1,0 +1,66 @@
+// The messages that waited while a turn ran: into the conversation, and into what the turn knows.
+
+/// `trouble`: why the rest still waits.
+type Drained = { rows: QueuedMessage[], trouble: Failure? }
+fn is_shown_to_model(q: QueuedMessage): Bool = q.message.role != Role::Custom
+/// A notice for the person alone never steers: asking again with the model's own reply last is refused by providers.
+fn has_queued(session_id: String): Bool throws HarnessError = list_queued(session_id).any(q => is_shown_to_model(q))
+
+/// `turn_id`: the turn that takes them. When it was stopped and nothing follows it, what was written before `since` gets no answer.
+fn drain_rows(session_id: String, turn_id: String, since: Int?): Drained execution { in_order } {
+  const waiting = list_queued(session_id) ?> { Ok(all) => all, Err(e) => { return { rows: [], trouble: Some(e) } } }
+  let rows: QueuedMessage[] = []
+  for q in waiting {
+    drain_row(q, turn_id, since) ?> {
+      Ok(Gone) => {}
+      Ok(Given) => { rows.push(q) }
+      Ok(Stuck { why }) => {
+        rows.push(q)
+        return { rows, trouble: Some(why) }
+      }
+      Err(e) => { return { rows, trouble: Some(e) } }
+    }
+  }
+  return { rows, trouble: None }
+}
+/// `Stuck`: it is in the conversation, and could not be taken out of the queue.
+enum RowDrained { Gone, Given, Stuck { why: Failure } }
+/// In the turn of the row: it can have been edited or taken back meanwhile. A second try after a restart writes the same entry again.
+fn drain_row(q: QueuedMessage, turn_id: String, since: Int?): RowDrained throws HarnessError execution { in_order } {
+  using t = turn(queue_turn(q)) then t.give()
+  if !still_queued(q) { return Gone }
+  append_message(q.session_id, q.message, Some(q.entry_id), None, q.origin)
+  if since == None || later_of(q.written_at, since) == q.written_at {
+    note_sends([idem_of(q.session_id, turn_id, q.entry_id, q.message, q.written_at != None && q.voice == None)])
+  }
+  const gone = delete_queued(q.session_id, q.id) ?> { Ok(_) => true, Err(_) => false }
+  if gone { return Given }
+  return delete_queued(q.session_id, q.id) ?> { Ok(_) => Given, Err(e) => Stuck { why: e } }
+}
+
+/// What the turn knows of them: when a person last wrote, that they speak, and which observers told it something.
+fn with_delivered(r: TurnRecord, rows: QueuedMessage[]): TurnRecord {
+  const noted = with_written(r, rows)
+  const fired = rows.map(q => fired_observer(q.entry_id, q.origin)).compact().filter(b => !r.fired_observers.contains(b)).unique()
+  return { ..noted, options: voice_delivered(r.options, rows), fired_observers: r.fired_observers.concat(fired) }
+}
+fn with_written(r: TurnRecord, rows: QueuedMessage[]): TurnRecord = { ..r, written_at: later_of(r.written_at, rows.map(q => q.written_at).compact().max()) }
+
+type EndDrain = { record: TurnRecord, has_more: Bool }
+/// A message that came after the last look of the step. `has_more`: the model must still read it, so another turn has to follow.
+fn drain_at_end(r: TurnRecord, failed: TurnTrouble?): EndDrain execution { in_order } {
+  const since = if r.written_after_stop() { None } else { r.stopped_at }
+  const d = drain_rows(r.session_id, r.turn_id, since)
+  const noted = with_delivered(r, d.rows)
+  const why = d.trouble ?> { Some(e) => e, None => { return { record: noted, has_more: d.rows.any(q => is_shown_to_model(q)) } } }
+  log.warn("finalize queue drain failed", { session_id: r.session_id, error: why.message })
+  const stuck = d.rows.last().filter(q => is_shown_to_model(q) && !is_gone(q)) ?> { Some(q) => q, None => { return { record: noted, has_more: d.rows.any(q => is_shown_to_model(q)) } } }
+  // A row that never leaves the queue would start turns for ever.
+  const starts_nothing = r.reseed_queue_id == Some(stuck.id) && r.step == 0 && failed.map(f => f.code == internal_failure().code || f.code == enqueue_failure().code).or(false)
+  const rows = if starts_nothing { d.rows.take(d.rows.len() - 1) } else { d.rows }
+  return { record: { ..noted, reseed_queue_id: Some(stuck.id) }, has_more: rows.any(q => is_shown_to_model(q)) }
+}
+fn is_gone(q: QueuedMessage): Bool {
+  using t = turn(queue_turn(q)) then t.give()
+  return still_queued(q) ?> { Ok(there) => !there, Err(_) => false }
+}

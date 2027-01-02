@@ -1,0 +1,161 @@
+// `harness::status`: the turn of a session, as it stands.
+
+type ChildRef = { function_call_id: String, session_id: String, turn_id: String }
+/// What is missing in the lean report has `Verbose only` with it.
+type StatusReport = {
+  session_id: String,
+  turn_id: String??,
+  status: TurnStatus,
+  step: Whole,
+  turn_count: Whole,
+  max_turns: Whole?,
+  validation_retries: Whole?,
+  max_validation_retries: Whole?,
+  /// Transient resumes the turn spent in all. Verbose only.
+  transient_resumes: Whole?,
+  /// The resumes allowed per run of consecutive retryable failures: a successful generation starts a fresh run. Verbose only.
+  max_transient_resumes: Whole?,
+  partial_result_available: Bool?,
+  depth: Whole?,
+  pending_function_calls: String[]?,
+  /// The Claude Code account the turn runs on and why (`claude-code` turns, chat-projects phase 4). Verbose only.
+  account: AccountRef?,
+  /// Whether the turn's Claude Code skips permission prompts, and which level decided (`claude-code` harness turns, claude-code-skip-permissions §3). Verbose only.
+  skip_permissions: TurnSkipPermissions?,
+  children: ChildRef[],
+  /// The session is observing: it owns an active observer that notifies it (a one-shot observer without a target, fired or not, until its notification has seeded the next turn), or its finished turn drained a queued message and is about to be reseeded: a completed turn here is NOT the run's outcome — a later turn in this session carries it. Mirrors the `terminal` flag on `harness::on-turn-completed` (`observing == !terminal`). Pollers (e.g. workflow reconcile) must treat `completed && observing` as still running.
+  /// Serialized under `observing` and, as a deprecated alias of `observing` kept for workers built before the rename, under `expects_wake` with the same value.
+  observing: Bool,
+  open_asks: Whole,
+  /// WHAT the session is parked on, when `observing`: each active observer's observed function and deadline, so "parked 12m on state operation_meta/status — never written" is readable from the outside instead of the session just looking quietly done.
+  /// Serialized under `observers` and, as a deprecated alias of `observers` kept for workers built before the rename, under `armed_wakes`.
+  observers: ActiveObserver[]?,
+  /// Deprecated alias of `observing`, with the same value, kept for workers built before the rename. Declared here so the response schema still lists it; the report always serializes `observing`'s value under it.
+  expects_wake: Bool,
+  /// Deprecated alias of `observers`, with the same value, kept for workers built before the rename. Declared here so the response schema still lists it; the report always serializes `observers`' value under it.
+  armed_wakes: ActiveObserver[]?,
+  /// Messages queued while a step streams, in arrival order; they land in the transcript when the stream ends.
+  queued: QueuedMessage[]?,
+  result: Json?,
+  result_error: String??,
+  /// Why a `completed` turn stopped when the model did not end it itself (`max_turns`). Present in the lean report too: a poller that reads `completed` with no error must still be able to tell an exhausted budget from a finished task.
+  stop_reason: String?,
+  /// Why a `failed` turn failed: `code`, and `retryable` when the failure is temporary, so a later send into this session may succeed. Present in the lean report too, only on a failed turn; its `details` (a usage limit's window, reset and account) are verbose only.
+  failure: TurnFailure?,
+  /// The last generate step's context accounting (budget, categories, provider-exact usage once it lands) — what a UI meter should show instead of re-estimating the transcript. Verbose only; absent before the first generate.
+  context: ContextSnapshot?,
+  /// The agent's own execution list, when the session has one. Lean and verbose, so a parent watching a child sees it.
+  todo: TodoList?,
+}
+
+/// Read a session's current turn. Returns a lean summary by default; pass verbose: true for the full runtime report and untruncated result.
+export fn status(
+  session_id: String,
+  /// Include the full runtime report and unmodified result.
+  verbose: Bool = false,
+  ..
+): StatusReport? throws HarnessError execution { in_order } {
+  const foreign = get_external(session_id)
+  foreign ?> { Some(r) => { return Some(foreign_report(r, verbose)) }, None => {} }
+  const stored = get_turn_unhydrated(session_id)
+  const first = stored ?> { Some(r) => r, None => {
+    reconcile_status_aside(session_id)
+    return None
+  } }
+  const seen = with_observers(first)
+  const r = seen.record
+  if is_over(r.status) { project_aside(r) }
+  const report = own_report(seen)
+  return Some(if verbose { verbose_report(report, seen) } else { lean_report(report) })
+}
+type Observed_ = { record: TurnRecord, observers: ActiveObserver[]? }
+const STATUS_READS = 3
+/// An observer that just fired is gone before the next turn shows. So a turn that waits for nothing is read again, and when it keeps
+/// changing nobody can say: that counts as observing.
+fn with_observers(first: TurnRecord): Observed_ execution { in_order } {
+  let r = first
+  let observers = active_observers(r.session_id, r.created_at, r.fired_observers)
+  let reads = 0
+  while is_over(r.status) && !r.continues && observers.map(o => o.is_empty()).or(false) {
+    const now_ = get_turn_unhydrated(r.session_id) ?> {
+      Ok(n) => n
+      Err(e) => {
+        log.warn("turn re-read failed", { session_id: r.session_id, error: e.message })
+        return { record: r, observers: None }
+      }
+    }
+    const old = r.turn_id
+    r = now_.filter(n => n.turn_id != old || n.continues) ?> { Some(n) => n, None => { break } }
+    reads += 1
+    observers = if reads < STATUS_READS { active_observers(r.session_id, r.created_at, r.fired_observers) } else { None }
+  }
+  return { record: r, observers }
+}
+fn own_report(s: Observed_): StatusReport throws HarnessError {
+  const r = s.record
+  const claude = r.options.provider == Some(CLAUDE_CODE)
+  const observing = s.observers.map(o => !o.is_empty()).or(true) || is_over(r.status) && r.continues
+  return {
+    session_id: r.session_id, turn_id: Some(Some(r.turn_id)), status: r.status, step: Whole(r.step), turn_count: Whole(r.turn_count),
+    children: r.spawned_children().map(c => ChildRef { function_call_id: c.function_call_id, session_id: c.session_id, turn_id: c.turn_id }),
+    observing, expects_wake: observing, open_asks: Whole(open_asks(r.session_id)), result: r.result, result_error: Some(shown_error(r.result_error, claude, r.status)),
+    stop_reason: shown_error(r.stop_reason, claude, r.status), failure: r.failure, todo: stored_todo(r.session_id),
+  }
+}
+fn stored_todo(session_id: String): TodoList? = get_todo(session_id) ?> {
+  Ok(l) => l
+  Err(e) => {
+    log.warn("stored todo list unreadable", { session_id, error: e.message })
+    None
+  }
+}
+/// No agent reads how Claude Code asks for a sign-in.
+fn shown_error(text: String?, claude: Bool, s: TurnStatus): String? = text.map(t => if claude { without_claude_code_sign_in(t, s == TurnStatus::Failed) } else { t })
+
+const LEAN_RESULT = 600
+fn lean_report(s: StatusReport): StatusReport =
+  { ..s, result: s.result.map(v => lean_result(v)), failure: s.failure.map(f => { ..f, details: None }), todo: s.todo.filter(t => !t.items.is_empty()).map(t => { ..t, finished: None }) }
+fn lean_result(v: Json): Json {
+  const text = v.string().or(v.text())
+  return if text.char_count() <= LEAN_RESULT { v } else { "${truncate_to(text, LEAN_RESULT)} …(truncated; use verbose: true for the full result)" }
+}
+fn truncate_to(text: String, most: Int): String = text.chars().take(most).join("")
+fn verbose_report(s: StatusReport, seen: Observed_): StatusReport throws HarnessError {
+  const r = seen.record
+  const observers = some_of(seen.observers.or([]))
+  const stored = session_snapshot(r.session_id) ?> {
+    Ok(c) => c
+    Err(e) => {
+      log.warn("stored context snapshot unreadable", { session_id: r.session_id, error: e.message })
+      None
+    }
+  }
+  return {
+    ..s, max_turns: whole_of(Some(r.options.max_turns)), validation_retries: whole_of(Some(r.validation_retries)), max_validation_retries: whole_of(Some(r.options.max_validation_retries)),
+    transient_resumes: whole_of(Some(max(r.transient_resumes_total, r.transient_resumes))), max_transient_resumes: whole_of(Some(r.options.max_transient_resumes)),
+    partial_result_available: Some(r.result != None), depth: whole_of(Some(r.depth)), pending_function_calls: Some(r.pending_call_ids()), account: r.account.map(a => account_ref(a)),
+    observers, armed_wakes: observers, queued: some_of(list_queued(r.session_id)), context: newest_snapshot(r.context_snapshot, stored), result_error: given_error(s.result_error),
+  }
+}
+/// The full report leaves out what there is not.
+fn given_error(e: String??): String?? = e.or(None).map(t => Some(t))
+fn foreign_report(r: ExternalRecord, verbose: Bool): StatusReport throws HarnessError {
+  const claude = ran_claude_code(r)
+  const error = Some(shown_error(r.result_error, claude, r.status))
+  const lean: StatusReport = {
+    session_id: r.session_id, turn_id: Some(Some(r.turn_id)), status: r.status, step: Whole(0), turn_count: Whole(0), children: [], observing: false, expects_wake: false,
+    open_asks: Whole(open_asks(r.session_id)), result_error: error, stop_reason: shown_error(r.reason, claude, r.status), failure: r.failure.filter(_ => r.status == TurnStatus::Failed),
+  }
+  if !verbose { return lean_report(lean) }
+  return {
+    ..lean, pending_function_calls: Some([]), account: r.account.map(a => account_ref(a)), skip_permissions: r.skip_permissions.then(s => s.read<TurnSkipPermissions>()), queued: some_of(list_queued(r.session_id)),
+    context: foreign_snapshot(r), result_error: given_error(error),
+  }
+}
+
+test "a long result is cut in the lean report" {
+  const long = "x".repeat(700)
+  expect lean_result("short") == "short" && lean_result({ a: 1 }) == { a: 1 }
+  expect lean_result(long).string().map(t => t.ends_with("…(truncated; use verbose: true for the full result)")) == Some(true)
+  expect lean_result({ a: long }).string().map(t => t.starts_with("{")) == Some(true)
+}

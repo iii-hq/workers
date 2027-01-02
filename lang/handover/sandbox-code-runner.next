@@ -1,0 +1,2 @@
+Done: all of src/. Checked, own tests pass (16). tests/integration.rs, tests/fleet_observers.rs and tests/runner_exec.rs were not ported.
+Left: gap 1, then take out `can_publish`. Never run against a sandbox daemon.

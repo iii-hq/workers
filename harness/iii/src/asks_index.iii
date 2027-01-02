@@ -2,7 +2,7 @@
 
 /// An item of the Needs-you index appeared or changed (op set) or went (op clear): a card, a failed answer relay or a held approval that waits on a person. Ids and the index revision only: read harness::needs-you::list (filter on input.root_session_id). For UIs and infrastructure only: agents cannot observe it.
 export event on_needs_you as "on-needs-you"(item_id: String, root_session_id: String, op: NeedsYouOp, revision: Whole) for ()
-joins (id, _asked) => { refuse_spawning(id) }
+joins (_id, _asked, to) => { refuse_spawn_target(to) }
 enum NeedsYouOp { ItemSet "set", ItemCleared "clear" }
 type NeedsYouChange = { item_id: String, root_session_id: String, op: NeedsYouOp, revision: Int }
 

@@ -5,11 +5,11 @@
     "iii.worker.yaml": "sha256:1bc40891a9c46b453e43666189415f703b575c261da61d4f38e0869bbd2fceed",
     "src/after.iii": "sha256:041f2d48fe971dbb7753740b4336c2cbe114876904d806c295d334a2775f931f",
     "src/agents.iii": "sha256:d66ac4249f9e3191699e37efbb9bc1be499600ab662374e8559dbec9a8374948",
-    "src/board.iii": "sha256:47f76fbf292a82d4a967926f6e4c955ad6fd187a4bf071556027febc8b33ff83",
+    "src/board.iii": "sha256:6d4d6fd8ddec02df1b9900e1f2a3ef1752781752db40986c589c9593dc556150",
     "src/cards.iii": "sha256:744d404946d67730d6923b81dbd152b7f8b0b487d97092493ccf3b7e16247e39",
     "src/choices.iii": "sha256:0c8619bd5b7558cbd5b2d4b16d76ffa0c60ee5a3635b7715264f57a378d2464b",
     "src/convert.iii": "sha256:9c3b793dbdb3cd76169b34af8f7181cfff9573d8f721c84428ac3324fd578972",
-    "src/criteria.iii": "sha256:f934f14857761d849cd6381b5014ce0c12d1879df49e35be09c94e132d34f5c0",
+    "src/criteria.iii": "sha256:1526b21716125dbf1b34a240c8fc976eb91f24e5ca2a2269ec13453b2c4a7af2",
     "src/days.iii": "sha256:37dfd980bf204004a6a63498fb5601a1260e4e2e004fc5a3ccea7b963d551e81",
     "src/dispatch.iii": "sha256:7b0e12df10f58a65f3b7d0631a83119f9a211ae843f840471b899855592c1fe5",
     "src/edits.iii": "sha256:8932a0c06033f83b920bc47d359c72cbb47c0f7dea8399badf7f134947aa1278",
@@ -24,12 +24,12 @@
     "src/pace.iii": "sha256:635c141a36fa2ced35c98d902a30a729afb43bb2c3fdba533b9dccebfa8ec025",
     "src/plans.iii": "sha256:8322ed90d6c48ce2ec18ed787538b1e1cb515ab7abe21fe5ca9172e90cda12bd",
     "src/plans_api.iii": "sha256:7a953acdf55487a3e231c556bea78523ff623032703e1e621e330331bb47e3c7",
-    "src/progress.iii": "sha256:23fd0b4ab803afc29ecd503640b5fcaf5355dc930af14e6b03602b601a714b5f",
+    "src/progress.iii": "sha256:37e007db4f5971a517f40ebb3e413cdfa8ef42db7b1080d7a3988f641148a41c",
     "src/questions.iii": "sha256:bbd8c26ef74e4deb10cfbe55c099d43b96031c203714d17b232592692c49a666",
     "src/reads.iii": "sha256:47e89e86c05d42fd52f4faacde94d70aeba9c54023dde9ca63af4dff7c5a8ae3",
     "src/schedule.iii": "sha256:659ef5501a22456f43e48ce58c011d35eb5f891b6e152997eb9c149298dd2b1f",
     "src/screens.iii": "sha256:20b2936c0d2690137800c504d80ccc4afa36ae08fc2ba8b029c7862b75811c86",
-    "src/sessions.iii": "sha256:37282764d393cb7a31d65dc51ddf310e226dfa9100584a29c2e7e8833112c5da",
+    "src/sessions.iii": "sha256:7f3dde1ec50586c19d3a20029bf7aa1be2b90d0327b8374b07cfdf77a2d909f2",
     "src/settings.iii": "sha256:39765f2f1f4dd23d32049376d1f95a7d60fa7466dd8040e9afbca14f430df08b",
     "src/shown.iii": "sha256:3c228980f9ac8f17f2de069ef09a5380a44c4912da394dd2d1dc4fe50bfa9cc1",
     "src/stages.iii": "sha256:70386ecad6dc014b39dd4bd755097724e7b4995d9197abd4e2b0c473dcb78427",
@@ -37,7 +37,7 @@
     "src/types.iii": "sha256:9c43064f22ee304a2ad19cb6bd4689d7319f162dc0869d7142ea4111cad24b38",
     "src/words.iii": "sha256:08177f3a9ece19069365b4f560f5c960397196683dd32355cb0064f390019ebd",
     "src/working.iii": "sha256:c15d088b097cd3431ea6bdb1a2652c7d7480e814adb652ae4e12504f182965ca",
-    "src/writes.iii": "sha256:d5e8fee431f21a3a23f6c35863ad8f8697848eaf88613f5619afa9c8844fb3db",
+    "src/writes.iii": "sha256:99e93eb9f4668182132de04853170ed85b3c56f8ea7273cf646c0b064fb2c504",
     "dist/native.js": "sha256:1e9f2ce410bd047009501a313d2a86217bc12a80ce20d26a584215e2fd0dcf9c",
     "dist/native.widgets.json": "sha256:a943df24aecccb7d78e7d92dd43a01e5d3b58ec25336505cb6513b0efba83867",
     "dist/page.js": "sha256:022c409eb53dddfae03d429ff6ce24b1ff96d3c194082866200ebfa163586d1b",
@@ -18067,7 +18067,32 @@
           },
           "criteria": {
             "type": "array",
-            "items": {},
+            "items": {
+              "title": "CriterionSaid",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "x-iii-variant": "Words"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "The id the ticket gave it. Its words say which one it is: with other words it is a new criterion, not met."
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "What has to be true, in one line."
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "x-iii-variant": "Worded"
+                }
+              ]
+            },
             "description": "What done means: one line each, something that can be checked (\"Refuses a wrong signature\")."
           },
           "after": {
@@ -19066,6 +19091,30 @@
             "description": "true when it is met, false to take that back."
           },
           "proof": {
+            "title": "ProofSaid",
+            "anyOf": [
+              {
+                "type": "string",
+                "x-iii-variant": "Shown"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "description": "A few words: `12 tests pass`."
+                  },
+                  "link": {
+                    "type": "string",
+                    "description": "Where to see it: a https:// or iii:// link."
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "x-iii-variant": "Linked"
+              }
+            ],
             "description": "How you know it is met: a few words (`12 tests pass`), or `{ \"text\": \"12 tests pass\", \"link\": \"https://…\" }`. Needed to say it is met, but for a person who ticks it on the board."
           },
           "actor": {
@@ -23760,7 +23809,42 @@
           },
           "steps": {
             "type": "array",
-            "items": {},
+            "items": {
+              "title": "StepSaid",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "x-iii-variant": "Title"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "The id of a step the plan has: this changes it."
+                    },
+                    "title": {
+                      "type": "string",
+                      "description": "Something that will be done, in a few words."
+                    },
+                    "state": {
+                      "title": "StepState",
+                      "type": "string",
+                      "enum": [
+                        "todo",
+                        "doing",
+                        "done"
+                      ],
+                      "description": "todo, doing or done. Omit it to keep the one the step has; a new step is todo."
+                    }
+                  },
+                  "required": [
+                    "title"
+                  ],
+                  "x-iii-variant": "Whole"
+                }
+              ]
+            },
             "description": "The whole plan, in order: `[\"Read the current verifier\", { \"title\": \"Sign the payload\", \"state\": \"doing\" }]`. A step with the title or the id of one there keeps its state unless you give one. Omit it to leave the steps alone; `[]` clears them."
           },
           "doing": {
@@ -25238,7 +25322,32 @@
           },
           "criteria": {
             "type": "array",
-            "items": {},
+            "items": {
+              "title": "CriterionSaid",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "x-iii-variant": "Words"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "The id the ticket gave it. Its words say which one it is: with other words it is a new criterion, not met."
+                    },
+                    "text": {
+                      "type": "string",
+                      "description": "What has to be true, in one line."
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "x-iii-variant": "Worded"
+                }
+              ]
+            },
             "description": "Replaces the whole list of what done means. An entry with the same words as one there keeps whether it is met and its proof; with other words, whatever its id, it is a new one, not met."
           },
           "after": {

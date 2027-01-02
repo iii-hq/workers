@@ -1,0 +1,151 @@
+// The models: what `GET /v1/models` lists for the sign-in, and a short list for when Anthropic does not let it ask. There are no
+// prices: a subscription does not pay by the token.
+
+const ANTHROPIC_VERSION = "2023-06-01"
+/// Anthropic takes the sign-in of a subscription only with this.
+const OAUTH_BETA = "oauth-2025-04-20"
+const FAST_PREVIEW_BETA = "fast-mode-2026-02-01"
+const EVERY = 900000
+
+type SpeedTier = { speed: String, description: String }
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String?,
+  context_window: Int,
+  max_output_tokens: Int,
+  supports_thinking: Bool?,
+  supports_xhigh: Bool?,
+  supports_thinking_off: Bool?,
+  supports_tools: Bool,
+  supports_vision: Bool?,
+  supports_cache: Bool,
+  supports_structured_output: Bool,
+  speeds: SpeedTier[]?,
+}
+/// The name without its day: `claude-sonnet-4-6-20260115` is `claude-sonnet-4-6`.
+fn base_of(model: String): String = model.replace_match(r"^(.+)-\d{8}$", m => m.text.slice(0, m.text.len() - 9))
+fn has_fast(model: String): Bool = ["claude-opus-5-5", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5"].contains(base_of(upstream_model(model)))
+/// With Opus 5 it is a preview.
+fn fast_beta(model: String): String? = if base_of(upstream_model(model)) == "claude-opus-5" { Some(FAST_PREVIEW_BETA) } else { None }
+fn speeds_of(model: String): SpeedTier[]? = if has_fast(model) { Some([{ speed: "fast", description: "Up to 2.5x faster output; billed as extra usage on your plan" }]) } else { None }
+
+fn short_list(): Model[] = [
+  listed_model("claude-opus-4-8", "Claude Opus 4.8 (Claude Code)", true),
+  listed_model("claude-sonnet-4-6", "Claude Sonnet 4.6 (Claude Code)", true),
+  listed_model("claude-fable-5", "Claude Fable 5 (Claude Code)", true),
+  listed_model("claude-mythos-5", "Claude Mythos 5 (Claude Code)", true),
+  listed_model("claude-haiku-4-5", "Claude Haiku 4.5 (Claude Code)", false),
+]
+fn listed_model(id: String, name: String, thinks: Bool): Model = {
+  id: "claude-code/${id}",
+  provider: PROVIDER,
+  display_name: Some(name),
+  context_window: 200000,
+  max_output_tokens: 8192,
+  supports_thinking: Some(thinks),
+  supports_thinking_off: if thinks { supports_off(id) } else { None },
+  supports_tools: true,
+  supports_vision: Some(true),
+  supports_cache: true,
+  supports_structured_output: false,
+  speeds: speeds_of(id),
+}
+/// `capabilities.<path>.supported`, or None when the list does not say.
+fn can(row: Json, path: String): Bool? = path.split(".").fold(row.get("capabilities"), (at, p) => at.then(x => x.get(p))).then(x => x.get("supported")).then(s => s.bool())
+/// One that only thinks in the old way is left out, as it refuses what this worker asks. A Haiku stays, and does not think.
+fn model_of(row: Json): Model? {
+  const id = words(row, "id").filter(i => i != "")?
+  const thinking = can(row, "thinking")
+  const adapts = can(row, "thinking.types.adaptive")
+  if thinking == Some(true) && adapts == Some(false) && !base_of(id).starts_with("claude-haiku-") { return None }
+  return Some({
+    id: "claude-code/${id}",
+    provider: PROVIDER,
+    display_name: words(row, "display_name").map(n => "${n} (Claude Code)"),
+    context_window: row.get("max_input_tokens").then(n => n.int()).filter(n => n >= 0).or(200000),
+    max_output_tokens: row.get("max_tokens").then(n => n.int()).filter(n => n >= 0).or(8192),
+    supports_thinking: if thinking == Some(false) || adapts == None { thinking } else { adapts },
+    supports_xhigh: can(row, "effort.xhigh"),
+    supports_thinking_off: if thinking == Some(false) { None } else { supports_off(id) },
+    supports_tools: true,
+    supports_vision: can(row, "image_input"),
+    supports_cache: true,
+    supports_structured_output: false,
+    speeds: speeds_of(id),
+  })
+}
+fn models_of(list: Json): Model[] = list_at(list, "data").map(model_of).compact()
+/// `…/v1/messages` has its list at `…/v1/models`. For any other address it is Anthropic's own.
+fn models_url(api_url: String): String = "${if api_url.ends_with("/messages") { api_url.slice(0, api_url.len() - 9) } else { "https://api.anthropic.com/v1" }}/models?limit=1000"
+
+fn reconcile(models: Model[]) throws Refusal {
+  call("router::models::reconcile", { provider: PROVIDER, models, token: token() }) with { timeout: ROUTER_PATIENCE } ?> { Ok(_) => {}, Err(e) => throw RouterFailed { why: in_words(e.code, e.message) } }
+}
+/// What Anthropic says of the models: its list, or why there is none.
+enum Fetched { GotModels { models: Model[] }, NotAllowed, TurnedDown }
+fn fetch_models(url: String, secret: String): Fetched throws Refusal {
+  const u = url_of(url) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "models fetch failed: the address is none" } }
+  const headers = [Header { name: "authorization", value: "Bearer ${secret}" }, Header { name: "anthropic-version", value: ANTHROPIC_VERSION }, Header { name: "anthropic-beta", value: OAUTH_BETA }]
+  const said = fetch({ method: "GET", url: u, headers, body: "" }, silence()) ?> { Ok(s) => s, Err(e) => throw UpstreamUnavailable { why: "models fetch failed: ${e.message}" } }
+  if said.head.status == 401 { return TurnedDown }
+  if said.head.status == 403 { return NotAllowed }
+  if !is_good(said.head) { throw UpstreamUnavailable { why: "models fetch http ${said.head.status}" } }
+  const list = json_in(said.body) ?> { Some(j) => j, None => throw UpstreamUnavailable { why: "models response not json" } }
+  return GotModels { models: models_of(list) }
+}
+fn no_account(w: Wrong): Refusal = if w.kind == AuthExpired { SignInExpired { why: w.why } } else { UpstreamUnavailable { why: w.why } }
+
+/// Refresh the Claude Code catalog slice from the upstream models endpoint and reconcile it through the router; returns the model count written.
+export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
+  const url = models_url(resolve() ?> { Ok(r) => r.api_url.or(DEFAULT_API_URL), Err(_) => DEFAULT_API_URL })
+  // There is no turn here, so it is the global account.
+  const c = credential_for(None) ?> { Ok(c) => c, Err(NoCredential { wrong }) => throw no_account(wrong) }
+  const secret = c.cred.then(access_token) ?> {
+    Some(s) => s
+    None => {
+      log.info("no Claude Code login found (vault, ~/.claude/.credentials.json, macOS Keychain); listing no models")
+      reconcile([])
+      return { ok: true, count: 0 }
+    }
+  }
+  if c.token == None && c.cred.map(expired).or(false) { throw SignInExpired { why: SIGN_IN_EXPIRED } }
+  let got = fetch_models(url, secret)
+  if got == TurnedDown && c.token != None {
+    const again = c.token.map(t => second_token(t)).or({})
+    if again.wrong != None { throw no_account(again.wrong.or({ kind: Transient, why: "" })) }
+    again.token ?> {
+      Some(t) => {
+        got = fetch_models(url, t.access_token)
+        if got == TurnedDown { drop_token(t.account) }
+      }
+      None => {}
+    }
+  }
+  const all = got ?> {
+    GotModels { models } if !models.is_empty() => models
+    // The sign-in can still be good for an answer, so the short list takes its place.
+    GotModels | NotAllowed => short_list()
+    TurnedDown => throw SignInExpired { why: c.token ?> { Some(t) => rejected_message(t.account), None => SIGN_IN_REJECTED } }
+  }
+  reconcile(all)
+  return { ok: true, count: all.len() }
+}
+/// `ask_again` as a value.
+type Second = { token: AccountToken?, wrong: Wrong? }
+fn second_token(refused: AccountToken): Second = ask_again(refused) ?> { Ok(token) => Second { token }, Err(NoCredential { wrong }) => Second { wrong: Some(wrong) } }
+
+test "the list has what this worker can ask of" {
+  const list: Json = { data: [
+    { id: "claude-opus-5", display_name: "Claude Opus 5", max_tokens: 64000, capabilities: { thinking: { supported: true, types: { adaptive: { supported: true } } }, effort: { xhigh: { supported: true } }, image_input: { supported: true } } },
+    { id: "claude-old-1", capabilities: { thinking: { supported: true, types: { adaptive: { supported: false } } } } },
+    { id: "claude-haiku-4-5-20251001", capabilities: { thinking: { supported: true, types: { adaptive: { supported: false } } } } },
+    { id: "" }
+  ] }
+  const all = models_of(list)
+  expect all.map(m => m.id) == ["claude-code/claude-opus-5", "claude-code/claude-haiku-4-5-20251001"]
+  expect all[0].display_name == Some("Claude Opus 5 (Claude Code)") && all[0].supports_xhigh == Some(true) && all[0].speeds?.len() == 1 && all[0].context_window == 200000
+  expect all[1].supports_thinking == Some(false)
+  expect short_list().len() == 5
+  expect models_url("http://h/v1/messages") == "http://h/v1/models?limit=1000" && models_url("http://h/x") == "https://api.anthropic.com/v1/models?limit=1000"
+}

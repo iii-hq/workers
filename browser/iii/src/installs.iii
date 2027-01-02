@@ -144,7 +144,7 @@ export fn chromium_status as "chromium::status"(): {
     sandboxed: found.map(f => !(is_cache_copy(f.source) && sandbox_blocked())), engine: engine_name(config.engine), searched: searched(m.os == "macos"),
     install: { supported: platform != None, platform, dir: install_dir(), approx_download_mb: ABOUT_MB, reason: if platform == None { Some(no_build(m)) } else { None } },
     job: Jobs.get(""),
-    provider: config.chromium_provider.map(c => ProviderStatus { worker: c.worker, state: Unasked, build: None, path: None, code: None, detail: None, exit_code: None, timestamp: now() }),
+    provider: config.chromium_provider.map(c => ProviderPart.get("").filter(p => p.worker == c.worker).or(ProviderStatus { worker: c.worker, state: Unasked, build: None, path: None, code: None, detail: None, exit_code: None, timestamp: now() })),
   }
 }
 fn searched(mac: Bool): String[] {

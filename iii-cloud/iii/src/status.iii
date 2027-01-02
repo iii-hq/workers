@@ -1,0 +1,255 @@
+// The stored state as a screen or an agent reads it, and reading it again from git, GitHub and iii cloud.
+
+fn variable_from(j: Json): VariableRow? = j.read<VariableRow>()
+fn variable_rows(): VariableRow[] = read_all(items_of(records(), "variables"), variable_from)
+fn secret_from(j: Json): SecretRequest? = j.read<SecretRequest>()
+fn secret_requests(): SecretRequest[] = read_all(items_of(records(), "secrets"), secret_from)
+fn row_of(v: Json, type_: String, status: String): VariableRow? = Some({ name: text_at(v, "name")?, type: text_at(v, "type").or(type_), status: text_at(v, "status").or(status), required_by: v.get("required_by").or([]).items().flat_map(r => listed(r.string())) })
+
+/// What iii cloud has, then what the plan and the compose file ask for besides.
+fn merged_variables(t: Target, rows: VariableRow[]): VariableRow[] {
+  const c = latest_check().filter(c => c.environment_id == t.env.id)
+  const plan = c.then(c => text_of_plan(c.id).then(p => p.json()))
+  const planned = plan.then(p => p.get("variables")).or([]).items().flat_map(v => row_of(v, "variable", "missing") ?> { Some(r) => [r], None => [] })
+  const known = rows.concat(planned.filter(p => !rows.any(r => r.name == p.name)))
+  const file = c.then(c => c.manifest)
+  const uses = manifest_at(t.workspace, if file != None { file } else { t.env.manifest }).map(m => read_of(m).uses).or([])
+  const asked: VariableRow[] = uses.map(u => u.name).unique().filter(n => !known.any(r => r.name == n)).flat_map(n => {
+    const all = uses.filter(u => u.name == n)
+    const status = if all.any(u => u.default == None) { "missing" } else { if all.any(u => u.default == Some("")) { "empty_default" } else { return [] } }
+    return [VariableRow { name: n, type: "variable", status, required_by: all.map(u => u.container).unique() }]
+  })
+  return known.concat(asked)
+}
+/// Keeps the rows of the environment in use. A database that the person keeps elsewhere is settled once iii cloud has its address.
+fn put_variables(t: Target, rows: VariableRow[]) {
+  if environment_in_use() != Some(t.env.id) { return }
+  const set = rows.filter(r => r.status == "set").map(r => r.name)
+  const settled = secret_requests().filter(r => r.environment_id == t.env.id && r.external && r.state == SecretState.Waiting && set.contains(r.name))
+    .map(r => SecretRequest { ...r, state: Set, cloud: Some(Set), local: Some(Skipped), resolved_at: Some(stamp_now()) })
+  keep(s => with_section(settled.fold(s, (all, r) => with_request(all, r)), "variables", rows))
+  for r in settled { tell_secret(r) }
+}
+/// A request in its place among the others, or first when it is new.
+fn with_request(all: Map<String, Json>, r: SecretRequest): Map<String, Json> {
+  const rows = items_of(all, "secrets")
+  const old = rows.any(o => text_at(o, "id") == Some(r.id))
+  return with_section(all, "secrets", if old { rows.map(o => if text_at(o, "id") == Some(r.id) { json_of(r) } else { o }) } else { [json_of(r)].concat(rows) })
+}
+fn tell_secret(r: SecretRequest) {
+  const said = r.state ?> { Waiting => "is waiting for a value", Set => "is set", LeftEmpty => "was left empty", Noted => "noted as ${if r.mode == SecretMode.NotNeeded { "NotNeeded" } else { "Ask" }}", Failed => "could not be saved" }
+  tell(SecretKind, r.id, r.state != SecretState.Waiting, "${r.name} ${said}", r)
+}
+/// iii cloud makes the databases: nobody is asked for the address of one.
+fn settle_database_requests() {
+  for r in secret_requests().filter(r => r.state == SecretState.Waiting && !r.external && is_database_name(r.name)) {
+    const done: SecretRequest = { ...r, state: Noted, mode: NotNeeded, resolved_at: Some(stamp_now()) }
+    keep(s => with_request(s, done))
+    tell(SecretKind, r.id, true, "${r.name} is not needed: iii cloud provides the database", done)
+  }
+}
+
+fn refresh_variables(t: Target) {
+  const rows = read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}/variables")) ?> {
+    Ok(b) => b.get("variables").or([]).items().filter(v => text_at(v, "type") != None && text_at(v, "status") != None).flat_map(v => row_of(v, "", "") ?> { Some(r) => [r], None => [] })
+    Err(_) => variable_rows()
+  }
+  put_variables(t, merged_variables(t, rows))
+}
+/// The environment as iii cloud has it now: its name, branch and file may have changed there.
+fn refresh_environment(t: Target): EnvironmentInfo? throws No {
+  const body = read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}"))
+  const e = env_info(body)?
+  change_project(p => {
+    ...p, environment: if p.environment.map(x => x.id) == Some(e.id) { Some(e) } else { p.environment },
+    environments: p.environments.map(x => if x.id == e.id { EnvironmentBrief { ...x, name: e.name, branch: e.branch } } else { x }),
+    cloud_projects: p.cloud_projects.map(c => CloudProjectInfo { ...c, environments: c.environments.map(x => if x.id == e.id { EnvironmentFull { ...x, name: e.name, branch: e.branch, manifest: e.manifest } } else { x }) }),
+  })
+  keep(s => {
+    const noted = with_compose_file(s, e.id, e.manifest)
+    return if environment_in_use() == Some(e.id) { with_section(noted, "environment_deleted", is_removed(body)) } else { noted }
+  })
+  return Some(e)
+}
+fn refresh_checkout(t: Target) {
+  const p = in_use() ?> { Some(p) => p, None => { return } }
+  const facts = checkout_facts(p.path) ?> { Ok(f) => { ...f, branches: branches_of(p.path, t.env.branch), not_served: with_not_served(p).checkout.not_served }, Err(_) => { return } }
+  change_project(q => if q.path == p.path { { ...q, checkout: facts } } else { q })
+}
+fn refresh_pr(t: Target) {
+  const p = in_use() ?> { Some(p) => p, None => { return } }
+  const w = p.workspace.filter(_ => t.env.production) ?> { Some(w) => w, None => { keep(s => with_section(with_section(s, "pr", null), "pr_error", null)); return } }
+  const c = latest_check()
+  read_pr(w, p.repository, t.env.branch, c.map(c => c.base)) ?> {
+    Ok(pr) => {
+      // A merged one that neither this worker merged nor the check is of belongs to an earlier round.
+      const merges = items_of(records(), "merges")
+      const mine = pr.filter(x => x.state != PrState.Merged || merges.any(m => m.get("pr").then(n => n.int()) == Some(x.number)) || c.map(c => x.head_sha != "" && c.commit.starts_with(x.head_sha)).or(false))
+      keep(s => with_section(with_section(s, "pr", mine ?> { Some(x) => json_of(x), None => null }), "pr_error", null))
+    }
+    Err(e) => keep(s => with_section(s, "pr_error", trouble_in(e)))
+  }
+}
+fn refresh_heads(t: Target) {
+  const branches = (in_use() ?> { Some(p) => p.cloud_projects, None => [] }).flat_map(c => c.environments.map(e => e.branch)).unique()
+  let heads: Map<String, String> = map()
+  for b in branches { remote_head(t.workspace, b) ?> { Some(h) => heads.set(b, h), None => {} } }
+  change_project(p => { ...p, cloud_projects: p.cloud_projects.map(c => CloudProjectInfo { ...c, environments: c.environments.map(e => EnvironmentFull { ...e, head: heads.get(e.branch) }) }) })
+}
+fn refresh_deploys(t: Target) {
+  const id = in_use().then(p => p.cloud_project).map(c => c.id) ?> { Some(id) => id, None => { refresh_recent(t.team_id, t.env.id); return } }
+  last_deployment_at(t.team_id, id) ?> {
+    Some(at) => change_project(p => { ...p, cloud_project: p.cloud_project.map(c => CloudProject { ...c, last_deployment_at: if c.id == id { Some(at) } else { c.last_deployment_at } }), cloud_projects: p.cloud_projects.map(c => if c.id == id { CloudProjectInfo { ...c, last_deployment_at: Some(at) } } else { c }) })
+    None => {}
+  }
+  const envs = read_environments(t.team_id, id) ?> { Ok(e) => e, Err(_) => { refresh_recent(t.team_id, t.env.id); return } }
+  change_project(p => if p.cloud_project.map(c => c.id) == Some(id) { { ...p, environments: envs.map(e => env_brief(e)) } } else { p })
+  for e in envs { refresh_recent(t.team_id, e.id) }
+}
+fn stamp(error: WorkerError?) { keep(s => with_section(if error == None { with_section(s, "refreshed_at", stamp_now()) } else { s }, "refresh_error", error ?> { Some(e) => json_of(e), None => null })) }
+fn refresh() {
+  const t: Target? = selected() ?> { Ok(t) => Some(t), Err(_) => None }
+  t ?> { Some(t) => { refresh_checkout(t); refresh_pr(t) }, None => {} }
+  const version = iii_here()
+  const matrix: Answer? = ask(get("/support-matrix"), None, within: 10000) ?> { Ok(a) => Some(a), Err(_) => None }
+  const engine = matrix.filter(a => is_good(a.status)).then(a => text_at(a.body, "engine"))
+  keep(s => with_section(with_section(s, "iii_version", version ?> { Some(v) => json_of(v), None => null }), "cloud_engine", engine ?> { Some(e) => json_of(e), None => null }))
+  if matrix == None { stamp(Some(trouble("CLOUD_UNREACHABLE", "iii cloud is unreachable: it did not answer."))); return }
+  const at = t ?> { Some(t) => t, None => { stamp(None); return } }
+  const no_answer: WorkerError? = refresh_environment(at) ?> { Ok(_) => None, Err(e) => Some(trouble_in(e)).filter(t => t.code == "CLOUD_UNREACHABLE" || t.status.or(0) >= 500) }
+  if no_answer.map(n => n.code) == Some("CLOUD_UNREACHABLE") { stamp(no_answer); return }
+  refresh_variables(at)
+  refresh_cloud_projects()
+  refresh_heads(at)
+  refresh_deploys(at)
+  follow_what_moves()
+  refresh_checkout(at)
+  stamp(no_answer)
+}
+
+type WorkerInfo = { version: String, iii_version: String?, cloud_engine: String? }
+type Status = {
+  worker: WorkerInfo,
+  /// The worker's `auto_fix` setting: a person's check hands the agent its problems.
+  auto_fix: Bool,
+  connection: CloudConnection,
+  project: Project?,
+  /// The selected environment's latest check.
+  check: Check?,
+  /// The latest check was made for a source the copy is no longer on (another branch, folder or file picked since): Deploy refuses it (`SOURCE_CHANGED`) until the next check.
+  check_stale: Bool,
+  /// A value reached iii cloud for the latest check's environment after it ran: iii cloud's plan now reads another set of names, so Deploy refuses the check (`VALUES_CHANGED`) until the next one.
+  check_values_changed: Bool,
+  /// Every kept check in short, of every environment, newest first (the latest 20, and the ones a merge, hand-off, pull request or deploy points at).
+  checks: CheckSummary[],
+  /// Projects used before, newest first, not the current one. A folder that is gone stays, with `missing`.
+  recent_projects: RecentProject[],
+  /// A folder `project::resolve` read while another project is selected: Setup's add-project steps show it. `project::use` selects it and clears this.
+  candidate: Project?,
+  /// Open first, then the latest 20 resolved.
+  secrets: SecretRequest[],
+  variables: VariableRow[],
+  pr: PullRequest?,
+  pr_error: WorkerError?,
+  /// What is wrong with the selection itself: `PROJECT_DELETED`, `ENVIRONMENT_DELETED`.
+  problems: WorkerError[],
+  /// Newest first, at most 20.
+  deploys: Deploy[],
+  /// The agent's work on the selected environment's open hand-off.
+  agent: AgentState?,
+  /// Every open hand-off on this machine (not stopped), of every project and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`.
+  agents: AgentState[],
+  /// Every hand-off that may act on production now. This version lets none act there, so it is always empty.
+  production: Json[],
+  /// The original scoped agent problems of the selected environment's Ready hand-off.
+  check_baseline: BriefProblem[],
+  /// When iii cloud last answered a refresh (not when one was tried).
+  refreshed_at: String?,
+  /// The last refresh could not reach iii cloud: `refreshed_at` stays the time it last answered.
+  refresh_error: WorkerError?,
+  /// The selected project's folder is gone from disk (the project in use is not in `recent_projects`).
+  project_missing: Bool = false,
+  /// This worker set some of its local records aside when it started (see `StateReset`).
+  reset: StateReset?,
+  /// The worktree's tracked compose files that declare `containers:`, for the page's app file picker. `choosable` is false for a file iii cloud can't plan by its name (`issue`: `NOT_WORKER_COMPOSE`).
+  compose_files: ImportableManifest[],
+  /// The same for `candidate`'s folder (an add-project step): its files, even for a repository iii cloud already has.
+  candidate_compose_files: ImportableManifest[],
+  /// The names the person skipped for now (`values::skip`) in the selected environment, sorted.
+  skipped_values: String[],
+  /// Every deploy still moving, of every project and environment, newest first (`deploys` has the selected environment's only).
+  running_deploys: RunningDeploy[],
+  /// The person's choice per console override of the selected environment (`override::choose`), by setting: only choices made for the newest check's console and file values.
+  override_choices: Map<String, OverrideChoice>,
+  /// The warning codes the person skipped for now (`problem::skip`) in the selected environment, sorted.
+  skipped_problems: String[],
+  /// The compose file the selected environment's work is on when it is not the environment's own: the newest check's, unless the environment's file changed since. Null: the environment's file.
+  work_file: String?,
+  /// The functions of this worker a screen may use, by id: one that isn't here has no button.
+  can: String[],
+}
+const VERSION = "0.2.22"
+/// Every function that this version has, apart from its events.
+const CAN = [
+  "iii-cloud::connect", "iii-cloud::disconnect", "iii-cloud::status", "iii-cloud::folders", "iii-cloud::clone", "iii-cloud::project::resolve", "iii-cloud::project::use", "iii-cloud::project::forget", "iii-cloud::project::create",
+  "iii-cloud::project::create_environment", "iii-cloud::environments::options", "iii-cloud::api", "iii-cloud::api::write", "iii-cloud::check", "iii-cloud::check::get", "iii-cloud::deploy", "iii-cloud::watch", "iii-cloud::propose", "iii-cloud::promote", "iii-cloud::state::reset::dismiss",
+  "iii-cloud::secret", "iii-cloud::secret::provide", "iii-cloud::secret::generate", "iii-cloud::values", "iii-cloud::values::save", "iii-cloud::values::skip", "iii-cloud::problem::skip", "iii-cloud::override::choose",
+]
+
+/// The stored state: connection, project, latest check, run, secrets, pull request and deploy; `can` names the functions a screen may use. refresh re-reads the checkout, the pull request, the variables and the deployments.
+export fn status(
+  /// Re-read git, the pull request and iii cloud first.
+  refresh: Bool? = None,
+): Status throws No misread (why) => invalid(why) execution { unobservable } {
+  settle_database_requests()
+  if refresh == Some(true) { refresh_all() }
+  const p = in_use()
+  const env = p.then(p => p.environment).map(e => e.id)
+  const e = env.or("")
+  const c = latest_check()
+  const all = deploys().map(d => for_reader({ ...d, from_console: is_from_console(d) }))
+  const agents = open_agents()
+  return {
+    worker: { version: VERSION, iii_version: record_text("iii_version") ?> { Some(v) => Some(v), None => c.then(c => c.here.iii_version) }, cloud_engine: record_text("cloud_engine") }, auto_fix: config.auto_fix, connection: connection(), project: p,
+    check: c, check_stale: c.map(c => !source_unchanged(c)).or(false), check_values_changed: c.map(c => values_changed_since(c)).or(false), checks: checks().map(c => summary_of_check(c)),
+    recent_projects: recent_projects().filter(r => !(p.map(p => p.path) == Some(r.path) && p.then(p => p.cloud_project).map(c => c.id) == Some(r.cloud_project_id))).map(r => RecentProject { ...r, missing: !is_there(r.path) }),
+    candidate: candidate(), secrets: requests_of(e), variables: variable_rows(), pr: record("pr").then(j => j.read<PullRequest>()), pr_error: record("pr_error").then(j => j.read<WorkerError>()),
+    problems: removed_there("project_deleted", "PROJECT_DELETED", "project").concat(removed_there("environment_deleted", "ENVIRONMENT_DELETED", "environment")), deploys: all.filter(d => d.environment_id == e), agent: agents.find(a => a.environment_id == env), agents, production: [], check_baseline: [],
+    refreshed_at: record_text("refreshed_at"), refresh_error: record("refresh_error").then(j => j.read<WorkerError>()), project_missing: p.map(p => !is_there(p.path)).or(false), reset: record("reset").then(j => j.read<StateReset>()),
+    compose_files: p.map(p => manifest_choices(p.workspace.map(w => w.path).or(p.path))).or([]), candidate_compose_files: candidate().map(p => manifest_choices(p.path)).or([]), skipped_values: skipped_names(e),
+    running_deploys: all.filter(d => is_moving(d)).map(d => running(d)), override_choices: choices_of(e), skipped_problems: skipped_codes(e), work_file: p.then(p => p.environment).then(x => work_file(x.id, x.manifest)), can: CAN,
+  }
+}
+fn refresh_all() { refresh() }
+fn record_text(section: String): String? = record(section).then(r => r.string())
+fn summary_of_check(c: Check): CheckSummary = { id: c.id, environment_id: c.environment_id, commit: c.commit, checked_at: c.checked_at, duration_ms: c.duration_ms, ready: c.ready, problems: c.problems.filter(p => p.owner != Owner.Nobody).len(), handoff_id: c.handoff_id, manifest: c.manifest }
+fn requests_of(env: String): SecretRequest[] {
+  const all = secret_requests().filter(r => r.environment_id == env && is_variable_name(r.name))
+  let done = all.filter(r => r.state != SecretState.Waiting)
+  done.sort_by(r => r.resolved_at.or(""))
+  return all.filter(r => r.state == SecretState.Waiting).concat(done.reverse().take(20))
+}
+fn is_variable_name(name: String): Bool = name.matches("^[A-Z_][A-Z0-9_]{0,127}$") && !name.starts_with("III_") && !name.starts_with("IIICLOUD_")
+fn removed_there(section: String, code: String, what: String): WorkerError[] = if record(section) == Some(json_of(true)) { [trouble(code, "This ${what} was removed in iii cloud; choose another.", fix: Some("Pick another with iii-cloud::project::use."))] } else { [] }
+fn running(d: Deploy): RunningDeploy {
+  const o = origin_kept(d.id) ?> { Some(o) => Some(o), None => origin_now(d.environment_id) }
+  return { deploy: d, cloud_project_id: o.then(o => o.cloud_project_id), project_name: o.then(o => o.project_name), repository: o.map(o => o.repository), environment_name: o.map(o => o.environment_name), path: o.map(o => o.path) }
+}
+/// The hand-offs that an earlier version wrote down and that are not stopped.
+fn open_agents(): AgentState[] = items_of(records(), "handoffs").flat_map(h => h.get("agent").then(a => a.read<AgentState>()) ?> {
+  Some(a) => if a.state == AgentPhase.Stopped || a.state == AgentPhase.Done { [] } else { [AgentState { ...a, environment_id: text_at(h, "environment_id") }] }
+  None => []
+})
+
+type StoredChoice = { console_hash: String, file_hash: String, choice: OverrideChoice }
+fn hash_of(j: Json): String = canonical(j).sha256().hex()
+fn overrides_now(env: String): OverrideConfirmation[] = latest_check().filter(c => c.environment_id == env).map(c => c.plan.confirmations.overrides).or([])
+/// A choice holds while both values are the ones that the person saw.
+fn choices_of(env: String): Map<String, OverrideChoice> {
+  const stored = map_of(records(), "override_choices").get(env).or({})
+  let out: Map<String, OverrideChoice> = map()
+  for o in overrides_now(env) {
+    stored.get(o.setting).then(c => c.read<StoredChoice>()).filter(c => c.console_hash == hash_of(o.console) && c.file_hash == hash_of(o.file)) ?> { Some(c) => out.set(o.setting, c.choice), None => {} }
+  }
+  return out
+}

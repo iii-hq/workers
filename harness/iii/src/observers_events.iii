@@ -18,10 +18,14 @@ export fn on_engine_change as "on-engine-change"(output: EngineChangeEvent?, ..)
   return { ok: true }
 }
 engine::on-workers-changed ~> on_engine_change
-compose::on-operation-progress ~> (e: ComposeOperationEvent) if e.terminal == Some(true) => { on_compose_operation(Some(e)) }
-
 /// The bindings after a start: what earlier runs left, then the first pass. Runs aside, once the worker can be called.
 fn start_bindings() {
+  observe_compose()
   restore_bindings()
   kick_bindings()
+}
+
+/// Compose serves the namespace that the environment names, which need not be this worker's.
+fn observe_compose() {
+  observe("harness:compose:${uuid()}", COMPOSE_PROGRESS_FN, to: on_compose_operation, when: { "input.terminal": { "$eq": true } }, capture: ["output"], namespace: compose_namespace())
 }

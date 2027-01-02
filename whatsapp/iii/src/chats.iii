@@ -1,0 +1,159 @@
+// Chats, labels and marks of a linked phone. The phone and its other devices share these as "app state": a change goes to
+// all of them through `whatsapp-link`, which knows the names and versions of the protocol's records.
+
+type RangeMessage = { key: MessageKeyInput, timestamp_ms: Int }
+type MessageRange = { last_message_timestamp_ms: Int, last_system_message_timestamp_ms: Int?, messages: RangeMessage[] = [] }
+fn in_seconds(ms: Int): Int throws WaError {
+  if ms < 1000 { throw plain("message timestamp must be at least 1000 milliseconds since the Unix epoch") }
+  return ms / 1000
+}
+/// Up to which message a change of a chat goes, so that a newer one that another device knows is left alone.
+fn range_in(r: MessageRange?, chat: String): Json throws WaError {
+  const g = r ?> { Some(g) => g, None => { return null } }
+  const last = in_seconds(g.last_message_timestamp_ms)
+  const system = g.last_system_message_timestamp_ms ?> { Some(t) => Some(in_seconds(t)), None => None }
+  if g.messages.len() > 256 { throw plain("message range allows at most 256 messages") }
+  let messages: Json[] = []
+  for m in g.messages {
+    const k = phone_key(m.key)
+    if k.chat != chat { throw plain("range message belongs to a different chat") }
+    messages.push({ key: key_json(k), timestamp: in_seconds(m.timestamp_ms) })
+  }
+  return without_nulls({ lastMessageTimestamp: last, lastSystemMessageTimestamp: system, messages })
+}
+fn change_state(session_id: String, what: String, change: Json): Applied throws WaError {
+  const named_: Json = { what }
+  ask_phone(phone(session_id), "change", { change: named_.over(change) })
+  return applied()
+}
+fn chat_in(session_id: String, chat_id: String): String throws WaError {
+  known(session_id)
+  return jid(chat_id)
+}
+
+// ── chats
+
+/// Pin a chat across linked devices.
+export fn chat_pin as "chats::pin"(session_id: String, chat_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = change_state(session_id, "pin", { chat: chat_in(session_id, chat_id), on: true })
+/// Unpin a chat across linked devices.
+export fn chat_unpin as "chats::unpin"(session_id: String, chat_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = change_state(session_id, "pin", { chat: chat_in(session_id, chat_id), on: false })
+/// Unmute a chat across linked devices.
+export fn chat_unmute as "chats::unmute"(session_id: String, chat_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = change_state(session_id, "mute", { chat: chat_in(session_id, chat_id), on: false })
+/// Move a chat into the locked chats folder.
+export fn chat_lock as "chats::lock"(session_id: String, chat_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = change_state(session_id, "lock", { chat: chat_in(session_id, chat_id), on: true })
+/// Remove a chat from the locked chats folder.
+export fn chat_unlock as "chats::unlock"(session_id: String, chat_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = change_state(session_id, "lock", { chat: chat_in(session_id, chat_id), on: false })
+/// Mute a chat until a future timestamp or indefinitely when omitted.
+export fn chat_mute as "chats::mute"(session_id: String, chat_id: String, until_timestamp_ms: Int?): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const chat = chat_in(session_id, chat_id)
+  if until_timestamp_ms.map(t => t <= now()).or(false) { throw plain("until_timestamp_ms must be in the future") }
+  return change_state(session_id, "mute", { chat, on: true, until_ms: until_timestamp_ms })
+}
+/// Archive a chat with an optional synchronized message range.
+export fn chat_archive as "chats::archive"(session_id: String, chat_id: String, message_range: MessageRange?): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const chat = chat_in(session_id, chat_id)
+  return change_state(session_id, "archive", { chat, on: true, range: range_in(message_range, chat) })
+}
+/// Unarchive a chat with an optional synchronized message range.
+export fn chat_unarchive as "chats::unarchive"(session_id: String, chat_id: String, message_range: MessageRange?): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const chat = chat_in(session_id, chat_id)
+  return change_state(session_id, "archive", { chat, on: false, range: range_in(message_range, chat) })
+}
+/// Set the chat's read/unread state across linked devices.
+export fn chat_mark_read as "chats::mark_read"(session_id: String, chat_id: String, read: Bool, message_range: MessageRange?): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const chat = chat_in(session_id, chat_id)
+  return change_state(session_id, "mark_read", { chat, on: read, range: range_in(message_range, chat) })
+}
+/// Delete a chat on this account's linked devices.
+export fn chat_delete as "chats::delete"(session_id: String, chat_id: String, delete_media: Bool, message_range: MessageRange?): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const chat = chat_in(session_id, chat_id)
+  return change_state(session_id, "delete", { chat, delete_media, range: range_in(message_range, chat) })
+}
+/// Clear messages while keeping the chat, with explicit starred/media flags.
+export fn chat_clear as "chats::clear"(session_id: String, chat_id: String, delete_starred: Bool, delete_media: Bool, message_range: MessageRange?): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const chat = chat_in(session_id, chat_id)
+  return change_state(session_id, "clear", { chat, delete_starred, delete_media, range: range_in(message_range, chat) })
+}
+
+// ── presence
+
+enum PresenceKind { Available "available", Unavailable_ "unavailable" }
+enum ChatState { Composing "composing", Recording "recording", Paused "paused" }
+/// Set this account's available or unavailable presence.
+export fn chat_presence as "chats::presence"(session_id: String, presence: PresenceKind): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  known(session_id)
+  ask_phone(phone(session_id), "presence", { presence })
+  return applied()
+}
+/// Subscribe to presence updates for a person.
+export fn chat_subscribe as "chats::subscribe_presence"(session_id: String, chat_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const chat = chat_in(session_id, chat_id)
+  if !is_person(chat) { throw plain("presence subscriptions require a person") }
+  ask_phone(phone(session_id), "subscribe_presence", { chat })
+  return applied()
+}
+/// Send a typing, recording or paused indicator.
+export fn chat_state as "chats::state"(session_id: String, chat_id: String, state: ChatState): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const chat = chat_in(session_id, chat_id)
+  // A recording is a typing of audio.
+  ask_phone(phone(session_id), "chat_state", { chat, state: if state == Paused { "paused" } else { "composing" }, media: if state == Recording { "audio" } else { "" } })
+  return applied()
+}
+
+// ── messages, for this account only
+
+fn star(session_id: String, target: MessageKeyInput, on: Bool): Applied throws WaError {
+  const k = phone_target(session_id, target)
+  return change_state(session_id, "star", { chat: k.chat, message_id: k.id, from_me: k.from_me, participant: k.participant, on })
+}
+/// Star a message on this account's linked devices.
+export fn phone_star as "messages::star"(session_id: String, target: MessageKeyInput): Applied throws WaError misread (why) => Bad { why: MISFIT } = star(session_id, target, true)
+/// Remove a message's star on linked devices.
+export fn phone_unstar as "messages::unstar"(session_id: String, target: MessageKeyInput): Applied throws WaError misread (why) => Bad { why: MISFIT } = star(session_id, target, false)
+/// Delete a message only on this account's linked devices.
+export fn phone_delete_for_me as "messages::delete_for_me"(session_id: String, target: MessageKeyInput, delete_media: Bool, message_timestamp_ms: Int?): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const k = phone_target(session_id, target)
+  phone(session_id)
+  const timestamp = message_timestamp_ms ?> { Some(t) => Some(in_seconds(t)), None => None }
+  return change_state(session_id, "delete_for_me", { chat: k.chat, message_id: k.id, from_me: k.from_me, participant: k.participant, delete_media, timestamp })
+}
+
+// ── labels
+
+fn label_in(session_id: String, label_id: String): String throws WaError {
+  known(session_id)
+  phone_text(label_id, "label_id", 128)
+  return label_id
+}
+/// Create or update a label by its stable id.
+export fn label_set as "labels::set"(session_id: String, label_id: String, name: String, color: Int): Applied throws WaError misread (why) => Bad { why: MISFIT } {
+  const label = label_in(session_id, label_id)
+  phone_text(name, "name", 100)
+  if color < 0 || color > 19 { throw plain("label color must be between 0 and 19") }
+  return change_state(session_id, "label", { label, name, color, deleted: false })
+}
+/// Delete a label by id.
+export fn label_delete as "labels::delete"(session_id: String, label_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = change_state(session_id, "label", { label: label_in(session_id, label_id), name: "", color: 0, deleted: true })
+/// Associate a label with a chat.
+export fn label_add_chat as "labels::add_chat"(session_id: String, label_id: String, chat_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = change_state(session_id, "label_chat", { label: label_in(session_id, label_id), chat: jid(chat_id), on: true })
+/// Remove a label from a chat.
+export fn label_remove_chat as "labels::remove_chat"(session_id: String, label_id: String, chat_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = change_state(session_id, "label_chat", { label: label_in(session_id, label_id), chat: jid(chat_id), on: false })
+fn label_message(session_id: String, label_id: String, chat_id: String, message_id: String, on: Bool): Applied throws WaError {
+  const label = label_in(session_id, label_id)
+  const chat = jid(chat_id)
+  stanza_id(message_id)
+  return change_state(session_id, "label_message", { label, chat, message_id, on })
+}
+/// Associate a label with a message using the native legacy app-state mutation.
+export fn label_add_message as "labels::add_message"(session_id: String, label_id: String, chat_id: String, message_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = label_message(session_id, label_id, chat_id, message_id, true)
+/// Remove a message label using the native legacy app-state mutation.
+export fn label_remove_message as "labels::remove_message"(session_id: String, label_id: String, chat_id: String, message_id: String): Applied throws WaError misread (why) => Bad { why: MISFIT } = label_message(session_id, label_id, chat_id, message_id, false)
+
+test "how far a change of a chat goes" {
+  const key = MessageKeyInput { chat_id: "15550000", from_me: true, message_id: "m", participant_id: None }
+  const chat = "15550000@s.whatsapp.net"
+  expect range_in(None, chat) == null
+  expect range_in(Some({ last_message_timestamp_ms: 5999, last_system_message_timestamp_ms: None, messages: [{ key, timestamp_ms: 2000 }] }), chat) == { lastMessageTimestamp: 5, messages: [{ key: { remoteJID: chat, fromMe: true, ID: "m" }, timestamp: 2 }] }
+  expect range_in(Some({ last_message_timestamp_ms: 5999, last_system_message_timestamp_ms: None, messages: [{ key, timestamp_ms: 2000 }] }), "1@lid") throws Uncoded
+  expect range_in(Some({ last_message_timestamp_ms: 999, last_system_message_timestamp_ms: None, messages: [] }), chat) throws Uncoded
+}

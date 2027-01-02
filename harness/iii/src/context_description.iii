@@ -48,9 +48,9 @@ fn short_words(raw: String, most: Int): String = one_line(raw).chars().take(most
 fn is_marked(m: Map<String, Json>, key: String): Bool = m.get(key).then(v => v.bool()) == Some(true)
 
 /// What the turn does with a call: writes `patch`, if there is one, and answers.
-type Described = { patch: MetaPatch?, response: DescriptionResponse }
-fn not_described(why: String): Described = { response: { ok: false, reason: Some(why) } }
-fn decide_description(arguments: Json, now_: SessionSummary, at: Int): Described {
+type DescribedSession = { patch: MetaPatch?, response: DescriptionResponse }
+fn not_described(why: String): DescribedSession = { response: { ok: false, reason: Some(why) } }
+fn decide_description(arguments: Json, now_: SessionSummary, at: Int): DescribedSession {
   const r = arguments.read<DescriptionRequest>() ?> { Some(r) => r, None => return not_described("invalid arguments: ${arguments.misread<DescriptionRequest>().or("unreadable")}") }
   const text = short_words(r.description, MOST_DESCRIPTION)
   if text == "" { return not_described("empty") }

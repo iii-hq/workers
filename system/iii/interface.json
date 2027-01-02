@@ -1,0 +1,2900 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "system",
+  "source": {
+    "iii.worker.yaml": "sha256:67e94ef2173e40f965cbf14996cd193a986433d1b5f2a3f4bcee27a1b5f80cab",
+    "src/containers.iii": "sha256:d9c04e7577ab023d8062593a12073f4171e46b96405315e43df922ecb23ebc34",
+    "src/devices.iii": "sha256:adbc556d6ff252fa8c6aebccef2f82a5126541ccaf0b2319bc67e6cc8568fd22",
+    "src/history.iii": "sha256:4a23566ee27e5ecdac2006c2aecbbfe7f66ff15131f281c805ce7fbb7d43a148",
+    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
+    "src/places.iii": "sha256:58bd760b598dd72c9f3bb8def2869171eb32e8ff6aedf367cb5054ec886c87ec",
+    "src/processes.iii": "sha256:97ddd6c52f89b1f294321333e1824b2b59d8055ccbfa79e9d4c56ac3209c7c8e",
+    "src/reading.iii": "sha256:8d56048e7f267e47a886934bf53874c75aab56431b210c7b636b94bbc1beda8a",
+    "src/roster.iii": "sha256:c5011a946a8960de34f3e542f8181fa9af96679e5eff88fc2c4e51841543a73e",
+    "src/sampler.iii": "sha256:7fafaaba3d792b76f11a7bab3b1c311f121d76339090ce2024c7c2129a1a06ea",
+    "src/screens.iii": "sha256:61448504a54668de6e92e77e8592e5f5c35beb4643202c4bf3c3d64fc37a6305",
+    "src/sensors.iii": "sha256:c935786d654a360603feaed52fb77bd862c7b219dc6dd258b97d19ee4b6487d9",
+    "src/settings.iii": "sha256:9193c9413e289647b25c3dc946059945ec9f00733c7dff61ad2dfb1549f5a819",
+    "src/snapshot.iii": "sha256:586a8b3ec56fa7a15398df825e3409b1aa47cea6e329d50451123b2128dd4172",
+    "src/streams.iii": "sha256:2fd8f691c4898e20b8250ddb5f1a1f27043e0dfb38eb8fcc6924d849e9507d8a",
+    "dist/native.js": "sha256:d29c31540114b23b6f2c5ded69edd3428c92e231cb84ae26cfbcae3ea54becb8",
+    "dist/native.widgets.json": "sha256:d81af8f8bca53777f595d2b65f60d19e98e98de770781ccda87bb67ec0f41f24"
+  },
+  "functions": [
+    {
+      "id": "system::disks",
+      "description": "The physical disks as options: { options: [{ value: '', label: 'All disks' } (the disk.read series), then each: { value: <id in disk.read:<id>>, label, detail?: '<model> · <size>' }] }; empty without one.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "disks input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "description": "What the series keys use after the colon (`gpu:<value>`); `\"\"` for the choice that stands for them all (`gpu`, `net.rx`, `disk.read`)."
+                },
+                "label": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "label"
+              ],
+              "title": "OptionItem"
+            }
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "title": "Options"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:FoundAt",
+          "place": {
+            "memory": "FoundAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Proc",
+          "place": {
+            "folder": "/proc"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Sys",
+          "place": {
+            "folder": "/sys"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciMisc",
+          "place": {
+            "folder": "/usr/share/misc/pci.ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciData",
+          "place": {
+            "folder": "/usr/share/hwdata/pci.ids"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "system::gpus",
+      "description": "The GPUs as options: { options: [{ value: '', label: 'Automatic', detail: 'the GPU with the most memory' } (the gpu series), then each GPU, that one first: { value: <id in gpu:<id>>, label: <name>, detail: <memory, e.g. '16 GB'> }] }; empty without a GPU.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "gpus input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "description": "What the series keys use after the colon (`gpu:<value>`); `\"\"` for the choice that stands for them all (`gpu`, `net.rx`, `disk.read`)."
+                },
+                "label": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "label"
+              ],
+              "title": "OptionItem"
+            }
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "title": "Options"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:FoundAt",
+          "place": {
+            "memory": "FoundAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Proc",
+          "place": {
+            "folder": "/proc"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Sys",
+          "place": {
+            "folder": "/sys"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciMisc",
+          "place": {
+            "folder": "/usr/share/misc/pci.ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciData",
+          "place": {
+            "folder": "/usr/share/hwdata/pci.ids"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "system::history",
+      "description": "History of the machine's series for a window: 1m (a point a second, only while system::on-sample is observed), 15m (10 s), 1h (1 min) or 24h (15 min). Keys: cpu, ram, swap, gpu, vram, space, psi.cpu, psi.mem, psi.io, battery (%), load, temp (°C), power.gpu (every GPU), power.cpu (W), disk.read, disk.write, net.rx, net.tx (B/s), and <key>:<device> per device (cpu:3, temp:nvme0, temp:gpu:card1, fan:gpu:card1 in RPM, gpu:card1, power.gpu:card1, space:/, net.rx:enp8s0). A series the machine lacks is absent. Empty series: all. Gaps are null; memory only, a restart starts empty.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "series": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Series keys (`cpu`, `ram`, `gpu:card1`, `net.rx`, `space:/`...). Empty or missing: every series. Unknown keys are left out of the answer."
+          },
+          "window": {
+            "title": "Window",
+            "type": "string",
+            "enum": [
+              "1m",
+              "15m",
+              "1h",
+              "24h"
+            ]
+          }
+        },
+        "required": [
+          "window"
+        ],
+        "title": "history input",
+        "x-iii-args": [
+          "series",
+          "window"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "window": {
+            "title": "Window",
+            "type": "string",
+            "enum": [
+              "1m",
+              "15m",
+              "1h",
+              "24h"
+            ]
+          },
+          "step_s": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "Seconds between points."
+          },
+          "end_at": {
+            "type": "integer",
+            "description": "The start of the newest point's slot, ms since the epoch; each earlier point is `step_s` before the next."
+          },
+          "series": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "description": "Each asked series that exists: its points, oldest first, `null` for a gap (nothing sampled then). Every array has the window's length (60, 90, 60 or 96)."
+          }
+        },
+        "required": [
+          "window",
+          "step_s",
+          "end_at",
+          "series"
+        ],
+        "title": "History"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "system:Marked",
+          "place": {
+            "memory": "Marked"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "system::interfaces",
+      "description": "The physical network interfaces as options: { options: [{ value: '', label: 'All interfaces' } (the net.rx series), then each: { value: <id in net.rx:<id>>, label, detail?: 'Wi-Fi' | 'Ethernet · 1 Gb/s' }] }; empty without one.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "interfaces input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "description": "What the series keys use after the colon (`gpu:<value>`); `\"\"` for the choice that stands for them all (`gpu`, `net.rx`, `disk.read`)."
+                },
+                "label": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "label"
+              ],
+              "title": "OptionItem"
+            }
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "title": "Options"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:FoundAt",
+          "place": {
+            "memory": "FoundAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Proc",
+          "place": {
+            "folder": "/proc"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Sys",
+          "place": {
+            "folder": "/sys"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciMisc",
+          "place": {
+            "folder": "/usr/share/misc/pci.ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciData",
+          "place": {
+            "folder": "/usr/share/hwdata/pci.ids"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "system::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "system::on-containers",
+      "description": "Every 3 seconds while observed (and never otherwise): { at, containers: [{ id, name, cpu, mem }], unsupported? }, each container's cgroup (Docker, Podman, systemd-nspawn, LXC): cpu % of one core, mem bytes. unsupported: true without cgroup v2 or without a container runtime (and on macOS). Only the system worker calls it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "containers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Docker's and Podman's short id (12 hex digits), else the machine's or LXC container's name."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Docker's name for it when its socket answers, else `id`."
+                },
+                "cpu": {
+                  "type": "number",
+                  "description": "Percent of one core since the previous scan."
+                },
+                "mem": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The cgroup's `memory.current`, bytes (page cache included)."
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "cpu",
+                "mem"
+              ],
+              "title": "ContainerRow"
+            },
+            "description": "By CPU, the busiest first."
+          },
+          "unsupported": {
+            "type": "boolean",
+            "description": "No cgroup v2 or no container runtime here: `containers` is always empty."
+          }
+        },
+        "required": [
+          "at",
+          "containers"
+        ],
+        "title": "on_containers input",
+        "x-iii-args": [
+          "at",
+          "containers",
+          "unsupported"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "containers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Docker's and Podman's short id (12 hex digits), else the machine's or LXC container's name."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Docker's name for it when its socket answers, else `id`."
+                },
+                "cpu": {
+                  "type": "number",
+                  "description": "Percent of one core since the previous scan."
+                },
+                "mem": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The cgroup's `memory.current`, bytes (page cache included)."
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "cpu",
+                "mem"
+              ],
+              "title": "ContainerRow"
+            },
+            "description": "By CPU, the busiest first."
+          },
+          "unsupported": {
+            "type": "boolean",
+            "description": "No cgroup v2 or no container runtime here: `containers` is always empty."
+          }
+        },
+        "required": [
+          "at",
+          "containers"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "on_containers args"
+      },
+      "observer_args": true
+    },
+    {
+      "id": "system::on-processes",
+      "description": "Every 3 seconds while observed (and never otherwise): { at, processes: [{ pid, name, cpu, mem }] }, the 10 processes using the most CPU and the 10 using the most memory, by CPU. cpu is % of one core (can pass 100), mem resident bytes. Only the system worker calls it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "description": "When the scan was taken, ms since the epoch."
+          },
+          "processes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "pid": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "name": {
+                  "type": "string"
+                },
+                "cpu": {
+                  "type": "number",
+                  "description": "Percent of one core since the previous scan (top-style: a process busy on four cores is 400)."
+                },
+                "mem": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Resident memory, bytes."
+                }
+              },
+              "required": [
+                "pid",
+                "name",
+                "cpu",
+                "mem"
+              ],
+              "title": "ProcessRow"
+            },
+            "description": "The ten using the most CPU and the ten using the most memory (one row each), by CPU, the busiest first."
+          }
+        },
+        "required": [
+          "at",
+          "processes"
+        ],
+        "title": "on_processes input",
+        "x-iii-args": [
+          "at",
+          "processes"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "processes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "pid": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "name": {
+                  "type": "string"
+                },
+                "cpu": {
+                  "type": "number",
+                  "description": "Percent of one core since the previous scan (top-style: a process busy on four cores is 400)."
+                },
+                "mem": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Resident memory, bytes."
+                }
+              },
+              "required": [
+                "pid",
+                "name",
+                "cpu",
+                "mem"
+              ],
+              "title": "ProcessRow"
+            }
+          }
+        },
+        "required": [
+          "at",
+          "processes"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "on_processes args"
+      },
+      "observer_args": true
+    },
+    {
+      "id": "system::on-sample",
+      "description": "One call per sample of the machine: { at, values: { <key>: number } } with the keys of system::history. Observed, the worker samples every second and each new observer gets the current sample at once; unobserved, every 10 seconds. Takes no args. Only the system worker calls it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "description": "When it was taken, ms since the epoch."
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "Every series known this time: `cpu`, `ram`, `swap`, `gpu`, `vram`, `space`, `psi.cpu`, `psi.mem`, `psi.io`, `battery` (%), `load`, `temp` (°C), `power.gpu` (every GPU), `power.cpu` (W), `disk.read`, `disk.write`, `net.rx`, `net.tx` (bytes a second), and `<key>:<device>` per device (`cpu:3`, `temp:nvme0`, `temp:gpu:card1`, `fan:gpu:card1` in RPM, `power.gpu:card1`). A series with no value this time is absent."
+          }
+        },
+        "required": [
+          "at",
+          "values"
+        ],
+        "title": "on_sample input",
+        "x-iii-args": [
+          "at",
+          "values"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "description": "When it was taken, ms since the epoch."
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "Every series known this time: `cpu`, `ram`, `swap`, `gpu`, `vram`, `space`, `psi.cpu`, `psi.mem`, `psi.io`, `battery` (%), `load`, `temp` (°C), `power.gpu` (every GPU), `power.cpu` (W), `disk.read`, `disk.write`, `net.rx`, `net.tx` (bytes a second), and `<key>:<device>` per device (`cpu:3`, `temp:nvme0`, `temp:gpu:card1`, `fan:gpu:card1` in RPM, `power.gpu:card1`). A series with no value this time is absent."
+          }
+        },
+        "required": [
+          "at",
+          "values"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "on_sample args"
+      },
+      "observer_args": true
+    },
+    {
+      "id": "system::on-workers",
+      "description": "Every 3 seconds while observed (and never otherwise): { at, workers: [{ name, kind: 'worker' | 'engine', pids, cpu, mem }] }, what each iii worker connected to the engine (and the engine) uses with every process it started: cpu % of one core, mem resident bytes. Only the system worker calls it.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The worker's name (`engine` for the engine's own process)."
+                },
+                "kind": {
+                  "type": "string",
+                  "description": "`worker` or `engine`."
+                },
+                "pids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "description": "The worker's process first, then every process it started that is not itself a worker."
+                },
+                "cpu": {
+                  "type": "number",
+                  "description": "Percent of one core, the whole tree."
+                },
+                "mem": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Resident memory of the whole tree, bytes (shared pages count once per process)."
+                }
+              },
+              "required": [
+                "name",
+                "kind",
+                "pids",
+                "cpu",
+                "mem"
+              ],
+              "title": "WorkerRow"
+            },
+            "description": "Each worker connected to the engine whose process runs on this machine, and the engine itself when its process is known; by CPU, the busiest first."
+          }
+        },
+        "required": [
+          "at",
+          "workers"
+        ],
+        "title": "on_workers input",
+        "x-iii-args": [
+          "at",
+          "workers"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The worker's name (`engine` for the engine's own process)."
+                },
+                "kind": {
+                  "type": "string",
+                  "description": "`worker` or `engine`."
+                },
+                "pids": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "description": "The worker's process first, then every process it started that is not itself a worker."
+                },
+                "cpu": {
+                  "type": "number",
+                  "description": "Percent of one core, the whole tree."
+                },
+                "mem": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Resident memory of the whole tree, bytes (shared pages count once per process)."
+                }
+              },
+              "required": [
+                "name",
+                "kind",
+                "pids",
+                "cpu",
+                "mem"
+              ],
+              "title": "WorkerRow"
+            }
+          }
+        },
+        "required": [
+          "at",
+          "workers"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "on_workers args"
+      },
+      "observer_args": true
+    },
+    {
+      "id": "system::sensors",
+      "description": "The temperature sensors as options, the CPU's first: { options: [{ value: <id in temp:<id>>, label, detail?: 'limit 89 °C' }] }.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "sensors input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "description": "What the series keys use after the colon (`gpu:<value>`); `\"\"` for the choice that stands for them all (`gpu`, `net.rx`, `disk.read`)."
+                },
+                "label": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "label"
+              ],
+              "title": "OptionItem"
+            }
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "title": "Options"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:FoundAt",
+          "place": {
+            "memory": "FoundAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Proc",
+          "place": {
+            "folder": "/proc"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Sys",
+          "place": {
+            "folder": "/sys"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciMisc",
+          "place": {
+            "folder": "/usr/share/misc/pci.ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciData",
+          "place": {
+            "folder": "/usr/share/hwdata/pci.ids"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "system::snapshot",
+      "description": "The machine the engine runs on, now: host (name, OS, kernel, arch, uptime), CPU (model, threads, usage %, each core's %, MHz, load), memory and swap (bytes), every temperature sensor (°C and its limit), fans (RPM), power (W of the GPUs and the CPU package), pressure (% of the time tasks stalled on CPU, memory, I/O), the battery, NVMe health (wear, writes, errors, hours; or why it cannot be read), GPUs (busy %, VRAM, °C), disks (read/write B/s, busy %), volumes (bytes), physical network interfaces (rx/tx B/s) and the virtual ones by name.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "snapshot input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "integer",
+            "description": "When the sample it reports was taken, ms since the epoch."
+          },
+          "host": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "os": {
+                "type": "string"
+              },
+              "kernel": {
+                "type": "string"
+              },
+              "arch": {
+                "type": "string"
+              },
+              "uptime_s": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "virtual": {
+                "type": "string",
+                "description": "`container` or `vm` when the worker runs in one (it then reports the sandbox, not the machine around it)."
+              }
+            },
+            "required": [
+              "name",
+              "os",
+              "kernel",
+              "arch",
+              "uptime_s"
+            ],
+            "title": "Host"
+          },
+          "cpu": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "threads": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "usage": {
+                "type": "number",
+                "description": "Percent of all cores busy; null before the second sample."
+              },
+              "cores": {
+                "type": "array",
+                "items": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "description": "Percent busy of each logical CPU (`cpu:<n>`, in order); null before the second sample."
+              },
+              "mhz": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295,
+                "description": "The fastest core now, MHz."
+              },
+              "load": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "description": "1, 5 and 15 minute load averages."
+              }
+            },
+            "required": [
+              "model",
+              "threads",
+              "cores",
+              "load"
+            ],
+            "title": "Cpu"
+          },
+          "memory": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "used": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "available": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "swap_total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "swap_used": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "total",
+              "used",
+              "available",
+              "swap_total",
+              "swap_used"
+            ],
+            "title": "MemoryNow"
+          },
+          "temps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "c": {
+                  "type": "number",
+                  "description": "°C."
+                },
+                "max": {
+                  "type": "number",
+                  "description": "The sensor's own limit, °C (hwmon `crit`, else `max`); null when it gives none."
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "c"
+              ],
+              "title": "Temp"
+            },
+            "description": "Every temperature sensor; `id: \"cpu\"` is the one the `temp` series follows."
+          },
+          "fans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "rpm": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "rpm"
+              ],
+              "title": "Fan"
+            },
+            "description": "Every fan that reports its speed."
+          },
+          "power": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "`gpu:<id>` or `cpu`."
+                },
+                "label": {
+                  "type": "string"
+                },
+                "w": {
+                  "type": "number",
+                  "description": "Watts."
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "w"
+              ],
+              "title": "Power"
+            },
+            "description": "Every power reading: `gpu:<id>` and `cpu`."
+          },
+          "pressure": {
+            "type": "object",
+            "properties": {
+              "cpu": {
+                "type": "number"
+              },
+              "mem": {
+                "type": "number"
+              },
+              "io": {
+                "type": "number"
+              }
+            },
+            "required": [],
+            "title": "Pressure",
+            "description": "Percent of the time some task stalled; null where the machine says nothing of it."
+          },
+          "battery": {
+            "type": "object",
+            "properties": {
+              "pct": {
+                "type": "number",
+                "description": "Percent charged."
+              },
+              "state": {
+                "type": "string",
+                "description": "`charging`, `discharging`, `full` or `unknown`."
+              },
+              "time_s": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Seconds to full while charging, to empty while discharging."
+              },
+              "health_pct": {
+                "type": "number",
+                "description": "The full capacity now over the design capacity, percent."
+              },
+              "cycles": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            },
+            "required": [
+              "pct",
+              "state"
+            ],
+            "title": "Battery"
+          },
+          "ssd": {
+            "type": "array",
+            "items": {
+              "title": "Ssd",
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "wear_pct": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255,
+                      "description": "The drive's estimate of its life used, percent (may pass 100)."
+                    },
+                    "written_bytes": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "errors": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Media and data integrity errors."
+                    },
+                    "power_on_h": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "c": {
+                      "type": "number",
+                      "description": "°C."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "model",
+                    "wear_pct",
+                    "written_bytes",
+                    "errors",
+                    "power_on_h"
+                  ],
+                  "x-iii-variant": "Health"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "`permission` (the health log needs root) or `unsupported`."
+                    },
+                    "c": {
+                      "type": "number",
+                      "description": "°C, from the controller's own sensor when it has one."
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "model",
+                    "error"
+                  ],
+                  "x-iii-variant": "Unavailable"
+                }
+              ]
+            },
+            "description": "Each NVMe drive's health, read at most once an hour."
+          },
+          "gpus": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "busy": {
+                  "type": "number",
+                  "description": "Percent busy."
+                },
+                "vram_used": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "vram_total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "c": {
+                  "type": "number",
+                  "description": "°C."
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "title": "Gpu"
+            }
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "read_bps": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "write_bps": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "busy": {
+                  "type": "number",
+                  "description": "Percent of the time with I/O in flight (Linux)."
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "title": "Disk"
+            }
+          },
+          "volumes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "mount": {
+                  "type": "string"
+                },
+                "fs": {
+                  "type": "string"
+                },
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "used": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "available": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "What is left for the person to fill."
+                }
+              },
+              "required": [
+                "mount",
+                "fs",
+                "total",
+                "used",
+                "available"
+              ],
+              "title": "Volume"
+            }
+          },
+          "net": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "rx_bps": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "tx_bps": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "title": "Net"
+            },
+            "description": "Physical interfaces (what the `net` series count)."
+          },
+          "net_virtual": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Interfaces left out of `net`: bridges, veths, tunnels, loopback."
+          }
+        },
+        "required": [
+          "at",
+          "host",
+          "cpu",
+          "memory",
+          "temps",
+          "fans",
+          "power",
+          "ssd",
+          "gpus",
+          "disks",
+          "volumes",
+          "net",
+          "net_virtual"
+        ],
+        "title": "Snapshot"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "system:FoundAt",
+          "place": {
+            "memory": "FoundAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Last",
+          "place": {
+            "memory": "Last"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:FoundAt",
+          "place": {
+            "memory": "FoundAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Last",
+          "place": {
+            "memory": "Last"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Marked",
+          "place": {
+            "memory": "Marked"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Marked",
+          "place": {
+            "memory": "Marked"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Watchers",
+          "place": {
+            "memory": "Watchers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Proc",
+          "place": {
+            "folder": "/proc"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Sys",
+          "place": {
+            "folder": "/sys"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Release",
+          "place": {
+            "folder": "/etc/os-release"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:UsualRelease",
+          "place": {
+            "folder": "/usr/lib/os-release"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciMisc",
+          "place": {
+            "folder": "/usr/share/misc/pci.ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciData",
+          "place": {
+            "folder": "/usr/share/hwdata/pci.ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:DockerMark",
+          "place": {
+            "folder": "/.dockerenv"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PodmanMark",
+          "place": {
+            "folder": "/run/.containerenv"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "system::volumes",
+      "description": "The volumes (real filesystems, one per device, / first) as options: { options: [{ value: <mount point>, label, detail: '<fs> · <used> of <size>' }] }.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "volumes input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "description": "What the series keys use after the colon (`gpu:<value>`); `\"\"` for the choice that stands for them all (`gpu`, `net.rx`, `disk.read`)."
+                },
+                "label": {
+                  "type": "string"
+                },
+                "detail": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "value",
+                "label"
+              ],
+              "title": "OptionItem"
+            }
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "title": "Options"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:FoundAt",
+          "place": {
+            "memory": "FoundAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Last",
+          "place": {
+            "memory": "Last"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Proc",
+          "place": {
+            "folder": "/proc"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Sys",
+          "place": {
+            "folder": "/sys"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciMisc",
+          "place": {
+            "folder": "/usr/share/misc/pci.ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciData",
+          "place": {
+            "folder": "/usr/share/hwdata/pci.ids"
+          },
+          "evidence": "in code"
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "system:DockerPipe",
+      "place": {
+        "folder": "/run/docker.sock"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:PodmanPipe",
+      "place": {
+        "folder": "/run/podman/podman.sock"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:DockerBin",
+      "place": {
+        "folder": "/usr/bin/docker"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:PodmanBin",
+      "place": {
+        "folder": "/usr/bin/podman"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:LxcBin",
+      "place": {
+        "folder": "/usr/bin/lxc-start"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:IncusBin",
+      "place": {
+        "folder": "/usr/bin/incus"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:Docker",
+      "place": {
+        "protocol": "unix",
+        "socket": "/run/docker.sock"
+      },
+      "access": "all"
+    },
+    {
+      "name": "system:Proc",
+      "place": {
+        "folder": "/proc"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:Sys",
+      "place": {
+        "folder": "/sys"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:Release",
+      "place": {
+        "folder": "/etc/os-release"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:UsualRelease",
+      "place": {
+        "folder": "/usr/lib/os-release"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:PciMisc",
+      "place": {
+        "folder": "/usr/share/misc/pci.ids"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:PciData",
+      "place": {
+        "folder": "/usr/share/hwdata/pci.ids"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:Home",
+      "place": {
+        "folder": null,
+        "env": "HOME",
+        "default": "/nonexistent"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:DockerMark",
+      "place": {
+        "folder": "/.dockerenv"
+      },
+      "access": "read"
+    },
+    {
+      "name": "system:PodmanMark",
+      "place": {
+        "folder": "/run/.containerenv"
+      },
+      "access": "read"
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "write",
+          "name": "system:FoundAt",
+          "place": {
+            "memory": "FoundAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Devices",
+          "place": {
+            "memory": "Devices"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Last",
+          "place": {
+            "memory": "Last"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Watchers",
+          "place": {
+            "memory": "Watchers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:FoundAt",
+          "place": {
+            "memory": "FoundAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Last",
+          "place": {
+            "memory": "Last"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Marked",
+          "place": {
+            "memory": "Marked"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Marked",
+          "place": {
+            "memory": "Marked"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "system::on-sample",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Series",
+          "place": {
+            "memory": "Series"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Rows",
+          "place": {
+            "memory": "Rows"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Scan",
+          "place": {
+            "memory": "Scan"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Pids",
+          "place": {
+            "memory": "Pids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Pids",
+          "place": {
+            "memory": "Pids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:EnginePid",
+          "place": {
+            "memory": "EnginePid"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Groups",
+          "place": {
+            "memory": "Groups"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Scan",
+          "place": {
+            "memory": "Scan"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Groups",
+          "place": {
+            "memory": "Groups"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Scan",
+          "place": {
+            "memory": "Scan"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Groups",
+          "place": {
+            "memory": "Groups"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Latest",
+          "place": {
+            "memory": "Latest"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "system:Held",
+          "place": {
+            "memory": "Held"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:HeldAt",
+          "place": {
+            "memory": "HeldAt"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "system::on-processes",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Pids",
+          "place": {
+            "memory": "Pids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:EnginePid",
+          "place": {
+            "memory": "EnginePid"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:env.III_URL",
+          "place": {
+            "variable": "III_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:EnginePid",
+          "place": {
+            "memory": "EnginePid"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "system::on-workers",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "system::on-containers",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:DockerNames",
+          "place": {
+            "memory": "DockerNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:DockerAsked",
+          "place": {
+            "memory": "DockerAsked"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:DockerAsked",
+          "place": {
+            "memory": "DockerAsked"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:DockerNames",
+          "place": {
+            "memory": "DockerNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Latest",
+          "place": {
+            "memory": "Latest"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:PciNames",
+          "place": {
+            "memory": "PciNames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:DockerPipe",
+          "place": {
+            "folder": "/run/docker.sock"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PodmanPipe",
+          "place": {
+            "folder": "/run/podman/podman.sock"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:DockerBin",
+          "place": {
+            "folder": "/usr/bin/docker"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PodmanBin",
+          "place": {
+            "folder": "/usr/bin/podman"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:LxcBin",
+          "place": {
+            "folder": "/usr/bin/lxc-start"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:IncusBin",
+          "place": {
+            "folder": "/usr/bin/incus"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Proc",
+          "place": {
+            "folder": "/proc"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Sys",
+          "place": {
+            "folder": "/sys"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciMisc",
+          "place": {
+            "folder": "/usr/share/misc/pci.ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:PciData",
+          "place": {
+            "folder": "/usr/share/hwdata/pci.ids"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "system:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/nonexistent"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "system:Docker",
+          "place": {
+            "protocol": "unix",
+            "socket": "/run/docker.sock"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "engine::workers::list",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `engine::workers::info` does",
+          "nobody says what `engine::workers::list` does"
+        ],
+        "varies": true
+      }
+    }
+  },
+  "observes": [
+    "configuration::on-updated"
+  ]
+}

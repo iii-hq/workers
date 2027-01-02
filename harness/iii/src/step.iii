@@ -1,0 +1,226 @@
+// The first half of a step: what the model is asked, and its reply. The session is held while the request is made, not while the
+// model answers.
+
+/// What goes to the model. `watermark`: the last entry that it read.
+type ReadyStep = {
+  record: TurnRecord,
+  strategy: OutputStrategy,
+  request: ChatRequest,
+  origin: Json,
+  reservation: BudgetReservation?,
+  watermark: String?,
+  change: RowChange?,
+  pruned: Bool,
+}
+enum StepBegun { StepOver { done: StepDone }, StepReady { asked: ReadyStep } }
+fn over(done: StepDone): StepBegun = StepOver { done }
+
+fn run_step(session_id: String, turn_id: String, step: Int): StepDone throws HarnessError execution { in_order } {
+  const begun = begin_step(session_id, turn_id, step)
+  const asked = begun ?> { StepOver { done } => { return done }, StepReady { asked } => asked }
+  return after_reply(asked, generated(asked))
+}
+fn begin_step(session_id: String, turn_id: String, step: Int): StepBegun throws HarnessError execution { in_order } {
+  using t = turn(session_id) then t.give()
+  const stored = get_turn_unhydrated(session_id)
+  const lean = stored.filter(s => s.turn_id == turn_id && step >= s.step) ?> { Some(s) => s, None => { return over(step_skipped(session_id)) } }
+  if is_over(lean.status) {
+    if lean.continues || lean.owes_completion { redeliver_finished(lean) }
+    return over(step_skipped(session_id))
+  }
+  const going = guard_owner(session_id)
+  if lean.abort || going != None { return over(finalize_cancelled(lean, "cancelled")) }
+  const whole = thawed(lean)
+  const before = dispatched_reply(whole)
+  before ?> { Some(x) => { return over(replayed_step(x)) }, None => {} }
+  const r = with_waiting(whole)
+  set_session_status(session_id, "working", Some("preparing context")) ?> { Ok(_) => {}, Err(_) => {} }
+  const opened = if r.step == 0 && r.turn_count == 0 { open_turn(r) } else { TurnGoes { record: r } }
+  const mine = opened ?> { TurnGoes { record } => record, TurnOver { done } => { return over(done) } }
+  const sized = if mine.autocompact != None { mine } else { { ..mine, autocompact: Some(autocompact_for_turn(mine)) } }
+  if mine.autocompact == None { put_turn(sized) }
+  return if sized.turn_count >= sized.options.max_turns { at_max_turns(sized) } else { ask_for_step(sized) }
+}
+/// Takes in what waited for the turn. It is stored before a failure is passed on.
+fn with_waiting(r: TurnRecord): TurnRecord throws HarnessError execution { in_order } {
+  const drained = drain_rows(r.session_id, r.turn_id, None)
+  const fed = with_delivered(r, drained.rows)
+  if fed != r { put_turn(fed) }
+  drained.trouble ?> { Some(e) => throw failure_from(e.message), None => {} }
+  if fed.kept_reply == None { return fed }
+  const was_answered = has_user_after(fed)
+  return if was_answered { { ..fed, kept_reply: None } } else { fed }
+}
+/// Whether a person wrote after what the model read last.
+fn has_user_after(r: TurnRecord): Bool throws HarnessError {
+  const mark = r.watermark_entry_id ?> { Some(m) => m, None => { return false } }
+  const later = messages_after(r.session_id, mark, true)
+  const rest = later ?> { Some(e) => e, None => {
+    const all = session_messages(r.session_id, true)
+    all.skip(all.find_index(e => e.entry_id == mark).map(i => i + 1).or(all.len()))
+  } }
+  return rest.any(e => e.message.map(m => m.role == User).or(false))
+}
+
+// ── the first step
+
+enum TurnOpened { TurnGoes { record: TurnRecord }, TurnOver { done: StepDone } }
+fn turn_over(done: StepDone): TurnOpened = TurnOver { done }
+/// Decides the account, tells of the start, and asks the hooks.
+fn open_turn(r: TurnRecord): TurnOpened throws HarnessError execution { in_order } {
+  const from = moment_now()
+  const found = resolve_turn(r)
+  const on_account = found ?> { Changed { record } => record, NoSuchAccount { record } => record, _ => r }
+  if found != Same && !is_undecided(found) { put_turn(on_account) }
+  const leaving = if is_gone_account(found) { None } else { must_leave(from, on_account) }
+  const mine: TurnRecord = if leaving == None { on_account } else { { ..on_account, account: None } }
+  const unsure = found ?> { CannotTell { why } => Some(why), _ => leaving }
+  unsure ?> { Some(why) if may_resume(true, mine) => { return turn_over(ask_account_again(mine, why)) }, _ => {} }
+  emit_started({
+    session_id: mine.session_id, turn_id: mine.turn_id, depth: mine.depth, parent: mine.parent, shown_under: mine.display_parent_session_id,
+    preview: mine.message_preview, account: mine.account,
+  })
+  if is_gone_account(found) {
+    return turn_over(finalize_failed(mine, unknown_account_message(CLAUDE_CODE, mine.account.map(a => a.id).or("")), unknown_account()))
+  }
+  unsure ?> { Some(why) => { return turn_over(finalize_failed(mine, ACCOUNTS_UNAVAILABLE_MESSAGE, { ..accounts_unavailable(), detail: Some(why) })) }, None => {} }
+  run_pre_turn(mine, mine.step) ?> { Some(why) => { return turn_over(finalize_failed(mine, "pre_turn hook denied: ${why}", pre_turn_denied())) }, None => {} }
+  return TurnGoes { record: mine }
+}
+fn is_undecided(x: Resolution): Bool = x ?> { CannotTell => true, _ => false }
+fn is_gone_account(x: Resolution): Bool = x ?> { NoSuchAccount => true, _ => false }
+const ACCOUNT_PAUSE = 500
+fn ask_account_again(r: TurnRecord, why: String): StepDone throws HarnessError execution { in_order } {
+  const next = { ..with_resume_spent(r), updated_at: now() }
+  log.warn("the turn's Claude Code account could not be decided; trying again", { session_id: r.session_id, turn_id: r.turn_id, attempt: next.transient_resumes, detail: why })
+  recovery_row(next, "recovering", {
+    status: "recovering", summary: "Reading the Claude Code accounts again (${next.transient_resumes}/${r.options.max_transient_resumes}).",
+    reason: ACCOUNTS_UNAVAILABLE_MESSAGE, detail: why, code: ACCOUNTS_UNAVAILABLE_CODE, phase: "pre_turn", attempt: next.transient_resumes,
+    max_attempts: r.options.max_transient_resumes, partial_result_available: false, timestamp: now(),
+  })
+  put_turn(next)
+  sleep(ACCOUNT_PAUSE * next.transient_resumes)
+  enqueue_step(next, next.step)
+  return step_goes_on(next)
+}
+/// `r` counts the attempt already: the row's id goes by it.
+fn recovery_row(r: TurnRecord, outcome: String, row: Json) {
+  append_custom(r.session_id, "recovery", row, transient_recovery_entry_id(r.turn_id, r.transient_resumes_total, outcome), Some(origin_of(r.turn_id))) ?> { Ok(_) => {}, Err(_) => {} }
+}
+
+/// The turn ends with what it has. A reply whose calls ran already is finished first.
+fn at_max_turns(r: TurnRecord): StepBegun throws HarnessError execution { in_order } {
+  const entries = session_messages(r.session_id, false)
+  replay_in(r, entries) ?> { Some(x) => { return over(replayed_step(x)) }, None => {} }
+  const words_ = "max_turns (${r.options.max_turns}) reached; ending the turn."
+  append_custom(r.session_id, NOTICE_ROW, { reason: "max_turns", message: words_ }, "e_${r.turn_id}_max_turns", Some(origin_of(r.turn_id))) ?> { Ok(_) => {}, Err(_) => {} }
+  const text = r.kept_reply.or(words_)
+  const last = { ..r, kept_reply: None, stop_reason: Some("max_turns") }
+  return over(run_post_turn(last, last.step, text) ?> {
+    None => finalize_completed(last, Some(text))
+    Some(no) => finalize_failed({ ..last, result: Some(text) }, "max_turns reached with the post-turn gate unsatisfied: ${no.reason}", contract_failure())
+  })
+}
+
+// ── the request
+
+fn memory_is_asked(session_id: String): Bool = taking_part(PreGenerate, { point: "pre_generate", session_id }).any(b => b.target == MEMORY_PRE_GENERATE && filled(b.args.inject_prompt) == None)
+/// Which entries the step reads: all when the memory wants the earlier messages too, and only the end of the path otherwise.
+fn step_path(r: TurnRecord, asks_memory: Bool): ContextPath throws HarnessError {
+  if asks_memory { return { entries: session_messages(r.session_id, true), partial: false } }
+  return read_context_path(r.session_id, r.watermark_entry_id, [assistant_entry_id(r.turn_id, r.step), notice_entry_id(r.turn_id, r.step, 0)])
+}
+fn step_view(r: TurnRecord, path: ContextPath, policy: CompiledPolicy): StepView {
+  const entries = path.entries
+  const anchor = compaction_anchor(r.session_id, entries)
+  const w = build_window(r.session_id, entries, anchor.window_start, anchor.files, r.watermark_entry_id, Some(assistant_entry_id(r.turn_id, r.step)))
+  return { entries, partial: path.partial, anchor, policy, window: if strips_thinking_at_compaction(r.options.model) { without_old_thinking(w, entries.take(anchor.record_index)) } else { w } }
+}
+/// `seeded`: contracts that are a part of the prompt of their own.
+type ToldContext = { aid: String, changed: String?, seeded: String? }
+fn told_context(r: TurnRecord, v: StepView): ToldContext throws HarnessError execution { in_order } {
+  const first = frozen_runtime_context(v.entries)
+  const at_its_end = rides_in_aid(first, r.options.seeded_contracts)
+  const current = turn_aid(r, r.options.seeded_contracts.filter(_ => at_its_end))
+  const seeded = r.options.seeded_contracts.filter(_ => !at_its_end)
+  if first == None { append_custom(r.session_id, RUNTIME_CONTEXT, { aid: current }, runtime_context_entry_id(r.turn_id, r.step), Some(origin_of(r.turn_id))) }
+  return first ?> {
+    Some(f) => { aid: f, changed: aid_changed(f, current, latest_notice_text(v.entries, v.window, RUNTIME_CHANGED_KIND)), seeded }
+    None => { aid: current, seeded }
+  }
+}
+
+fn ask_for_step(turn_: TurnRecord): StepBegun throws HarnessError execution { in_order } {
+  const policy = compiled(turn_.options.functions)
+  const skilled = synced_skills(turn_, policy)
+  const asks_memory = memory_is_asked(skilled.session_id)
+  const path = step_path(skilled, asks_memory)
+  replay_in(skilled, path.entries) ?> { Some(x) => { return over(replayed_step(x)) }, None => {} }
+  const recalled = if asks_memory { recall_context(skilled, path.entries) } else { None }
+  const r: TurnRecord = { ..skilled, recall_context: recalled, recall_sent: skilled.recall_sent || recalled != None }
+  const view = step_view(r, path, policy)
+  const told = told_context(r, view)
+  const prompt = step_prompt(r, told.seeded, told.aid)
+  const notices = step_notices(r, view, told.changed)
+  const strategy = strategy_of(r)
+  const catalog_ = functions_now()
+  const tools = step_tools(r, policy, catalog_.functions, strategy)
+  const known: TurnRecord = { ..r, functions_acknowledged: Some(offered_digests(catalog_, policy)), native_names: tools.names }
+  const format = response_format(strategy)
+  const asked = { view, system_prompt: prompt.full, tools: tools.sent, response_format: format, overhead: overhead_of(format, r.options.provider_options.map(o => options_json(o))) }
+  const outcome = request_that_fits(known, asked, tools.decision, catalog_.generation, notices)
+  const fit = outcome ?> { Fits { request } => request, FitsNot { record, why, trouble } => { return over(finalize_failed(record, why, trouble)) } }
+  write_notices(fit.record, view.entries, fit.fresh)
+  if notices.any(n => n.kind == FILE_CHANGED_KIND) { clear_changed_files(r.session_id) }
+  return pay_and_open(fit, view.entries, strategy, asked, split_prompt(fit.prompt, prompt.stable, told.seeded))
+}
+
+/// `tokens` and `max_output`: what the budget is asked for. `fresh`: notices that are not written down yet.
+type FittedRequest = { record: TurnRecord, prompt: String?, annotations: Map<String, Json>, messages: Message[], fresh: Notice[], tokens: Int, max_output: Int, pruned: Bool }
+enum FitOutcome { Fits { request: FittedRequest }, FitsNot { record: TurnRecord, why: String, trouble: TurnTrouble } }
+/// Hooks add to the request behind the assembly. When it does not fit after that, it is assembled once more with room for them.
+fn request_that_fits(turn_: TurnRecord, q: FitAsk, decision: AgentFunction[], generation: Int, notices: Notice[]): FitOutcome throws HarnessError execution { in_order } {
+  const entries = q.view.entries
+  const asks_hooks = hooks_of(PreGenerate).any(b => filled(b.args.inject_prompt) == None)
+  let r = turn_
+  let reserve = if asks_hooks { max(r.pre_generate_hook_tokens.or(0), HOOK_ALLOWANCE) } else { 0 }
+  let again = false
+  let told = false
+  while true {
+    const f = fitted(r, { ..q, overhead: q.overhead + reserve }) ?> {
+      Ok(f) => f
+      Err(e) => { 
+        const why = overflow_in(e.message) ?> { Some(w) => w, None => throw e }
+        return FitsNot { record: r, why, trouble: overflow_of(r.options) }
+      }
+    }
+    r = after_assembly(r, f, told)
+    told = told || f.inline != None
+    const hooked = run_pre_generate(r, r.step, f.system_prompt, f.messages.map(m => json_of(m)), generation, decision, entries) ?> {
+      Vetoed { why } => { return FitsNot { record: r, why: "pre_generate hook denied: ${why}", trouble: failure_of("harness.pre_generate_denied", "pre_generate") } }
+      Proceed { system_prompt, append_messages, annotations } => { prompt: system_prompt, added: append_messages, annotations }
+    }
+    const from_hooks = hooked.added.map(m => replayed(m)).compact().map(message => Notice { kind: HOOK_KIND, message })
+    const fresh = unsent_notices(entries, assistant_entry_id(r.turn_id, r.step), notice_entry_prefix(r.turn_id, r.step), notices.concat(from_hooks))
+    const paired = with_paired_calls(f.messages.concat(fresh.map(n => message_in(n.message)).compact()))
+    if paired.patched > 0 { log.warn("assembled context held unpaired function calls or results; dropped results with no earlier call and injected synthetic results for calls without one", { session_id: r.session_id, turn_id: r.turn_id, patched: paired.patched }) }
+    if paired.messages.is_empty() { return FitsNot { record: r, why: "assembled context is empty; refusing to call the provider with no messages", trouble: failure_of("harness.empty_context", "context_assembly") } }
+    const believed = max(f.tokens - reserve, 0)
+    const is_same = fresh.is_empty() && paired.patched == 0
+    const total = if is_same && hooked.prompt == f.system_prompt { believed } else { counted_request(r, paired.messages, hooked.prompt, q.tools) + q.overhead }
+    const grew = max(total - believed, 0)
+    if total <= f.usable {
+      const measured = if is_same { Some(grew) } else { r.pre_generate_hook_tokens }
+      return Fits { request: {
+        record: { ..r, pre_generate_hook_tokens: measured, context_snapshot: Some(step_snapshot(r, f, total, q.overhead, grew)) },
+        prompt: hooked.prompt, annotations: hooked.annotations, messages: paired.messages, fresh, tokens: total, max_output: min(r.options.max_output_tokens.or(f.max_output), f.max_output), pruned: f.pruned,
+      } }
+    }
+    if again { return FitsNot { record: r, why: "final model request exceeds the assembled usable budget: ${total} tokens > ${f.usable} usable (persists after re-assembly with reserved headroom)", trouble: overflow_of(r.options) } }
+    again = true
+    reserve = reserve + max(total - f.tokens, 0) + REASSEMBLY_MARGIN
+    log.warn("post-assembly additions exceeded the usable budget; re-assembling with reserved headroom", { session_id: r.session_id, turn_id: r.turn_id, extra_overhead_tokens: reserve })
+  }
+}
+fn counted_request(r: TurnRecord, messages: Message[], prompt: String?, tools: AgentFunction[]): Int throws HarnessError =
+  count_context(messages.map(m => json_of(m)), r.options.model, r.options.provider, prompt, tools) ?> { Ok(c) => c.tokens, Err(e) => throw Dependency { why: e.message } }

@@ -1,15 +1,20 @@
 // Which agent session made a change, and which tickets a session changed.
 //
-// The harness marks a call that it makes for an agent with the agent's session (`__harness_session`), which an agent cannot
-// write. An agent outside iii, as Claude Code and Codex are, calls with the `iii` command: nothing of its turn comes with the
+// The harness marks a call that it makes for an agent with the agent's session, in the baggage (`iii.session.id`) and in
+// `__harness_session`, which an agent cannot write. An agent outside iii, as Claude Code and Codex are, calls with the `iii` command: nothing of its turn comes with the
 // call, so it says its session in `session_id`. A call with neither has no session: a person in the console, cron, a workflow.
 
 const MAX_SESSION_CHARS = 200
 
 type Agent = { session_id: String, turn_id: String? }
-/// The session as the harness tells it. What it also writes in the call's W3C baggage, `iii.session.id` and `iii.message.id`,
-/// goes on with each further call, but this language can not read it yet.
-fn known_agent(): Agent? = metadata().then(m => m.get("__harness_session")).then(s => s.string()).map(s => Agent { session_id: s })
+/// The session as the harness tells it. What it writes in the call's W3C baggage goes on with each further call, so that it is
+/// there too when another function calls in between. An entry without a text is none.
+fn known_agent(): Agent? {
+  const session = baggage("iii.session.id").map(s => s.trim()).filter(s => s != "")
+  if session != None { return Some(Agent { session_id: session.or(""), turn_id: baggage("iii.message.id").map(t => t.trim()).filter(t => t != "") }) }
+  return stamped_agent()
+}
+fn stamped_agent(): Agent? = metadata().then(m => m.get("__harness_session")).then(s => s.string()).map(s => Agent { session_id: s })
 /// The agent behind this call. What the harness tells wins over what is said.
 fn agent(said: String?): Agent? throws Refusal {
   const known = known_agent()
@@ -19,9 +24,8 @@ fn agent(said: String?): Agent? throws Refusal {
   if id.char_count() > MAX_SESSION_CHARS || id.matches(r"[\s$]") { throw InvalidRequest { why: "session_id is no conversation's id: write out what `printenv III_SESSION_ID` prints, or leave it out" } }
   return Some(Agent { session_id: id })
 }
-/// Whether a person may be behind this call. One that another function made on its way is none: an agent may be behind that
-/// function, and only the baggage would tell.
-fn is_a_persons(said: String?): Bool throws Refusal = agent(said)? == None && caller().then(c => c.parent).then(p => p.function_id) == None
+/// Whether a person is behind this call: no agent is.
+fn is_a_persons(said: String?): Bool throws Refusal = agent(said)? == None
 
 /// Writes whose session it was on each line of the activity that this write added.
 fn signed(b: Board, by: Agent?, at: String): Board = by ?> {

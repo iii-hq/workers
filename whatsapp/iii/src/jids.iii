@@ -1,0 +1,76 @@
+// The addresses of WhatsApp: `user@server`, or `user:device@server` for one device of a person.
+
+const PERSON = "s.whatsapp.net"
+const HIDDEN_PERSON = "lid"
+const STATUS = "status@broadcast"
+/// The address in its one spelling. A phone number alone is a person.
+fn jid(raw: String): String throws WaError {
+  if raw.len() == 0 || raw.len() > 128 { throw plain("invalid JID length") }
+  if !raw.contains("@") {
+    const phone = if raw.starts_with("+") { raw.slice(1, raw.len()) } else { raw }
+    if !phone.matches("^[0-9]{7,15}$") { throw plain("phone must contain 7..15 digits") }
+    return "${phone}@${PERSON}"
+  }
+  const user = raw.before("@")
+  const server = raw.after("@")
+  const fits = server ?> {
+    "c.us" | "s.whatsapp.net" | "lid" => user.matches("^[0-9]+(:[0-9]+)?$") && (!user.contains(":") || user.after(":").int().map(d => d <= 65535).or(false))
+    "g.us" => user.matches("^[0-9]+(-[0-9]+)?$")
+    "broadcast" => user == "status" || user.matches("^[0-9]+$")
+    "newsletter" => user.matches("^[0-9]+$")
+    _ => throw plain("unsupported JID server")
+  }
+  if !fits { throw plain("invalid JID user") }
+  const device = if user.contains(":") { user.after(":").int().or(0) } else { 0 }
+  return "${user.before(":")}${if device > 0 { ":${device}" } else { "" }}@${if server == "c.us" { PERSON } else { server }}"
+}
+fn server_of(j: String): String = j.after("@")
+/// The person, and not one device of theirs.
+fn whole(j: String): String = if j.contains(":") { "${j.before(":")}@${server_of(j)}" } else { j }
+fn is_person(j: String): Bool = server_of(j) == PERSON || server_of(j) == HIDDEN_PERSON
+fn is_group(j: String): Bool = server_of(j) == "g.us"
+fn is_chat(j: String): Bool = is_person(j) || is_group(j)
+fn is_channel(j: String): Bool = server_of(j) == "newsletter"
+fn group_jid(raw: String): String throws WaError {
+  const j = jid(raw)
+  if !is_group(j) { throw plain("group_id must be a group JID") }
+  return j
+}
+fn contact_jid(raw: String): String throws WaError {
+  const j = jid(raw)
+  if !is_person(j) { throw plain("contact must be a phone-number or LID JID") }
+  return j
+}
+fn contacts_in(all: String[], may_be_none: Bool): String[] throws WaError {
+  if all.len() == 0 && !may_be_none || all.len() > 1024 { throw plain("participants must contain 1 to 1024 unique contacts") }
+  const out = all.map(c => whole(contact_jid(c)))
+  if out.unique().len() < out.len() { throw plain("duplicate contact") }
+  return out
+}
+
+/// A text of a message: `most` counts bytes.
+fn phone_text(value: String, name: String, most: Int, may_be_empty: Bool = false) throws WaError {
+  if !may_be_empty && value.trim() == "" || value.len() > most || value.contains("\u{0}") { throw plain("${name} must be ${if may_be_empty { "valid text" } else { "nonempty" }} and at most ${most} bytes without NUL") }
+}
+fn stanza_id(id: String) throws WaError {
+  if id == "" || id.len() > 200 || has_space(id) || id.contains("\u{0}") { throw plain("message_id must contain 1 to 200 bytes without whitespace or NUL") }
+}
+
+test "one spelling for each address" {
+  expect jid("+15551234567") == "15551234567@s.whatsapp.net" && jid("15551234567:07@c.us") == "15551234567:7@s.whatsapp.net" && jid("1:0@lid") == "1@lid"
+  expect jid("12-34@g.us") == "12-34@g.us" && jid("status@broadcast") == STATUS && jid("1@newsletter") == "1@newsletter"
+  for wrong_ in ["", "12", "a@lid", "1-2-3@g.us", "1:2@g.us", "1:70000@lid", "1@example.com", "1@lid@lid", ":1@lid"] { expect jid(wrong_) throws Uncoded }
+  expect whole("1:2@lid") == "1@lid"
+  expect contacts_in(["1:2@lid", "1@lid"], false) throws Uncoded
+  expect contacts_in([], true) == []
+}
+
+/// Strict base64 of a file, with its size known before anything is decoded.
+fn bytes_in(data: String, most: Int): Bytes throws WaError {
+  if data.len() > (most + 2) / 3 * 4 { throw plain("media exceeds max_media_bytes") }
+  // Line breaks are passed over, as the original does.
+  const t = data.replace("\r", "").replace("\n", "")
+  const b = t.from_base64().filter(b => b.base64() == t) ?> { Some(b) => b, None => throw plain("invalid base64 media") }
+  if b.len() == 0 || b.len() > most { throw plain("media must be nonempty and within max_media_bytes") }
+  return b
+}

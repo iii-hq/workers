@@ -1,0 +1,233 @@
+// The request of a step: the prompt, the messages that fit the model, the tools, and how much of the model they take.
+
+const FRAMING_TOKENS = 64
+/// Room for what hooks add behind the assembly, and for how much that differs the second time.
+const HOOK_ALLOWANCE = 256
+const REASSEMBLY_MARGIN = 256
+
+// ── the prompt
+
+type StepPrompt = { stable: String, full: String }
+fn ending_cut(t: String): String = t.replace_match(r"\n+$", _ => "")
+fn sections_joined(parts: String?[]): String = parts.compact().map(t => ending_cut(t)).join("\n\n")
+/// `stable` has the same bytes in every session of a profile, so that the provider's cache serves them all. What differs by session comes behind it.
+fn step_prompt(r: TurnRecord, seeded: String?, aid: String): StepPrompt {
+  const own = sections_joined([r.options.system_prompt.filter(t => t != ""), r.options.skill_context.then(c => c.baseline)])
+  const stable = ending_cut(with_static_prompts(static_injections(r, r.step), Some(own)).or(""))
+  return { stable, full: sections_joined([Some(stable).filter(t => t != ""), seeded, Some(aid)]) }
+}
+/// A session from before 1.15 has the contracts at the end of its frozen context, and keeps them there.
+fn rides_in_aid(aid: String?, seeded: String?): Bool = aid.then(a => seeded.map(block => a.ends_with("\n\n${block}"))).or(false)
+type PromptSplit = { sections: Json?, digest: String?, fallback: String? }
+/// A hook that rewrote the start of the prompt gets its own way, without the shared cache.
+fn split_prompt(prompt: String?, stable: String, seeded: String?): PromptSplit {
+  if !config.prompt_cache_sections { return { fallback: Some("disabled") } }
+  if stable == "" { return { fallback: Some("no_stable_prefix") } }
+  const text = prompt.or("")
+  if !text.starts_with("${stable}\n\n") { return { fallback: Some("prefix_rewritten") } }
+  return { sections: Some(prompt_sections(stable, text.slice(stable.len() + 2, text.len()), seeded)), digest: Some("sha256:${stable.sha256().hex()}") }
+}
+fn prompt_sections(stable: String, rest: String, seeded: String?): Json {
+  const head: Json = { text: stable, cache_boundary: true }
+  const block = seeded.filter(b => rest.starts_with("${b}\n\n")) ?> { Some(b) => b, None => { return [head, { text: rest, cache_boundary: false }] } }
+  return [head, { text: block, cache_boundary: true }, { text: rest.slice(block.len() + 2, rest.len()), cache_boundary: false }]
+}
+
+// ── messages that fit
+
+/// What goes into an assembly. `overhead`: tokens of the request that are no message, no prompt and no tool.
+type FitAsk = { view: StepView, system_prompt: String, tools: AgentFunction[], response_format: Json?, overhead: Int }
+/// A compaction that the assembly ran, and that is stored.
+type InlineCompaction = { ask: CompactAsk, id: String, entry_id: String, tokens_before: Int?, before: Int, after_: Int }
+type Fitted = {
+  system_prompt: String?,
+  messages: Message[],
+  tokens: Int,
+  usable: Int,
+  max_output: Int,
+  summarized: Bool,
+  summarized_head_tokens: Int?,
+  breakdown: Breakdown?,
+  budget_applied: Bool,
+  compaction: AssemblyCompaction?,
+  inline: InlineCompaction?,
+  pruned: Bool,
+}
+fn overhead_of(response_format: Json?, provider_options: Json?): Int {
+  const nothing: Json = {}
+  return FRAMING_TOKENS + (nothing.also("response_format", response_format).also("provider_options", provider_options).text().char_count() + 3) / 4
+}
+fn skills_part(r: TurnRecord): String? = skills_text(r.options.skill_context, r.options.skills_prompt)
+
+/// Why it did not fit, when that is what the failure says.
+fn overflow_in(message: String): String? = if message.starts_with("harness/context_overflow: ") { Some(message.after("harness/context_overflow: ")) } else { None }
+/// Throws `ContextOverflow` when nothing that the model takes is left.
+fn fitted(r: TurnRecord, q: FitAsk): Fitted throws HarnessError execution { in_order } {
+  q.view.window.new_order ?> { Some(o) => { append_custom(r.session_id, MESSAGE_ORDER, o, order_entry_id(r.turn_id, r.step), Some(origin_of(r.turn_id))) }, None => {} }
+  const budget = r.autocompact.then(a => autocompact_budget(a, r.context_snapshot))
+  const a = assemble(assembly_ask(r, q, budget)) ?> { Ok(a) => a, Err(e) => throw if e.message.contains("context/overflow:") { HarnessError::ContextOverflow { why: e.message } } else { Dependency { why: e.message } } }
+  const messages = a.messages.or([]).map(m => message_in(m)).compact()
+  if messages.is_empty() { throw HarnessError::ContextOverflow { why: "context::assemble returned an empty model-facing context" } }
+  if a.token_count > a.usable { throw HarnessError::ContextOverflow { why: "context::assemble returned an over-budget context: ${a.token_count} tokens > ${a.usable} usable" } }
+  const applied = a.applied.or({})
+  const was_compacted = applied.compacted.or(false)
+  const whole: Fitted = {
+    system_prompt: a.system_prompt, messages, tokens: a.token_count, usable: a.usable, max_output: a.effective_max_output_tokens, breakdown: a.breakdown, compaction: a.compaction,
+    summarized: was_compacted || q.view.anchor.summary != None, summarized_head_tokens: if was_compacted { applied.summarized_head_tokens } else { q.view.anchor.summarized_head_tokens },
+    budget_applied: a.compaction_budget.or(None) != None, pruned: applied.pruned.or(false),
+  }
+  const lean = if was_compacted && strips_thinking_at_compaction(r.options.model) { thought_free(r, q, whole) } else { whole }
+  if budget != None && a.compaction_budget == None { warn_no_budget(r.session_id) }
+  return { ..lean, inline: kept_compaction(r, q, a, lean.tokens) }
+}
+fn assembly_ask(r: TurnRecord, q: FitAsk, budget: Int?): AssembleAsk = {
+  messages: q.view.window.candidate.map(s => json_of(s.message)), model: r.options.model, provider: r.options.provider, system_prompt: Some(q.system_prompt),
+  parts: skills_part(r).map(t => skills_named(t)), previous_summary: q.view.anchor.summary, lease_key: r.session_id, thinking_level: r.options.thinking_level,
+  response_format: q.response_format, tools: q.tools, request_overhead_tokens: q.overhead, allow_prune: if binds_thinking(r.options.model) { Some(false) } else { None }, provenance: false,
+  compaction_budget: budget, compaction_instructions: if budget == None { None } else { autocompact_instructions() },
+  provider_options: r.options.provider_options.filter(o => !o.is_empty()).map(o => options_json(o)), notice_indices: notice_indices(q.view.entries, q.view.window.candidate),
+}
+fn options_json(o: Map<String, Json>): Json = o
+fn skills_named(text: String): Map<String, String> = { skills: text }
+/// What is kept was thought before the compaction, and the model refuses such thoughts. The later steps leave them out too.
+fn thought_free(r: TurnRecord, q: FitAsk, f: Fitted): Fitted {
+  const messages = f.messages.map(m => without_thinking(m))
+  return count_context(messages.map(m => json_of(m)), r.options.model, r.options.provider, f.system_prompt, q.tools) ?> {
+    Ok(c) => { ..f, messages, tokens: c.tokens + q.overhead, breakdown: f.breakdown.map(b => if c.by_role == None { b } else { { ..b, by_role: c.by_role } }) }
+    Err(e) => {
+      log.warn("recount after stripping pre-compaction thinking failed; keeping the assembled count", { session_id: r.session_id, error: e.message })
+      { ..f, messages }
+    }
+  }
+}
+resource NoBudgetTold = memory<Bool>() aside
+fn warn_no_budget(session_id: String) {
+  if NoBudgetTold.get("") != None { return }
+  NoBudgetTold.set("", true)
+  log.warn("context::assemble did not echo compaction_budget (context-manager older than 1.3.0): turns run without the autocompact cap; the end of a turn still compacts", { session_id })
+}
+fn gained_enough(before: Int, after_: Int): Bool = after_ * 10 <= before * 9
+/// `by`: the setting, when its budget and not the limit of the model wanted it.
+fn inline_ask(r: TurnRecord, by: TurnAutocompact?, usable: Int, before: Int?): CompactAsk {
+  const plain_: CompactAsk = { session_id: r.session_id, model: r.options.model, provider: r.options.provider, mark_working: false, cause: AtLimit, context_before: before, force: false }
+  return by ?> { Some(a) => { ..plain_, cause: Inline, threshold_tokens: effective_tokens(setting_in(a), usable), rule: Some(a.rule) }, None => plain_ }
+}
+/// Writes the summary down that the assembly made. None when it made none, or it could not be stored.
+fn kept_compaction(r: TurnRecord, q: FitAsk, a: Assembled, tokens: Int): InlineCompaction? execution { in_order } {
+  const applied = a.applied.or({})
+  const summary = applied.summary.filter(_ => applied.compacted.or(false))?
+  const candidate = q.view.window.candidate
+  const tail = applied.tail_start_index.filter(i => i >= 0 && i < candidate.len()).map(i => candidate[i].id)
+  const by_budget = a.compaction.map(c => is_by_budget(c)).or(false)
+  const ask = inline_ask(r, if by_budget { r.autocompact } else { None }, a.usable, applied.initial_token_count)
+  const id = inline_compaction_id(r.turn_id, r.step)
+  const entry_id = compaction_entry_id(r.turn_id, r.step)
+  const before = applied.initial_token_count.or(0)
+  const row: Json = {
+    summary, tail_start_entry_id: or_null(tail), tokens_before: or_null(applied.tokens_before), summarized_head_tokens: or_null(applied.summarized_head_tokens),
+    initial_token_count: before, assembled_token_count: tokens, usable_input_tokens: a.usable, effective_max_output_tokens: a.effective_max_output_tokens,
+    compaction_id: id, model: r.options.model, context_before: before, context_after: tokens,
+  }
+  const whole = with_file_names(with_cause(row, ask), files_before(tail, q.view.entries, candidate, q.view.anchor.files))
+  return append_custom(r.session_id, COMPACTION_RECORD, whole, entry_id, Some(origin_of(r.turn_id))) ?> {
+    Ok(_) => Some({ ask, id, entry_id, tokens_before: applied.tokens_before, before, after_: tokens })
+    Err(_) => None
+  }
+}
+
+// ── after an assembly
+
+/// A compaction that failed or gained next to nothing would come again with every step, so the turn goes on without its budget.
+fn after_assembly(r: TurnRecord, f: Fitted, told: Bool): TurnRecord execution { in_order } {
+  const small = f.inline.map(i => i.ask.cause == Inline && !gained_enough(i.before, i.after_)).or(false)
+  const useless = small || f.compaction.map(c => failed_or_busy(c)).or(false)
+  const paused = r.autocompact.filter(a => useless && f.budget_applied && a.paused != Some(true)).map(a => { ..a, paused: true })
+  const next = if paused == None { r } else { { ..r, autocompact: paused } }
+  if paused != None {
+    log.info("inline autocompact paused for the rest of the turn", { session_id: r.session_id, turn_id: r.turn_id, small_gain: small })
+    put_or_warn(next, "the inline autocompact pause was not stored")
+  }
+  f.inline.filter(_ => !told) ?> {
+    Some(i) => {
+      const o = { ..inline_outcome(i.ask, i.id, i.tokens_before, Some(i.after_), [i.entry_id]), context_before: Some(i.before) }
+      tell_compaction("completed", o)
+      log_compaction(o)
+    }
+    None => {}
+  }
+  return next
+}
+
+// ── calls without a result
+
+type Paired = { messages: Message[], patched: Int }
+/// Providers refuse a call without its result, and a result without its call. Only the request is mended, never the conversation.
+fn with_paired_calls(messages: Message[]): Paired {
+  let called: Map<String, Bool> = map()
+  let kept: Message[] = []
+  for m in messages {
+    if m.role == Assistant { for id in call_ids(m) { called.set(id, true) } }
+    if m.role != Role::FunctionResult || m.function_call_id.map(id => called.has(id)).or(true) { kept.push(m) }
+  }
+  const answered = kept.flat_map(m => [m.function_call_id].compact().concat(m.content.map(b => answered_id(b)).compact())).set()
+  const last_reply = kept.indexed().filter(m => m.value.role == Assistant).last().map(m => m.index)
+  let out: Message[] = []
+  for m in kept.indexed() {
+    out.push(m.value)
+    if m.value.role == Assistant { for b in m.value.content { stand_in(b, answered, Some(m.index) == last_reply) ?> { Some(x) => { out.push(x) }, None => {} } } }
+  }
+  return { messages: out, patched: messages.len() - kept.len() + out.len() - kept.len() }
+}
+fn answered_id(b: ContentBlock): String? = b ?> { FunctionResult { function_call_id } => Some(function_call_id), _ => None }
+/// `at_tail`: no compaction took this result away, it was never written down.
+fn stand_in(b: ContentBlock, answered: Set<String>, at_tail: Bool): Message? = b ?> {
+  FunctionCall { id, function_id, arguments } => {
+    if answered.has(id) { return None }
+    const given_ = given(arguments)
+    if function_id != SUBMIT_RESULT && arguments != None && arguments_degraded(given_) {
+      const name = given_.text_at("function").filter(_ => is_agent_call(function_id)).or(function_id)
+      return Some(result_message(id, function_id, [said("${name} did not run: the response was cut while this call was being written, so it was never sent. Nothing ran. Send the complete call again if you still need it.")], { error: "not_dispatched" }, true))
+    }
+    if at_tail {
+      return Some(result_message(id, function_id, [said("result unknown: the harness did not record this call's outcome (it was interrupted after dispatch); it ran at most once — verify its effect before repeating it")], { error: "interrupted" }, true))
+    }
+    Some(result_message(id, function_id, [said("result elided from the assembled context (compaction); the call completed in an earlier turn — consult the transcript if its output matters")], { error: "elided" }, false))
+  }
+  _ => None
+}
+
+// ── how much it takes
+
+fn step_snapshot(r: TurnRecord, f: Fitted, total: Int, overhead: Int, hooks_added: Int): ContextSnapshot {
+  const b = f.breakdown.or({})
+  const prompt = b.system_prompt_tokens.or(0)
+  const skills = min(b.by_part.then(p => p.get("skills")).or(0), prompt)
+  const summary = b.summary_tokens.map(t => min(t, prompt - skills))
+  const by_role = b.by_role.or({})
+  return {
+    session_id: r.session_id, turn_id: r.turn_id, step: r.step, model: r.options.model, provider: r.options.provider, estimator: b.estimator,
+    usable: f.usable, effective_max_output_tokens: f.max_output, total, free: max(f.usable - total, 0),
+    categories: {
+      system_prompt: prompt - skills - summary.or(0), summary, skills: Some(skills), tools: b.tools_tokens.or(0),
+      messages: { user: by_role.user.or(0), assistant: by_role.assistant.or(0), function_result: by_role.function_result.or(0), custom: by_role.custom.or(0) },
+      overhead, hook_guidance: Some(hooks_added),
+    },
+    compacted: f.summarized, summarized_head_tokens: f.summarized_head_tokens, autocompact: r.autocompact.map(a => autocompact_shown(a, f.usable)), timestamp: now(),
+  }
+}
+
+fn unanswered(id: String, arguments: Json): Message = { role: Assistant, content: [ContentBlock::FunctionCall { id, function_id: "agent_call", arguments: Some(Some(arguments)) }], timestamp: 1 }
+test "a call without its result gets one that says what is known" {
+  const lone = result_message("gone", "a::b", [said("x")], null, false)
+  const p = with_paired_calls([lone, unanswered("1", { function: "a::b" }), unanswered("2", { function: "a::c", _partial: true }), unanswered("3", { function: "a::d" })])
+  expect p.patched == 4 && p.messages.map(m => m.function_call_id).compact() == ["1", "2", "3"]
+  expect p.messages.map(m => m.details.or(None).then(d => d.text_at("error"))).compact() == ["elided", "not_dispatched", "interrupted"]
+  expect joined(p.messages[3].content).starts_with("a::c did not run")
+  const whole = [unanswered("1", { function: "a::b" }), result_message("1", "a::b", [said("x")], null, false)]
+  expect with_paired_calls(whole) == Paired { messages: whole, patched: 0 }
+}
+test "the prompt is split where sessions begin to differ" {
+  expect prompt_sections("s", "block\n\naid", Some("block")).items().len() == 3 && prompt_sections("s", "aid", Some("block")).items().len() == 2
+  expect rides_in_aid(Some("aid\n\nblock"), Some("block")) && !rides_in_aid(Some("aid"), Some("block")) && !rides_in_aid(None, Some("block"))
+  expect overhead_of(None, None) == 65
+}

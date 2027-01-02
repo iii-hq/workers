@@ -11,12 +11,12 @@ type ConversationUsage = {
   subagents: CostCount,
 }
 type ProjectUsage = { project_id: String??, name: String, conversations: Whole, cost_usd: Float }
-type UsageAnswer = {
+type SpentAnswer = {
   from_ms: Int, to_ms: Int, complete: Bool, totals: UsageCounters, providers: ProviderUsage[], conversations: ConversationUsage[], conversations_truncated: Whole, side_chats: CostCount, projects: ProjectUsage[],
 }
 
 /// Internal control-plane: tokens and cost over a window, { from_ms?, to_ms? } (default: the 30 days before now), counted in whole UTC days: { from_ms, to_ms, complete, totals, providers: [{ provider, ..., models: [{ model: "<provider>::<id>", ... }] }], conversations (root conversations, highest cost first, at most 50, sub-agents included and given apart as subagents { count, cost_usd }), conversations_truncated, side_chats { count, cost_usd }, projects: [{ project_id (null: no project), name, conversations, cost_usd }] }. Every counter row is { turns (root turns), input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd }. `complete` is false when the window starts before the ledger's first day or a provider left a cost unreported (counted 0). A window over 366 days is refused (invalid_request).
-export fn metrics_usage as "metrics::usage"(from_ms: Int?, to_ms: Int?, ..): UsageAnswer throws HarnessError metadata { internal: true } {
+export fn metrics_usage as "metrics::usage"(from_ms: Int?, to_ms: Int?, ..): SpentAnswer throws HarnessError metadata { internal: true } {
   const to = to_ms.or(now())
   const from = from_ms.or(to - 30 * DAY)
   if from > to { throw InvalidRequest { why: "from_ms must not be after to_ms" } }
@@ -71,7 +71,7 @@ fn shown_counters(c: UsageCount): UsageCounters = {
   turns: Whole(c.turns.or(0)), input_tokens: Whole(c.input_tokens.or(0)), output_tokens: Whole(c.output_tokens.or(0)), cache_read_tokens: Whole(c.cache_read_tokens.or(0)), cache_write_tokens: Whole(c.cache_write_tokens.or(0)), cost_usd: usage_cost(c),
 }
 /// `days` in the order of their dates.
-fn added_up(from: Int, to: Int, days: UsedDay[], sessions: Map<String, SessionSummary>, names: Map<String, String>, complete: Bool): UsageAnswer {
+fn added_up(from: Int, to: Int, days: UsedDay[], sessions: Map<String, SessionSummary>, names: Map<String, String>, complete: Bool): SpentAnswer {
   const roots = days.map(d => d.root).unique().sorted().map(r => root_usage(r, days.filter(d => d.root == r).map(d => d.row), sessions.get(r)))
   let models: Map<String, UsageCount> = map()
   for d in days { for e in d.row.models.or(map()).entries() { models = with_count(models, e.key, e.value) } }

@@ -108,7 +108,7 @@ fn direct_session(function_id: String, session_id: String?): { id: String, harne
 }
 
 fn unobserve_for(session_id: String, id: String): UnobserveResponse throws HarnessError {
-  if Validators.get(id) == Some(session_id) {
+  if Validators.get(id).map(v => v.session_id) == Some(session_id) {
     Validators.delete(id)
     dispose_observer(id)
     return { removed: true }
@@ -398,8 +398,9 @@ fn joined_notes(notes: String[], can_unobserve: Bool): String? = if notes.is_emp
 
 // --- Validators of a turn's result ---
 
-/// Who made each of them.
-resource Validators = memory<String>() aside
+/// A validator, and the session that made it.
+type Validator = { session_id: String, function_id: String, args: Json }
+resource Validators = memory<Validator>() aside
 
 /// Lets a function check the results of the agent's own turns, or of children that carry its id in front.
 fn observe_post_turn(session_id: String, r: ObserveRequest, policy: FunctionPolicy?): ObserveResponse throws HarnessError {
@@ -412,7 +413,7 @@ fn observe_post_turn(session_id: String, r: ObserveRequest, policy: FunctionPoli
   hook_args_misread(given_args) ?> { Some(why) => throw refuse("invalid post-turn hook args: ${why}"), None => {} }
   const sessions = own_sessions(session_id, given_args.items_at("sessions").map(s => s.string()).compact())
   const id = uuid()
-  observe_validator(session_id, id, validator)
+  bind_validator(id, { session_id, function_id: validator, args: given_args.and("sessions", sessions) })
   const standing = readiness(id, OBSERVE_READY_WAIT_MS)
   if standing.state == Unobservable || standing.state == Disposed {
     Validators.delete(id)
@@ -421,16 +422,26 @@ fn observe_post_turn(session_id: String, r: ObserveRequest, policy: FunctionPoli
   }
   return { observer_id: id, once: false, note: Some("post-turn validator bound to THIS session only (${session_id}); unobserve it with this id when the goal is met.") }
 }
-/// The function that checks belongs to another worker, and `observe(..)` of the language only takes one of this worker. So it can't be made yet.
-fn observe_validator(session_id: String, id: String, validator: String) throws HarnessError {
+fn bind_validator(id: String, v: Validator) throws HarnessError {
   using t = turn(TOPOLOGY) then t.give()
-  ensure_live(session_id)
-  Validators.set(id, session_id)
-  Handles.set(id, Handle { id, state: Unobservable, code: "NOT_OBSERVABLE", message: "the iii edition of harness can not make ${validator} an observer of a turn yet" })
+  ensure_live(v.session_id)
+  Validators.set(id, v)
+  observe_validator(id, v)
+}
+/// The function that checks belongs to another worker, and is called with what the hook tells.
+fn observe_validator(id: String, v: Validator) {
+  Handles.set(id, Handle { id, state: StillPending, code: "", message: "" })
+  observe(id, ON_POST_TURN_FN, to: v.function_id, args: v.args, news: observer_news)
+}
+/// One that the engine ended while this worker was away comes back under the id that its agent holds, as long as that one still has it.
+fn validator_again(id: String) {
+  const v = Validators.get(id) ?> { Some(v) => v, None => { return } }
+  log.info("post-turn validator observed again", { observer: id })
+  observe_validator(id, v)
 }
 /// Takes away those that a session still has; gives how many.
 fn dispose_validators_of(session_id: String): Int {
-  const ids = Validators.keys().filter(id => Validators.get(id) == Some(session_id))
+  const ids = Validators.keys().filter(id => Validators.get(id).map(v => v.session_id) == Some(session_id))
   for id in ids {
     Validators.delete(id)
     dispose_observer(id)

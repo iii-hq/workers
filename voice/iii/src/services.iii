@@ -1,0 +1,191 @@
+// Who may get the sound and the text, and the two ways to a service: llm-router, and a server that speaks as OpenAI's does.
+
+/// A side's own server, as it is configured.
+type Server = { side: Side, base_url: String, model: String, api_key: String, language: String = "", voice: String = "" }
+fn server_of(side: Side): Server = side ?> {
+  Listening => { side, base_url: stt_openai().base_url.trim(), model: stt_openai().model.trim(), api_key: stt_openai().api_key.trim(), language: stt_openai().language }
+  Reading => { side, base_url: tts_openai().base_url.trim(), model: tts_openai().model.trim(), api_key: tts_openai().api_key.trim(), voice: tts_openai().voice }
+}
+fn service_at(base_url: String): Service = url_of(base_url) ?> {
+  Some(u) => { id: "address:${u.host}", name: if u.host == "api.openai.com" { "OpenAI" } else { u.host } }
+  None => { id: "address", name: "Your server" }
+}
+fn fault_of(s: Server, fault: Fault): VoiceError = refusal(service_problem(s.side, service_at(s.base_url), fault))
+
+/// Who gets the sound or the text of a call: `only` is named beside the model, so that the router looks for nobody else.
+/// The settings as they were when the yes was looked at go along: another service may be chosen while a call goes on.
+type Held = { model: String, only: String?, stt: SttBackend, tts: TtsBackend, server: Server }
+fn as_set(side: Side): Held = {
+  model: if side == Side::Listening { stt_router().model.trim() } else { tts_router().model.trim() }, stt: config.stt.backend, tts: config.tts.backend, server: server_of(side),
+}
+fn says_yes(agreed: String[], id: String): Bool = agreed.any(a => a.trim().lower() == id.lower())
+/// The person said yes to who gets it. Without `agreed` the caller asks nobody, and nothing is refused.
+fn held(side: Side, agreed: String[]?): Held throws VoiceError {
+  const listens = side == Side::Listening
+  const now_ = as_set(side)
+  const own = if listens { now_.stt == SttBackend::Openai } else { now_.tts == TtsBackend::Openai }
+  const routed = if listens { now_.stt == SttBackend::Router } else { now_.tts == TtsBackend::Router }
+  const yes = agreed ?> { Some(a) if own || routed => a, _ => { return now_ } }
+  if own {
+    const service = service_at(now_.server.base_url)
+    if !says_yes(yes, service.id) { throw refusal(not_agreed(side, service)) }
+    return now_
+  }
+  const named_ = if now_.model.contains("::") { now_.model } else { owned_model(side, now_.model) ?> { Some(m) => m, None => throw refusal(nobody_can_tell(side)) } }
+  const provider = named_.before("::")
+  if !says_yes(yes, provider) { throw refusal(not_agreed(side, known_service(provider))) }
+  return { ..now_, model: named_, only: provider }
+}
+/// The first model of the router that a name without a provider fits; any does for an empty one.
+fn owned_model(side: Side, model: String): String? {
+  const all: Json = call("router::models::list", { modality: if side == Side::Listening { "stt" } else { "tts" } }) with { timeout: 5000 } ?> { Ok(a) => a, Err(_) => { return None } }
+  for m in all.get("models").map(m => m.items()).or([]) {
+    const provider = word(m, "provider")
+    const id = word(m, "id").trim()
+    const bare = if id.starts_with("${provider}::") { id.after("::") } else { id }
+    if model == "" || bare == model { return Some("${provider}::${bare}") }
+  }
+  return None
+}
+/// With the name that the router knows it by.
+fn known_service(id: String): Service {
+  const known = service_of(id)
+  if known.name != id { return known }
+  const all: Json = call("router::provider::list", {}) with { timeout: 5000 } ?> { Ok(a) => a, Err(_) => null }
+  const name = all.get("providers").map(p => p.items()).or([]).find(p => word(p, "id") == id).map(p => word(p, "display_name")).or("")
+  return if name == "" { known } else { { ..known, name } }
+}
+
+// ── llm-router
+
+/// The first `provider/<code>` or `router/<code>` of an error. What follows it is the service's own text.
+fn code_in(error: String): String = error.find_match(r"(?<code>(provider|router)/[a-z_/]*)").map(m => m.code).or("")
+fn router_fault(error: String): Fault = code_in(error) ?> {
+  "provider/not_configured" | "provider/config" | "router/not_configured" => Fault::KeyMissing
+  "provider/auth_expired" | "router/provider_auth_expired" => Fault::KeyRefused
+  "provider/permission_denied" => Fault::KeyPermission
+  "provider/plan_denied" => Fault::PlanDenied
+  "provider/quota_exceeded" => Fault::CreditsOver
+  "provider/rate_limited" | "router/provider_rate_limited" => Fault::RateLimited
+  "provider/upstream" => Fault::Offline
+  "provider/voice_not_found" => Fault::VoiceGone
+  "router/unknown_provider" | "router/provider_unavailable" => Fault::WorkerMissing
+  // Its provider resolves a voice by name, and there is none by it.
+  "provider/invalid_input" if error.contains("no voice named") => Fault::VoiceGone
+  _ => Fault::Failed
+}
+/// A failed call to a service, for the person. The code goes to the log.
+fn router_problem(side: Side, who: Held, id: String, code: String, message: String): Problem {
+  const said_ = "${code}: ${message}"
+  if code.lower() == "function_not_found" { return no_router(side) }
+  log.warn("a speech service failed", { function_id: id, code: if code_in(said_) == "" { "no code" } else { code_in(said_) } })
+  const provider = who.only.or(if who.model.contains("::") { who.model.before("::") } else { "" })
+  return code_in(said_) ?> {
+    "router/no_speech_provider" | "router/no_provider_for_model" => if provider == "" { nobody(side) } else { not_here(side, service_of(provider)) }
+    "router/unknown_provider" | "router/provider_unavailable" if provider != "" => not_here(side, service_of(provider))
+    _ => service_problem(side, service_of_model(if provider == "" { "" } else { "${provider}::" }), router_fault(said_))
+  }
+}
+fn ask_router(side: Side, who: Held, id: String, input: Json, within: Int): Json throws VoiceError {
+  const sent = who.only ?> { Some(p) => with_fields(input, { provider: p }), None => input }
+  return call(id, sent) with { timeout: within } ?> { Ok(r) => r, Err(e) => throw refusal(router_problem(side, who, id, e.code, e.message)) }
+}
+/// The fields of `input`, and these besides.
+fn with_fields(input: Json, more: Json): Json = more.over(input)
+fn some_text(t: String): String? = Some(t.trim()).filter(x => x != "")
+/// The words, and the `provider::model` that wrote them.
+fn router_writes(who: Held, pcm: Bytes, language: String?, within: Int): { transcript: Transcript, model: String } throws VoiceError {
+  const hint = language.then(l => some_text(l)) ?> { Some(l) => Some(l), None => some_text(stt_router().language) }
+  const r = ask_router(Side::Listening, who, "router::transcribe", { model: or_null(some_text(who.model)), audio_base64: wav_of(pcm).base64(), mime: "audio/wav", language: or_null(hint) }, within)
+  const text = r.get("text").then(t => t.string()) ?> { Some(t) => t, None => throw Said { why: "router::transcribe answered an unexpected shape: missing field `text`" } }
+  const parts = r.get("segments").map(s => s.items()).or([])
+  const segments = parts.indexed().map(p => Segment { segment: p.index, text: word(p.value, "text"), start_secs: p.value.get("start_secs").then(x => x.float()), end_secs: p.value.get("end_secs").then(x => x.float()) })
+  const duration_secs = r.get("duration_secs").then(d => d.float()).or(secs_of(samples_of(pcm)))
+  return { transcript: { text, segments: if segments.len() == 0 { [{ segment: 0, text }] } else { segments }, duration_secs }, model: "${word(r, "provider")}::${word(r, "model")}" }
+}
+fn or_null(t: String?): Json = t ?> { Some(x) => x, None => null }
+
+// ── a server at an address
+
+/// The key itself, for one call; it is in no log, trace or error. An older setting may hold it in clear.
+fn key_of(s: Server): String throws VoiceError {
+  if !s.api_key.matches(r"^(secret|env)://[A-Za-z0-9_.-]{1,128}$") { return s.api_key }
+  const r: Json = call("secrets::resolve", { ref: s.api_key }) with { timeout: 3000 } ?> {
+    Ok(r) => r
+    Err(e) => { log.warn("the key of a speech server could not be read", { code: e.code, reference: s.api_key }); throw fault_of(s, Fault::KeyMissing) }
+  }
+  const key = word(r, "value")
+  if key == "" { throw fault_of(s, Fault::KeyMissing) }
+  return key
+}
+/// A bearer token may only travel over HTTPS or stay on this machine.
+fn may_carry(base_url: String, u: Url): Bool = u.tls || u.host == "localhost" || u.host == "[::1]" || u.host.matches(r"^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
+/// A question to it. It is never sent on to another address, which would get the key and the sound.
+fn ask_server(s: Server, path: String, kind: String, body: Bytes, sent: String, settings: String, within: Int): Got throws VoiceError {
+  const url = "${s.base_url.replace_match("/+$", _ => "")}${path}"
+  const u = url_of(url) ?> { Some(u) => u, None => throw Said { why: "base_url `${s.base_url}` is not a valid URL" } }
+  const key = key_of(s).trim()
+  if key != "" && !may_carry(s.base_url, u) { throw Said { why: "api_key is set but base_url `${s.base_url}` is not https; use https or leave api_key empty" } }
+  const headers = [Header { name: "user-agent", value: "iii-voice" }, { name: "content-type", value: kind }].concat(if key == "" { [] } else { [{ name: "authorization", value: "Bearer ${key}" }] })
+  const got = fetch({ method: "POST", url: u, headers, body }, 67108864, 65536, within) ?> {
+    Ok(g) if g.broke == None => g
+    _ => { log.warn("a speech server could not be reached", { url }); throw fault_of(s, Fault::Offline) }
+  }
+  if is_good(got.head) { return got }
+  const fault = server_fault(got, key)
+  const problem = service_problem(s.side, service_at(s.base_url), fault)
+  // Its owner is the one who can mend it.
+  throw refusal(if fault == Fault::Failed { { ..problem, message: "${problem.message} ${service_error(url, got, sent, settings)}" } } else { problem })
+}
+fn error_field(got: Got, field: String): String = got.body.text().then(t => t.json()).then(j => j.get("error")).map(e => word(e, field)).or("")
+fn server_fault(got: Got, key: String): Fault {
+  if ["code", "type"].any(f => ["insufficient_quota", "billing_hard_limit_reached"].contains(error_field(got, f))) { return Fault::CreditsOver }
+  return got.head.status ?> {
+    401 | 403 if key == "" => Fault::KeyMissing
+    401 => Fault::KeyRefused
+    403 => Fault::KeyPermission
+    402 => Fault::CreditsOver
+    429 => Fault::RateLimited
+    502 | 503 | 504 => Fault::Offline
+    _ => Fault::Failed
+  }
+}
+/// What a server says of a request it refuses, by the names in it alone: its message may repeat the text to read.
+fn service_error(url: String, got: Got, sent: String, settings: String): String {
+  const names = ["type", "code", "param"].map(f => error_field(got, f)).filter(n => n.matches(r"^[A-Za-z0-9_.\[\]-]{1,64}$")).filter(n => ["file", "input", "language", "model", "response_format", "voice"].contains(n) || n.matches("[_.-]") && !sent.contains(n))
+  const named_ = if names.len() == 0 { "" } else { " (${names.join(", ")})" }
+  return "${url} answered ${status(got.head)}${named_}; its message may repeat the request, so it is not here${if names.len() == 0 { "; check ${settings}" } else { "" }}"
+}
+fn server_writes(s: Server, pcm: Bytes, language: String?, within: Int): Transcript throws VoiceError {
+  const mark = uuid().replace("-", "")
+  const hint = language.then(l => some_text(l)) ?> { Some(l) => Some(l), None => some_text(s.language) }
+  let form = ["--${mark}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".bytes(), wav_of(pcm), "\r\n".bytes()]
+  for f in [{ name: "model", value: Some(s.model) }, { name: "response_format", value: Some("verbose_json") }, { name: "language", value: hint }] {
+    f.value ?> { Some(v) => form.push("--${mark}\r\nContent-Disposition: form-data; name=\"${f.name}\"\r\n\r\n${v}\r\n".bytes()), None => {} }
+  }
+  form.push("--${mark}--\r\n".bytes())
+  const got = ask_server(s, "/audio/transcriptions", "multipart/form-data; boundary=${mark}", joined(form), "", "stt.openai.base_url and stt.openai.model (`${s.model}`)", within)
+  const r = got.body.text().then(t => t.json()) ?> { Some(r) => r, None => throw Said { why: "transcription endpoint returned non-JSON" } }
+  const text = r.get("text").then(t => t.string()) ?> { Some(t) => t.trim(), None => throw Said { why: "transcription endpoint returned no `text`" } }
+  const parts = r.get("segments").map(x => x.items()).or([]).indexed().filter(p => word(p.value, "text").trim() != "")
+  const segments = parts.map(p => Segment { segment: p.index, text: word(p.value, "text").trim(), start_secs: p.value.get("start").then(x => x.float()), end_secs: p.value.get("end").then(x => x.float()) })
+  return { text, segments: if segments.len() == 0 && text != "" { [{ segment: 0, text }] } else { segments }, duration_secs: r.get("duration").then(d => d.float()).or(secs_of(samples_of(pcm))) }
+}
+
+test "a yes is for the ids it names" {
+  expect says_yes([" address:Speech.acme.dev "], "address:speech.acme.dev") && !says_yes(["eleven"], "elevenlabs") && !says_yes([], "elevenlabs")
+}
+test "sound goes to nobody without a yes" {
+  with config = { ..config, stt: { ..config.stt, backend: SttBackend::Router, router: { model: "elevenlabs::scribe", language: "" } } }
+  expect held(Side::Listening, None).only == None
+  expect held(Side::Listening, Some(["elevenlabs"])).only == Some("elevenlabs")
+  expect held(Side::Listening, Some([])) throws Said
+}
+test "a key travels over https alone, or stays here" {
+  const may = ["https://a.com/v1", "http://localhost:80/v1", "http://127.0.0.1/v1", "http://a.com/v1", "http://127.evil.com"].map(t => url_of(t).map(u => may_carry(t, u)).or(false))
+  expect may == [true, true, true, false, false]
+}
+test "the code of an error decides, and its words stay out" {
+  const p = router_problem(Side::Reading, { ..as_set(Side::Reading), model: "elevenlabs::x" }, "router::speak", "invocation_failed", "provider/quota_exceeded: sk-123 has none")
+  expect p.code == "credits_over" && !written_out(p).contains("sk-123")
+}

@@ -1,0 +1,2 @@
+Done: all of ../src except what README lists. Round 3: a schedule for each wiki, cron strings too. Never run against an engine.
+Left: the feed (src/web.iii, http_events; ../src/lib/progress.mjs, turnbus.mjs); a run with a real harness.

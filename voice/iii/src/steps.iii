@@ -1,0 +1,66 @@
+// Who calls: a step of a pipe may not do what charges somebody, downloads or removes, and a download asks for its size.
+
+enum Calls { AStep, Another, Nobody }
+/// A step runs as the worker of `fp::pipe` and `fp::batch`, whatever that worker is called.
+fn who_calls(): Calls {
+  const c = caller() ?> { Some(c) => c, None => { return Calls::Nobody } }
+  if c.worker_name == Some("fp") { return Calls::AStep }
+  const id = c.worker_id ?> { Some(id) => id, None => { return Calls::Nobody } }
+  const all: Json = call("engine::functions::list", { prefix: "fp::", include_internal: true }) with { timeout: 5000 } ?> { Ok(a) => a, Err(_) => { return Calls::Nobody } }
+  const runners = all.get("functions").map(f => f.items()) ?> { Some(f) => f, None => { return Calls::Nobody } }
+  for f in runners.filter(f => ["fp::pipe", "fp::batch"].contains(word(f, "function_id"))) {
+    const found: Json = call("engine::workers::info", { name: f.get("worker_name"), namespace: f.get("namespace") }) with { timeout: 5000 } ?> { Ok(w) => w, Err(_) => { return Calls::Nobody } }
+    const theirs = found.get("worker").map(w => word(w, "id")).or("")
+    if theirs == "" { return Calls::Nobody }
+    if theirs == id { return Calls::AStep }
+  }
+  return Calls::Another
+}
+fn word(j: Json, field: String): String = j.get(field).then(x => x.string()).or("")
+
+fn refuse_step(id: String) throws VoiceError {
+  who_calls() ?> {
+    Another => {}
+    AStep => throw Said { why: "${id} is not supported as a step: it would run as fp, past the rule that says who may call it. Call it directly" }
+    Nobody => {
+      log.warn("refused: the engine didn't say who calls", { function_id: id })
+      throw Said { why: "${id} did nothing: the engine didn't say who calls it, and a step of fp::pipe or fp::batch may not. Try again" }
+    }
+  }
+}
+/// The same where only a service or another server makes it cost something.
+fn refuse_paid_step(id: String, side: Side) throws VoiceError {
+  if !goes_elsewhere(side) { return }
+  const what = if side == Side::Listening { "sound" } else { "text" }
+  who_calls() ?> {
+    Another => {}
+    AStep => throw Said { why: "The ${what} would go to a service or another server, which may charge: ${id} is not supported as a step then. Call it directly" }
+    Nobody => {
+      log.warn("refused: the engine didn't say who calls", { function_id: id })
+      throw Said { why: "The engine didn't say who calls ${id}. Try again" }
+    }
+  }
+}
+
+/// Whether the call comes from one of the person's screens, which has the size on its button. The harness calls for its agents and
+/// `iii call` for whoever types it: neither is one.
+fn is_from_a_screen(): Bool {
+  const c = caller() ?> { Some(c) => c, None => { return false } }
+  c.worker_name ?> { Some(name) => { return is_screen(name) }, None => {} }
+  const id = c.worker_id ?> { Some(id) => id, None => { return false } }
+  // A screen that has just connected calls before the engine keeps its name.
+  for wait in [0, 20, 80, 150] {
+    sleep(wait)
+    const all: Json = call("engine::workers::list", {}) with { timeout: 2000 } ?> { Ok(a) => a, Err(_) => { return false } }
+    const name = all.get("workers").map(w => w.items()).or([]).find(w => word(w, "id") == id).map(w => word(w, "name")).or("")
+    if name != "" { return is_screen(name) }
+  }
+  // The list leaves out who gives no process id: the phones and the browsers.
+  return true
+}
+/// `<host>:<process id>` is what the SDK calls a program that gave no name.
+fn is_screen(name: String): Bool = !name.matches(r"^[^:]*:\d{1,7}$") && ["ide-android-", "ide-apple-", "iii-desktop-", "browser:"].any(a => name.starts_with(a))
+
+test "the names of the person's screens" {
+  expect is_screen("ide-apple-1") && is_screen("browser:abc") && !is_screen("browser:1234") && !is_screen("harness")
+}

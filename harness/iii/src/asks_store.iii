@@ -261,7 +261,7 @@ fn deliver_once(entry: AskEntry): AskEntry throws HarnessError {
   const block = entry.outcome == None
   const delivered = entry.deliver_to ?> {
     // A side chat's own card, and the one a conversation's limits ask about: their calls are held here.
-    Some(to) if to == CONSULT_HOLDER => consult_answered(entry)
+    Some(to) if to == CONSULT_DELIVERS_TO => consult_answered(entry)
     Some(to) if to == LIMITS_HOLDER => limits_answered(entry)
     Some(namespace) => answer_worker(entry, namespace)
     None => send_answer(entry, block)

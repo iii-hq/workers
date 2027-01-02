@@ -2,39 +2,28 @@
 
 The harness worker, written in iii. The functions, their fields, the settings and what is stored are those of the Rust worker.
 
-**It is not finished, and it can't run a conversation yet.** Nothing of it has run against an engine.
+**Nothing of it has run against an engine yet.** The whole folder checks clean and its own tests pass. Calls to other workers were written and never made.
 
-## Not there yet
-- `harness::turn`, the step of a turn: asking the model, running its calls, ending the turn. `harness::send` writes the message down and puts a step into the queue, and nothing takes it out.
-- `harness::stop`, `harness::status` and `harness::sweep-pending`.
-- The definition of the queues `harness-turn` and `harness-session-deletion`.
-- What the worker does at its start: looking for lost turns, open questions and deletions that were cut off.
-- The list of what is in the context (`context_items`), and old keys of the settings that are moved to their new names.
-- Some functions call names that are still missing, so the folder does not build. Each helper's list is in the notes of this work.
+It needs an `iiic` in which `observe(.., to: some_text)` can name a function of another worker. An older one stops at `observers.iii`.
 
-- All of `harness::accounts::*`: `list`, `usage::read`, `pins`, `sign_in::*`, `set_default`, `switch_now`, `pin`, `update`, `remove`, `rules`, `dismiss`, `resolve` and its events. So nobody can see, pin, switch or remove accounts here, and a change of a project's pin is told to nobody. The turns themselves do find their account.
-- Validators: `harness::observe` of `harness::hook::on-post-turn` is refused with `NOT_OBSERVABLE`. The function that checks belongs to another worker, and iii can only observe with a function of its own.
-- Compose's `compose::on-operation-progress` is heard only in the worker's own namespace, not in the one that `III_COMPOSE_NAMESPACE` names.
-- Sub-agents and turns of other harnesses: `harness::spawn` checks the request and then fails with an internal error. `harness::ask::open` and `harness::turn::report` are missing.
-- Side chats that consult: `harness::side-chat::consult`, `digest`, `said`, `settle`, `take-back` and `source::*`. A session that is already such a side chat can run no function.
-- `harness::metrics`, `harness::metrics::account-split` and the live topic `harness:usage`. `harness::metrics::usage` is there.
-- `harness::needs-you::on-approval` as a function of its own, link cards and surfaces.
-- An observer of an event of this worker whose target is `harness::spawn` is not refused yet.
-- Nothing calls yet what belongs to the end of a turn and to the start: titles, counting usage, the report of a sub-agent, healing open questions.
+## Not there
+- The live topic `harness:usage`, its rows in `harness_usage`, and the setting-up of both. `harness::metrics`, `harness::metrics::usage` and `harness::metrics::account-split` are there.
+- Old keys of the settings (`provider_identity_prompt`, `permissions`, `providers`, `expose: agent_trigger`, a `router_timeout_ms` of 620000) are not moved to their new names. The settings are read before any function of this worker runs, and a name that is not known ends the worker. Bring the settings up to date with the Rust worker first.
+- The capture of requests for synthetic tests (`III_HARNESS_SYNTHETIC_GENERATION_CAPTURE`).
+- The language of a session is not detected.
+- The `build` of the worker that answered is not written into the origin of a reply.
+- The guard of a deletion asks for the record each time. The Rust worker remembers for two seconds that a session lives.
 
 ## What differs
 - An argument with the old name `agent_trigger` is refused. Stored records with it are read.
-- `harness::read-pipe` is new. It is internal: a function can't read a stream that it made itself.
+- `harness::read-pipe` is new. It is internal: it reads the stream that a reply comes in.
 - `message` of `harness::send` has no type in the schema. It is checked when it comes.
 - `harness::function::call` answers with one record, whose fields are absent when they don't apply.
-- The capture of requests for synthetic tests (`III_HARNESS_SYNTHETIC_GENERATION_CAPTURE`) is left out.
-- Traces carry no `iii.tag.message`.
+- Traces get `iii.session.id`, `iii.message.id` and the `iii.tag.*` of a step as baggage. The span of the step itself does not carry them as its own attributes.
 - A session sees its functions as changed once after the move from the Rust worker: the digests of contracts are made in another way.
 - Fields that a later harness wrote into a project stay in the file, and are left out of the answers.
 - `providers` and `models` of `harness::harnesses::models` have no types for their rows in the schema. Each row goes through as its harness gave it.
 - When two workers claim the accounts of the same family, nobody has it. The Rust worker leaves it with the one that had it before.
-- The language of a session is not detected.
-- The judge's provider of a session is not read, so the hub chooses the judge.
 - When the start of a prompt changed, it is not said at which place.
 - A cost limit above 9.2e18 millionths of a dollar is refused.
 - The icon and the colour of a sub-agent have a wider type in the schema. They are checked when they come.

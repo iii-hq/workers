@@ -45,6 +45,94 @@ enum No {
   PersonOnly "PERSON_ONLY" { t: WorkerError, said: String } says "${said}"
   PersonsData "PERSONS_DATA" { t: WorkerError, said: String } says "${said}"
   SecretViaApi "SECRET_VIA_API" { t: WorkerError, said: String } says "${said}"
+  NoProject "NO_PROJECT" { t: WorkerError, said: String } says "${said}"
+  GitFailed "GIT_FAILED" { t: WorkerError, said: String } says "${said}"
+  GhFailed "GH_FAILED" { t: WorkerError, said: String } says "${said}"
+  NoTool "TOOL_MISSING" { t: WorkerError, said: String } says "${said}"
+  ToolSlow "TOOL_TIMEOUT" { t: WorkerError, said: String } says "${said}"
+  WorktreeFailed "WORKTREE_FAILED" { t: WorkerError, said: String } says "${said}"
+  WorktreeTaken "WORKTREE_PATH_TAKEN" { t: WorkerError, said: String } says "${said}"
+  NoRepository "NOT_A_GIT_REPO" { t: WorkerError, said: String } says "${said}"
+  NoCommits "NO_COMMITS" { t: WorkerError, said: String } says "${said}"
+  NoRemote "NO_GITHUB_REMOTE" { t: WorkerError, said: String } says "${said}"
+  AgentCopy "AGENT_COPY" { t: WorkerError, said: String } says "${said}"
+  OtherRepository "REPOSITORY_MISMATCH" { t: WorkerError, said: String } says "${said}"
+  NoAccess "NO_ACCESS" { t: WorkerError, said: String } says "${said}"
+  ProjectGone "PROJECT_DELETED" { t: WorkerError, said: String } says "${said}"
+  EnvironmentGone "ENVIRONMENT_DELETED" { t: WorkerError, said: String } says "${said}"
+  FolderGone "FOLDER_MISSING" { t: WorkerError, said: String } says "${said}"
+  NoEnvironment "NO_ENVIRONMENT" { t: WorkerError, said: String } says "${said}"
+  EnvironmentMoved "ENVIRONMENT_CHANGED" { t: WorkerError, said: String } says "${said}"
+  MergeConflict "MERGE_CONFLICT" { t: WorkerError, said: String } says "${said}"
+  MergeOpen "MERGE_IN_PROGRESS" { t: WorkerError, said: String } says "${said}"
+  NoIdentity "GIT_IDENTITY_MISSING" { t: WorkerError, said: String } says "${said}"
+  CloneFailed "CLONE_FAILED" { t: WorkerError, said: String } says "${said}"
+  AskOwner "ASK_AN_OWNER" { t: WorkerError, said: String } says "${said}"
+  CloudUnread "CLOUD_UNREADABLE" { t: WorkerError, said: String } says "${said}"
+  PlanLimit "PLAN_LIMIT" { t: WorkerError, said: String } says "${said}"
+  TeamForbidden "TEAM_FORBIDDEN" { t: WorkerError, said: String } says "${said}"
+  NoManifest "MANIFEST_NOT_FOUND" { t: WorkerError, said: String } says "${said}"
+  NoBranch "BRANCH_NOT_FOUND" { t: WorkerError, said: String } says "${said}"
+  BadBranch "INVALID_BRANCH" { t: WorkerError, said: String } says "${said}"
+  EnvNameTaken "ENV_NAME_TAKEN" { t: WorkerError, said: String } says "${said}"
+  ProjectNameTaken "PROJECT_NAME_TAKEN" { t: WorkerError, said: String } says "${said}"
+  ProjectExists "PROJECT_EXISTS" { t: WorkerError, said: String } says "${said}"
+  NoFolder "NO_FOLDER" { t: WorkerError, said: String } says "${said}"
+  NotPushed "NOT_PUSHED" { t: WorkerError, said: String } says "${said}"
+  Dirty "DIRTY_WORKTREE" { t: WorkerError, said: String } says "${said}"
+  NoCheck "CHECK_NOT_FOUND" { t: WorkerError, said: String } says "${said}"
+  NotBuilt "NOT_IN_THIS_VERSION" { t: WorkerError, said: String } says "${said}"
+  AlreadySet "ALREADY_SET" { t: WorkerError, said: String } says "${said}"
+  NoDeployment "NO_DEPLOYMENT" { t: WorkerError, said: String } says "${said}"
+  AlreadyLive "ALREADY_LIVE" { t: WorkerError, said: String } says "${said}"
+  NoTarget "NOT_A_ROLLBACK_TARGET" { t: WorkerError, said: String } says "${said}"
+  NotRunning "NOT_RUNNING" { t: WorkerError, said: String } says "${said}"
+  NotRetryable "NOT_RETRYABLE" { t: WorkerError, said: String } says "${said}"
+  NotAuthorized "NOT_AUTHORIZED" { t: WorkerError, said: String } says "${said}"
+  NothingToPromote "NOTHING_TO_PROMOTE" { t: WorkerError, said: String } says "${said}"
+  BranchMoved "BRANCH_MOVED" { t: WorkerError, said: String } says "${said}"
+  NoAddress "NO_ADDRESS" { t: WorkerError, said: String } says "${said}"
+  SiteUnreachable "SITE_UNREACHABLE" { t: WorkerError, said: String } says "${said}"
+  MainMoved "MAIN_MOVED" { t: WorkerError, said: String } says "${said}"
+  PrHeadChanged "PR_HEAD_CHANGED" { t: WorkerError, said: String } says "${said}"
+  PrNotMergeable "PR_NOT_MERGEABLE" { t: WorkerError, said: String } says "${said}"
+  MergeFirst "MERGE_FIRST" { t: WorkerError, said: String } says "${said}"
+  NoPullRequest "NO_PULL_REQUEST" { t: WorkerError, said: String } says "${said}"
+  NowProduction "NOW_PRODUCTION" { t: WorkerError, said: String } says "${said}"
+  OwnBranchTaken "OWN_BRANCH_TAKEN" { t: WorkerError, said: String } says "${said}"
+  BranchNotMoved "BRANCH_NOT_MOVED" { t: WorkerError, said: String } says "${said}"
+  PushUnknown "PUSH_UNKNOWN" { t: WorkerError, said: String } says "${said}"
+  PushStillRunning "PUSH_STILL_RUNNING" { t: WorkerError, said: String } says "${said}"
+  DeployBusy "DEPLOY_BUSY" { t: WorkerError, said: String } says "${said}"
+  Forbidden "FORBIDDEN" { t: WorkerError, said: String } says "${said}"
+  NotASecret "NOT_A_SECRET" { t: WorkerError, said: String } says "${said}"
+  DatabaseFromCloud "DATABASE_FROM_CLOUD" { t: WorkerError, said: String } says "${said}"
+  NotReadByFile "NOT_READ_BY_FILE" { t: WorkerError, said: String } says "${said}"
+  BoundByCloud "BOUND_BY_CLOUD" { t: WorkerError, said: String } says "${said}"
+  NameNotAllowed "NAME_NOT_ALLOWED" { t: WorkerError, said: String } says "${said}"
+  GivenElsewhere "GIVEN_ELSEWHERE" { t: WorkerError, said: String } says "${said}"
+  NotSaved "NOT_SAVED" { t: WorkerError, said: String } says "${said}"
+  MayBeSet "MAY_BE_SET" { t: WorkerError, said: String } says "${said}"
+  RoleRequired "ROLE_REQUIRED" { t: WorkerError, said: String } says "${said}"
+  PushRefused "PUSH_REFUSED" { t: WorkerError, said: String } says "${said}"
+  SourceChanged "SOURCE_CHANGED" { t: WorkerError, said: String } says "${said}"
+  ValuesChanged "VALUES_CHANGED" { t: WorkerError, said: String } says "${said}"
+  NoSuchOverride "NO_SUCH_OVERRIDE" { t: WorkerError, said: String } says "${said}"
+  LocalNotSaved "LOCAL_NOT_SAVED" { t: WorkerError, said: String } says "${said}"
+  NotTried "NOT_TRIED" { t: WorkerError, said: String } says "${said}"
+  FileChanged "FILE_CHANGED" { t: WorkerError, said: String } says "${said}"
+  NoUrl "NO_URL" { t: WorkerError, said: String } says "${said}"
+  NotReady "NOT_READY" { t: WorkerError, said: String } says "${said}"
+  MovedOn "MOVED_ON" { t: WorkerError, said: String } says "${said}"
+  NotAvailable "NOT_AVAILABLE" { t: WorkerError, said: String } says "${said}"
+  GhNotLoggedIn "GH_NOT_LOGGED_IN" { t: WorkerError, said: String } says "${said}"
+  NotInBranch "NOT_IN_BRANCH" { t: WorkerError, said: String } says "${said}"
+  PlanChanged "PLAN_CHANGED" { t: WorkerError, said: String } says "${said}"
+  PrChanged "PR_CHANGED" { t: WorkerError, said: String } says "${said}"
+  NotMerged "NOT_MERGED" { t: WorkerError, said: String } says "${said}"
+  NoPushDeployment "NO_PUSH_DEPLOYMENT" { t: WorkerError, said: String } says "${said}"
+  NotYours "NOT_YOUR_HANDOFF" { t: WorkerError, said: String } says "${said}"
+  SecretAgain "SECRET_REQUEST_NOT_FOUND" { t: WorkerError, said: String } says "${said}"
 }
 fn trouble(code: String, message: String, status: Int? = None, fix: String? = None): WorkerError = { code, message, status, fix }
 fn told(t: WorkerError): String {
@@ -69,8 +157,101 @@ fn no(t: WorkerError): No {
     "PERSON_ONLY" => PersonOnly { t, said }
     "PERSONS_DATA" => PersonsData { t, said }
     "SECRET_VIA_API" => SecretViaApi { t, said }
+    "NO_PROJECT" => NoProject { t, said }
+    "GIT_FAILED" => GitFailed { t, said }
+    "GH_FAILED" => GhFailed { t, said }
+    "TOOL_MISSING" => NoTool { t, said }
+    "TOOL_TIMEOUT" => ToolSlow { t, said }
+    "WORKTREE_FAILED" => WorktreeFailed { t, said }
+    "WORKTREE_PATH_TAKEN" => WorktreeTaken { t, said }
+    "NOT_A_GIT_REPO" => NoRepository { t, said }
+    "NO_COMMITS" => NoCommits { t, said }
+    "NO_GITHUB_REMOTE" => NoRemote { t, said }
+    "AGENT_COPY" => AgentCopy { t, said }
+    "REPOSITORY_MISMATCH" => OtherRepository { t, said }
+    "NO_ACCESS" => NoAccess { t, said }
+    "PROJECT_DELETED" => ProjectGone { t, said }
+    "ENVIRONMENT_DELETED" => EnvironmentGone { t, said }
+    "FOLDER_MISSING" => FolderGone { t, said }
+    "NO_ENVIRONMENT" => NoEnvironment { t, said }
+    "ENVIRONMENT_CHANGED" => EnvironmentMoved { t, said }
+    "MERGE_CONFLICT" => MergeConflict { t, said }
+    "MERGE_IN_PROGRESS" => MergeOpen { t, said }
+    "GIT_IDENTITY_MISSING" => NoIdentity { t, said }
+    "CLONE_FAILED" => CloneFailed { t, said }
+    "ASK_AN_OWNER" => AskOwner { t, said }
+    "CLOUD_UNREADABLE" => CloudUnread { t, said }
+    "PLAN_LIMIT" => PlanLimit { t, said }
+    "TEAM_FORBIDDEN" => TeamForbidden { t, said }
+    "MANIFEST_NOT_FOUND" => NoManifest { t, said }
+    "BRANCH_NOT_FOUND" => NoBranch { t, said }
+    "INVALID_BRANCH" => BadBranch { t, said }
+    "ENV_NAME_TAKEN" => EnvNameTaken { t, said }
+    "PROJECT_NAME_TAKEN" => ProjectNameTaken { t, said }
+    "PROJECT_EXISTS" => ProjectExists { t, said }
+    "NO_FOLDER" => NoFolder { t, said }
+    "NOT_PUSHED" => NotPushed { t, said }
+    "DIRTY_WORKTREE" => Dirty { t, said }
+    "CHECK_NOT_FOUND" => NoCheck { t, said }
+    "NOT_IN_THIS_VERSION" => NotBuilt { t, said }
+    "ALREADY_SET" => AlreadySet { t, said }
+    "NO_DEPLOYMENT" => NoDeployment { t, said }
+    "ALREADY_LIVE" => AlreadyLive { t, said }
+    "NOT_A_ROLLBACK_TARGET" => NoTarget { t, said }
+    "NOT_RUNNING" => NotRunning { t, said }
+    "NOT_RETRYABLE" => NotRetryable { t, said }
+    "NOT_AUTHORIZED" => NotAuthorized { t, said }
+    "NOTHING_TO_PROMOTE" => NothingToPromote { t, said }
+    "BRANCH_MOVED" => BranchMoved { t, said }
+    "NO_ADDRESS" => NoAddress { t, said }
+    "SITE_UNREACHABLE" => SiteUnreachable { t, said }
+    "MAIN_MOVED" => MainMoved { t, said }
+    "PR_HEAD_CHANGED" => PrHeadChanged { t, said }
+    "PR_NOT_MERGEABLE" => PrNotMergeable { t, said }
+    "MERGE_FIRST" => MergeFirst { t, said }
+    "NO_PULL_REQUEST" => NoPullRequest { t, said }
+    "NOW_PRODUCTION" => NowProduction { t, said }
+    "OWN_BRANCH_TAKEN" => OwnBranchTaken { t, said }
+    "BRANCH_NOT_MOVED" => BranchNotMoved { t, said }
+    "PUSH_UNKNOWN" => PushUnknown { t, said }
+    "PUSH_STILL_RUNNING" => PushStillRunning { t, said }
+    "DEPLOY_BUSY" => DeployBusy { t, said }
+    "FORBIDDEN" => Forbidden { t, said }
+    "NOT_A_SECRET" => NotASecret { t, said }
+    "DATABASE_FROM_CLOUD" => DatabaseFromCloud { t, said }
+    "NOT_READ_BY_FILE" => NotReadByFile { t, said }
+    "BOUND_BY_CLOUD" => BoundByCloud { t, said }
+    "NAME_NOT_ALLOWED" => NameNotAllowed { t, said }
+    "GIVEN_ELSEWHERE" => GivenElsewhere { t, said }
+    "NOT_SAVED" => NotSaved { t, said }
+    "MAY_BE_SET" => MayBeSet { t, said }
+    "ROLE_REQUIRED" => RoleRequired { t, said }
+    "PUSH_REFUSED" => PushRefused { t, said }
+    "SOURCE_CHANGED" => SourceChanged { t, said }
+    "VALUES_CHANGED" => ValuesChanged { t, said }
+    "NO_SUCH_OVERRIDE" => NoSuchOverride { t, said }
+    "LOCAL_NOT_SAVED" => LocalNotSaved { t, said }
+    "NOT_TRIED" => NotTried { t, said }
+    "FILE_CHANGED" => FileChanged { t, said }
+    "NO_URL" => NoUrl { t, said }
+    "NOT_READY" => NotReady { t, said }
+    "MOVED_ON" => MovedOn { t, said }
+    "NOT_AVAILABLE" => NotAvailable { t, said }
+    "GH_NOT_LOGGED_IN" => GhNotLoggedIn { t, said }
+    "NOT_IN_BRANCH" => NotInBranch { t, said }
+    "PLAN_CHANGED" => PlanChanged { t, said }
+    "PR_CHANGED" => PrChanged { t, said }
+    "NOT_MERGED" => NotMerged { t, said }
+    "NO_PUSH_DEPLOYMENT" => NoPushDeployment { t, said }
+    "NOT_YOUR_HANDOFF" => NotYours { t, said }
+    "SECRET_REQUEST_NOT_FOUND" => SecretAgain { t, said }
     _ => CloudSaid { t, said }
   }
+}
+/// What a failure of this worker says, as the trouble it was made of.
+fn trouble_in(e: Failure): WorkerError {
+  const m = e.message.find_match(r"^(?<message>(.|\n)*?)( \(HTTP (?<status>\d{3})\))?( Fix: (?<fix>(.|\n)*))?$") ?> { Some(m) => m, None => { return trouble(e.code, e.message) } }
+  return trouble(e.code, m.message, m.status.then(s => s.int()), m.fix)
 }
 fn invalid(message: String): No = no(trouble("INVALID_REQUEST", message))
 const SIGN_IN_FIRST = "Not signed in to iii cloud. Call iii-cloud::connect {method: \"browser\"}, give the person device.user_code, and wait for iii-cloud::on-change kind connection."
@@ -81,4 +262,7 @@ fn cut(text: String, most: Int): String = if text.len() <= most { text } else { 
 test "an error says the status and the way out" {
   expect told(trouble("CLOUD_ERROR", "Gone.", status: Some(404), fix: Some("Ask again."))) == "Gone. (HTTP 404) Fix: Ask again."
   expect told(trouble("CLOUD_ERROR", "Gone.")) == "Gone."
+  const t = trouble("NO_ACCESS", "Not (yet) yours.", Some(403), Some("Ask."))
+  expect (fails_with(t) ?> { Ok(_) => t, Err(e) => trouble_in(e) }) == t
 }
+fn fails_with(t: WorkerError) throws No { throw no(t) }

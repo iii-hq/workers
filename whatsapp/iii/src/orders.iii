@@ -1,0 +1,146 @@
+// Orders in Brazil. Amounts are whole centavos, and every sum is checked before Meta hears of it.
+
+const MOST_AMOUNT = 9007199254740991
+type Centavos = Int where it >= 0 && it <= 9007199254740991
+type Hundred = Int where it == 100
+type Amount = { value: Centavos, offset: Hundred }
+type SaidAmount = { value: Centavos, offset: Hundred, description: String? }
+type Discount = { value: Centavos, offset: Hundred, description: String?, discount_program_name: String? }
+type OrderItem = { retailer_id: ProductId, name: String, amount: Amount, quantity: Int where it >= 1 && it <= 9007199254740991, sale_amount: Amount? }
+type Expiration = {
+  /// Epoch-seconds string at least 300 seconds in the future.
+  timestamp: String where it.matches("^[0-9]{1,19}$"),
+  description: String,
+}
+enum NewOrder { PendingOrder "pending" }
+type Order = { status: NewOrder?, catalog_id: CatalogId?, expiration: Expiration?, items: OrderItem[], subtotal: Amount, tax: SaidAmount, shipping: SaidAmount?, discount: Discount? }
+
+enum PixKey { Cpf "CPF", Cnpj "CNPJ", EmailKey "EMAIL", PhoneKey "PHONE", Evp "EVP" }
+type Pix = { code: String, merchant_name: String, key: String, key_type: PixKey }
+type PaymentLink = {
+  /// HTTP(S) payment destination; never fetched by the worker.
+  uri: String,
+}
+type Boleto = { digitable_line: String }
+type OffsiteCard = {
+  last_four_digits: String where it.matches("^[0-9]{4}$"),
+  /// Opaque PSP credential reference, never a full card number or security code.
+  credential_id: String,
+}
+enum PaymentKind { PixCode "pix_dynamic_code", LinkPayment "payment_link", BoletoPayment "boleto", CardPayment "offsite_card_pay" }
+type PaymentSetting = { type: PaymentKind, pix_dynamic_code: Pix?, payment_link: PaymentLink?, boleto: Boleto?, offsite_card_pay: OffsiteCard? }
+
+fn check_payment(s: PaymentSetting) throws WaError {
+  const there = [s.pix_dynamic_code != None, s.payment_link != None, s.boleto != None, s.offsite_card_pay != None]
+  if there.filter(t => t).len() != 1 { throw bad("each payment setting requires exactly its matching typed payload") }
+  s.type ?> {
+    PixCode => {
+      const p = s.pix_dynamic_code ?> { Some(p) => p, None => throw bad("pix_dynamic_code payload is required") }
+      field_text("pix.code", p.code, 4096, true)
+      field_text("pix.merchant_name", p.merchant_name, 255, true)
+      field_text("pix.key", p.key, 255, true)
+    }
+    LinkPayment => { display_url((s.payment_link ?> { Some(l) => l, None => throw bad("payment_link payload is required") }).uri) }
+    BoletoPayment => { field_text("boleto.digitable_line", (s.boleto ?> { Some(b) => b, None => throw bad("boleto payload is required") }).digitable_line, 128, true) }
+    CardPayment => { field_text("credential_id", (s.offsite_card_pay ?> { Some(c) => c, None => throw bad("offsite_card_pay payload is required") }).credential_id, 256, true) }
+  }
+}
+fn positive(value: Int) throws WaError { if value == 0 { throw bad("totals and item prices must be positive") } }
+fn plus(sum: Int, value: Int): Int throws WaError {
+  if value > MOST_AMOUNT - sum { throw bad("order total exceeds the JSON safe integer range") }
+  return sum + value
+}
+/// What the items cost, each at its price of the sale when it has one.
+fn sum_of(items: OrderItem[]): Int throws WaError {
+  let sum = 0
+  for i in items {
+    product_ok(i.retailer_id)
+    field_text("item.name", i.name, 60, true)
+    positive(i.amount.value)
+    if i.sale_amount.map(s => s.value >= i.amount.value).or(false) { throw bad("sale_amount must be less than the original item amount") }
+    const each = i.sale_amount.map(s => s.value).or(i.amount.value)
+    if each > 0 && i.quantity > (MOST_AMOUNT - sum) / each { throw bad("quantity must be positive and item sums must fit the JSON safe integer range") }
+    sum += each * i.quantity
+  }
+  return sum
+}
+fn check_order(o: Order, total: Int) throws WaError {
+  positive(o.subtotal.value)
+  field_text("amount.description", said(o.tax.description), 60, false)
+  if said(o.catalog_id) != "" { catalog_ok(said(o.catalog_id)) }
+  const items = sum_of(o.items)
+  if items != o.subtotal.value { throw bad("order.subtotal must equal the sum of item quantity times effective item amount") }
+  let sum = plus(items, o.tax.value)
+  o.shipping ?> {
+    Some(s) => { field_text("amount.description", said(s.description), 60, false); sum = plus(sum, s.value) }
+    None => {}
+  }
+  o.discount ?> {
+    Some(d) => {
+      field_text("amount.description", said(d.description), 60, false)
+      field_text("discount_program_name", said(d.discount_program_name), 60, false)
+      sum -= d.value
+    }
+    None => {}
+  }
+  if sum != total { throw bad("total_amount must equal subtotal plus tax and shipping minus discount") }
+  o.expiration ?> {
+    Some(e) => {
+      if e.timestamp.int().or(0) < now() / 1000 + 300 { throw bad("order expiration must be an epoch-seconds string at least 300 seconds in the future") }
+      field_text("expiration.description", e.description, 120, true)
+    }
+    None => {}
+  }
+}
+enum Goods { Digital "digital-goods", Physical "physical-goods" }
+/// Send a Brazil/BRL order-details message with Pix, payment link, boleto or offsite-card instructions. Amounts use integer cents/offset100; totals must match item sums and adjustments. Caller supplies unique reference_id and existing PSP data. This communicates a payment request; it does not settle a payment. Eligibility/window required. No retries.
+export fn send_order_details as "cloud::messages::send_order_details"(
+  chat_id: ChatId, text: Body1024, footer: Footer?, reference_id: Reference_, goods_type: Goods, total_amount: Amount, payment_settings: PaymentSetting[]?, order: Order?,
+  reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  const settings = payment_settings.or([])
+  fit(settings.len() <= 4 && order.map(o => o.items.len() >= 1 && o.items.len() <= 100).or(true))
+  positive(total_amount.value)
+  for s in settings {
+    if settings.filter(o => o.type == s.type).len() > 1 { throw bad("payment setting types must be unique") }
+    check_payment(s)
+  }
+  order ?> { Some(o) => check_order(o, total_amount.value), None => {} }
+  const parameters = without_blanks({
+    reference_id, type: goods_type, payment_type: "br", currency: "BRL", total_amount,
+    payment_settings: if settings.len() > 0 { Some(settings) } else { None }, order: order.map(o => Order { ..o, status: Some(PendingOrder) }),
+  })
+  if "${parameters}".len() > 65536 { throw bad("order details exceed 65536 JSON bytes (worker limit)") }
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header: None, footer }, "order_details", 1024, { name: "review_and_pay", parameters })
+}
+
+enum OrderState { OrderPending "pending", Processing "processing", PartiallyShipped "partially_shipped", Shipped "shipped", Completed "completed", Canceled "canceled" }
+enum PaymentState { PaymentPending "pending", Captured "captured", PaymentFailed "failed" }
+type OrderStatus = { status: OrderState, description: String? }
+type PaymentStatus = { status: PaymentState, timestamp: Centavos? }
+/// Report a BR order/payment status for an existing reference_id. At least one order/payment object required. A captured status is caller-provided confirmation from its PSP, never inferred by this worker. Meta enforces status transitions. API acceptance only; no retries.
+export fn send_order_status as "cloud::messages::send_order_status"(
+  chat_id: ChatId, text: Body1024, footer: Footer?, reference_id: Reference_, order: OrderStatus?, payment: PaymentStatus?,
+  reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  if order == None && payment == None { throw bad("at least one order or payment status is required") }
+  order ?> { Some(o) => field_text("order.description", said(o.description), 120, false), None => {} }
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header: None, footer }, "order_status", 1024, { name: "review_order", parameters: without_blanks({ reference_id, order, payment }) })
+}
+
+test "an order adds up" {
+  const item = OrderItem { retailer_id: "a", name: "A", amount: { value: 500, offset: 100 }, quantity: 2, sale_amount: None }
+  const o = Order { status: None, catalog_id: None, expiration: None, items: [item], subtotal: { value: 1000, offset: 100 }, tax: { value: 0, offset: 100, description: None }, shipping: Some({ value: 50, offset: 100, description: None }), discount: Some({ value: 100, offset: 100, description: None, discount_program_name: None }) }
+  check_order(o, 950)
+  expect check_order(o, 951) throws Bad
+  expect check_order(Order { ..o, items: [OrderItem { ..item, sale_amount: Some({ value: 500, offset: 100 }) }] }, 950) throws Bad
+  expect sum_of([OrderItem { ..item, quantity: 9007199254740991 }]) throws Bad
+  expect check_order(Order { ..o, expiration: Some({ timestamp: "1", description: "x" }) }, 950) throws Bad
+}
+test "a way to pay has only what its kind needs" {
+  const s = PaymentSetting { type: LinkPayment, pix_dynamic_code: None, payment_link: Some({ uri: "https://pay.example/1" }), boleto: None, offsite_card_pay: None }
+  check_payment(s)
+  expect check_payment(PaymentSetting { ..s, type: BoletoPayment }) throws Bad
+  expect check_payment(PaymentSetting { ..s, boleto: Some({ digitable_line: "1" }) }) throws Bad
+  expect check_payment(PaymentSetting { ..s, payment_link: Some({ uri: "javascript:1" }) }) throws Bad
+}

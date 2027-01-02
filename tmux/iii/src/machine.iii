@@ -1,0 +1,164 @@
+// Running programs on the machine, all through the worker `shell`, and finding tmux there. `shell::program::run` is observed by
+// nobody: what is on a screen, and what people run, stays between the two workers.
+
+/// Without what belongs to the worker itself: a tmux server that is started here hands its environment to every pane, and an
+/// `iii compose --up` there would take `III_URL` for a running engine. `III_TELEMETRY_*` is the choice of the person, and stays.
+const CLEAN = "for n in $(env | sed -n 's/^\\(III_[A-Za-z0-9_]*\\)=.*/\\1/p'); do case $n in III_TELEMETRY_*) ;; *) unset \"$n\" ;; esac; done; unset n TMUX TMUX_PANE; exec \"$@\""
+type Ran = { stdout: String, stderr: String, exit_code: Int?, timed_out: Bool, stdout_truncated: Bool, .. }
+
+fn run_program(program: String, args: String[], within: Int, stdin: String?, env_: Map<String, String>): Ran throws Trouble {
+  const answer: Json = call("shell::program::run", { program, args, stdin, env: env_, timeout_ms: within }) with { timeout: within + 5000 } ?> { Ok(r) => r, Err(e) => throw NotRun { why: e.message } }
+  const ran = answer.read<Ran>() ?> { Some(r) => r, None => throw NotRun { why: "the worker shell gave no result" } }
+  if ran.timed_out { throw TimedOut }
+  return ran
+}
+/// A script for `sh`. What is given goes beside it, and never into its text.
+fn script(text: String, args: String[], within: Int, stdin: String?): Ran throws Trouble = run_program("/bin/sh", ["-c", text, "sh"].concat(args), within, stdin, map())
+
+/// The home folder, the user, the names of the machine, and where `tmux` and `claude` are. First the folders of `PATH`, then those
+/// that a short `PATH` leaves out.
+const LOOK = embed("scripts/look.sh")
+type Place = { home: String, host: String, user: String, tmux: String[], claude: String? }
+fn place_in(out: String): Place {
+  const rows = out.lines().map(l => l.split_once("\t")).compact()
+  return {
+    home: first_of(rows.filter(r => r.before == "home").map(r => r.after)), host: first_of(rows.filter(r => r.before == "host").map(r => r.after)),
+    user: first_of(rows.filter(r => r.before == "user").map(r => r.after)), tmux: rows.filter(r => r.before == "tmux").map(r => r.after).unique(),
+    claude: rows.find(r => r.before == "claude").map(r => r.after),
+  }
+}
+fn first_of(all: String[]): String = all.first().or("")
+type Kept<T> = { binary: String, at: Int, value: T }
+resource PlaceNow = memory<Kept<Place>>() aside
+const LOOK_AGAIN_MS = 15000
+fn place(): Place throws Trouble {
+  const binary = use_now().tmux_binary
+  PlaceNow.get("") ?> { Some(k) => if k.binary == binary && uptime() - k.at < LOOK_AGAIN_MS { return k.value } else {}, None => {} }
+  const p = place_in(script(LOOK, [binary], 5000, None).stdout)
+  PlaceNow.set("", { binary, at: uptime(), value: p })
+  return p
+}
+fn claude_path(): String? = place() ?> { Ok(p) => p.claude, Err(_) => None }
+
+/// A tmux that answers `-V`, or why there is none.
+enum Binary { Found { path: String, version: String }, Missing(String) }
+resource BinaryNow = memory<Kept<Binary>>() aside
+const FOUND_FOR_MS = 600000
+/// One that is missing can be installed while this worker runs, so it is looked for again soon.
+fn binary(): Binary {
+  const wanted = use_now().tmux_binary
+  using t = turn("tmux binary") then t.give()
+  BinaryNow.get("") ?> {
+    Some(k) => {
+      const for_ = k.value ?> { Found { path: _, version: _ } => FOUND_FOR_MS, Missing(_) => LOOK_AGAIN_MS }
+      if k.binary == wanted && uptime() - k.at < for_ { return k.value }
+    }
+    None => {}
+  }
+  const found = look_for(wanted)
+  found ?> { Missing(why) => log.warn("tmux binary unavailable", { error: why }), _ => {} }
+  BinaryNow.set("", { binary: wanted, at: uptime(), value: found })
+  return found
+}
+fn look_for(wanted: String): Binary {
+  const p = place() ?> { Ok(p) => p, Err(e) => return Missing(e.message) }
+  let wrong: String[] = []
+  for path in p.tmux {
+    probe(path) ?> { Ok(version) => return Found { path, version }, Err(Refused { why }) => wrong.push(why) }
+  }
+  return Missing(if wrong.is_empty() { "tmux is not installed ('${wanted}' not found on PATH)" } else { "no usable tmux for '${wanted}': ${wrong.join("; ")}" })
+}
+/// The variable ends this very worker at once, should the program that is called `tmux` be this one (`start` in feed.iii).
+fn probe(path: String): String throws Refusal {
+  const ran = run_program("/bin/sh", ["-c", "unset TMUX; exec \"$1\" -V", "sh", path], 3000, None, { "III_TMUX_WORKER_PROBE": "1" }) ?> {
+    Ok(r) => r
+    Err(TimedOut) => throw refused("${path} -V timed out")
+    Err(e) => throw refused("${path} -V failed: ${e.message}")
+  }
+  const version = ran.stdout.lines().first().or("").trim().find_match(r"^tmux\s+(?<v>\S+)$").map(m => m.v)
+  return version.filter(v => ran.exit_code == Some(0)) ?> { Some(v) => v, None => throw refused("${path} does not answer -V like tmux") }
+}
+
+/// The tmux of the settings, and the version of its server when one was read: that one decides what is accepted.
+type Tmux = { path: String, socket: String[], version: String }
+resource ServerVersion = memory<String>() aside
+fn socket_args(): String[] {
+  const u = use_now()
+  return u.socket_path ?> { Some(p) => ["-S", p], None => u.socket_name.map(n => ["-L", n]).or([]) }
+}
+fn tmux(): Tmux throws Refusal = binary() ?> {
+  Found { path, version } => { path, socket: socket_args(), version: ServerVersion.get("").or(version) }
+  Missing(why) => throw refused(why)
+}
+/// `-u`, since a daemon often has no UTF-8 locale, and then tmux prints the separator as `_`.
+fn run(t: Tmux, args: String[]): String throws Trouble {
+  const ran = run_program("/bin/sh", ["-c", CLEAN, "sh", t.path, "-u"].concat(t.socket).concat(args), use_now().command_timeout_ms, None, map())
+  if ran.exit_code == Some(0) {
+    if ran.stdout_truncated { throw Failed { why: "tmux printed more than the worker shell passes on" } }
+    return ran.stdout
+  }
+  const e = ran.stderr.trim()
+  if says_no_server(e) { throw NoServer }
+  throw Failed { why: if e == "" { ran.exit_code ?> { Some(c) => "tmux exited with exit status: ${c}", None => "tmux was ended by a signal" } } else { e } }
+}
+/// The same, with the one sentence for a person.
+fn ask(t: Tmux, args: String[]): String throws Refusal = run(t, args) ?> { Ok(out) => out, Err(e) => throw refused(sentence(e.code, e.message)) }
+fn at_least(t: Tmux, major: Int, minor: Int): Bool = version_at_least(t.version, major, minor).or(true)
+/// Formats are expanded in these names from 2.7 on, and in the name of a new window from 3.1 on.
+fn name_arg(t: Tmux, name: String): String = if at_least(t, 2, 7) { literal(name) } else { name }
+fn new_window_name(t: Tmux, name: String): String = if at_least(t, 3, 1) { literal(name) } else { name }
+/// Panes have options of their own from 3.0 on.
+fn pane_scope(t: Tmux): String = if at_least(t, 3, 0) { "-p" } else { "-w" }
+
+/// From 3.4 on, `display-message` answers for a pane that is not there, so the id is read back too.
+fn pane_fields(t: Tmux, pane: String, wanted: String[]): String[] throws Refusal {
+  const out = ask(t, ["display-message", "-p", "-t", pane, format_of(["#{pane_id}"].concat(wanted))])
+  const got = split_most(raw_separators(out.lines().first().or("")), wanted.len() + 1)
+  if got.first() != Some(pane) || got.len() != wanted.len() + 1 { throw refused(no_pane(pane)) }
+  return got.skip(1)
+}
+fn resolve_session(t: Tmux, ref: String): String throws Refusal {
+  const wanted = ref.trim()
+  if wanted == "" { throw refused("session must not be empty") }
+  const out = run(t, ["list-sessions", "-F", format_of(["#{session_id}", "#{session_name}"])]) ?> { Ok(o) => o, Err(NoServer) => "", Err(e) => throw refused(sentence(e.code, e.message)) }
+  return find_session(out.lines().map(l => raw_separators(l).split_once(SEP)).compact().map(p => Named { id: p.before, name: p.after }), wanted)?
+}
+fn windows_of(t: Tmux, session: String): Listed[] throws Refusal = listed_windows(ask(t, ["list-windows", "-t", session, "-F", format_of(["#{window_id}", "#{window_index}", "#{window_active}"])]))
+
+/// What a new pane runs until its options are set: it waits, and prints nothing. A command that ends at once would take the pane with it.
+const HOLD = "cat"
+/// Keeps the pane when its program ends, and then starts the program. When that fails, no placeholder stays behind.
+fn keep_when_done(t: Tmux, pane: String, command: String?) throws Refusal {
+  const start_ = command ?> { Some(c) => [";", "respawn-pane", "-k", "-t", pane, "--", c], None => [] }
+  ask(t, ["set-option", pane_scope(t), "-t", pane, "remain-on-exit", "on"].concat(start_)) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      run(t, ["kill-pane", "-t", pane]) ?> { Ok(_) => {}, Err(_) => {} }
+      throw e
+    }
+  }
+}
+
+/// `~` is the home folder. The folder has to be there, on the machine where tmux runs.
+fn folder_for(raw: String): String throws Refusal {
+  const given_ = raw.trim()
+  const home = if given_ == "~" || given_.starts_with("~/") { place() ?> { Ok(p) => p.home, Err(e) => throw refused(sentence(e.code, e.message)) } } else { "" }
+  if given_.starts_with("~") && home == "" && (given_ == "~" || given_.starts_with("~/")) { throw refused("HOME is not set; use an absolute cwd") }
+  const full = if home != "" { home + given_.slice(1, given_.len()) } else { given_ }
+  if !full.starts_with("/") { throw refused("cwd must be an absolute path, got '${given_}'") }
+  if full.contains(0.char()) { throw refused("cwd '${full}' is not an existing directory") }
+  const there = script("[ -d \"$1\" ]", [full], 5000, None) ?> { Ok(r) => r.exit_code == Some(0), Err(e) => throw refused(sentence(e.code, e.message)) }
+  if !there { throw refused("cwd '${full}' is not an existing directory") }
+  return full
+}
+
+test "where the programs are" {
+  const p = place_in("home\t/home/a\nhost\tbox.lan\nuser\t1000\ntmux\t/usr/bin/tmux\ntmux\t/usr/bin/tmux\nclaude\t/home/a/.local/bin/claude\n")
+  expect p == { home: "/home/a", host: "box.lan", user: "1000", tmux: ["/usr/bin/tmux"], claude: Some("/home/a/.local/bin/claude") }
+}
+test "nothing of the worker reaches tmux, and its refusal is one sentence" {
+  with shell::program::run = (program, args: String[]) => { stdout: "", stderr: if args[1] == CLEAN && args[4] == "-u" { "can't find pane: %9" } else { "" }, exit_code: 1, timed_out: false, stdout_truncated: false, output_open: false, duration_ms: 1, stderr_truncated: false }
+  const t = Tmux { path: "/usr/bin/tmux", socket: ["-L", "x"], version: "3.6" }
+  const why = ask(t, ["kill-pane", "-t", "%9"]) ?> { Ok(_) => "", Err(Refused { why }) => why }
+  expect why == "There is no pane %9."
+}

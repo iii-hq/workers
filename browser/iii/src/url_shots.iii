@@ -1,0 +1,83 @@
+// A picture of an address, in tiles that a model can take.
+
+enum ScrapeTier { Dynamic "dynamic", Stealthy "stealthy" }
+enum ShotFormat { PngTiles "png", JpegTiles "jpeg" }
+enum BlockKind { Image "image", Text "text" }
+type PictureBlock = {
+  type: BlockKind,
+  mime: String?,
+  /// base64 image bytes (image blocks)
+  data: String?,
+  text: String?,
+}
+const TILE_WIDTH = 1024
+const TILE_HEIGHT = 1536
+const MOST_TILES = 6
+
+/// Screenshot a URL with a browser fetcher (dynamic or stealthy); returns image content blocks.
+export fn screenshot_url as "screenshot-url"(
+  url: String,
+  fetcher: ScrapeTier?,
+  full_page: Bool?,
+  format: ShotFormat?,
+  headless: Bool?,
+  network_idle: Bool?,
+  timeout: Float?,
+  wait_selector: String?,
+  proxy: String?,
+  ..
+): {
+  /// image blocks (one per tile, width<=1024/height<=1536) + a text caption
+  content: PictureBlock[],
+  mime: String,
+  url: String,
+} throws BrowserError {
+  if url == "" { throw failed("provide `url`") }
+  const plan = browser_plan(with_defaults({ headless, network_idle, timeout, wait_selector, proxy }))
+  const s = start_scraper(plan, fetcher == Some(Stealthy))
+  const shot = pictured(s, url, plan, full_page.or(false), format.or(PngTiles)) ?> { Ok(v) => v, Err(e) => { end_scraper(s); throw e } }
+  end_scraper(s)
+  const mime = if format == Some(JpegTiles) { "image/jpeg" } else { "image/png" }
+  const size = shot.tiles.map(t => t.from_base64().map(b => b.len()).or(0)).sum()
+  const end = if shot.more { " (truncated: page taller than 6 tiles)" } else { "" }
+  const caption = "screenshot of ${shot.url} — ${shot.width}x${shot.height}px, ${shot.tiles.len()} tile(s), ${max(round_even(float(size) / 1024.0), 1)} KB${end}"
+  return { content: shot.tiles.map(t => PictureBlock { type: Image, mime: Some(mime), data: Some(t) }).concat([{ type: Text, text: Some(caption) }]), mime, url: shot.url }
+}
+type UrlShot = { url: String, tiles: String[], width: Int, height: Int, more: Bool }
+fn pictured(s: Scraper, url: String, plan: BrowserPlan, whole_page: Bool, format: ShotFormat): UrlShot throws BrowserError {
+  const id = open_scrape(s, plan, s.context)
+  const at = scrape_visit(id, url, plan).url
+  return tiles_of(page_state(id).to, at, whole_page, format)
+}
+/// Chromium draws each tile in its final size: `image_resize::resize` only cuts around the middle.
+fn tiles_of(to: Target, url: String, whole_page: Bool, format: ShotFormat): UrlShot throws BrowserError {
+  const m = scrape_cdp(to, "Page.getLayoutMetrics")
+  const view = m.get("cssVisualViewport").or({})
+  const all = m.get("cssContentSize").or({})
+  const left = if whole_page { number(all, "x") } else { number(view, "pageX") }
+  const top = if whole_page { number(all, "y") } else { number(view, "pageY") }
+  const css_width = if whole_page { number(all, "width") } else { number(view, "clientWidth") }
+  const css_height = if whole_page { number(all, "height") } else { number(view, "clientHeight") }
+  // The page draws two pixels for each of CSS.
+  const drawn = int(css_width * 2.0)
+  const width = min(drawn, TILE_WIDTH)
+  const height = if drawn > TILE_WIDTH { max(round_even(css_height * 2.0 * float(TILE_WIDTH) / float(drawn)), 1) } else { int(css_height * 2.0) }
+  const zoom = float(width) / max(css_width, 1.0)
+  const count = (height + TILE_HEIGHT - 1) / TILE_HEIGHT
+  let tiles: String[] = []
+  for i in 0..min(count, MOST_TILES) {
+    const tall = min(height - i * TILE_HEIGHT, TILE_HEIGHT)
+    const clip: Json = { x: left, y: top + float(i * TILE_HEIGHT) / zoom, width: css_width, height: float(tall) / zoom, scale: zoom / 2.0 }
+    const png: Json = { format: "png", fromSurface: true, captureBeyondViewport: whole_page, clip }
+    const jpeg: Json = { format: "jpeg", quality: 75, fromSurface: true, captureBeyondViewport: whole_page, clip }
+    const a = scrape_cdp(to, "Page.captureScreenshot", if format == JpegTiles { jpeg } else { png })
+    tiles.push(a.get("data").then(d => d.string()) ?> { Some(d) => d, None => throw failed("Page.captureScreenshot returned no data") })
+  }
+  return { url, tiles, width, height, more: count > MOST_TILES }
+}
+/// As Python rounds: a half goes to the even one.
+fn round_even(x: Float): Int {
+  const low = int(x)
+  const rest = x - float(low)
+  return if rest < 0.5 || rest == 0.5 && low % 2 == 0 { low } else { low + 1 }
+}

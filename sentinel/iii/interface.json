@@ -14,7 +14,7 @@
     "src/clock.iii": "sha256:b3ce2b6b14b77b63bb486523ad3918ef1dec6e5eef02551adaa1666e5d9dac5b",
     "src/decisions.iii": "sha256:950c1bc044cffb2d9571c68816c29c3fcb6554d6b4ebf0d28701187809d79647",
     "src/errors.iii": "sha256:5200ba535b1db2c50d106ef854b7fc2f69add17923418d8269f24e965a249e86",
-    "src/events.iii": "sha256:97732cf1965891e0da1677fcb579e14b1e0bf7d2e8227434846fa4337d6f8aaa",
+    "src/events.iii": "sha256:cf169e1a7ceef752844af9863c14459566f5b886fd93146775eb4d973538646a",
     "src/freeze.iii": "sha256:24adcb3454a5445e9a614bac42ea389595305c4aac49f9f6e3c8dd18f45013e3",
     "src/functions.iii": "sha256:550d659f6ee53b4a5ec76410b5f15a97ce899705f95f412c4a5f835abb3d90ce",
     "src/grouping.iii": "sha256:2199f3baba649ffda1d94e52efb45b640c4e0e839c9b4786f3e424386ef255dd",
@@ -29,18 +29,18 @@
     "src/lifecycle.iii": "sha256:0b7a375a05c0e6ed49ccbafc87ff35464af3cc68600dc109c8090758745faebd",
     "src/listing.iii": "sha256:de8631b50e3d584035380fd7cb99855b21e4a87ce64cd12136356aeed5ab3a65",
     "src/logs.iii": "sha256:f48940bb88b25fcbda681f27df96a27dea8dc1857db2e1994b1d8b5e009cdc53",
-    "src/main.iii": "sha256:8b0d811d4f22a39e039ce4539ca1a51bcdc27599bd703ad13b75877eab29ccbb",
+    "src/main.iii": "sha256:afe71b7e3deb83247e16fb9a87f866101fc946392c46ac739d855b6ee8eeec1f",
     "src/message.iii": "sha256:7f0abdf31fa11b498ee4836febc8a45d0000b6b54d2b9e8ae73426b187b77382",
-    "src/redact.iii": "sha256:cdb4318bf87ae610f2cd8464292ed8c8108962fe76a1326c841075a2127f7bc7",
+    "src/redact.iii": "sha256:1c3db6944cb9e25365988362a2b526e366b020a6522c4effa06d32a47e4b54d2",
     "src/registry.iii": "sha256:11f627bdfc06941cd300567b12bc34daf347a40fc70e15d5c93e2304feb19abf",
     "src/rescan.iii": "sha256:ab98d319aac76fe6ee55efb8f1f559909136b150f75c69b316e3bc3623d290a2",
     "src/rows.iii": "sha256:121bff2ccbab8cb82137913dde39004bf7bd20316df24087f11708a5a611446e",
     "src/screens.iii": "sha256:2156db248ca93ea335aa0c27ce6ba15bece6529f47dccc7611096da3aa07a249",
     "src/secret_names.iii": "sha256:cefcd863f8df93af5baadf194d7bf53cd610a381bee357d754a154df0347c5bd",
-    "src/settings.iii": "sha256:929fad7e8408d77f358f88c2da7c6dcabfed8a78089cb433e8b4d067a601a403",
+    "src/settings.iii": "sha256:1eb660c3d3c17f73e8d237a017b34eec2839e912d47ffba5acf3b40e6c364861",
     "src/source_read.iii": "sha256:ce2292d6713d988804cbf84eff3161b39363bed34a68ea4b3021438e8a0a16b8",
     "src/spans.iii": "sha256:3bd05a43551cfa9adc24920080e7323f04b1f00d3c710c3559a61764589797c9",
-    "src/store.iii": "sha256:16aee1e58f8259b82a09ffc0dd0adf11de0dfa81cbbf32c9c668427d0c08ad52",
+    "src/store.iii": "sha256:c3c6a1949d6649747636b4eb6d133f5bca891e986a3e328c19c4f43994d70b95",
     "src/tables.iii": "sha256:53af10b97caaf58034491d24a4ec0a01becd5ae656e1e8e4108bc15e1ce587dc",
     "src/tidy.iii": "sha256:7ba5b79135a3417c19ddb16dcdcc7b35641831a6f20b6b284f3ab0b9092920a2",
     "src/triage.iii": "sha256:4fcdd30638c1dcc1239d9429246e3875893ca60bb1d19e4a728716fb14abe7a7",
@@ -638,14 +638,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "sentinel:Gathered",
           "place": {
@@ -1189,14 +1181,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "write",
           "name": "sentinel:Gathered",
@@ -4130,14 +4114,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "sentinel:Gathered",
           "place": {
@@ -4565,14 +4541,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "write",
           "name": "sentinel:Gathered",
@@ -5973,14 +5941,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "sentinel:Gathered",
           "place": {
@@ -6384,14 +6344,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "write",
           "name": "sentinel:Gathered",
@@ -6818,14 +6770,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "sentinel:Gathered",
           "place": {
@@ -7249,14 +7193,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "sentinel:Gathered",
           "place": {
@@ -7663,14 +7599,6 @@
           "name": "sentinel:Counts",
           "place": {
             "memory": "Counts"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
           },
           "evidence": "in code"
         },
@@ -8359,14 +8287,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "write",
           "name": "sentinel:Gathered",
@@ -9185,14 +9105,6 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "write",
           "name": "sentinel:Gathered",
           "place": {
@@ -9677,14 +9589,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "write",
           "name": "sentinel:Gathered",
@@ -11480,721 +11384,7 @@
       ]
     },
     {
-      "id": "sentinel::observer-2",
-      "description": "Runs after observability::on-log",
-      "request": null,
-      "response": {
-        "type": "null"
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `database::execute` does",
-          "nobody says what `database::listDatabases` does",
-          "nobody says what `database::query` does",
-          "nobody says what `database::transaction` does",
-          "nobody says what `engine::functions::list` does",
-          "nobody says what `engine::logs::list` does",
-          "nobody says what `engine::traces::list` does",
-          "nobody says what `engine::traces::spans` does",
-          "nobody says what `engine::traces::tree` does",
-          "nobody says what `engine::workers::list` does",
-          "nobody says what `shell::exec` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "sentinel:Counts",
-          "place": {
-            "memory": "Counts"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Counts",
-          "place": {
-            "memory": "Counts"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "queue:sentinel-ingest",
-          "place": {
-            "engine": "queue:sentinel-ingest"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "sentinel::ingest",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:OwnTraces",
-          "place": {
-            "memory": "OwnTraces"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "sentinel:OwnTraces",
-          "place": {
-            "memory": "OwnTraces"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:OwnTraces",
-          "place": {
-            "memory": "OwnTraces"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:KeptJobs",
-          "place": {
-            "memory": "KeptJobs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:KeptJobs",
-          "place": {
-            "memory": "KeptJobs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:First",
-          "place": {
-            "memory": "First"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:InUse",
-          "place": {
-            "memory": "InUse"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Gathered",
-          "place": {
-            "memory": "Gathered"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "sentinel:Gathered",
-          "place": {
-            "memory": "Gathered"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "sentinel:KeptJobs",
-          "place": {
-            "memory": "KeptJobs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:TraceStore",
-          "place": {
-            "memory": "TraceStore"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::logs::list",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Starts",
-          "place": {
-            "memory": "Starts"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "shell::exec",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Starts",
-          "place": {
-            "memory": "Starts"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "sentinel::on-group-changed",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Drivers",
-          "place": {
-            "memory": "Drivers"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "database::listDatabases",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Drivers",
-          "place": {
-            "memory": "Drivers"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "database::query",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Cut",
-          "place": {
-            "memory": "Cut"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "sentinel:Cut",
-          "place": {
-            "memory": "Cut"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Cut",
-          "place": {
-            "memory": "Cut"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Registry",
-          "place": {
-            "memory": "Registry"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "database::transaction",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Counted",
-          "place": {
-            "memory": "Counted"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Counted",
-          "place": {
-            "memory": "Counted"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "database::execute",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Today",
-          "place": {
-            "memory": "Today"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Today",
-          "place": {
-            "memory": "Today"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Connections",
-          "place": {
-            "memory": "Connections"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Connections",
-          "place": {
-            "memory": "Connections"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:SincePrune",
-          "place": {
-            "memory": "SincePrune"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "delete",
-          "name": "sentinel:SincePrune",
-          "place": {
-            "memory": "SincePrune"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:SincePrune",
-          "place": {
-            "memory": "SincePrune"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::traces::list",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::traces::tree",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::traces::spans",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "call",
-          "function": "engine::functions::list",
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Registry",
-          "place": {
-            "memory": "Registry"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "database::execute",
-          "from": {
-            "function": "database::execute",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "database::listDatabases",
-          "from": {
-            "function": "database::listDatabases",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "database::query",
-          "from": {
-            "function": "database::query",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "database::transaction",
-          "from": {
-            "function": "database::transaction",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "engine::functions::list",
-          "from": {
-            "function": "engine::functions::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "engine::logs::list",
-          "from": {
-            "function": "engine::logs::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "engine::traces::list",
-          "from": {
-            "function": "engine::traces::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "engine::traces::spans",
-          "from": {
-            "function": "engine::traces::spans",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "engine::traces::tree",
-          "from": {
-            "function": "engine::traces::tree",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "engine::workers::list",
-          "from": {
-            "function": "engine::workers::list",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "shell::exec",
-          "from": {
-            "function": "shell::exec",
-            "grade": "unknown"
-          }
-        }
-      ]
-    },
-    {
       "id": "sentinel::observer-4",
-      "description": "Runs after cron::on-tick",
-      "request": null,
-      "response": {
-        "type": "null"
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `*` does",
-          "nobody says what `database::execute` does",
-          "nobody says what `database::listDatabases` does",
-          "nobody says what `database::query` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "sentinel:Counts",
-          "place": {
-            "memory": "Counts"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Plan",
-          "place": {
-            "memory": "Plan"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:OwnTraces",
-          "place": {
-            "memory": "OwnTraces"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "sentinel:OwnTraces",
-          "place": {
-            "memory": "OwnTraces"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:OwnTraces",
-          "place": {
-            "memory": "OwnTraces"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Plan",
-          "place": {
-            "memory": "Plan"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:InUse",
-          "place": {
-            "memory": "InUse"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Iii_config",
-          "place": {
-            "memory": "Iii_config"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Drivers",
-          "place": {
-            "memory": "Drivers"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "database::listDatabases",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "sentinel:Drivers",
-          "place": {
-            "memory": "Drivers"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "database::execute",
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "database::query",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "*",
-          "from": {
-            "function": "*",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "database::execute",
-          "from": {
-            "function": "database::execute",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "database::listDatabases",
-          "from": {
-            "function": "database::listDatabases",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "database::query",
-          "from": {
-            "function": "database::query",
-            "grade": "unknown"
-          }
-        }
-      ]
-    },
-    {
-      "id": "sentinel::observer-8",
       "description": "Runs after configuration::on-updated",
       "request": null,
       "response": {
@@ -12288,6 +11478,58 @@
           "place": {
             "memory": "Refused"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sentinel:Counts",
+          "place": {
+            "memory": "Counts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sentinel:Observing_",
+          "place": {
+            "memory": "Observing_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "sentinel:Observing_",
+          "place": {
+            "memory": "Observing_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "sentinel:Observing_",
+          "place": {
+            "memory": "Observing_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "observability::on-span",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "observability::on-log",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "harness::on-turn-completed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
           "evidence": "in code"
         },
         {
@@ -13237,17 +12479,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "write",
           "name": "sentinel:Gathered",
           "place": {
@@ -13677,10 +12908,14 @@
       "description": "Internal daily prune of buckets and archived groups.",
       "request": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "output": {}
+        },
         "required": [],
         "title": "on_schedule input",
-        "x-iii-args": []
+        "x-iii-args": [
+          "output"
+        ]
       },
       "response": {
         "type": "object",
@@ -14193,17 +13428,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
-          },
-          "from": {
-            "function": "sentinel::ingest",
-            "grade": "declared"
-          }
-        },
-        {
           "kind": "write",
           "name": "sentinel:Gathered",
           "place": {
@@ -14699,14 +13923,6 @@
           "name": "sentinel:OwnTraces",
           "place": {
             "memory": "OwnTraces"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "sentinel:Watchers",
-          "place": {
-            "memory": "Watchers"
           },
           "evidence": "in code"
         },
@@ -16464,17 +15680,53 @@
         },
         {
           "kind": "read",
-          "name": "sentinel:Counts",
+          "name": "sentinel:Observing_",
           "place": {
-            "memory": "Counts"
+            "memory": "Observing_"
           },
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "sentinel:Watchers",
+          "kind": "delete",
+          "name": "sentinel:Observing_",
           "place": {
-            "memory": "Watchers"
+            "memory": "Observing_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "sentinel:Observing_",
+          "place": {
+            "memory": "Observing_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "observability::on-span",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "observability::on-log",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "harness::on-turn-completed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sentinel:Counts",
+          "place": {
+            "memory": "Counts"
           },
           "evidence": "in code"
         },
@@ -16973,10 +16225,6 @@
   },
   "observes": [
     "ade::ui::asset",
-    "configuration::on-updated",
-    "cron::on-tick",
-    "harness::on-turn-completed",
-    "observability::on-log",
-    "observability::on-span"
+    "configuration::on-updated"
   ]
 }

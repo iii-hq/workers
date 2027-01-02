@@ -1,0 +1,203 @@
+// The folders to pick a project from, a clone of one that is not here yet, and taking one off this machine.
+
+/// The page's own: the folders of one folder under the home folder (default: the one that holds the project in use, else ~/workspaces), each with its GitHub repository and branch when it is a git repository. Add a project lists them to pick a folder from. Agents never call it.
+export fn list_folders as "folders"(
+  /// Absolute, or starting with `~/`. Default: the folder that holds the project in use, else `~/workspaces`, else the home folder.
+  path: String? = None,
+): Folders throws No misread (why) => invalid(why) execution { unobservable } {
+  guard("iii-cloud::folders")
+  const home = home_folder()
+  const dir = path ?> {
+    Some(p) => existing(under_home(p.trim()))
+    None => in_use().then(p => parent_of(p.path)).then(p => real_path(p)).filter(p => is_dir(p)).or(if is_dir("${home}/workspaces") { "${home}/workspaces" } else { home })
+  }
+  const all = on_disk(dir).list() ?> { Ok(l) => l, Err(e) => throw invalid("can't read ${dir}: ${e.message}") }
+  let names = all.map(f => f.name()).filter(n => !n.starts_with(".") && is_plain_dir(join_path(dir, n)))
+  names.sort_by(n => n.lower())
+  return { path: dir, parent: parent_of(dir).filter(_ => dir != "/"), folders: names.take(MOST_FOLDERS).map(n => folder_facts(n, join_path(dir, n))) }
+}
+fn existing(path: String): String throws No = real_path(path).filter(p => is_dir(p)) ?> { Some(p) => p, None => throw invalid("${path}: no such file or directory") }
+/// A folder, and no link to one.
+fn is_plain_dir(path: String): Bool = on_disk(path).info() ?> { Ok(i) => i.map(i => i.kind == Folder).or(false), Err(_) => false }
+fn folder_facts(name: String, path: String): FolderRow {
+  const kind = on_disk(join_path(path, ".git")).info() ?> { Ok(i) => i.map(i => i.kind), Err(_) => None }
+  if kind == None { return { name, path, git: false, worktree: false, repository: None, branch: None } }
+  return { name, path, git: true, worktree: kind != Some(Folder), repository: git_word(path, ["config", "--get", "remote.origin.url"]).then(u => parse_remote(u)), branch: git_word(path, ["symbolic-ref", "--short", "-q", "HEAD"]) }
+}
+
+/// The page's own: git clone a GitHub repository (owner/name) into a new folder under the home folder, the command Add a project shows for a project not on this machine yet. With `cloud_project_id` the folder is remembered as that project's, so an agent can work on it, and a folder that has the repository already is taken as it is; the project in use stays. Agents never call it.
+export fn clone(
+  /// `owner/name` on GitHub.
+  repository: String,
+  /// The folder to clone into, under the home folder: absolute, or starting with `~/`. Its parent must exist; the folder itself must not, or be empty. With `cloud_project_id` it may also be the repository already: then nothing is cloned.
+  path: String,
+  /// The cloud project whose code this is: the folder is remembered as its folder here, so that an agent can work on it. The project in use stays as it is. Its repository in iii cloud must be `repository`.
+  cloud_project_id: String? = None,
+): Cloned throws No misread (why) => invalid(why) execution { unobservable } {
+  guard("iii-cloud::clone")
+  const repo = parse_remote("https://github.com/${repository.trim()}") ?> { Some(r) => r, None => throw invalid("repository must be owner/name") }
+  const dest = new_folder(path)
+  const id = cloud_project_id ?> { Some(id) => id, None => { return cloned(repo, dest) } }
+  const found = cloud_project_of(id)
+  const name = text_at(found.body, "name").or(repo)
+  const built_from = found.body.get("repository").then(r => text_at(r, "full_name"))
+  if built_from.map(b => b.lower()) != Some(repo.lower()) { throw no(trouble("REPOSITORY_MISMATCH", "${name} ${built_from.map(b => "is built from ${b}").or("has no repository in iii cloud")}, not from ${repo}.")) }
+  const here = is_code_of(dest, repo)
+  const c: Cloned = if here { { path: real_path(dest).or(dest), already_there: true } } else { cloned(repo, dest) }
+  const team_name = connection().teams.find(t => t.id == found.team).map(t => t.name)
+  const before = recent_projects().find(r => r.path == c.path && r.cloud_project_id == id)
+  keep(s => remembered(s, {
+    path: c.path, repository: repo, cloud_project_id: id, cloud_project_name: name, team_id: Some(found.team), team_name, environment_id: before.then(b => b.environment_id),
+    environment_name: before.then(b => b.environment_name), mode: before.map(b => b.mode).or(Worktree), used_at: stamp_now(), missing: false,
+  }))
+  return c
+}
+fn new_folder(path: String): String throws No {
+  const home = home_folder()
+  const asked = under_home(path.trim().replace_match("/+$", m => ""))
+  const name = base_name(asked)
+  if name == "" || name == "." || name == ".." { throw invalid("path must name a new folder") }
+  const parent = parent_of(asked).then(p => real_path(p)).filter(p => is_dir(p) && (p == home || p.starts_with("${home}/"))) ?> { Some(p) => p, None => throw invalid("path must be a new folder inside a folder under your home folder") }
+  const dest = join_path(parent, name)
+  if (on_disk(dest).info() ?> { Ok(i) => i.map(i => i.kind == Link).or(false), Err(_) => false }) { throw invalid("path is a link to another folder. Pick the name of a new folder.") }
+  return dest
+}
+fn is_code_of(dir: String, repository: String): Bool throws No {
+  if !has_repository(dir, repository) || !git_word(dir, ["rev-parse", "--show-toplevel"]).map(t => same_path(t, dir)).or(false) { return false }
+  refuse_agent_copy(dir)
+  return true
+}
+fn cloned(repository: String, dest: String): Cloned throws No {
+  const r = run_program("git", ["-c", "protocol.ext.allow=never", "clone", "--", "https://github.com/${repository}", dest], None, "TOOL_MISSING")
+  if r.code == Some(0) { return { path: dest, already_there: false } }
+  if r.timed_out { throw no(trouble("CLONE_FAILED", "Cloning ${repository} took too long and was stopped. Run the command in a terminal.")) }
+  const lines = r.err.lines().map(l => l.trim()).filter(l => l != "")
+  const why = lines.find(l => l.starts_with("fatal:") || l.starts_with("error:")).or(lines.last().or(""))
+  log.warn("git clone failed", { error: why })
+  const signed_out_ = why.contains("could not read Username") || why.contains("Authentication failed") || why.contains("not found")
+  const message = if why.contains("already exists") { "There is already a folder at ${dest}. Use it, or pick another path." } else if signed_out_ { "git could not read ${repository} from GitHub. Sign git in to GitHub (for example `gh auth setup-git`), or run the command in a terminal." } else { "Couldn't clone ${repository}. Run the command in a terminal to see why." }
+  throw no(trouble("CLONE_FAILED", message, fix: Some(cut(why, 300))))
+}
+
+type OfTeam = { team: String, body: Json }
+fn is_plain_id(id: String): Bool = id.matches("^[A-Za-z0-9_-]{1,64}$")
+fn plain_id(field: String, id: String): String throws No = if is_plain_id(id) { id } else { throw invalid("${field} is not an id") }
+/// The person's teams, and those of the projects used here.
+fn known_teams(): String[] {
+  const conn = connection()
+  if conn.status != Connected { return recent_projects().flat_map(r => listed(r.team_id)).filter(t => is_plain_id(t)).unique() }
+  return conn.teams.map(t => t.id).concat(listed(conn.api_key.map(k => k.team_id))).concat(recent_projects().flat_map(r => listed(r.team_id))).filter(t => is_plain_id(t)).unique()
+}
+fn listed(x: String?): String[] = x ?> { Some(x) => [x], None => [] }
+fn cloud_project_of(id: String): OfTeam throws No {
+  plain_id("cloud_project_id", id)
+  for team in known_teams() {
+    const a = raw(get("/teams/${team}/projects/${id}"))
+    if a.status == 403 || a.status == 404 { continue }
+    if !is_good(a.status) { throw no(asked_owner(cloud_trouble(a.status, a.body))) }
+    if is_removed(a.body) { throw no(trouble("PROJECT_DELETED", "That project no longer exists in iii cloud.")) }
+    return { team, body: a.body }
+  }
+  credential()
+  throw no(trouble("NO_ACCESS", "You can't open that project in iii cloud."))
+}
+/// What iii cloud says of the team's plan or bill is the owner's: others hear only whom to ask.
+fn asked_owner(t: WorkerError): WorkerError {
+  const coded = t.message.matches("BILLING_FROZEN|LARGER_THAN_MACHINE|LIMIT_EXCEEDED|PLAN_LIMIT_REACHED|TEAM_SUSPENDED|TRIAL_ENDED")
+  const said = t.message.words().filter(w => !w.matches("[_\"`]") && !w.starts_with("'") && !(w.matches(r"\p{Lu}") && !w.matches(r"\p{Ll}"))).map(w => " ${w.lower()}").join("")
+  const words = said.matches(" billing| invoice| past due| payment| plan limit| pricing| subscription| suspended| team's plan| trial| upgrade the plan| upgrade the team| upgrade this team| upgrade your| your plan")
+  return if t.status != None && (t.status == Some(402) || coded || words) { trouble("ASK_AN_OWNER", "Ask an owner of the team.") } else { t }
+}
+
+/// The page's own: take a project off this machine. Only what is in iii cloud stays: its row on Home, the worker's records of its environments, its local runs, the worktrees this worker made and their iii-cloud/ branches are deleted; the person's checkout stays. Without confirm nothing is deleted and the answer lists what would be, unsaved work included. Agents never call it.
+export fn forget_project as "project::forget"(
+  /// The folder, as `recent_projects[].path` has it.
+  path: String,
+  cloud_project_id: String,
+  /// true: delete. Otherwise nothing is deleted and the answer says what would be.
+  confirm: Bool? = None,
+): ProjectForgotten throws No misread (why) => invalid(why) execution { unobservable } {
+  guard("iii-cloud::project::forget")
+  const row = recent_projects().find(r => same_path(r.path, path) && r.cloud_project_id == cloud_project_id) ?> { Some(r) => r, None => { return { removed: false, worktrees: [], branches: [], unsaved: [], agent_working: false } } }
+  const listed_ = row.team_id.map(t => read_environments(t, cloud_project_id) ?> { Ok(l) => l.map(e => e.id), Err(_) => [] }).or([])
+  const envs = listed(row.environment_id).concat(listed_).unique()
+  const others = recent_projects().any(r => same_path(r.path, path) && r.cloud_project_id != cloud_project_id)
+  const shared = others || in_use().map(p => same_path(p.path, path) && p.cloud_project.map(c => c.id) != Some(cloud_project_id)).or(false)
+  const own: Copies = if shared || !is_dir(path) { { made: [], branches: [] } } else { copies_of(path) }
+  const working = items_of(records(), "handoffs").filter(h => envs.contains(text_at(h, "environment_id").or("")) && is_agent_working(h))
+  const out: ProjectForgotten = { removed: false, worktrees: own.made.map(w => w.path), branches: own.branches, unsaved: unsaved_in(path, own), agent_working: !working.is_empty() }
+  if confirm != Some(true) { return out }
+  // This version can't stop an agent, and its copy is not taken away under it.
+  if out.agent_working { throw no(trouble("NOT_IN_THIS_VERSION", "An agent still works on this project, and this version can't stop it. Stop it in its chat, then remove the project.")) }
+  for w in own.made { git_step(path, ["worktree", "remove", "--force", w.path]) }
+  if !own.branches.is_empty() { git(path, ["branch", "-D"].concat(own.branches)) }
+  if !shared && is_dir(path) { include_run_files(path) }
+  forget_records(path, cloud_project_id, envs, own.made.map(w => w.path), shared)
+  return { ...out, removed: true }
+}
+fn is_agent_working(h: Json): Bool {
+  const a = h.get("agent").or(null)
+  return text_at(a, "session_id") != None && !["waiting_for_you", "done", "stopped"].contains(text_at(a, "state").or(""))
+}
+type Copies = { made: WorktreeEntry[], branches: String[] }
+fn is_copy_name(top: String, path: String): Bool {
+  const name = "${base_name(top)}-iii-cloud"
+  return same_path(parent_of(path).or("/"), parent_of(top).or("/")) && (base_name(path) == name || base_name(path).starts_with("${name}-"))
+}
+/// The worktrees that this worker made of a folder, and its branches that no other worktree has.
+fn copies_of(top: String): Copies {
+  git_ok(top, ["worktree", "prune"])
+  const recorded = worktrees_made(records())
+  const list = worktrees(top) ?> { Ok(l) => l, Err(_) => [] }
+  const made = list.filter(w => !same_path(w.path, top) && (is_copy_name(top, w.path) || recorded.any(o => same_path(o, w.path))))
+  const kept = list.filter(w => !made.any(m => m.path == w.path))
+  const all = git(top, ["for-each-ref", "--format=%(refname:short)", "refs/heads/iii-cloud/"]) ?> { Ok(t) => t.lines(), Err(_) => [] }
+  return { made, branches: all.filter(b => b != "" && !kept.any(w => w.branch == Some(b))) }
+}
+fn unpushed(top: String, branch: String): Int = git_word(top, ["rev-list", "--count", branch, "--not", "--remotes"]).then(n => n.int()).or(0)
+fn unsaved_in(top: String, own: Copies): UnsavedWork[] {
+  const of_copies = own.made.map(w => UnsavedWork {
+    place: w.path, files: git(w.path, ["status", "--porcelain"]) ?> { Ok(t) => t.lines().filter(l => l != "").len(), Err(_) => 0 },
+    commits: w.branch.filter(b => own.branches.contains(b)).map(b => unpushed(top, b)).or(0),
+  })
+  const alone = own.branches.filter(b => !own.made.any(w => w.branch == Some(b))).map(b => UnsavedWork { place: b, files: 0, commits: unpushed(top, b) })
+  return of_copies.concat(alone).filter(u => u.files + u.commits > 0)
+}
+fn include_run_files(top: String) {
+  const path = exclude_file(top) ?> { Ok(p) => p, Err(_) => { return } }
+  const text = text_of(path) ?> { Some(t) => t, None => { return } }
+  const left = text.lines().filter(l => !(l.contains("iii-cloud-run") && EXCLUDED.contains(l)))
+  if left.len() < text.lines().len() { on_disk(path).write_text(left.map(l => "${l}\n").join("")) ?> { Ok(_) => {}, Err(_) => {} } }
+}
+fn forget_records(path: String, project: String, envs: String[], made: String[], shared: Bool) {
+  const in_use_ = in_use().map(p => same_path(p.path, path) && p.cloud_project.map(c => c.id) == Some(project)).or(false)
+  const gone = items_of(records(), "checks").filter(c => envs.contains(text_at(c, "environment_id").or("")))
+  const checks = gone.flat_map(c => listed(text_at(c, "id")))
+  const runs = gone.flat_map(c => listed(c.get("run").then(r => text_at(r, "id")))).filter(r => is_plain_id(r))
+  const origins = map_of(records(), "deploy_origins").entries().filter(e => text_at(e.value, "cloud_project_id") == Some(project) && same_path(text_at(e.value, "path").or(""), path)).map(e => e.key)
+  keep(all => {
+    let s = with_section(all, "recent_projects", recent_in(all).filter(r => !(same_path(r.path, path) && r.cloud_project_id == project)).map(r => record_of(r)))
+    for name in ["checks", "secrets"] { s = with_section(s, name, items_of(s, name).filter(c => !envs.contains(text_at(c, "environment_id").or("")))) }
+    s = with_section(s, "handoffs", items_of(s, "handoffs").filter(h => !envs.contains(text_at(h, "environment_id").or("")) && !is_ours(text_at(h, "workspace_path").or(""), path, made, shared)))
+    s = with_section(s, "merges", items_of(s, "merges").filter(m => !checks.contains(text_at(m, "check_id").or(""))))
+    s = with_section(s, "dismissed_alerts", items_of(s, "dismissed_alerts").filter(a => !envs.any(e => a.string().or("").contains(e))))
+    s = with_section(s, "worker_deploys", items_of(s, "worker_deploys").filter(d => !origins.contains(d.string().or(""))))
+    for name in ["skipped_values", "auto_filled", "skipped_problems", "override_choices", "env_switched"] { s = with_section(s, name, map_of(s, name).filter((k, _) => !envs.contains(k))) }
+    s = with_section(s, "check_sources", map_of(s, "check_sources").filter((k, _) => !checks.contains(k)))
+    s = with_section(s, "run_keys", map_of(s, "run_keys").filter((k, _) => !runs.contains(k)))
+    s = with_section(s, "deploy_origins", map_of(s, "deploy_origins").filter((k, _) => !origins.contains(k)))
+    for name in ["worktree_started", "worktree_base", "worktree_from_head", "worktree_source", "worktree_source_sha", "run_wrote"] { s = with_section(s, name, map_of(s, name).filter((k, _) => !is_ours(k.before("\n"), path, made, shared))) }
+    s = with_section(s, "run_unrecorded", items_of(s, "run_unrecorded").filter(p => !is_ours(p.string().or(""), path, made, shared)))
+    if in_use_ {
+      for name in ["project", "check", "pr", "pr_error"] { s = with_section(s, name, null) }
+      for name in ["project_deleted", "environment_deleted"] { s = with_section(s, name, false) }
+      s = with_section(s, "variables", [])
+      s = with_section(s, "deploys", items_of(s, "deploys").filter(d => !envs.contains(text_at(d, "environment_id").or(""))))
+    }
+    return s
+  })
+  if in_use_ { tell(ProjectKind, "current", true, "no project in use", null) }
+  for r in runs { Data.at("runs/${r}").remove() ?> { Ok(_) => {}, Err(_) => {} } }
+  for c in checks.filter(c => is_plain_id(c)) { plan_file(c).remove() ?> { Ok(_) => {}, Err(_) => {} } }
+}
+fn is_ours(p: String, top: String, made: String[], shared: Bool): Bool = !shared && p != "" && (same_path(p, top) || is_copy_name(top, p) || made.any(m => same_path(m, p)))

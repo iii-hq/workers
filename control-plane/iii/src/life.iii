@@ -1,0 +1,78 @@
+// What the worker hears from others, and how it starts.
+
+/// A cached Control plane view or summary changed. Refetch the named parts for this scope.
+export event on_changed as "on-changed"(scope: String, as_of: String, parts: String[])
+
+fn has_github(): Bool = Counts.get("github") == Some(1)
+fn look_for_github() {
+  const all: Json = call("engine::functions::list", { include_internal: true })
+  const ids = items_of(all, "functions").map(f => word(f, "function_id")).set()
+  const there = ["github::pr::list", "github::pr::checks", "github::pr::view"].all(f => ids.has(f))
+  Counts.set("github", if there { 1 } else { 0 })
+}
+fn tell_all(parts: String[]) {
+  for s in Scopes.keys() { on_changed(s, now().iso(), parts) }
+}
+
+/// Reads the board and the runs again, two seconds after the last such event.
+export fn source_changed as "source-changed"(input: Json?): {} metadata { internal: true } {
+  source_event(input.or(null))
+  return {}
+}
+/// The same for a turn that began in a root session.
+export fn turn_started as "turn-started"(input: Json?): {} metadata { internal: true } {
+  turn_event(input.or(null))
+  return {}
+}
+/// The same for a turn that ended, which can be the one that wrote a summary.
+export fn turn_completed as "turn-completed"(input: Json?): {} metadata { internal: true } {
+  turn_event(input.or(null))
+  writer_completed(input.or(null))
+  return {}
+}
+/// Looks whether the GitHub worker is there.
+export fn availability_updated as "availability-updated"(): {} metadata { internal: true } {
+  const before = has_github()
+  look_for_github()
+  if before != has_github() {
+    for r in Repositories.keys() { Repositories.delete(r) }
+    look_again()
+    tell_all(["availability", "summary"])
+  }
+  return {}
+}
+/// Takes the settings over, which are there already when this runs.
+export fn config_updated as "config-updated"(): {} metadata { internal: true } {
+  settings_changed()
+  return {}
+}
+fn settings_changed() {
+  wait_for_writer()
+  look_again()
+  tell_all(["summary", "configuration"])
+}
+
+// Not `ticket.progress` (a plan, as often as once a minute) and not `working.updated`: a scope that somebody watches is read each
+// minute anyway, and each event reads every scope again.
+kanban::on-change { events: ["ticket.created", "ticket.updated", "ticket.moved", "ticket.deleted", "ticket.restored", "comment.created", "config.updated", "plan.updated"] } ~> (_: Json, c: Observed) => { source_changed(c.input) }
+harness::on-ask ~> (_: Json, c: Observed) => { source_changed(c.input) }
+harness::on-ask-settled ~> (_: Json, c: Observed) => { source_changed(c.input) }
+harness::on-turn-started ~> (_: Json, c: Observed) => { turn_started(c.input) }
+harness::on-turn-completed ~> (_: Json, c: Observed) => { turn_completed(c.input) }
+engine::on-functions-changed ~> () => { availability_updated() }
+
+fn start() {
+  look_for_github()
+  update(ALL, true)
+  read_live_projects()
+  const all: Json = call("state::list_keys", { scope: KEPT_IN })
+  const scopes = words_of(all, "keys").filter(k => k.starts_with("summary:")).map(k => k.after("summary:"))
+  const projects = if scopes.any(s => s != ALL) { project_ids() } else { [] }
+  scopes.filter(s => s == ALL || projects.contains(s)).at_once(s => {
+    load_writer(s)
+    wait_for_age(s)
+    return true
+  })
+  Counts.set("writer ready", 1)
+  wait_for_writer()
+}

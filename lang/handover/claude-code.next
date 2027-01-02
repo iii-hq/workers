@@ -1,0 +1,8 @@
+claude-code: written, `check` finds nothing, 26 tests pass.
+Files of the original, all done: config, configuration, run, state, turns, map, types, agent-feed, iii-context, session-writer,
+session-link, agents, executable, iii-plugin/*, terminal/*. `trace.ts` is NOT done: 1 in claude-code.md.
+Left: run it with the real `shell::program::*`; the trace marks when the language has them; `build.sh` with the real page
+(`iii/dist` holds two placeholders so that `check` works; build.sh replaces them).
+
+acp-client: not begun. provider-claude-code: not begun.
+acp-client: `talk.iii` of claude-code/iii is the same need (a program, lines of JSON both ways) and can be copied.

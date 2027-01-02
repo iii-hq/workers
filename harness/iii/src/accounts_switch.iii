@@ -1,0 +1,187 @@
+// "Switch now": what runs moves to its account at once, in the worker of the harness that runs it.
+
+/// The answer that names a switch's conversations waits so long for the Chat harnesses to list theirs. After it the rows stay as tmux gave them.
+const NAMING_MS = 1500
+/// The pauses before tmux's list is read again, once what held a switch stopped: Claude Code says that it is idle a moment later.
+const SWITCH_PAUSES = [1000, 2000, 3000, 4000]
+
+enum SwitchNowState {
+  /// Its agent stopped and started again on the account.
+  AgentMoved "moved",
+  /// Nothing to move: it already runs there, or nothing runs.
+  AgentUnchanged "unchanged",
+}
+/// What a "Switch now" stopped.
+type SwitchStopped = {
+  /// Its answer under way.
+  answer: Bool,
+  sub_agents: U32,
+  /// Its background shells and monitors, which end with the move.
+  commands: U32,
+  ..
+}
+type SwitchedNow = {
+  state: SwitchNowState,
+  /// The account its agent runs on now: an id, or `global` (the default account's own place). Absent when that can't be told.
+  account: String?,
+  stopped: SwitchStopped,
+  ..
+}
+/// Internal (the person approves): move a Chat conversation to the account it is to run on now (claude-code): its agent stops its answer, its sub-agents and then itself with its background commands, and starts again, idle, on the account. { harness, conversation } answers { state: moved | unchanged, account?, stopped: { answer, sub_agents, commands } }. Errors not_supported, unknown_target (no such conversation), unknown_account, not_signed_in, busy (a sign-in or a switch under way, or its agent still at work where it was), failed. An error before its agent stops leaves the conversation where it was, though one while stopping may have stopped its answer or some sub-agents already (its message says what); failed after its agent stopped (it did not start on the account) leaves the conversation on the account, its agent stopped, for its next message to start.
+export fn accounts_switch_now as "accounts::switch_now"(
+  /// The account family, `claude-code`.
+  harness: String,
+  /// The Chat conversation (its session id) to move to its account now.
+  conversation: String,
+  ..
+): SwitchedNow throws HarnessError metadata { internal: true } {
+  const id = conversation.trim()
+  if id == "" { throw invalid_input("`conversation` names the Chat conversation (its session id) to move.") }
+  only_tmux(harness, "move a conversation to its account now")
+  const found = session_summary(id) ?> { Ok(s) => s, Err(e) => throw owner_unavailable("The conversation could not be read (${e.message}): try again.") }
+  const stored = found ?> { Some(s) => s, None => throw refused("unknown_target", "There is no conversation ${quoted(id)}: it may have been deleted.") }
+  const agent = filled(stored.harness).or("iii")
+  if agent == "iii" {
+    const account = resolve_foreign(id, CLAUDE_CODE) ?> { OnAccount { account } => Some(account.id), _ => None }
+    return { state: AgentUnchanged, account, stopped: { answer: false, sub_agents: 0, commands: 0 } }
+  }
+  if !runs_on(CLAUDE_CODE).contains(agent) { throw refused("not_supported", "The agent ${quoted(agent)} doesn't run on Claude Code's accounts: nothing to move.") }
+  const account = resolve_foreign(id, CLAUDE_CODE) ?> {
+    OnAccount { account } => account
+    GoneAccount { account } => throw no_such_account(account.id)
+    NoAccount => throw tmux_failed(TMUX_LIST, OwnerAbsent)
+    Undecided { why } => throw owner_unavailable("The conversation's account could not be decided now (${why}): try again.")
+  }
+  const function = "${agent}::accounts::switch-now"
+  const c = call_owner(function, { session_id: id, account: account_ref(account) }, SWITCH_MS)
+  return c ?> {
+    Answered { value } => fitting(value.read<SwitchedNow>(), function)
+    OwnerAbsent => throw refused("not_supported", "The worker of ${quoted(agent)} on this engine has no ${function}: update it.")
+    OwnerRefused { body } if body.text_at("code") == Some("unknown_target") => throw no_such_account(account.id)
+    _ => throw call_failed("The worker of ${quoted(agent)}", function, c)
+  }
+}
+
+// ── a switch of the default account that waits
+
+fn only_the_chats(answer: Json, rows: Json[]): Bool = answer.items_at("waiting_for").is_empty() && !rows.is_empty() && rows.all(r => r.get("conversation") != None)
+/// Only when all that the switch waits for is the Chat's conversations, their harnesses stop what holds it, in those conversations only, and tmux's list is
+/// read again until the switch went through. Anything else that holds it stops nothing, for the person was not shown it. A newer choice ends it: `replaced`.
+fn stop_and_ask_again(account: String, first: Json, until: Int): Json throws HarnessError {
+  const waiting = name_conversations(waiting_rows(first), until)
+  if !only_the_chats(first, waiting.rows) {
+    log.info("set_default now: something the Chat doesn't run holds the switch; nothing stops", { account })
+    return first
+  }
+  const shown = waiting.named.map(n => n.conversation)
+  for g in waiting.named.group_by(n => n.harness).entries().sorted_by(g => g.key) {
+    const left = until - uptime()
+    if left <= 0 { return first }
+    stop_holders(g.key, account, g.value.map(n => n.conversation), left)
+  }
+  let answer = first
+  for pause in SWITCH_PAUSES {
+    if until - uptime() <= pause { break }
+    sleep(pause)
+    const c = call_owner(TMUX_LIST, {}, max(until - uptime(), 1))
+    const listed = c ?> {
+      Answered { value } => value
+      _ => {
+        log.warn("set_default now: tmux's list was not read again", { account })
+        return answer
+      }
+    }
+    const s = listed.read<ClaudeSnapshot>() ?> {
+      Some(s) => s
+      None => {
+        log.warn("set_default now: tmux's list could not be read", { account })
+        return answer
+      }
+    }
+    answer = where_the_switch_is(account, answer, s)? ?> { Some(waiting) => waiting, None => { return gone_through(account, answer) } }
+    const again = name_conversations(waiting_rows(answer), until)
+    if !only_the_chats(answer, again.rows) || again.named.any(n => !shown.contains(n.conversation)) {
+      log.info("set_default now: something new holds the switch; it is not stopped", { account })
+      return answer
+    }
+  }
+  return answer
+}
+fn stop_holders(harness: String, account: String, conversations: String[], within_: Int) {
+  call_owner("${harness}::accounts::stop-holders", { account, conversations }, within_) ?> {
+    Answered { value } => log.info("set_default now: what held the switch stopped", { harness, account, stopped: value })
+    OwnerAbsent => log.info("set_default now: this Chat harness can't stop what holds a switch (an older worker)", { harness })
+    _ => log.warn("set_default now: what holds the switch could not be stopped", { harness })
+  }
+}
+/// Still waiting, in the shape of tmux's `global` answer with the counts of the first; None when it went through; `replaced` by a newer choice.
+fn where_the_switch_is(account: String, first: Json, s: ClaudeSnapshot): Json? throws HarnessError {
+  const pending = pending_account(s)
+  if pending == Some(account) {
+    const p = s.pending_global.or(null)
+    const counts = first.without("state")
+    const held = ["waiting_for", "waiting_for_sessions", "sessions_error"]
+    return Some(held.fold(counts.over({ state: "waiting", global: s.global }), (j, f) => j.and(f, p.get(f).or(null))))
+  }
+  if pending == None && s.global == account { return None }
+  const what = pending ?> { Some(newer) => "the switch waits to make ${claude_name(s, newer)} the default account now", None => "${claude_name(s, s.global)} is the default account now" }
+  log.info("set_default now: a newer choice replaced this switch", { account, default: s.global, pending: pending.or("-") })
+  throw rejected("replaced", "A newer choice replaced this one before it went through: ${what}. Nothing more was stopped.", { default: s.global, pending: or_null(pending) })
+}
+fn claude_name(s: ClaudeSnapshot, id: String): String = claude_account(s, id).map(a => a.name).filter(n => n != "").or(id)
+fn gone_through(account: String, first: Json): Json =
+  { state: "switched", global: account, following: first.get("following").or(null), restarted: [], after_turn: [], waiting_for: [], waiting_for_sessions: [] }
+
+/// A row's conversation, and the harness that runs it.
+type NamedRow = { harness: String, conversation: String }
+type NamedRows = { rows: Json[], named: NamedRow[] }
+/// The Chat's conversations among the sessions that a switch waits for, each with `conversation`, `answering`, `sub_agents` and `commands`. A session is the
+/// conversation's when its harness lists it with the same background id or Claude Code session id. All else stays as tmux gave it.
+fn name_conversations(rows: Json[], until: Int): NamedRows {
+  const as_they_are: NamedRows = { rows, named: [] }
+  if rows.is_empty() || uptime() >= until { return as_they_are }
+  const harnesses = runs_on(CLAUDE_CODE).filter(h => h != "iii")
+  const left = min(until - uptime(), NAMING_MS)
+  if left <= 0 { return as_they_are }
+  const listed = harnesses.at_once(h => listed_by(h, left)).flat()
+  const pairs = rows.map(r => named_row(r, listed))
+  return { rows: pairs.map(p => p.row), named: pairs.map(p => p.named).compact() }
+}
+type ListedSession = { harness: String, session: Json }
+fn listed_by(harness: String, within_: Int): ListedSession[] = call_owner("${harness}::sessions::list", {}, within_) ?> {
+  Answered { value } => value.items_at("sessions").map(s => { harness, session: s })
+  _ => {
+    log.debug("a Chat harness did not list its conversations", { harness })
+    []
+  }
+}
+type RowNamed = { row: Json, named: NamedRow? }
+fn named_row(row: Json, listed: ListedSession[]): RowNamed {
+  const nobody: RowNamed = { row, named: None }
+  const id = row.text_at("id").filter(t => t != "")
+  const session = row.text_at("session_id").filter(t => t != "")
+  const found = listed.find(l => id != None && l.session.text_at("background_id") == id || session != None && l.session.text_at("claude_session_id") == session) ?> { Some(l) => l, None => { return nobody } }
+  const conversation = found.session.text_at("session_id") ?> { Some(c) => c, None => { return nobody } }
+  const counts = ["sub_agents", "commands"].filter(f => found.session.int_at(f).map(n => n >= 0).or(false))
+  const shown = row.and("conversation", conversation).and("answering", found.session.text_at("turn_id") != None)
+  return { row: counts.fold(shown, (j, f) => j.and(f, found.session.get(f).or(null))), named: Some({ harness: found.harness, conversation }) }
+}
+/// For `list`: what a pending switch waits for, with the Chat's conversations named.
+fn named_pending(pending: Map<String, Json>): Map<String, Json> {
+  const rows = pending.get("waiting_for_sessions").filter(r => r.is_list()) ?> { Some(r) => r.items(), None => { return pending } }
+  let out = pending
+  out.set("waiting_for_sessions", name_conversations(rows, uptime() + NAMING_MS).rows)
+  return out
+}
+
+test "what a switch waits for" {
+  const listed = [ListedSession { harness: "claude-code", session: { session_id: "s1", background_id: "bg", turn_id: "t", sub_agents: 2 } }]
+  const r = named_row({ id: "bg", kind: "x" }, listed)
+  expect r.row == { id: "bg", kind: "x", conversation: "s1", answering: true, sub_agents: 2 } && r.named == Some({ harness: "claude-code", conversation: "s1" })
+  expect named_row({ id: "other" }, listed).row == { id: "other" }
+  expect only_the_chats({}, [r.row]) && !only_the_chats({ waiting_for: ["%1"] }, [r.row]) && !only_the_chats({}, [r.row, { id: "z" }])
+  const s: ClaudeSnapshot = { global: "a", pending_global: { account: "b", waiting_for: [], waiting_for_sessions: [{ id: "bg" }] } }
+  expect where_the_switch_is("b", { state: "waiting", following: 3 }, s).then(j => j.int_at("following")) == Some(3)
+  expect where_the_switch_is("c", {}, s) throws Rejected
+  expect where_the_switch_is("a", {}, { global: "a" }) == None
+}

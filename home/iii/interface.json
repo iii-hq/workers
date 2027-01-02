@@ -14,7 +14,7 @@
     "src/chat_send.iii": "sha256:6323a34cfef0f40d4a0ada3e251c7cbd3161d60877774abc6276d0901b054b3b",
     "src/chat_told.iii": "sha256:3cabba5c1b8ee04a8cc5d06359260696a806a251af88bf00d501d27bee62a549",
     "src/deeds.iii": "sha256:366ad33bdbe0933654e6a1912292bf0c4e2cccdd0f6ba98175d584f92ceb2ee4",
-    "src/functions.iii": "sha256:be27ad4d9f7788b09e2e684afa1f66856309be4b6815c9506b926ec146cec4ca",
+    "src/functions.iii": "sha256:a5077b0da83a21db50ed86edeb6c5fa4d6581ab1666a906a234604df3fa379fa",
     "src/ideas.iii": "sha256:585c0d271bae6e3cd18460264865ec097554f7c8681575de91333e66e1eaaa9d",
     "src/keeper.iii": "sha256:bab0d8000b8e43dba925ebd93df9fea4f9271e7824f9a1d12676d4b3376b78e8",
     "src/kinds.iii": "sha256:9de999bc5c5b01e5f8ad3a37b45017e09f28232fef90f4211e51296d2f8e1293",
@@ -56,6 +56,34 @@
             "description": "What it is for, in a few words; devices show it: \"A view for release 2.4\"."
           },
           "device": {
+            "title": "Which",
+            "anyOf": [
+              {
+                "type": "string",
+                "x-iii-variant": "Named"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "The same for as long as the iii app is installed on it."
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "What the person calls it. Without one, its form is its name: \"Phone\"."
+                  },
+                  "form": {
+                    "type": "string",
+                    "description": "`phone` for a window under 600 points wide, `computer` for any other; `tablet` is a computer that is called \"Tablet\" when it has no name."
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "x-iii-variant": "Own"
+              }
+            ],
             "description": "The device it is done on, when a device does it: its id or name, or `{id, name}` as it says it itself."
           },
           "strict": {
@@ -6026,6 +6054,34 @@
             "description": "How long they are lit. 8000 when left out."
           },
           "device": {
+            "title": "Which",
+            "anyOf": [
+              {
+                "type": "string",
+                "x-iii-variant": "Named"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "The same for as long as the iii app is installed on it."
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "What the person calls it. Without one, its form is its name: \"Phone\"."
+                  },
+                  "form": {
+                    "type": "string",
+                    "description": "`phone` for a window under 600 points wide, `computer` for any other; `tablet` is a computer that is called \"Tablet\" when it has no name."
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "x-iii-variant": "Own"
+              }
+            ],
             "description": "A device's id or name, from home::look. Left out: the one looking last."
           },
           "clear": {
@@ -6471,6 +6527,34 @@
             "description": "The change to take back. Left out: the last one of your chat, or of `device` when a device asks, that was not undone yet."
           },
           "device": {
+            "title": "Which",
+            "anyOf": [
+              {
+                "type": "string",
+                "x-iii-variant": "Named"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "The same for as long as the iii app is installed on it."
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "What the person calls it. Without one, its form is its name: \"Phone\"."
+                  },
+                  "form": {
+                    "type": "string",
+                    "description": "`phone` for a window under 600 points wide, `computer` for any other; `tablet` is a computer that is called \"Tablet\" when it has no name."
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "x-iii-variant": "Own"
+              }
+            ],
             "description": "The device it is done on, when a device does it: its id or name, or `{id, name}` as it says it itself."
           },
           "session_id": {

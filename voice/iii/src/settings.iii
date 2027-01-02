@@ -1,0 +1,245 @@
+/// Dictation, read aloud and limits.
+config strict "Voice" metadata { ui_form: "voice" } {
+  /// Where downloaded speech models live. Relative paths resolve against the Compose project directory (or the process directory when standalone).
+  models_dir: Filled = "data/voice/models",
+  /// Whether the Voice setup has applied the selected models.
+  setup_completed: Bool = false,
+  /// Speech-to-text settings: the local model and its endpointing, or an OpenAI-compatible transcription endpoint.
+  stt: SttConfig = SttConfig {},
+  /// Read-aloud settings.
+  tts: TtsConfig = TtsConfig {},
+  /// Largest inline audio payload accepted by `voice::transcribe`, in bytes (decoded). Larger files must be passed by path.
+  max_audio_bytes: AtLeastOne = 10485760,
+  /// Most dictation sessions kept open at once across every caller.
+  max_sessions: AtLeastOne = 8,
+  /// Seconds a dictation session may sit without audio before the worker closes it and emits its final transcript.
+  session_idle_secs: AtLeastOne = 120,
+  /// Minutes without use after which the speech models leave memory; they load again on the next use. 0 keeps them.
+  unload_after_minutes: UnloadMinutes = 5,
+  /// What Voice's own screens put on this engine, and so may take out again.
+  added: Added?,
+  /// Real-time talks in a side chat that consults another program's conversation (`voice::talk::*`).
+  talk: TalkConfig?,
+}
+
+type Filled = String where it.trim() != ""
+type AtLeastOne = Int where it >= 1
+type Count = Int where it >= 0
+type UnloadMinutes = Int where it >= 0 && it <= 1440
+type Seconds = Float where it.is_finite() && it > 0.0
+
+type Added = {
+  /// Worker names.
+  workers: String[] = [],
+  /// Names of secrets, never a key.
+  keys: String[] = [],
+}
+type PauseSeconds = Int where it >= 10 && it <= 600
+type LimitMinutes = Int where it >= 1 && it <= 55
+type TalkConfig = {
+  /// Who talks: a provider of `router::talk::options`. Nobody takes its place when it cannot.
+  provider: Filled = "openai",
+  /// One of its models. Empty: its own choice.
+  model: String = "",
+  /// One of its voices. Empty: one of the person's language.
+  voice: String = "",
+  /// Seconds with nobody speaking and nothing looked up after which a talk closes: the service charges for silence too.
+  pause_after_secs: PauseSeconds = 60,
+  /// Minutes after which a talk closes, unless the person asks for more.
+  limit_minutes: LimitMinutes = 30,
+}
+
+enum SttBackend {
+  /// The bundled streaming recognizer with a model from `models_dir`.
+  Local "local",
+  /// Embedded whisper.cpp and a local GGML model, with an optional external command.
+  WhisperCpp "whisper_cpp",
+  /// An OpenAI-compatible `/v1/audio/transcriptions` endpoint.
+  Openai "openai",
+  /// llm-router's `router::transcribe`: any speech provider registered with the router (ElevenLabs, OpenAI, a self-hosted server).
+  Router "router",
+  /// Nothing listens.
+  Off "off",
+}
+type SttConfig = {
+  /// `local` (default), `whisper_cpp`, `openai`, `router`, or `off`.
+  backend: SttBackend = Local,
+  /// Somebody chose this engine. Without it, the default engine with none of its models is a worker nobody has set up.
+  chosen: Bool?,
+  /// Show words as they are said, in the languages of the local streaming model, whatever the engine. Only with that model installed: without it each sentence comes when it ends.
+  live_words: Bool = true,
+  /// Who shows them: empty for the local streaming model, or `service:<provider>` for the service of `router`, which charges for the sound it hears while you speak.
+  live_words_from: String?,
+  /// Local streaming model id from `voice::models::list`, the one that produces live partial text.
+  model: Filled = "zipformer-en-20m",
+  /// Second-pass model id that re-decodes each finished utterance for the final text (punctuation, casing, far better accuracy than the streaming model). While it is not installed the streaming text stands. Empty disables the second pass.
+  final_model: String = "parakeet-tdt-0.6b-v2",
+  /// Decoder threads for the local model.
+  num_threads: AtLeastOne = 2,
+  /// Trailing silence, in seconds, that ends an utterance once speech has been heard. Lower commits dictated text sooner; higher tolerates pauses.
+  silence_after_speech_secs: Seconds = 0.8,
+  /// Trailing silence, in seconds, that ends a segment when nothing has been recognized yet. Keep this well above the model's lookahead so the first words of an utterance are never cut.
+  silence_without_speech_secs: Seconds = 2.4,
+  /// Longest single utterance, in seconds, before the recognizer commits what it has and starts a new segment.
+  max_utterance_secs: Seconds = 20.0,
+  /// Settings for the `openai` backend.
+  openai: OpenaiStt?,
+  /// Settings for the `router` backend.
+  router: RouterStt?,
+  /// Settings for the direct `whisper_cpp` backend.
+  whisper_cpp: WhisperSettings?,
+  /// The clean-up pass over a finished dictation: a language model through llm-router fixes grammar, punctuation, misheard words and spoken self-corrections, and drops fillers, before the text reaches the composer.
+  cleanup: CleanupConfig?,
+}
+type CleanupConfig = {
+  /// Run the clean-up pass when a dictation stops. Off hands back the recognizer's text as it is.
+  enabled: Bool = true,
+  /// Chat model as llm-router lists it (`provider::model`, or a bare id the router resolves). Empty uses the default model of the first configured provider.
+  model: String = "",
+  /// Milliseconds the pass may take before the raw transcript is handed back instead.
+  timeout_ms: Count = 12000,
+  /// Extra guidance appended to the clean-up prompt: names, product terms, spellings, a preferred style.
+  instructions: String = "",
+}
+type RouterStt = {
+  /// Speech-to-text model as the router lists it (`provider::model`, or a bare id the router resolves). Empty lets the router pick.
+  model: String = "",
+  /// Language hint (BCP-47) sent with each request. Empty means detect.
+  language: String = "",
+}
+type OpenaiStt = {
+  /// Base URL of the OpenAI-compatible API, e.g. `https://api.openai.com/v1` or a local whisper server.
+  base_url: String = "https://api.openai.com/v1",
+  /// Bearer token. Use `${OPENAI_API_KEY}` to read it from the engine's environment; leave empty for servers that need none.
+  api_key: String = "",
+  /// Transcription model name the endpoint expects.
+  model: String = "whisper-1",
+  /// Language hint (ISO 639-1) sent with each request. Empty means detect.
+  language: String = "",
+}
+enum WhisperDevice {
+  /// Prefer Vulkan on Linux or Windows x64, or Metal on macOS. Use CPU when unavailable.
+  Auto "auto",
+  /// Use CPU even when a GPU is available.
+  Cpu "cpu",
+}
+type WhisperSettings = {
+  /// Empty or the stock `whisper-cli` name selects the embedded runtime. A different command name or explicit path selects an external process.
+  command: String = "",
+  /// Device preference for embedded Whisper.
+  device: WhisperDevice = Auto,
+  /// Catalog GGML model id (download via voice::models::download), or a custom model path relative to the Compose project directory.
+  model: String = "whisper-large-v3-turbo",
+  /// Saved paths to user-managed Whisper GGML files on the worker.
+  custom_models: String[] = [],
+  /// ISO 639-1 language code such as `pt`; empty or `auto` detects it.
+  language: String = "auto",
+  /// Maximum seconds allowed for one Whisper transcription.
+  timeout_secs: Count = 300,
+}
+
+enum TtsBackend {
+  /// The host's own speech command: `say` on macOS, `espeak-ng` (or `espeak`) on Linux. Generates WAV returned to the requesting caller; never plays on the machine running the worker.
+  Host "host",
+  /// Local neural Piper synthesis; WAV returned to the requesting browser.
+  Piper "piper",
+  /// An OpenAI-compatible `/v1/audio/speech` endpoint. Audio is returned to the caller for playback in the browser.
+  Openai "openai",
+  /// llm-router's `router::speak`: any speech provider registered with the router. Audio is returned to the caller for playback in the browser.
+  Router "router",
+  /// Read-aloud disabled.
+  Off "off",
+}
+type TtsConfig = {
+  /// `host` (basic system voice), `piper` (local neural voice), `openai`, `router`, or `off`.
+  backend: TtsBackend = Host,
+  /// Somebody chose this engine. Without it, the system voice on a machine that has none is a worker nobody has set up.
+  chosen: Bool?,
+  /// Voice name passed to the host speech command (`say -v`, `espeak-ng -v`). Empty uses the system default.
+  voice: String = "",
+  /// Speaking rate for the host speech command, in words per minute. 0 uses the command's default.
+  rate_wpm: Count = 0,
+  /// Longest text, in characters, one `voice::speak` call will read.
+  max_speak_chars: AtLeastOne = 4000,
+  /// Show the Read aloud, Read selection and Voice chat controls above the chat composer. Off keeps read-aloud on the voice page only.
+  chat_controls: Bool = false,
+  /// Settings for the local neural Piper backend.
+  piper: PiperSettings?,
+  /// Settings for the `openai` backend.
+  openai: OpenaiTts?,
+  /// Settings for the `router` backend.
+  router: RouterTts?,
+  /// The country each language is read with, as BCP-47 tags with a region (`pt-BR`), one for each language at most. A language without one is read as the voice speaks it.
+  accents: String[]?,
+  /// A chat model that shortens a message before it is read aloud. Off until a person turns it on.
+  summary: SummaryConfig?,
+}
+type SummaryConfig = {
+  /// Whether `voice::speech::summarize` sends anything to a model.
+  enabled: Bool = false,
+  /// The chat model, as `provider::model`. Empty: nobody, and messages are read as they are; no other takes its place. A `${NAME}` is not read: this one is shown to who asks for the choices.
+  model: String = "",
+  /// What the model is asked to do, in place of the worker's own prompt. Empty: the worker's own. A `${NAME}` is not read: this goes to a model.
+  instructions: String = "",
+  /// A message shorter than this, in characters as they are read, is read as it is.
+  min_chars: Count = 200,
+  /// Longest wait for the summary, in milliseconds; past it the message is read as it is.
+  timeout_ms: Count = 30000,
+}
+enum PiperDevice {
+  /// Request NVIDIA CUDA first; allow ONNX Runtime's CPU fallback and retry once without CUDA if that attempt fails. No GPU dependencies are installed.
+  Auto "auto",
+  /// Never request GPU execution.
+  Cpu "cpu",
+}
+type PiperSettings = {
+  /// Executable path, not a shell command. Install piper-tts separately.
+  command: String = "piper",
+  /// A piper_onnx catalog id. Download explicitly in Voice → Models.
+  model: String = "piper-pt-br-faber-medium",
+  /// `auto` (default): prefer CUDA, fall back to CPU. `cpu`: force CPU.
+  device: PiperDevice = Auto,
+}
+type RouterTts = {
+  /// Text-to-speech model as the router lists it (`provider::model`, or a bare id the router resolves). Empty lets the router pick.
+  model: String = "",
+  /// Voice id or name as the provider knows it. Empty uses the provider's default voice.
+  voice: String = "",
+  /// What the provider calls that voice, for the screens. Empty when it was typed.
+  voice_name: String?,
+  /// Audio container to ask for: `mp3` (default), `wav`, `pcm16`, `opus`.
+  format: String = "mp3",
+}
+type OpenaiTts = {
+  /// Base URL of the OpenAI-compatible API.
+  base_url: String = "https://api.openai.com/v1",
+  /// Bearer token. Use `${OPENAI_API_KEY}` to read it from the engine's environment; leave empty for servers that need none.
+  api_key: String = "",
+  /// Speech model name the endpoint expects.
+  model: String = "tts-1",
+  /// Voice name the endpoint expects.
+  voice: String = "alloy",
+}
+
+// The defaults of a record within a record (see the gaps file).
+fn stt_openai(): OpenaiStt = config.stt.openai.or(OpenaiStt {})
+fn stt_router(): RouterStt = config.stt.router.or(RouterStt {})
+fn stt_whisper_cpp(): WhisperSettings = config.stt.whisper_cpp.or(WhisperSettings {})
+fn tts_piper(): PiperSettings = config.tts.piper.or(PiperSettings {})
+fn tts_openai(): OpenaiTts = config.tts.openai.or(OpenaiTts {})
+fn tts_router(): RouterTts = config.tts.router.or(RouterTts {})
+
+/// A path of the settings or of a call: a relative one starts at the project.
+fn absolute(path: String): String {
+  const p = path.trim()
+  if p.starts_with("/") { return p }
+  if p.starts_with("~/") { return "${env("HOME").or("")}/${p.slice(2, p.len())}" }
+  return "${env("III_COMPOSE_DIR").or(env("PWD").or("")).replace_match("/+$", _ => "")}/${p}"
+}
+/// Every file, since a person names the folder of the models and the recording to write.
+resource Disk = folder("/")
+fn file_at(path: String): File = Disk.at(absolute(path).slice(1, absolute(path).len()))
+fn goes_elsewhere(side: Side): Bool = side ?> {
+  Listening => config.stt.backend == SttBackend::Openai || config.stt.backend == SttBackend::Router
+  Reading => config.tts.backend == TtsBackend::Openai || config.tts.backend == TtsBackend::Router
+}

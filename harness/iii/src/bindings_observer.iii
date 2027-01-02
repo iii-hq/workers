@@ -41,7 +41,8 @@ fn observer_news(id: String, state: ObserverState) {
 fn observer_changed(id: String, state: HandleState, code: String, message: String) {
   const held = Handles.get(id) ?> { Some(h) => h, None => return }
   Handles.set(id, Handle { ..held, state, code, message })
-  if is_dead(id) { observe_again_soon(id) }
+  if !is_dead(id) { return }
+  if Validators.get(id) == None { observe_again_soon(id) } else { validator_again(id) }
 }
 
 /// Whether the engine ended it because this worker was away for too long.

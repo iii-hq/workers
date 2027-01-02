@@ -1,0 +1,102 @@
+// The end of a session that an agent lists, as the agent replays it, for the import of the ADE. What tools take and give stays here.
+
+const PREVIEW_MESSAGES = 50
+const PREVIEW_CALLS = 50
+const PREVIEW_TEXT = 16000
+const PREVIEW_FIELD = 200
+const PREVIEW_BYTES = 1048576
+type PreviewArguments = { title: String?, kind: String?, path: String?, command: String? }
+type PreviewCall = { id: String, function_id: String, arguments: PreviewArguments }
+type PreviewMessage = { id: String, role: String, text: String, calls: PreviewCall[]?, call_id: String?, function_id: String?, is_error: Bool? }
+type Shown_ = { messages: PreviewMessage[], dropped: Bool }
+/// The agents that replay a session for a preview now.
+resource Previewing = memory<Bool>() aside
+
+/// The end of a session an ACP agent lists, as the agent replays it on ACP session/load, for the ADE's import dialog: {status: ok, messages: [{id, role, text, calls?, call_id?, function_id?, is_error?}], truncated} (the last 50 messages, at most 1 MiB) or {status: unsupported | continued | failed, message}.
+export fn sessions_preview as "sessions::preview"(
+  /// `acp-<agent>`, as `<harness>::harness::sessions` is named.
+  harness: String,
+  /// The agent's own id, as its list gave it.
+  agent_session_id: String,
+  /// The folder the session ran in, as its list gave it: the agent starts there.
+  cwd: String,
+  ..
+): Json throws NoAgent | Stops | Trouble metadata { internal: true } {
+  if now_is().ending { throw Stopping }
+  if !harness.starts_with("acp-") { throw NoSuch { agent: harness } }
+  const e = enabled(settings_now(), harness.after("acp-")) ?> { Some(e) => e, None => throw NoSuch { agent: harness } }
+  const quoted: Json = agent_session_id
+  if !is_session_id(agent_session_id) { return told("failed", "${quoted.text()} is not a ${e.name} session id.") }
+  if !cwd.starts_with("/") || real_folder(cwd) == None { return told("failed", "The folder ${cwd} that the ${e.name} session ran in is not there.") }
+  const goes_on = continued_elsewhere(e.key, agent_session_id, None)
+  if goes_on { return told("continued", "A chat already continues this ${e.name} session: its messages are in that chat.") }
+  if Previewing.get(e.key) != None { return told("failed", "${e.name} is replaying another session. Try again in a moment.") }
+  // The checks waited: no agent starts after a stop.
+  if now_is().ending { throw Stopping }
+  Previewing.set(e.key, true)
+  const loaded = load_history(e, agent_session_id, cwd)
+  Previewing.delete(e.key)
+  return loaded ?> {
+    CannotLoad => told("unsupported", "${e.name} does not replay a session's messages.")
+    NoReplay { why } => { log.warn("the agent could not replay a session for its preview", { agent: e.key, why }); told("failed", why) }
+    Replayed { h } => {
+      const p = preview_messages(h.before.concat(h.rows))
+      const messages: Json = p.messages
+      { status: "ok", messages, truncated: h.cut || p.dropped }
+    }
+  }
+}
+fn cut_end(s: String, most: Int): String = if s.char_count() > most { "${cut_chars(s, most)}…" } else { s }
+/// The dialog shows the name of the file, so a long path keeps its end.
+fn cut_start(s: String): String {
+  const c = s.chars()
+  return if c.len() > PREVIEW_FIELD { "…${c.skip(c.len() - PREVIEW_FIELD).join("")}" } else { s }
+}
+fn joined_text(row: Json): String = list_at(row, "content").filter(b => is(b, "type", "text")).map(b => words(b, "text")).compact().join("\n\n")
+/// An id only joins a call to its result: two long ones that are cut at one place would share an outcome.
+fn short_id(mut ids: Map<String, String>, full: String): String {
+  if !ids.has(full) { ids.set(full, "c${ids.len()}") }
+  return ids.get(full).or("")
+}
+/// `dropped`: a message or a call is not there. A text that was cut does not count.
+fn preview_messages(rows: Json[]): Shown_ {
+  let dropped = false
+  let all: PreviewMessage[] = []
+  let ids: Map<String, String> = map()
+  for r in rows.indexed() {
+    const row = r.value
+    const id = "h${r.index}"
+    words(row, "role").or("") ?> {
+      "user" => all.push({ id, role: "user", text: cut_end(joined_text(row), PREVIEW_TEXT) })
+      "assistant" => {
+        let calls: PreviewCall[] = []
+        for b in list_at(row, "content") { if is(b, "type", "function_call") { calls.push(preview_call(b, short_id(mut ids, words(b, "id").or("")))) } }
+        if calls.len() > PREVIEW_CALLS { calls = calls.take(PREVIEW_CALLS); dropped = true }
+        const text = joined_text(row)
+        if text != "" || !calls.is_empty() { all.push({ id, role: "assistant", text: cut_end(text, PREVIEW_TEXT), calls: if calls.is_empty() { None } else { Some(calls) } }) }
+      }
+      "function_result" => all.push({ id, role: "function_result", text: "", call_id: short_id(mut ids, words(row, "function_call_id").or("")), function_id: cut_end(words(row, "function_id").or(""), PREVIEW_FIELD), is_error: row.get("is_error") == Some(true) })
+      _ => {}
+    }
+  }
+  if all.len() > PREVIEW_MESSAGES { all = all.skip(all.len() - PREVIEW_MESSAGES); dropped = true }
+  let size = 2
+  const sizes = all.map(m => message_size(m) + 1)
+  for s in sizes { size += s }
+  let gone = 0
+  while all.len() - gone > 1 && size - 1 > PREVIEW_BYTES { size -= sizes[gone]; gone += 1; dropped = true }
+  return { messages: all.skip(gone), dropped }
+}
+fn message_size(m: PreviewMessage): Int {
+  const j: Json = m
+  return size_of(j)
+}
+fn preview_field(v: String?): String? = v.filter(s => s != "").map(s => cut_end(s, PREVIEW_FIELD))
+fn preview_call(b: Json, id: String): PreviewCall {
+  const a = b.get("arguments").or(null)
+  return { id, function_id: cut_end(words(b, "function_id").or(""), PREVIEW_FIELD), arguments: {
+    title: preview_field(words(a, "title")), kind: preview_field(words(a, "kind")),
+    path: list_at(a, "locations").first().then(l => words(l, "path")).filter(s => s != "").map(s => cut_start(s)),
+    command: preview_field(words(a.get("input").or(null), "command")),
+  } }
+}

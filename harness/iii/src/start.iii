@@ -1,0 +1,98 @@
+// What runs before the first call, and what runs beside all others from then on.
+
+fn start() execution { in_order } {
+  start_chat_settings()
+  move_old_catalog()
+  seed_catalog()
+  seed_skills()
+  restore_revision_at_boot()
+  define_queues()
+  observe_sweep(config.sweep_expression)
+  observe_chat_settings()
+  claim_scopes_at_start()
+  recover_deletions()
+  recover_asks()
+  rebuild_asks_at_boot()
+  announce_ready()
+  log.info("harness ready: harness::* functions + observers + turn events + hook points + reactive function-registry cache")
+  spawn heal_asks_at_start()
+  spawn start_bindings()
+  spawn look_at_sessions()
+  spawn migrate_ledgers()
+  spawn watch_turns()
+  watch_approvals()
+}
+fn look_at_sessions() execution { in_order } {
+  sweep_statuses()
+  kick_foreign_turns()
+}
+
+// ── queues
+
+const DELETION_QUEUE = "harness-session-deletion"
+const DEFINE_TRIES = 20
+const DEFINE_PAUSE = 250
+const DEFINE_WITHIN = 5000
+/// Before anything is taken up again: an engine that starts anew must give back the steps and the deletions that were on their way.
+fn define_queues() throws HarnessError execution { in_order } {
+  define_queue(TURN_QUEUE, { type: "fifo", message_group_field: "session_id", concurrency: max(int(config.turn_queue_concurrency), 1), max_retries: 3, backoff_ms: 1000, redeliver_on_engine_restart: true }, true)
+  define_queue(DELETION_QUEUE, { type: "fifo", message_group_field: "operation_id", concurrency: 2, max_retries: 3, backoff_ms: 1000, timeout_ms: 600000, redeliver_on_engine_restart: true }, false)
+}
+/// `may_be_old`: with a queue worker that can't give messages back, this one is there without that.
+fn define_queue(queue: String, settings_: Json, may_be_old: Bool) throws HarnessError execution { in_order } {
+  let settings = settings_
+  let why = ""
+  for attempt in 1..DEFINE_TRIES + 1 {
+    call("queue::define", { queue, config: settings }) with { timeout: DEFINE_WITHIN } ?> {
+      Ok(_) => {
+        log.info("harness queue ready", { queue })
+        return
+      }
+      Err(e) => { why = e.message }
+    }
+    if why.contains("unknown field `redeliver_on_engine_restart`") && settings.get("redeliver_on_engine_restart") != None {
+      if !may_be_old { throw Dependency { why: "${queue} requires a queue worker supporting redeliver_on_engine_restart; cannot safely start deletion recovery: ${why}" } }
+      log.warn("retrying turn queue with legacy schema", { queue, error: why })
+      settings = settings.without("redeliver_on_engine_restart")
+      continue
+    }
+    if attempt < DEFINE_TRIES {
+      log.warn("queue definition failed; retrying readiness", { queue, attempt, error: why })
+      sleep(DEFINE_PAUSE)
+    }
+  }
+  throw Dependency { why: "queue::define ${queue} failed after ${DEFINE_TRIES} attempts: ${why}" }
+}
+
+// ── settings that change
+
+const SWEEP_OBSERVER = "harness:sweep"
+resource SweepSeen = memory<String>() aside
+/// The observer of the last expression makes place for the one of this.
+fn observe_sweep(expression: String) execution { in_order } {
+  SweepSeen.get("") ?> { Some(id) => { unobserve(id) }, None => {} }
+  const id = "${SWEEP_OBSERVER}:${uuid()}"
+  SweepSeen.set("", id)
+  observe(id, "cron::on-tick", to: sweep_on_tick, args: { expression }, capture: ["output"], news: told_of_sweep)
+}
+/// The event is no matter: the sweep looks at everything.
+fn sweep_on_tick(all call_: Observed) { sweep_pending() ?> { Ok(_) => {}, Err(e) => log.warn("the pending sweep failed", { error: e.message }) } }
+fn told_of_sweep(id: String, state: ObserverState) = state ?> {
+  Failed { message } => log.warn("lifecycle observer failed", { source: "cron::on-tick", observer: id, error: message })
+  _ => {}
+}
+
+fn observe_chat_settings() {
+  observe("harness:chat-settings:${uuid()}", "configuration::on-updated", to: on_config_change, when: { "input.id": { "$eq": chat_config_id() }, "input.event_type": { "$eq": "configuration:updated" } }, capture: ["output"], namespace: "default")
+}
+/// Internal: hot-reload harness from the authoritative configuration when it changes — replaces the cron pending-sweep observer on a sweep_expression change and swaps the per-call tuning snapshot otherwise.
+export fn on_config_change as "on-config-change"(all _event: Json): { ok: Bool } metadata { internal: true } execution { in_order } {
+  const before = chat_settings_now()
+  reload_chat_settings() ?> { Ok(_) => tell_chat_settings(before), Err(e) => log.error("config-change: fetch failed; keeping previous config", { error: e.message }) }
+  return { ok: true }
+}
+
+// ── the usage of a turn that ended
+
+/// Only a turn of a person's own conversation counts.
+fn report_usage(r: TurnRecord, outcome: String, error_kind: String?) { if r.depth == 0 && r.parent == None && r.display_parent_session_id == None { record_turn(r) } }

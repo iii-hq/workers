@@ -1,0 +1,243 @@
+// Sound is 16-bit PCM, 16 kHz, one channel, in bytes: two of them a sample. Here are its files, and where a sentence starts and
+// ends by volume alone: the live model closes a sentence only once it wrote one, so a language it does not know never closes.
+
+const RATE = 16000
+const FRAME = 320
+fn secs_of(samples: Int): Float = float(samples) / 16000.0
+fn samples_in(secs: Float): Int = int(secs * 16000.0)
+fn samples_of(pcm: Bytes): Int = pcm.len() / 2
+fn cut(pcm: Bytes, from: Int, to: Int): Bytes = pcm.slice(max(from, 0) * 2, min(to, samples_of(pcm)) * 2)
+fn low_first(b: Bytes, at: Int, count: Int): Int {
+  let n = 0
+  for i in 0..count { n = n * 256 + b.at(at + count - 1 - i) }
+  return n
+}
+fn little(n: Int, count: Int): Bytes {
+  let out: U8[] = []
+  let left = n
+  for i in 0..count { out.push(u8(left % 256)); left = left / 256 }
+  return out.bytes()
+}
+fn wav_of(pcm: Bytes): Bytes = joined([
+  "RIFF".bytes(), little(36 + pcm.len(), 4), "WAVEfmt ".bytes(), little(16, 4), little(1, 2), little(1, 2),
+  little(RATE, 4), little(RATE * 2, 4), little(2, 2), little(16, 2), "data".bytes(), little(pcm.len(), 4), pcm,
+])
+type Wav = { kind: Int, channels: Int, rate: Int, bits: Int, from: Int, len: Int }
+/// The format of a WAV file and where its samples are. A streamed one declares a length it never had.
+fn wav_in(b: Bytes): Wav? {
+  if b.len() < 12 || b.slice(0, 4) != "RIFF".bytes() || b.slice(8, 12) != "WAVE".bytes() { return None }
+  let at = 12
+  let w: Wav? = None
+  while at + 8 <= b.len() {
+    const name = b.slice(at, at + 4)
+    const size = low_first(b, at + 4, 4)
+    if name == "fmt ".bytes() && at + 24 <= b.len() {
+      w = Some({ kind: low_first(b, at + 8, 2), channels: low_first(b, at + 10, 2), rate: low_first(b, at + 12, 4), bits: low_first(b, at + 22, 2), from: 0, len: 0 })
+    }
+    if name == "data".bytes() { return w.map(x => Wav { ..x, from: at + 8, len: min(size, b.len() - at - 8) }) }
+    at += 8 + size + size % 2
+  }
+  return None
+}
+/// The sound of a WAV file. One that is ready stays as it is; any other rate, width or number of channels `voice-models` converts.
+fn pcm_of(file: Bytes): Bytes throws VoiceError {
+  const w = wav_in(file) ?> { Some(w) => w, None => throw Said { why: "not a readable WAV file" } }
+  if w.channels == 0 { throw Said { why: "WAV file declares zero channels" } }
+  if w.rate == 0 { throw Said { why: "audio declares a zero sample rate" } }
+  if w.kind == 1 && w.channels == 1 && w.rate == RATE && w.bits == 16 { return file.slice(w.from, w.from + w.len - w.len % 2) }
+  return converted(file)
+}
+/// Seconds of encoded speech: a WAV by its header, an MP3 by its frames. None for any other format.
+fn encoded_secs(b: Bytes): Float? = if b.len() >= 4 && b.slice(0, 4) == "RIFF".bytes() {
+  wav_in(b).filter(w => w.channels > 0 && w.bits > 0 && w.rate > 0).map(w => float(w.len / (w.channels * ((w.bits + 7) / 8))) / float(w.rate))
+} else { mp3_secs(b) }
+type Mp3Frame = { bytes: Int, secs: Float }
+fn mp3_frame(b: Bytes, at: Int): Mp3Frame? {
+  if at + 3 > b.len() || b.at(at) != 255 { return None }
+  const kind = int(b.at(at + 1))
+  const rates = int(b.at(at + 2))
+  if kind / 32 != 7 || kind / 2 % 4 != 1 || kind / 8 % 4 == 1 || rates / 4 % 4 == 3 { return None }
+  const v1 = kind / 8 % 4 == 3
+  const divisor = kind / 8 % 4 ?> { 3 => 1, 2 => 2, _ => 4 }
+  const table = if v1 { [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0] } else { [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0] }
+  const bitrate = table[rates / 16] * 1000
+  const rate = [44100, 48000, 32000][rates / 4 % 4] / divisor
+  if bitrate == 0 { return None }
+  const samples = if v1 { 1152 } else { 576 }
+  return Some({ bytes: samples / 8 * bitrate / rate + rates / 2 % 2, secs: float(samples) / float(rate) })
+}
+fn mp3_secs(b: Bytes): Float? {
+  // The size of an ID3v2 tag spends seven bits of each byte.
+  const first = if b.len() >= 10 && b.slice(0, 3) == "ID3".bytes() { [6, 7, 8, 9].fold(0, (n, i) => n * 128 + int(b.at(i)) % 128) + 10 } else { 0 }
+  let at = first
+  let secs = 0.0
+  while true {
+    const f = mp3_frame(b, at) ?> { Some(f) => f, None => break }
+    // The first frame may only describe the others.
+    const head = b.slice(at, min(at + min(f.bytes, 51), b.len())).hex()
+    if at != first || !head.contains("58696e67") && !head.contains("496e666f") { secs += f.secs }
+    at += f.bytes
+  }
+  return Some(secs).filter(s => s > 0.0)
+}
+
+// ── a sentence, by volume
+
+/// Level (RMS, full scale 1.0) under which nothing counts as speech, and the highest that a noisy room can ask for.
+const QUIET = 0.005
+const LOUD = 0.05
+const ONSET_WINDOW = 6
+const ONSET_FRAMES = 4
+/// Loud frames that a sentence needs, or it was a knock.
+const SPOKEN_FRAMES = 8
+/// Samples since the first one.
+type Span = { start: Int, end: Int }
+type OpenSpan = { start: Int, voiced_to: Int, voiced_frames: Int }
+type Detector = {
+  silence: Int, longest: Int, carry: Bytes, fed: Int = 0,
+  /// The quietest moment of each fifth of a second, for three seconds: speech always pauses, a fan never does.
+  room: Float[] = [], bucket_min: Float = 9.0, bucket_frames: Int = 0,
+  recent: Bool[] = [], open: OpenSpan?, voiced_to: Int = 0, closed: Int = 0, loudest: Float = 0.0,
+}
+fn detector(more_silence: Float): Detector = {
+  silence: max(samples_in(config.stt.silence_after_speech_secs + more_silence), FRAME),
+  longest: max(samples_in(config.stt.max_utterance_secs), RATE), carry: "".bytes(),
+}
+fn heard_by(d: Detector): Int = d.fed + samples_of(d.carry)
+/// Where the sentence in progress started, once it is more than a knock.
+fn speaking_since(d: Detector): Int? = d.open.filter(o => o.voiced_frames >= SPOKEN_FRAMES).map(o => o.start)
+fn level(b: Bytes, from: Int): Float {
+  let sum = 0
+  for i in 0..FRAME {
+    const raw = int(b.at(from + i * 2)) + int(b.at(from + i * 2 + 1)) * 256
+    const s = if raw > 32767 { raw - 65536 } else { raw }
+    sum += s * s
+  }
+  return (float(sum) / float(FRAME)).sqrt() / 32768.0
+}
+/// The sentences that closed with this sound.
+fn hear(mut d: Detector, pcm: Bytes): Span[] {
+  const all = d.carry.concat(pcm)
+  const frames = all.len() / (FRAME * 2)
+  let spans: Span[] = []
+  for i in 0..frames {
+    d.fed += FRAME
+    hear_frame(mut d, level(all, i * FRAME * 2)) ?> { Some(s) => spans.push(s), None => {} }
+  }
+  d.carry = all.slice(frames * FRAME * 2, all.len())
+  return spans
+}
+fn hear_frame(mut d: Detector, loud: Float): Span? {
+  d.loudest = max(d.loudest, loud)
+  const room = room_level(mut d, loud)
+  const opens = loud >= min(max(room * 3.0, QUIET), LOUD)
+  const goes_on = loud >= min(max(room * 1.8, QUIET * 0.7), LOUD * 0.6)
+  d.recent = d.recent.concat([opens])
+  d.recent = d.recent.skip(d.recent.len() - ONSET_WINDOW)
+  let o = d.open ?> {
+    Some(o) => o
+    None => {
+      const count = d.recent.filter(x => x).len()
+      if count >= ONSET_FRAMES {
+        d.open = Some({ start: max(d.fed - ONSET_WINDOW * FRAME, 0), voiced_to: d.fed, voiced_frames: count })
+        d.voiced_to = d.fed
+      }
+      return None
+    }
+  }
+  if goes_on {
+    o = { ..o, voiced_to: d.fed, voiced_frames: o.voiced_frames + 1 }
+    d.voiced_to = d.fed
+  }
+  d.open = Some(o)
+  if d.fed - o.voiced_to < d.silence && d.fed - o.start < d.longest { return None }
+  forget_sentence(mut d)
+  if o.voiced_frames < SPOKEN_FRAMES { return None }
+  d.closed += 1
+  return Some({ start: o.start, end: d.fed })
+}
+fn room_level(mut d: Detector, loud: Float): Float {
+  d.bucket_min = min(d.bucket_min, loud)
+  d.bucket_frames += 1
+  if d.bucket_frames == 10 {
+    d.room = d.room.concat([d.bucket_min])
+    d.room = d.room.skip(d.room.len() - 15)
+    d.bucket_min = 9.0
+    d.bucket_frames = 0
+  }
+  return if d.room.len() < 5 { 0.0 } else { d.room.fold(9.0, (a, b) => min(a, b)) }
+}
+/// What was being said is accounted for elsewhere.
+fn forget_sentence(mut d: Detector) { d.open = None; d.recent = [] }
+/// No more sound: what was being said closes, however short, since the person ended it on purpose.
+fn hear_end(mut d: Detector): Span? {
+  const o = d.open?
+  d.open = None
+  d.closed += 1
+  return Some({ start: o.start, end: heard_by(d) })
+}
+/// Where the sound that still goes on at the end began, when that was after a pause and later than the silence that closed the
+/// sentence before it.
+fn began_again(pcm: Bytes, silence: Int): Int? {
+  let d = Detector { silence: max(silence / 2, FRAME), longest: 1000000000, carry: "".bytes() }
+  hear(mut d, pcm)
+  return d.open.map(o => o.start).filter(s => s >= max(samples_of(pcm) - silence, 0))
+}
+
+/// Somebody far from the microphone: under what counts as speech, and more than a steady noise.
+const FAINT = 0.0015
+const FAINT_CHUNK = 480000
+const PAD = 4000
+fn stands_out(pcm: Bytes): Bool {
+  let all: Float[] = []
+  for i in 0..samples_of(pcm) / FRAME { all.push(level(pcm, i * FRAME * 2)) }
+  const levels = all.sorted()
+  const noise = levels.get(levels.len() / 4).or(0.0)
+  const loudest = levels.last().or(0.0)
+  return loudest >= FAINT && loudest >= noise * 1.3
+}
+fn in_chunks(from: Int, to: Int): Span[] {
+  let all: Span[] = []
+  let at = from
+  while at < to { all.push({ start: at, end: min(at + FAINT_CHUNK, to) }); at += FAINT_CHUNK }
+  return all
+}
+/// What of a whole recording is heard: near voices, and far ones between them.
+fn sentences(pcm: Bytes): Span[] {
+  let d = detector(0.0)
+  let found = hear(mut d, pcm)
+  hear_end(mut d) ?> { Some(s) => found.push(s), None => {} }
+  const whole = samples_of(pcm)
+  if found.len() == 0 && d.loudest >= FAINT { return in_chunks(0, whole) }
+  let all: Span[] = []
+  let from = 0
+  for s in found.concat([{ start: whole + PAD, end: whole }]) {
+    const to = max(s.start - PAD, 0)
+    if to >= from + RATE / 2 && stands_out(cut(pcm, from, to)) { all = all.concat(in_chunks(from, to)) }
+    from = min(s.end, whole)
+    if s.start <= whole { all.push(s) }
+  }
+  return all
+}
+
+/// A voice of `ms` milliseconds: 220 Hz, with a pause in each fifth of a second. Then silence.
+fn voice_sound(ms: Int, silence_ms: Int): Bytes {
+  let all: Bytes[] = []
+  for i in 0..(ms + silence_ms) * 16 {
+    const loud = i < ms * 16 && i % 3520 < 2560
+    const s = if loud { if i / 36 % 2 == 0 { 2600 } else { 62936 } } else { 0 }
+    all.push(little(s, 2))
+  }
+  return joined(all)
+}
+test "silence closes a sentence, and a knock is none" {
+  let d = Detector { silence: 12800, longest: 320000, carry: "".bytes() }
+  const spans = hear(mut d, voice_sound(1000, 1000))
+  expect spans.len() == 1 && spans[0].start < 3200 && spans[0].end > 16000
+  let k = Detector { silence: 12800, longest: 320000, carry: "".bytes() }
+  expect hear(mut k, voice_sound(90, 1200)).len() == 0
+}
+test "a WAV file says its length and gives its sound" {
+  const pcm = voice_sound(100, 0)
+  expect pcm_of(wav_of(pcm)) == pcm && encoded_secs(wav_of(pcm)) == Some(0.1)
+}

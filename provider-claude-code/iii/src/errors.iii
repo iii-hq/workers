@@ -5,7 +5,11 @@ enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", Context
 enum Refusal {
   SignInExpired "provider/auth_expired" { why: String } says "${why}"
   InvalidRequest "provider/invalid_request" { why: String } says "${why}"
+  /// The list of models stays as it was.
   UpstreamUnavailable "provider/upstream_unavailable" { why: String } says "${why}"
+  /// The router did not do what it was asked.
+  RouterFailed "provider/router_failed" { why: String } says "${why}"
+  NotCounted "provider/not_counted" { why: String } says "${why}"
 }
 
 const SIGN_IN_EXPIRED = "Your Claude Code sign-in has expired. Claude Code's sign-ins are managed from Claude Code accounts in the iii app or the ADE, which need the tmux worker on this engine: sign the account in again there, then try again."
@@ -40,15 +44,15 @@ fn too_long(message: String): Bool {
   return ["too many tokens", "too large", "prompt is too long", "exceeds context", "context window", "context length"].any(p => m.contains(p))
 }
 
-fn body(kind: String, message: String): String = "{\"type\":\"error\",\"error\":{\"type\":\"${kind}\",\"message\":\"${message}\"}}"
+fn error_body(kind: String, message: String): String = "{\"type\":\"error\",\"error\":{\"type\":\"${kind}\",\"message\":\"${message}\"}}"
 test "kinds of errors" {
-  expect classify(Some(400), body("authentication_error", "x")) == AuthExpired
-  expect classify(Some(200), body("rate_limit_error", "x")) == RateLimited
-  expect classify(Some(400), body("invalid_request_error", "Prompt is too long")) == ContextOverflow
-  expect classify(Some(413), body("invalid_request_error", "x")) == ContextOverflow
-  expect classify(Some(400), body("invalid_request_error", "x")) == Permanent
-  expect classify(Some(400), body("overloaded_error", "x")) == Transient
-  expect classify(Some(403), body("new_error", "x")) == AuthExpired
+  expect classify(Some(400), error_body("authentication_error", "x")) == AuthExpired
+  expect classify(Some(200), error_body("rate_limit_error", "x")) == RateLimited
+  expect classify(Some(400), error_body("invalid_request_error", "Prompt is too long")) == ContextOverflow
+  expect classify(Some(413), error_body("invalid_request_error", "x")) == ContextOverflow
+  expect classify(Some(400), error_body("invalid_request_error", "x")) == Permanent
+  expect classify(Some(400), error_body("overloaded_error", "x")) == Transient
+  expect classify(Some(403), error_body("new_error", "x")) == AuthExpired
   expect classify(Some(429), "slow") == RateLimited && classify(Some(503), "") == Transient && classify(Some(404), "") == Permanent
   expect classify(Some(400), "exceeds context") == ContextOverflow && classify(None, "") == Transient
   expect classify_call("router/registration_rejected") == Permanent && classify_call("timeout") == Transient

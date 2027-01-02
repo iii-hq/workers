@@ -1,0 +1,110 @@
+// What the board has: projects, releases and cards of one scope, and the questions in the log of its decisions.
+
+const ALL = "all"
+
+type Project = { id: String, name: String, repos: String[], raw: Json }
+type Board = { projects: Project[], releases: Json[], catalog: Json[], columns: Json[], tickets: Json[], done: String, canceled: String??, prefix: String }
+
+fn in_scope(scope: String, project: String?): Bool = scope == ALL || project == Some(scope)
+fn project_of(card: Json?): String? = card.then(c => maybe(c, "project_id"))
+fn is_closed(card: Json, b: Board): Bool {
+  const at = word(card, "status")
+  return at == b.done || (at != "" && Some(at) == b.canceled.then(c => c))
+}
+
+fn read_board(scope: String): Board {
+  const projects = spawn call("kanban::project::list", {})
+  const releases = spawn call("kanban::release::list", {})
+  const asked: Json = if scope == ALL { {} } else { { project_id: scope } }
+  const board: Json = call("kanban::board::get", asked)
+  const catalog = items_of(releases.join(), "releases").map(r => release_in(r, scope)).compact()
+  const columns = items_of(board, "columns")
+  return {
+    projects: items_of(projects.join(), "projects").map(p => { id: word(p, "id"), name: word(p, "name"), repos: words_of(p, "repos"), raw: p }),
+    releases: shown_releases(catalog),
+    catalog,
+    columns,
+    tickets: columns.flat_map(c => items_of(c, "tickets")),
+    done: word(board, "done_status"),
+    canceled: board.get("canceled_status").map(c => c.string()),
+    prefix: word(board, "id_prefix"),
+  }
+}
+/// The release with the numbers of this project alone; None when the project has nothing in it.
+fn release_in(release: Json, scope: String): Json? {
+  if scope == ALL { return Some(release) }
+  return items_of(release, "projects").find(p => maybe(p, "project_id") == Some(scope)).map(p => {
+    const own: Json = { total: p.get("total"), done: p.get("done"), open_questions: p.get("open_questions") }
+    return own.over(release)
+  })
+}
+/// The newest two that are out, then those that are on, then the planned ones by their day.
+fn shown_releases(all: Json[]): Json[] {
+  const out = with_status(all, "released").sorted_by(r => word(r, "released_at")).reverse().take(2)
+  return out.concat(with_status(all, "active")).concat(with_status(all, "planned").sorted_by(r => maybe(r, "target_at").or("9999")))
+}
+fn with_status(all: Json[], status: String): Json[] = all.filter(x => word(x, "status") == status)
+
+/// The card that somebody names by its id or its key, as kanban reads it.
+fn find_card(cards: Json[], named: String?): Json? {
+  const wanted = named.map(n => n.trim()) ?> { Some(n) if named != Some("") => n, _ => { return None } }
+  return cards.find(c => word(c, "id") == wanted || same_word(word(c, "key"), wanted))
+}
+/// Whether a text names a card: its key, and not only the start of a longer one.
+fn mentions(text: String, key: String): Bool {
+  if key == "" { return false }
+  const parts = text.upper().split(key.upper())
+  return (1..parts.len()).any(i => {
+    const before = parts[i - 1]
+    const after = parts[i]
+    return !before.matches("[A-Z0-9]$") && (before != "" || i == 1) && !after.matches("^[A-Z0-9]") && (after != "" || i == parts.len() - 1)
+  })
+}
+fn linked_card(title: String, branch: String, cards: Json[]): Json? = cards.find(c => mentions(title, word(c, "key")) || mentions(branch, word(c, "key")))
+
+type Progress = { releaseId: String??, releaseName: String, done: Int, inProgress: Int, total: Int }
+fn progress_of(subtasks: Json[], b: Board): Progress[] {
+  const real = subtasks.filter(t => b.canceled.then(c => c) != Some(word(t, "status")))
+  return real.map(t => maybe(t, "release_id").or("")).unique().map(id => {
+    const tasks = real.filter(t => maybe(t, "release_id").or("") == id)
+    return {
+      releaseId: or_null(Some(id).filter(i => i != "")),
+      releaseName: b.catalog.find(r => word(r, "id") == id).map(r => word(r, "name")).or("No release"),
+      done: with_status(tasks, b.done).len(),
+      inProgress: with_status(tasks, "in_progress").len(),
+      total: tasks.len(),
+    }
+  })
+}
+
+// ── pages of a list
+
+type Further = { cursor: String? }
+fn all_pages(id: String, list: String, next: String, asked: Json): Json[] {
+  let all: Json[] = []
+  let cursor: String? = None
+  while true {
+    const more: Json = Further { cursor }
+    const page: Json = call(id, more.over(asked))
+    all = all.concat(items_of(page, list))
+    cursor = maybe(page, next).filter(c => c != "")
+    if cursor == None { return all }
+  }
+}
+fn read_asks(): Json[] = all_pages("harness::ask::list", "entries", "cursor", { limit: 200 })
+fn read_questions(scope: String): Json[] = all_pages("kanban::question::list", "questions", "cursor", if scope == ALL { { limit: 500 } } else { { limit: 500, project: scope } })
+
+fn test_release(id: String, status: String, out: String, due: String?): Json = { id, status, released_at: out, target_at: due, total: 9, done: 3, open_questions: 1, projects: [{ project_id: "a", total: 2, done: 1, open_questions: 0 }] }
+test "releases in their order, and with the numbers of one project" {
+  const all = [test_release("p2", "planned", "", None), test_release("r1", "released", "2026-01-01", None), test_release("p1", "planned", "", Some("2026-05-01")), test_release("r3", "released", "2026-03-01", None), test_release("on", "active", "", None), test_release("r2", "released", "2026-02-01", None)]
+  expect shown_releases(all).map(x => word(x, "id")) == ["r3", "r2", "on", "p1", "p2"]
+  expect release_in(all[0], "a").map(x => number(x, "total")) == Some(2) && release_in(all[0], "b") == None
+}
+fn key_of(card: Json?): String? = card.then(c => maybe(c, "key"))
+test "a card is named by its whole key" {
+  const cards: Json[] = [{ id: "1", key: "KAN-12" }, { id: "2", key: "KAN-123" }]
+  expect key_of(linked_card("Ship KAN-12 safely", "feature", cards)) == Some("KAN-12")
+  expect key_of(linked_card("Ship", "feat/KAN-123-api", cards)) == Some("KAN-123")
+  expect linked_card("Ship KAN-1234", "feature", cards) == None
+  expect key_of(find_card(cards, Some(" kan-12 "))) == Some("KAN-12") && find_card(cards, Some("")) == None && find_card(cards, None) == None
+}

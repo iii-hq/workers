@@ -6,7 +6,7 @@
     "src/credentials.iii": "sha256:d1e7f43ca01f2b013486f232c731560ca3f7c9b57ed86961675b2fe1356b60fd",
     "src/denial.iii": "sha256:6016b31552ac9a1c91af2df8ce491100a32508c4928cc39458c9fefb0356e372",
     "src/folders.iii": "sha256:93ad3ba2d1e0c688aff57884051e15a4ff6ca88933f70c9f86f06800fac10d91",
-    "src/gate.iii": "sha256:1321581ab2e032cb16e9ba191816839915cc196c4996aa0c4933ae08739ad8cb",
+    "src/gate.iii": "sha256:9dec30439f98e2eaf699a1c7b37af8d2d7e152424f555167331eca077eec39ce",
     "src/inbox.iii": "sha256:cde656b39ea2ab3b22c3acd864617d5522d99300b97a6fd5205f9cbae4dae77f",
     "src/ladder.iii": "sha256:62b31ad72194444240c145239193bda78615539279c509fd704fa04512521dd8",
     "src/policy.iii": "sha256:70694e3d543e797b34011252498534cec543372f3db5c27301206d39bda3553e",
@@ -15,7 +15,7 @@
     "src/resolve.iii": "sha256:a359367860d88e855d30eb6dc348abc0fc8c5e69671648d73908db2cdefe5936",
     "src/rules.iii": "sha256:012b4bf619c07194ed256ccc13d55d636cb16e110caab2488e5b20e19b27cc7f",
     "src/sessions.iii": "sha256:c4088ff7917186be3dea7d1e3305f6244527c3ccc26616a217aee1e5a7c8947e",
-    "src/settings.iii": "sha256:2ae47504e5f62524147b265672ced8f8a6bc7198537617e8553909e6722633e3"
+    "src/settings.iii": "sha256:8bc1f9eabd2829577c26895bdfbd80118b4234c2a03e329d79b4ca9196d1d738"
   },
   "functions": [
     {
@@ -2383,7 +2383,7 @@
       ]
     },
     {
-      "id": "approval::observer-6",
+      "id": "approval::observer-5",
       "description": "Runs after configuration::on-updated",
       "request": null,
       "response": {
@@ -3998,6 +3998,11 @@
           "evidence": "in code"
         },
         {
+          "kind": "observe",
+          "function": "harness::hook::on-pre-call",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "configuration::get",
           "from": {
@@ -4021,7 +4026,6 @@
   "observes": [
     "configuration::on-updated",
     "harness::hook::on-post-call",
-    "harness::hook::on-pre-call",
     "harness::on-turn-completed",
     "session::on-deleted"
   ]

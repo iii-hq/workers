@@ -13,17 +13,17 @@ type Project = {
   id: String,
   /// 1-40 characters, trimmed, unique on the engine without regard to case.
   name: String,
-  /// One of `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.
+  /// One of `COLORS`: `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.
   color: String,
   /// 1-20 absolute, normalised folders on the engine's computer.
   folders: String[],
-  /// The project's Claude Code account; `{mode: "global"}` until somebody pins one. Kept whole, whatever fields it carries.
+  /// The project's Claude Code account (phase 4); `{mode: "global"}` until then. Kept whole, whatever fields it carries.
   account: Json,
-  /// Its account in every other family that pins it, by family id, as `account`. Absent while it follows each one's default account.
+  /// Its account in every other family that pins it, by family id, as `account` (harness-hub D112): `{codex: {mode: "pinned", account_id}}`. Absent while it follows each one's default account.
   accounts: Json?,
-  /// The project's autocompact setting; `{mode: "inherit"}` until somebody sets one. Kept whole, whatever fields it carries.
+  /// The project's autocompact setting (phase 3); `{mode: "inherit"}` until then. Kept whole, whatever fields it carries.
   autocompact: Json,
-  /// Whether the project's Claude Code conversations skip permission prompts: `{mode: "inherit"}` (the default: the global Chat setting), `{mode: "on"}` or `{mode: "off"}`. A stored value that this harness can't read counts, and lists, as off.
+  /// Whether the project's Claude Code conversations skip permission prompts (claude-code-skip-permissions §2): `{mode: "inherit"}` (the default: the global Chat setting), `{mode: "on"}` or `{mode: "off"}`. A record stored before it reads as inherit; a stored value this harness cannot read is kept as written, and counts (and lists) as off (D10).
   skip_permissions: Json,
   created_at_ms: Int,
   updated_at_ms: Int,

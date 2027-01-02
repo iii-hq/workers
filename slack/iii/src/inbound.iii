@@ -57,8 +57,35 @@ export fn interactions(headers: Map<String, String>, request_body: Stream<String
   return web_answer(200, "")
 }
 fn object_of(text: String): Json? = json_of(text).filter(j => is_object(Some(j)))
-http::on-request { method: "POST", path: "/slack/events" } ~> slack::events
-http::on-request { method: "POST", path: "/slack/interactions" } ~> slack::interactions
+/// `observe` takes no function that reads a stream, so a route goes through one of these.
+fn hand_in_event(request: Json): Json = call("slack::events", request) with { timeout: 8000 }
+fn hand_in_click(request: Json): Json = call("slack::interactions", request) with { timeout: 8000 }
+/// The two ways in over HTTP stand only while the settings ask for them.
+resource Routes = memory<String>() aside
+fn follow_routes() {
+  if !by_http(settings()) {
+    for path in Routes.keys() {
+      Routes.get(path) ?> { Some(id) => { unobserve(id) }, None => {} }
+      Routes.delete(path)
+    }
+    return
+  }
+  if Routes.len() > 0 { return }
+  const events_id = uuid()
+  const clicks_id = uuid()
+  Routes.set("/slack/events", events_id)
+  Routes.set("/slack/interactions", clicks_id)
+  observe(events_id, "http::on-request", to: hand_in_event, args: { method: "POST", path: "/slack/events" }, capture: [], news: route_told)
+  observe(clicks_id, "http::on-request", to: hand_in_click, args: { method: "POST", path: "/slack/interactions" }, capture: [], news: route_told)
+}
+fn route_told(id: String, state: ObserverState) {
+  const path = Routes.keys().find(p => Routes.get(p) == Some(id)) ?> { Some(p) => p, None => { return } }
+  state ?> {
+    Observing => log.info("bridge route registered", { path })
+    Failed { code, message } => log.error("bridge route refused", { path, code, error: message })
+    _ => {}
+  }
+}
 
 // ── events
 

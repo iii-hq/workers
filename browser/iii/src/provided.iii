@@ -1,0 +1,113 @@
+// The builds that a `chromium_provider` named, in the cache of this worker: `provided/<worker>/<build>/`. Each is loaded once
+// and kept only when it has the SHA-256 that the provider named. `current` and `previous` name the last two.
+
+const MOST_ARCHIVE = 2147483648
+/// A build that could not be installed is left alone for so long, and the launches meanwhile do not wait for it.
+const FAILED_FOR = 600000
+type BuildJob = { running: Bool, error: String?, at: Int }
+resource BuildJobs = memory<BuildJob>() aside
+type BuildRecord = { id: String, sha256: String, executable: String, installed_at: Int }
+
+/// Its program, loading it first when it is not there. None when that takes longer than `within`: it then goes on by itself.
+fn built(worker: String, b: ProvidedBuild, within: Int): String? throws InstallError {
+  const dir = "${cache_root()}/provided/${worker}"
+  const key = "${worker}/${b.id} ${b.sha256} ${b.executable}"
+  BuildJobs.get(key) ?> {
+    Some(j) if j.error != None && uptime() - j.at < FAILED_FOR && kept_build(dir, b) == None => throw stopped("${j.error.or("")} (not tried again for ${(FAILED_FOR - (uptime() - j.at)) / 60000 + 1} more minutes)")
+    _ => {}
+  }
+  if !BuildJobs.get(key).map(j => j.running).or(false) {
+    BuildJobs.set(key, { running: true, error: None, at: uptime() })
+    run_build(key, dir, worker, b) with { wait: false }
+  }
+  const end = uptime() + within
+  while BuildJobs.get(key).map(j => j.running).or(false) {
+    if uptime() >= end { return None }
+    const _more = wait_for("build ${key}", end - uptime())
+  }
+  BuildJobs.get(key).then(j => j.error) ?> { Some(why) => throw stopped(why), None => {} }
+  return Some("${dir}/${b.id}/${b.executable}")
+}
+fn run_build(key: String, dir: String, worker: String, b: ProvidedBuild) {
+  const error = install_build(dir, worker, b) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  BuildJobs.set(key, { running: false, error, at: uptime() })
+  bring("build ${key}", true)
+}
+/// The program, when its folder holds this build as it was checked.
+fn kept_build(dir: String, b: ProvidedBuild): String? {
+  const r = said_by("cat", ["${dir}/${b.id}/.provided.json"])?.json()?.read<BuildRecord>()?
+  const path = "${dir}/${b.id}/${b.executable}"
+  return if r.id == b.id && r.sha256 == b.sha256 && r.executable == b.executable && said_by("test", ["-x", path]) != None { Some(path) } else { None }
+}
+fn install_build(dir: String, worker: String, b: ProvidedBuild) throws InstallError {
+  if said_by("mkdir", ["-p", dir]) == None { throw stopped("cannot create ${dir}") }
+  if kept_build(dir, b) != None { return keep_build(dir, b, "", "") }
+  if machine().os != "linux" && said_by("test", ["-e", "${dir}/${b.id}"]) != None {
+    throw stopped("${dir}/${b.id} does not hold the build ${b.id} as checked, and this worker cannot tell whether it is running; remove it to have the build installed again")
+  }
+  const name = new_launch()
+  const archive = "${dir}/.${b.id}.${name}.partial"
+  load_build(b, archive) ?> { Ok(_) => {}, Err(e) => { const _gone = said_by("rm", ["-f", archive]); throw e } }
+  keep_build(dir, b, archive, name)
+  log.info("provided chromium installed", { worker, build: b.id })
+}
+fn keep_build(dir: String, b: ProvidedBuild, archive: String, name: String) throws InstallError {
+  const record: Json = BuildRecord { id: b.id, sha256: b.sha256, executable: b.executable, installed_at: now() }
+  const kind = if b.format == ZipFile { "zip" } else { "tar.gz" }
+  const end = told_program("/bin/sh", ["-c", embed("sh/keep_build.sh"), "keep", dir, b.id, archive, kind, b.sha256, b.executable, record.text(), name, embed("sh/links_inside.sh")], None, UNPACK_TIME)
+  if end.how != Some("exit status: 0") { throw stopped(if end.words == "" { "the install stopped: ${end.how.or("it took longer than 10 min")}" } else { end.words }) }
+}
+/// Runs a program to its end, with `input` for it, and gives what it wrote as its errors.
+fn told_program(program: String, args: String[], input: String?, within: Int): { how: String?, words: String } throws InstallError {
+  const launch = new_launch()
+  const p = open_program(launch, program, args) ?> { Ok(p) => p, Err(e) => throw stopped("the install stopped: ${e.message}") }
+  input ?> {
+    Some(t) => call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: t.bytes().base64(), end: true }) ?> { Ok(_) => {}, Err(e) => log.debug("a program did not take its input", { code: e.code }) }
+    None => {}
+  }
+  await_exit(launch, within)
+  const how = Endings.get(launch)
+  const words = said(launch).trim()
+  if how == None { end_program(launch, p) } else { forget_launch(launch) }
+  Endings.delete(launch)
+  return { how, words }
+}
+
+// ── loading it
+
+/// Redirects are followed here, since the headers go to the origin of the build only, and not to where it leads. No message
+/// has an address in it: one can be signed.
+fn load_build(b: ProvidedBuild, to: String) throws InstallError {
+  const end = uptime() + DOWNLOAD_TIME
+  const home = web_url(b.url) ?> { Some(u) => u, None => throw stopped("the build ${b.id} did not download (request failed)") }
+  let at = home
+  for _ in 0..11 {
+    const same = at.scheme == home.scheme && at.host == home.host && at.port == home.port
+    const headers = if same { b.headers.or(map()).entries().map(h => "header = ${curl_text("${h.key}: ${h.value}")}") } else { [] }
+    const args = ["-sS", "-K", "-", "-A", "iii-browser-worker", "--connect-timeout", "30", "--proto", "=http,https", "--max-filesize", "${MOST_ARCHIVE}", "--speed-limit", "1", "--speed-time", "60", "-o", to, "-w", "%{stderr}\n%{http_code} %{redirect_url}\n"]
+    const r = told_program("curl", args.concat(if is_this_machine(at) { ["--noproxy", "*"] } else { [] }), Some("url = ${curl_text(url_text(at))}\n${headers.join("\n")}\n"), max(end - uptime(), 1))
+    r.how ?> {
+      Some("exit status: 0") => {}
+      None => throw stopped("the build ${b.id} took more than ${DOWNLOAD_TIME / 1000} s to download")
+      Some("exit status: 6") | Some("exit status: 7") => throw stopped("the build ${b.id} did not download (cannot connect)")
+      Some("exit status: 18") | Some("exit status: 56") => throw stopped("the build ${b.id}'s download was interrupted")
+      Some("exit status: 28") => throw stopped("the build ${b.id} stalled: no data for 60 s")
+      Some("exit status: 63") => throw stopped("the build ${b.id} is larger than 2048 MiB")
+      Some(_) => throw stopped("the build ${b.id} did not download (request failed)")
+    }
+    const said = r.words.split("\n").last().or("").split(" ")
+    const status = said[0].int().or(0)
+    if status >= 200 && status < 300 {
+      if file_size(to) > MOST_ARCHIVE { throw stopped("the build ${b.id} is larger than 2048 MiB") }
+      return
+    }
+    if status < 300 || status >= 400 { throw stopped("the build ${b.id} did not download: HTTP ${status}") }
+    const next = parsed(said.get(1).or(""), Some(at)) ?> { HttpUrl { url: u } if said.len() > 1 && said[1] != "" => u, OtherScheme { scheme: _ } => throw stopped("the build ${b.id} redirected to another scheme; nothing was kept"), _ => throw stopped("the build ${b.id} redirected nowhere") }
+    if next.scheme == "http" && at.scheme == "https" { throw stopped("the build ${b.id} redirected off https; nothing was kept") }
+    if next.scheme == "http" && !is_this_machine(next) { throw stopped("the build ${b.id} redirected to plain http off this machine; nothing was kept") }
+    at = next
+  }
+  throw stopped("the build ${b.id} redirected more than 10 times")
+}
+/// As curl reads a text in its settings.
+fn curl_text(t: String): String = "\"${t.replace("\\", "\\\\").replace("\"", "\\\"")}\""

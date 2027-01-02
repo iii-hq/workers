@@ -1,0 +1,161 @@
+// What is measured only while somebody observes it: processes, workers, containers. Every 3 seconds, and a second after the first
+// scan, because a share of the processor needs two. Once nobody observes, all is forgotten.
+
+const SCAN_EVERY = 3000
+const FIRST_DELTA = 1000
+fn scan_bell(): Mailbox<Bool> = mailbox("scans")
+fn ring_scans() { const n = scan_bell().put(true) }
+
+type ProcessRow = {
+  pid: U32, name: String,
+  /// Percent of one core since the previous scan (top-style: a process busy on four cores is 400).
+  cpu: Float,
+  /// Resident memory, bytes.
+  mem: U64,
+}
+type WorkerRow = {
+  /// The worker's name (`engine` for the engine's own process).
+  name: String,
+  /// `worker` or `engine`.
+  kind: String,
+  /// The worker's process first, then every process it started that is not itself a worker.
+  pids: U32[],
+  /// Percent of one core, the whole tree.
+  cpu: Float,
+  /// Resident memory of the whole tree, bytes (shared pages count once per process).
+  mem: U64,
+}
+type ContainerRow = {
+  /// Docker's and Podman's short id (12 hex digits), else the machine's or LXC container's name.
+  id: String,
+  /// Docker's name for it when its socket answers, else `id`.
+  name: String,
+  /// Percent of one core since the previous scan.
+  cpu: Float,
+  /// The cgroup's `memory.current`, bytes (page cache included).
+  mem: U64,
+}
+
+/// Every 3 seconds while observed (and never otherwise): { at, processes: [{ pid, name, cpu, mem }] }, the 10 processes using the most CPU and the 10 using the most memory, by CPU. cpu is % of one core (can pass 100), mem resident bytes. Only the system worker calls it.
+export event on_processes as "on-processes"(
+  /// When the scan was taken, ms since the epoch.
+  at: Int,
+  /// The ten using the most CPU and the ten using the most memory (one row each), by CPU, the busiest first.
+  processes: ProcessRow[],
+) for ()
+joins (id, asked) => { came("on-processes", id) }
+leaves (id, asked) => { went("on-processes", id) }
+
+/// Every 3 seconds while observed (and never otherwise): { at, workers: [{ name, kind: 'worker' | 'engine', pids, cpu, mem }] }, what each iii worker connected to the engine (and the engine) uses with every process it started: cpu % of one core, mem resident bytes. Only the system worker calls it.
+export event on_workers as "on-workers"(
+  at: Int,
+  /// Each worker connected to the engine whose process runs on this machine, and the engine itself when its process is known; by CPU, the busiest first.
+  workers: WorkerRow[],
+) for ()
+joins (id, asked) => { came("on-workers", id) }
+leaves (id, asked) => { went("on-workers", id) }
+
+/// Every 3 seconds while observed (and never otherwise): { at, containers: [{ id, name, cpu, mem }], unsupported? }, each container's cgroup (Docker, Podman, systemd-nspawn, LXC): cpu % of one core, mem bytes. unsupported: true without cgroup v2 or without a container runtime (and on macOS). Only the system worker calls it.
+export event on_containers as "on-containers"(
+  at: Int,
+  /// By CPU, the busiest first.
+  containers: ContainerRow[],
+  /// No cgroup v2 or no container runtime here: `containers` is always empty.
+  unsupported: Bool?,
+) for ()
+joins (id, asked) => { came("on-containers", id) }
+leaves (id, asked) => { went("on-containers", id) }
+
+const STREAMS = ["on-processes", "on-workers", "on-containers"]
+/// The last event of each, and when it was told.
+type Told = { up: Int, event_: Json }
+resource Latest = memory<Told>() aside
+
+fn came(stream: String, id: String) {
+  Watchers.set(stream, id, false)
+  greet(stream, id) with { wait: false }
+  ring_scans()
+}
+fn went(stream: String, id: String) {
+  Watchers.delete(stream, id)
+  if !watched(stream) { Latest.delete(stream) }
+  ring_scans()
+}
+/// A new observer of a stream that already runs gets its last event at once. Otherwise the first one is on its way to all.
+fn greet(stream: String, id: String) {
+  const last = Latest.get(stream).filter(t => uptime() - t.up < SCAN_EVERY + 1000) ?> { Some(t) => t, None => return }
+  const told = tell_one(stream, id, last.event_)
+}
+
+/// Whether there is a scan for a stream, and whether it has one before it to measure against.
+type Progress = { started: Bool, measured: Bool }
+fn progress(stream: String): Progress {
+  if stream != "on-containers" {
+    const t = Scan.get("")
+    return { started: t.is_some(), measured: t.map(s => s.measured && uptime() - s.at < SCAN_EVERY + 1000).or(false) }
+  }
+  if !containers_supported() { return { started: true, measured: true } }
+  const g = Groups.get("")
+  return { started: g.is_some(), measured: g.map(s => s.measured).or(false) }
+}
+fn forget_unwatched() {
+  if !watched("on-processes") && !watched("on-workers") { Scan.delete("") }
+  if !watched("on-workers") { forget_roster() }
+  if !watched("on-containers") { Groups.delete("") }
+}
+
+fn scan_on() {
+  let next = 0
+  while true {
+    forget_unwatched()
+    const streams = STREAMS.filter(s => watched(s))
+    if streams.is_empty() {
+      next = 0
+      const rung = scan_bell().take(SCAN_EVERY)
+      continue
+    }
+    if uptime() >= next || streams.any(s => !progress(s).started) {
+      if streams.any(s => s != "on-containers") { scan_processes() }
+      if streams.contains("on-containers") && containers_supported() { scan_containers() }
+      const ready = streams.filter(s => progress(s).measured)
+      for s in ready { tell_stream(s) }
+      next = uptime() + (if ready.len() < streams.len() { FIRST_DELTA } else { SCAN_EVERY })
+    } else {
+      // The processes are scanned for another stream already: this one has its event from the same scan.
+      for s in streams { if Latest.get(s) == None && progress(s).measured { tell_stream(s) } }
+    }
+    const rung = scan_bell().take(max(1, next - uptime()))
+  }
+}
+fn tell_stream(stream: String) {
+  stream ?> {
+    "on-processes" => {
+      const t = Scan.get("") ?> { Some(t) => t, None => return }
+      const rows = top_processes(t).map(p => ProcessRow { pid: u32(p.pid), name: process_name(p), cpu: share(t, p.pid).round(1), mem: u64(p.rss) })
+      remember(stream, { at: now(), processes: rows })
+      on_processes(now(), rows)
+    }
+    "on-workers" => {
+      const people = members() ?> { Some(m) => m, None => return }
+      const rows = Scan.get("").map(t => worker_rows(t, people)).or([])
+      remember(stream, { at: now(), workers: rows })
+      on_workers(now(), rows)
+    }
+    _ => {
+      if !containers_supported() {
+        remember(stream, { at: now(), containers: [], unsupported: true })
+        on_containers(now(), [], Some(true))
+        return
+      }
+      refresh_names(Groups.get("").map(g => g.rows).or([]))
+      const names = DockerNames.get("").or(map())
+      const rows = Groups.get("").map(g => g.rows).or([]).map(u => {
+        const id = if u.group.key.matches(ID) { u.group.key.take(12) } else { u.group.key }
+        return ContainerRow { id, name: if u.group.docker { names.get(u.group.key).or(id) } else { id }, cpu: u.cpu.round(1), mem: u64(u.mem) }
+      }).sorted_by(r => -int(r.mem)).sorted_by(r => -r.cpu)
+      remember(stream, { at: now(), containers: rows })
+      on_containers(now(), rows, None)
+    }
+  }
+}
+fn remember(stream: String, event_: Json) { if watched(stream) { Latest.set(stream, { up: uptime(), event_ }) } }

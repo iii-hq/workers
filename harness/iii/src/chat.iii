@@ -1,5 +1,7 @@
 // The settings of the Chat. They are stored in two configuration entries: this worker's own, and the chat's beside it.
 
+enum NamedBy { NamedByHarness "harness" }
+
 type ChatSettingsShown = {
   descriptions: {
     /// Agents keep conversation descriptions up to date (`harness::set-description` is offered to the model).
@@ -10,13 +12,13 @@ type ChatSettingsShown = {
   /// The model new conversations start with on this engine (chat-ux W1.7). Always present: `null` when unset.
   default_model: DefaultModel??,
   /// Who names a new conversation after its first turn (chat-ux W3.3): always `"harness"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default.
-  titles: String,
+  titles: NamedBy,
   /// The claude-code harness's settings (claude-code-skip-permissions §1): `skip_permissions`, false by default. Always in the answer: clients hide its controls on a harness whose answer has no `claude_code` (D8), which reads here as the default.
   claude_code: ClaudeCodeConfig,
 }
 fn shown_settings(agent_writes: Bool?, autocompact: AutocompactConfig, chat: ChatSettings): ChatSettingsShown = {
   descriptions: { agent_writes: agent_writes.or(true) }, autocompact: { ..autocompact, mode: Some(autocompact.mode.or(AutocompactMode::Off)) },
-  default_model: Some(chat.default_model), titles: "harness", claude_code: { skip_permissions: Some(chat.skip_permissions) },
+  default_model: Some(chat.default_model), titles: NamedByHarness, claude_code: { skip_permissions: Some(chat.skip_permissions) },
 }
 fn chat_settings_now(): ChatSettingsShown = shown_settings(config.descriptions.agent_writes, config.autocompact.or(AutocompactConfig {}), chat_settings())
 

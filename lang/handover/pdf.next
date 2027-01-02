@@ -1,0 +1,2 @@
+Done: all of it, except the worker pdf-read (see pdf.md). Checked, 7 tests pass. Never run against an engine.
+Left: to write pdf-read in Rust, from ../src/functions/*.rs and ../src/cmaps.rs, and to compare the schemas with ../tests/golden/schemas.

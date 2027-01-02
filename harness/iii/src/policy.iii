@@ -350,7 +350,7 @@ fn with_native_names(calls: PlannedCall[], names: NativeNames): PlannedCall[] = 
 test "deny wins, ask waits, and nothing runs by itself" {
   const p = FunctionPolicy { allow: Some(["state::*", "laptop/shell::*"]), deny: Some(["state::delete", "sandbox::exec"]), ask: Some(["web::{fetch,post}"]), ask_each: Some(["state::s?t"]) }
   expect verdict(Some(p), "default", "state::get") == Run && verdict(Some(p), "default", "state::delete") == Refuse
-  expect verdict(Some(p), "default", "state::set") == Ask { each: true } && verdict(Some(p), "default", "web::fetch") == Ask { each: false }
+  expect verdict(Some(p), "default", "state::set") == Verdict::Ask { each: true } && verdict(Some(p), "default", "web::fetch") == Verdict::Ask { each: false }
   expect verdict(Some(p), "default", "shell::exec") == Refuse && verdict(Some(p), "laptop", "shell::exec") == Run
   expect verdict(None, "default", "state::get") == Refuse && verdict(Some({ allow: Some(["*"]), deny: Some(["a["]) }), "default", "x") == Refuse
   expect verdict(Some({ allow: Some(["*"]), deny: Some(["a::*"]) }), "default", "a::b\nc") == Refuse

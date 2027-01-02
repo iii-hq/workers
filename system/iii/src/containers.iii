@@ -1,0 +1,132 @@
+// Containers, by their cgroups (version 2), read only while somebody observes them:
+//
+// - Docker: `system.slice/docker-<id>.scope` or `docker/<id>`
+// - Podman: `machine.slice/libpod-<id>.scope`, and without root below `user.slice`
+// - systemd-nspawn and libvirt: `machine.slice/machine-<name>.scope`, `systemd-nspawn@<name>.service`
+// - LXC: `lxc.payload.<name>`
+
+/// Each is asked only whether it is there.
+resource DockerPipe = folder("/run/docker.sock") read
+resource PodmanPipe = folder("/run/podman/podman.sock") read
+resource DockerBin = folder("/usr/bin/docker") read
+resource PodmanBin = folder("/usr/bin/podman") read
+resource LxcBin = folder("/usr/bin/lxc-start") read
+resource IncusBin = folder("/usr/bin/incus") read
+/// Docker itself, for the names of its containers.
+resource Docker = unix("/run/docker.sock")
+
+type Group = { key: String, docker: Bool, at: String }
+type Usage = { group: Group, cpu: Float, mem: Int, usec: Int }
+type GroupScan = { at: Int, rows: Usage[], measured: Bool }
+resource Groups = memory<GroupScan>() aside
+/// The names that Docker gave, by the whole id, and when it was asked.
+resource DockerNames = memory<Map<String, String>>() aside
+resource DockerAsked = memory<Int>() aside
+
+fn containers_supported(): Bool {
+  if !Sys.at("fs/cgroup/cgroup.controllers").exists() { return false }
+  return ["docker", "machine.slice", "lxc.pivot"].any(g => Sys.at("fs/cgroup/${g}").exists()) ||
+    [DockerPipe, PodmanPipe, DockerBin, PodmanBin, LxcBin, IncusBin].any(f => f.exists())
+}
+
+const ID = "^[0-9a-fA-F]{64}$"
+/// What the name of a cgroup says that it is.
+fn classify(name: String, parent: String): { key: String, docker: Bool }? {
+  if parent == "docker" && name.matches(ID) { return Some({ key: name, docker: true }) }
+  const scope = name.find_match("^(?<by>docker|libpod)-(?<id>[0-9a-fA-F]{64})\\.scope$")
+  if scope.is_some() { return scope.map(m => ({ key: m.id, docker: m.by == "docker" })) }
+  if parent == "machine.slice" {
+    const machine = name.find_match(r"^(machine-(?<a>.*)\.scope|systemd-nspawn@(?<b>.*)\.service)$")
+    if machine.is_some() { return machine.map(m => ({ key: plain_unit(m.a.or(m.b.or(""))), docker: false })) }
+  }
+  return if name.starts_with("lxc.payload.") { Some({ key: name.after("lxc.payload."), docker: false }) } else { None }
+}
+/// systemd writes `-` in a name as `\x2d`.
+fn plain_unit(name: String): String = name.replace_match(r"(\\x[0-9a-fA-F]{2})+", m => m.text.replace("\\x", "").from_hex().then(b => b.text()).or(m.text))
+
+fn find_groups(): Group[] {
+  const users = names_in(Sys.at("fs/cgroup/user.slice")).map(s => s.find_match(r"^user-(?<uid>.*)\.slice$")).compact()
+  const parents = ["", "system.slice", "docker", "machine.slice"].concat(users.map(m => "user.slice/user-${m.uid}.slice/user@${m.uid}.service/user.slice"))
+  return parents.flat_map(p => {
+    const at = if p == "" { "fs/cgroup" } else { "fs/cgroup/${p}" }
+    const parent = at.split("/").last().or("")
+    return names_in(Sys.at(at)).map(n => classify(n, parent).map(c => Group { key: c.key, docker: c.docker, at: "${at}/${n}" })).compact()
+  }).sorted_by(g => g.key).key_by(g => g.key).values()
+}
+fn scan_containers() {
+  const before = Groups.get("")
+  const at = uptime()
+  const secs = float(before.map(b => at - b.at).or(0)) / 1000.0
+  let rows: Usage[] = []
+  for group in find_groups() {
+    // One that is gone by now has no such file any more.
+    const usec = text_of(Sys.at("${group.at}/cpu.stat")).or("").lines().find(l => l.starts_with("usage_usec ")).then(l => count(l.after(" "))) ?> { Some(n) => n, None => continue }
+    const old = before.then(b => b.rows.find(r => r.group.key == group.key)).filter(o => usec >= o.usec && secs > 0.0)
+    rows.push({ group, cpu: old.map(o => float(usec - o.usec) / secs / 10000.0).or(0.0), mem: count_of(Sys.at("${group.at}/memory.current")).or(0), usec })
+  }
+  Groups.set("", { at, rows, measured: before.is_some() })
+}
+
+const NAMES_EVERY = 30000
+const DOCKER_WITHIN = 750
+/// Asks Docker for its names each 30 seconds, or after 5 when there is a container that it did not name.
+fn refresh_names(rows: Usage[]) {
+  const ours = rows.filter(r => r.group.docker)
+  if ours.is_empty() { return }
+  const names = DockerNames.get("").or(map())
+  const since = DockerAsked.get("").map(t => uptime() - t).or(NAMES_EVERY)
+  if since < NAMES_EVERY && (since < 5000 || ours.all(r => names.has(r.group.key))) { return }
+  DockerAsked.set("", uptime())
+  ask_docker() ?> { Ok(answer) => docker_names(answer).map(n => DockerNames.set("", n)), Err(e) => None }
+}
+const MOST_ANSWER = 16777216
+fn ask_docker(): Bytes throws NetError {
+  const until = uptime() + DOCKER_WITHIN
+  using c = Docker.connect(within: DOCKER_WITHIN) then c.close()
+  // HTTP 1.0: then the whole answer comes, and the end of the connection is its end.
+  c.write_text("GET /containers/json HTTP/1.0\r\nHost: docker\r\n\r\n", within: DOCKER_WITHIN)
+  let all = "".bytes()
+  while all.len() < MOST_ANSWER {
+    const part = c.read(most: 1048576, within: max(1, until - uptime()))
+    if part.len() == 0 { break }
+    all = all.concat(part)
+  }
+  return all
+}
+type Named = { Id: String, Names: String[] = [], .. }
+fn docker_names(answer: Bytes): Map<String, String>? {
+  const parts = answer.text()?.split_once("\r\n\r\n")?
+  if parts.before.split(" ").get(1) != Some("200") { return None }
+  const body = if parts.before.lower().contains("transfer-encoding: chunked") { unchunked(parts.after)? } else { parts.after }
+  const list = json_in(body)?.read<Named[]>()?
+  let names: Map<String, String> = map()
+  for c in list { c.Names.first() ?> { Some(n) => names.set(c.Id, n.replace_match("^/+", "")), None => {} } }
+  return Some(names)
+}
+fn unchunked(body: String): String? {
+  let out = ""
+  let rest = body
+  while true {
+    const line = rest.split_once("\r\n")?
+    const size = line.before.before(";").trim().int_of(16)?
+    if size == 0 { return Some(out) }
+    if size < 0 || size + 2 > line.after.len() { return None }
+    out += line.after.slice(0, size)
+    rest = line.after.slice(size + 2, line.after.len())
+  }
+}
+
+test "what a cgroup is" {
+  const id = "5d1c0ffee0d15ea5e5eed5a7b0a710e5c0de5d1c0ffee0d15ea5e5eed5a7b0a7"
+  expect classify("docker-${id}.scope", "system.slice") == Some({ key: id, docker: true }) && classify(id, "docker") == Some({ key: id, docker: true })
+  expect classify("libpod-${id}.scope", "user.slice") == Some({ key: id, docker: false }) && classify(id, "system.slice") == None
+  expect classify(r"machine-qemu\x2d1\x2dwin11.scope", "machine.slice") == Some({ key: "qemu-1-win11", docker: false })
+  expect classify("systemd-nspawn@web.service", "machine.slice") == Some({ key: "web", docker: false }) && classify("ssh.service", "system.slice") == None
+  expect classify("lxc.payload.web", "cgroup") == Some({ key: "web", docker: false })
+}
+test "what Docker answers" {
+  const list = "[{\"Id\":\"ab\",\"Names\":[\"/web\"],\"State\":\"running\"},{\"Id\":\"cd\"}]"
+  expect docker_names("HTTP/1.0 200 OK\r\nA: b\r\n\r\n${list}".bytes()) == Some({ "ab": "web" })
+  expect docker_names("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n${list.len().text(16)}\r\n${list}\r\n0\r\n\r\n".bytes()) == Some({ "ab": "web" })
+  expect docker_names("HTTP/1.1 403 Forbidden\r\n\r\n${list}".bytes()) == None
+}

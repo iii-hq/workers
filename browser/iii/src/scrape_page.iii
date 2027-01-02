@@ -1,0 +1,202 @@
+// One page in a scraping browser: gone to, waited for and read.
+
+fn page_state(id: String): ScrapePage throws BrowserError = ScrapePages.get(id) ?> { Some(p) => p, None => throw failed("CDP connection is closed") }
+/// Waits until it is so, and False when it was not by then.
+fn until_scraped(id: String, end: Int, done: (ScrapePage) => Bool): Bool {
+  while true {
+    if done(page_state(id)) { return true }
+    const left = end - uptime()
+    if left <= 0 { return false }
+    const _more = wait_for("scrape ${id}", min(left, 100))
+  }
+}
+fn is_quiet(p: ScrapePage): Bool = p.open.len() == 0 && uptime() - p.quiet >= 500
+
+/// Tries again when the page does not come. A refused redirect is no failure of the page.
+fn scraped(s: Scraper, url: String, plan: BrowserPlan, other_proxy: Bool = false): Fetched throws BrowserError {
+  let last = failed("Request failed")
+  for i in 0..plan.tries {
+    const own = other_proxy && plan.proxy != None
+    if own && plan.cdp_url == None && s.context == None { throw failed("Browser not initialized for proxy rotation mode") }
+    const context = if own { Some(scrape_context(s, plan.proxy)?) } else { s.context }
+    const got = scraped_once(s, url, plan, context)
+    if own { const _gone = cdp_try({ line: s.line, session: "" }, "Target.disposeBrowserContext", { browserContextId: context }) }
+    got ?> {
+      Came { page } => return page
+      Fault { why } => {
+        if why.starts_with(NOT_LED) { throw failed(why) }
+        last = failed(why)
+      }
+    }
+    if i + 1 < plan.tries { sleep(plan.pause) }
+  }
+  throw last
+}
+enum Scraped { Came { page: Fetched }, Fault { why: String } }
+fn scraped_once(s: Scraper, url: String, plan: BrowserPlan, context: String?): Scraped {
+  const id = open_scrape(s, plan, context) ?> { Ok(id) => id, Err(e) => { return Fault { why: e.message } } }
+  const got = scrape_visit(id, url, plan) ?> { Ok(p) => Came { page: p }, Err(e) => Fault { why: e.message } }
+  // A refused address can also fail the reading of the page: the refusal is what counts.
+  const refused = ScrapePages.get(id).then(p => p.refused)
+  shut_scrape(id)
+  return refused ?> { Some(u) => Fault { why: "${NOT_LED}${u}" }, None => got }
+}
+
+fn scrape_visit(id: String, url: String, plan: BrowserPlan): Fetched throws BrowserError {
+  const to = page_state(id).to
+  const a = scrape_cdp(to, "Page.navigate", { url, referrer: plan.referrer, transitionType: "typed" })
+  a.get("errorText").then(e => e.string()) ?> { Some(e) => throw failed(e), None => {} }
+  until_scraped(id, uptime() + plan.timeout, p => p.loaded && (p.dom || !plan.load_dom) && (!plan.idle || is_quiet(p)))
+  if plan.cloudflare { pass_cloudflare(id, plan) }
+  plan.selector ?> {
+    Some(s) => { if selector_comes(to, s, plan.state, plan.timeout) && plan.idle { until_scraped(id, uptime() + plan.timeout, p => is_quiet(p))? } }
+    None => {}
+  }
+  if plan.wait > 0 { sleep(plan.wait) }
+  const at = scrape_says(to, "location.href").string().or(url)
+  const p = page_state(id)
+  const answer = p.document.then(d => p.answers.get(d))
+  const headers = answer.then(a => a.get("headers")).map(h => page_headers(h)).or(map())
+  const kind = headers.get("content-type").or("")
+  const html = p.document ?> {
+    Some(d) if !kind.contains("html") => as_html(scrape_body(to, d, page_charset(kind)))
+    _ => scrape_html(to)
+  }
+  return {
+    status: answer.then(a => a.get("status")).then(s => s.float()).map(s => int(s)), url: at, headers,
+    // The original answers none for a browser either.
+    cookies: map(), encoding: Some(page_charset(kind).or("utf-8")), html, raw: None, document: None, caught: page_state(id).caught,
+  }
+}
+fn page_headers(h: Json): Map<String, String> {
+  let out: Map<String, String> = map()
+  for e in h.read<Map<String, Json>>().or(map()).entries() { out.set(e.key.lower(), if e.key.lower() == "set-cookie" { plain_value(e.value) } else { plain_value(e.value).replace("\n", ", ") }) }
+  return out
+}
+fn page_charset(kind: String): String? = kind.split(";").map(p => p.trim()).find(p => p.starts_with("charset=")).map(p => p.slice(8, p.len()).replace_match(r"^[\x22']+|[\x22']+$", ""))
+fn scrape_body(to: Target, request: String, label: String?): String throws BrowserError {
+  const a = scrape_cdp(to, "Network.getResponseBody", { requestId: request })
+  const raw = words(a, "body")
+  const packed = a.get("base64Encoded").then(b => b.bool()).or(false)
+  return decoded_body(if packed { raw.from_base64().or("".bytes()) } else { raw.bytes() }, label)
+}
+/// Past the limits of the reader it stays as it came, and whoever reads it next says so.
+fn as_html(text: String): String = doc_of(text) ?> { Ok(d) => outer_html(d, d.root), Err(_) => text }
+
+fn scrape_says(to: Target, script: String): Json throws BrowserError {
+  const a = scrape_cdp(to, "Runtime.evaluate", { expression: script, returnByValue: true, awaitPromise: true, userGesture: true })
+  a.get("exceptionDetails") ?> { Some(x) => throw failed("JavaScript evaluation failed: ${x.text()}"), None => {} }
+  return a.get("result").then(r => r.get("value")).or(null)
+}
+fn scrape_html(to: Target): String throws BrowserError = scrape_says(to, "document.documentElement.outerHTML").string().or("")
+
+fn selector_comes(to: Target, selector: String, state: SelectorState, within: Int): Bool {
+  const s: Json = selector
+  const test = state ?> {
+    Attached => "!!document.querySelector(${s.text()})"
+    Detached => "!document.querySelector(${s.text()})"
+    Visible => "(()=>{const e=document.querySelector(${s.text()});return !!e&&(e.offsetParent!==null||e.getClientRects().length>0)})()"
+    Hidden => "(()=>{const e=document.querySelector(${s.text()});return !e||(e.offsetParent===null&&e.getClientRects().length===0)})()"
+  }
+  const end = uptime() + within
+  while uptime() < end {
+    const there = scrape_says(to, test) ?> { Ok(v) => v.bool().or(false), Err(_) => false }
+    if there { return true }
+    sleep(100)
+  }
+  return false
+}
+
+// ── Cloudflare's question whether somebody is there
+
+const CHECKING = "<title>Just a moment...</title>"
+const NOT_PASSED = "timed out solving the Cloudflare challenge"
+/// Which question stands in the page, as the page itself names it.
+fn cloudflare_kind(html: String): String? = ["non-interactive", "managed", "interactive"].find(k => html.contains("cType: '${k}'"))
+fn cloudflare_in(html: String): String? throws BrowserError {
+  cloudflare_kind(html) ?> { Some(k) => return Some(k), None => {} }
+  const d = read_html(html)
+  return if by_css(d, d.root, "script[src*='challenges.cloudflare.com/turnstile/v']").len() > 0 { Some("embedded") } else { None }
+}
+fn pass_cloudflare(id: String, plan: BrowserPlan) throws BrowserError {
+  const end = uptime() + plan.timeout
+  const to = page_state(id).to
+  while true {
+    still_time(end)
+    until_scraped(id, uptime() + 5000, p => is_quiet(p))
+    const kind = cloudflare_in(scrape_html(to))? ?> { Some(k) => k, None => return }
+    if kind == "non-interactive" {
+      while scrape_html(to).contains(CHECKING) {
+        still_time(end)
+        sleep(1000)
+        until_complete(to, plan.timeout)
+      }
+      return
+    }
+    const inside = kind == "embedded"
+    while !inside && scrape_html(to).contains("Verifying you are human.") { still_time(end); sleep(500) }
+    let box = question_box(to)
+    while box.there && !inside && box.at == None { still_time(end); sleep(500); box = question_box(to) }
+    if box.at == None {
+      if !scrape_html(to).contains(CHECKING) { return }
+      box = { there: box.there, at: last_box(to, if inside { "#cf_turnstile div, #cf-turnstile div, .turnstile>div>div" } else { ".main-content p+div>div>div" }) }
+    }
+    const at = box.at ?> { Some(a) => a, None => throw failed("TypeError: 'NoneType' object is not subscriptable") }
+    press_slowly(to, at.x + float(random_int(26, 28)), at.y + float(random_int(25, 27)))
+    until_scraped(id, uptime() + plan.timeout, p => is_quiet(p))
+    let looks = 0
+    while !inside && looks < 100 && scrape_html(to).contains(CHECKING) { looks += 1; sleep(100) }
+    until_complete(to, plan.timeout)
+    if !scrape_html(to).contains(CHECKING) { return }
+  }
+}
+fn still_time(end: Int) throws BrowserError { if uptime() >= end { throw failed(NOT_PASSED) } }
+fn until_complete(to: Target, within: Int) throws BrowserError {
+  const end = uptime() + within
+  while scrape_says(to, "document.readyState === 'complete'") != true {
+    if uptime() >= end { throw failed("Timeout while waiting for page load state") }
+    sleep(100)
+  }
+}
+fn press_slowly(to: Target, x: Float, y: Float) throws BrowserError {
+  scrape_cdp(to, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y })
+  scrape_cdp(to, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 })
+  sleep(random_int(100, 200))
+  scrape_cdp(to, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 })
+}
+type BoxCorner = { x: Float, y: Float }
+/// The frame with the question, and where it is when it can be seen.
+fn question_box(to: Target): { there: Bool, at: BoxCorner? } throws BrowserError {
+  const tree = scrape_cdp(to, "Page.getFrameTree").get("frameTree").or({})
+  const frame = question_frame(tree) ?> { Some(f) => f, None => return { there: false, at: None } }
+  const owner = cdp_try(to, "DOM.getFrameOwner", { frameId: frame }).then(o => o.get("backendNodeId"))
+  const model = owner.then(n => cdp_try(to, "DOM.getBoxModel", { backendNodeId: n })).then(m => m.get("model")).then(m => m.get("border"))
+  return { there: true, at: model.then(b => corner(b)) }
+}
+fn question_frame(tree: Json): String? throws Never {
+  const f = tree.get("frame").or({})
+  if words(f, "url").matches("^https?://challenges\\.cloudflare\\.com/cdn-cgi/challenge-platform/") { return Some(words(f, "id")) }
+  for c in list_in(tree, "childFrames") { question_frame(c) ?> { Some(id) => return Some(id), None => {} } }
+  return None
+}
+fn corner(quad: Json): BoxCorner? {
+  const n = quad.items().map(x => x.float()).compact()
+  if n.len() != 8 { return None }
+  const xs = [n[0], n[2], n[4], n[6]]
+  const ys = [n[1], n[3], n[5], n[7]]
+  const spot = BoxCorner { x: xs.min()?, y: ys.min()? }
+  return if xs.max()? > spot.x && ys.max()? > spot.y { Some(spot) } else { None }
+}
+fn last_box(to: Target, selector: String): BoxCorner? throws BrowserError {
+  const s: Json = selector
+  const b = scrape_says(to, "(()=>{const e=[...document.querySelectorAll(${s.text()})].at(-1);if(!e)return null;const r=e.getBoundingClientRect();return{x:r.x,y:r.y,w:r.width,h:r.height}})()")
+  return if b != null && number(b, "w") > 0.0 && number(b, "h") > 0.0 { Some({ x: number(b, "x"), y: number(b, "y") }) } else { None }
+}
+
+test "the frame of Cloudflare's question" {
+  const tree: Json = { frame: { id: "1", url: "https://e.com" }, childFrames: [{ frame: { id: "2", url: "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x" } }] }
+  expect question_frame(tree) == Some("2")
+  expect corner([1, 2, 5, 2, 5, 9, 1, 9]) == Some(BoxCorner { x: 1.0, y: 2.0 }) && corner([1, 2, 1, 2, 1, 9, 1, 9]) == None
+  expect cloudflare_in("<script src='https://challenges.cloudflare.com/turnstile/v0/api.js'></script>") == Some("embedded") && cloudflare_in("<p>x") == None
+  expect page_charset("text/plain; charset='latin1'") == Some("latin1")
+}

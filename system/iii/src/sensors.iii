@@ -1,0 +1,139 @@
+// Temperatures and fans: `/sys/class/hwmon`, and `/sys/class/thermal` when no chip there is the processor's. The processor's
+// sensor comes first, as `cpu`. What belongs to a GPU is named after it: `gpu:card1`, `gpu:card1.junction`.
+
+/// A temperature or a fan. `place` is its file in `/sys`, and `most` the limit that it says itself, in °C.
+type Sensor = { id: String, label: String, most: Float?, place: String }
+type Chip = { name: String, at: String, hwmon: String }
+type Input = { n: Int, label: String?, place: String }
+type ChipName = { id: String, label: String }
+
+fn chip_kind(chip: String): ChipName = chip ?> {
+  "k10temp" | "zenpower" | "coretemp" | "cpu_thermal" | "cpu-thermal" => { id: "cpu", label: "CPU" }
+  "nvme" => { id: "nvme", label: "NVMe" }
+  "amdgpu" | "radeon" | "nouveau" => { id: "gpu", label: "GPU" }
+  "spd5118" | "jc42" | "ee1004" => { id: "memory", label: "Memory" }
+  "acpitz" => { id: "acpi", label: "ACPI" }
+  c if c.starts_with("iwlwifi") => { id: "wifi", label: "Wi-Fi" }
+  c if c.matches("^(asus|nct|it8|gigabyte|dell|thinkpad)") => { id: "board", label: "Board" }
+  c => { id: c, label: c }
+}
+/// The chip of a desktop board lists a place for each fan, whether or not one is plugged in.
+fn lists_empty_fans(chip: String): Bool = chip.matches("^(nct|it8|f71|w83|asusec|gigabyte)")
+/// The labels of the processor's own input on a chip, the best first.
+fn cpu_labels(chip: String): String[] = chip ?> {
+  "k10temp" | "zenpower" => ["Tdie", "Tctl"]
+  "coretemp" => ["Package id 0"]
+  _ => []
+}
+fn slug(text: String): String = text.lower().replace_match("[^a-z0-9]+", "-").replace_match("^-|-$", "")
+
+fn chips(): Chip[] = names_in(Sys.at("class/hwmon"))
+  .map(h => text_of(Sys.at("class/hwmon/${h}/name")).map(name => Chip { name, at: "class/hwmon/${h}", hwmon: h })).compact()
+  .sorted_by(c => number_after(c.hwmon, "hwmon").or(4294967295))
+
+/// The files `temp<n>_input` or `fan<n>_input` of a chip, by number.
+fn inputs(c: Chip, kind: String): Input[] = names_in(Sys.at(c.at)).filter(f => f.ends_with("_input"))
+  .map(f => number_after(f.before("_input"), kind)).compact().sorted()
+  .map(n => Input { n, label: text_of(Sys.at("${c.at}/${kind}${n}_label")).filter(l => l != ""), place: "${c.at}/${kind}${n}_input" })
+
+/// The graphics card of each chip that belongs to one: `hwmon6` is `card1`'s.
+fn cards_by_chip(): Map<String, String> {
+  let found: Map<String, String> = map()
+  for card in names_in(Sys.at("class/drm")).filter(n => number_after(n, "card").is_some()) {
+    for chip in names_in(Sys.at("class/drm/${card}/device/hwmon")) { if !found.has(chip) { found.set(chip, card) } }
+  }
+  return found
+}
+
+/// What the inputs of each chip are called. Chips of one kind are counted, and the label has a number only when more than one of
+/// them has such an input.
+fn chip_names(all: Chip[], has: Bool[]): ChipName[] = all.indexed().map(c => {
+  const kind = chip_kind(c.value.name)
+  const same = all.indexed().filter(o => chip_kind(o.value.name).id == kind.id)
+  const before = same.count(o => o.index < c.index)
+  const rank = same.count(o => o.index <= c.index && has[o.index])
+  return { id: "${kind.id}${before}", label: if same.count(o => has[o.index]) > 1 { "${kind.label} ${rank}" } else { kind.label } }
+})
+fn input_id(card: String?, first: Bool, single: Bool, chip: String, name: String): String {
+  return card ?> {
+    Some(c) => if first { "gpu:${c}" } else { "gpu:${c}.${slug(name)}" }
+    None => if single { chip } else { "${chip}-${slug(name)}" }
+  }
+}
+
+fn with_label(what: String, label: String?): String = label.map(l => "${what} (${l})").or(what)
+fn limit(place: String): Float? = number_of(Sys.at(place)).map(r => float(r) / 1000.0).filter(c => c > 0.0 && c <= 150.0)
+fn temperature(place: String): Float? = degrees(number_of(Sys.at(place)))
+/// Some drivers say 65535 or more for a fan that they can't read.
+fn speed(place: String): Float? = count_of(Sys.at(place)).filter(r => r < 65535).map(r => float(r))
+
+const CPU_ZONES = ["x86_pkg_temp", "cpu-thermal", "cpu_thermal", "cpu0-thermal", "soc-thermal", "soc_thermal"]
+fn cpu_zone(): Sensor? {
+  const zones = names_in(Sys.at("class/thermal")).filter(z => z.starts_with("thermal_zone")).sorted()
+    .map(z => ({ kind: text_of(Sys.at("class/thermal/${z}/type")).or(""), place: "class/thermal/${z}/temp" }))
+  return CPU_ZONES.map(k => zones.find(z => z.kind == k)).compact().first()
+    .map(z => Sensor { id: "cpu", label: "CPU (${z.kind})", most: None, place: z.place })
+}
+
+/// The sensors that say a likely temperature now. The processor's is kept whatever it says.
+fn find_temps(): Sensor[] {
+  const all = chips()
+  const ins = all.map(c => inputs(c, "temp"))
+  const names = chip_names(all, ins.map(i => !i.is_empty()))
+  const cards = cards_by_chip()
+  let cpu: Sensor? = None
+  let found: Sensor[] = []
+  for c in all.indexed() {
+    const chip = c.value
+    const composite = ins[c.index].filter(i => i.label == Some("Composite"))
+    const here = if chip.name == "nvme" && !composite.is_empty() { composite } else { ins[c.index] }
+    const name = names[c.index]
+    let own: Int? = None
+    if cpu == None {
+      own = cpu_labels(chip.name).map(l => here.find_index(i => i.label == Some(l))).compact().first()
+      if own == None && !here.is_empty() && (chip.name == "cpu_thermal" || chip.name == "cpu-thermal") { own = Some(0) }
+    }
+    for i in here.indexed() {
+      const input = i.value
+      const what = input.label.or("temp${input.n}")
+      const most = ["crit", "max"].map(l => limit("${chip.at}/temp${input.n}_${l}")).compact().first()
+      if own == Some(i.index) {
+        cpu = Some(Sensor { id: "cpu", label: with_label("CPU", input.label), most, place: input.place })
+      } else if temperature(input.place).is_some() {
+        found.push(Sensor { id: input_id(cards.get(chip.hwmon), i.index == 0, here.len() == 1, name.id, what), label: with_label(name.label, input.label), most, place: input.place })
+      }
+    }
+  }
+  if cpu == None { cpu = cpu_zone() }
+  return cpu.map(s => [s]).or([]).concat(found)
+}
+/// The fans that say how fast they turn. A board's fan that stands still is taken for a place without one.
+fn find_fans(): Sensor[] {
+  const all = chips()
+  const ins = all.map(c => inputs(c, "fan"))
+  const names = chip_names(all, ins.map(i => !i.is_empty()))
+  const cards = cards_by_chip()
+  let found: Sensor[] = []
+  for c in all.indexed() {
+    const here = ins[c.index]
+    const name = names[c.index]
+    for i in here.indexed() {
+      const input = i.value
+      const now_ = speed(input.place)
+      if now_ == None || (now_ == Some(0.0) && lists_empty_fans(c.value.name)) { continue }
+      const label = input.label.map(l => "${name.label} (${l})").or(if here.len() == 1 { "${name.label} fan" } else { "${name.label} fan ${input.n}" })
+      found.push(Sensor { id: input_id(cards.get(c.value.hwmon), i.index == 0, here.len() == 1, name.id, input.label.or("fan${input.n}")), label, most: None, place: input.place })
+    }
+  }
+  return found
+}
+
+test "chips of one kind are counted" {
+  const all = ["nvme", "spd5118", "spd5118", "jc42"].indexed().map(n => Chip { name: n.value, at: "", hwmon: "hwmon${n.index}" })
+  const names = chip_names(all, [true, true, false, true])
+  expect names.map(n => n.id) == ["nvme0", "memory0", "memory1", "memory2"]
+  expect names.map(n => n.label).contains("Memory 2") && names[0].label == "NVMe"
+  expect input_id(Some("card1"), true, false, "gpu0", "edge") == "gpu:card1"
+  expect input_id(Some("card1"), false, false, "gpu0", "junction") == "gpu:card1.junction"
+  expect input_id(None, false, false, "cpu0", "Tccd1 (a)") == "cpu0-tccd1-a"
+}

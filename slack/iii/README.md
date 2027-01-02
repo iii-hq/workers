@@ -13,9 +13,7 @@ iiic test .
 - The `slack::*` functions take the arguments that the Rust worker describes, and refuse others. There, any other argument went
   on to Slack. `slack::call` takes every method with every argument.
 - The answers of Slack are typed as JSON, and not as `ok` with more fields beside it.
-- `POST /slack/events` and `POST /slack/interactions` are observed all the time. While the settings do not ask for them, they
-  answer 404. In the Rust worker the routes come and go.
-- Settings count within a second: a WebSocket for other settings closes then.
+- A WebSocket for other settings closes within a second.
 - Slack's machines are named in `SLACK_HOSTS`. A proxy of the environment must be in it too, or in `SLACK_PLAIN_HOSTS` when it
   speaks without TLS. The stand-in for Slack on this machine takes `SLACK_ALLOW_LOOPBACK_API=1` and its port in
   `SLACK_PLAIN_HOSTS`.

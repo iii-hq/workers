@@ -43,6 +43,7 @@ fn put_catalog(functions: FunctionDescriptor[], all_ids: Set<String>?) {
   const print = print_of(functions)
   if print == old.print && ids == old.all_ids { return }
   CatalogNow.set("", { functions, generation: if print == old.print { old.generation } else { old.generation + 1 }, all_ids: ids, print, changes: old.changes + 1 })
+  look_around() with { wait: false }
 }
 
 /// Which contracts are read again. `EveryContract`: what was known stays where a reading fails.

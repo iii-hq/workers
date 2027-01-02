@@ -1,0 +1,238 @@
+// What a check found: iii cloud's plan, the checks here and the run here.
+
+enum Source {
+  CloudPlan "cloud_plan"
+  CheckHere "check_here"
+}
+enum Severity {
+  Block "block"
+  Warn "warn"
+  Info "info"
+}
+enum Owner {
+  Agent "agent"
+  Person "person"
+  /// Info only: nothing to do.
+  Nobody "none"
+}
+type Excerpt = {
+  start_line: Int,
+  lines: String[],
+}
+type Problem = {
+  /// sha1(source, code, file, line), stable across checks.
+  id: String,
+  source: Source,
+  code: String,
+  cloud_code: String?,
+  severity: Severity,
+  owner: Owner,
+  title: String,
+  detail: String?,
+  file: String?,
+  line: Int?,
+  excerpt: Excerpt?,
+  fix: String?,
+  /// The person skipped its name for now (`values::skip`).
+  /// `EMPTY_DEFAULT_VARIABLE` then has severity `info`; `SECRET_MISSING` stays `block`.
+  skipped: Bool = false,
+  /// The variable a value problem is about (`SECRET_MISSING`, `EMPTY_DEFAULT_VARIABLE`,
+  /// `LOCAL_VARIABLE_UNSET`), as the problem itself knows it.
+  variable: String?,
+}
+enum PlanStatus {
+  Clean "clean"
+  Blocked "blocked"
+  NotPushed "not_pushed"
+  CommitNotPlanned "commit_not_planned"
+  Unavailable "unavailable"
+}
+type ResourceConfirmation = {
+  kind: String,
+  alias: String,
+  binding: String?,
+  tier: String?,
+}
+type OverrideConfirmation = {
+  setting: String,
+  console: Json,
+  file: Json,
+}
+type Confirmations = {
+  resources: ResourceConfirmation[],
+  overrides: OverrideConfirmation[],
+}
+type PlanPart = {
+  status: PlanStatus,
+  fingerprint: String?,
+  digest: String?,
+  blocking: Int,
+  warnings: Int,
+  /// The plan stops at its first blocking step: more may follow.
+  at_least: Bool,
+  confirmations: Confirmations,
+  web_candidates: Json?,
+  error: WorkerError?,
+  /// What the plan runs: its workers and machine groups. Null without a plan.
+  summary: PlanSummary?,
+}
+type PlanSummary = {
+  workers: Int,
+  /// The groups' names, in the plan's order.
+  groups: String[],
+}
+type HerePart = {
+  problems: Int,
+  iii_version: String?,
+  /// Absent in records of releases before it was recorded.
+  accepts_cloud_block: Bool = false,
+}
+enum StageName {
+  Install "install"
+  Build "build"
+  Release "release"
+  ComposeUp "compose_up"
+  Workers "workers"
+  Routes "routes"
+  Healthcheck "healthcheck"
+}
+enum StageStatus {
+  Pending "pending"
+  Running "running"
+  Passed "passed"
+  Failed "failed"
+  Skipped "skipped"
+}
+type Stage = {
+  name: StageName,
+  status: StageStatus,
+  detail: String?,
+  duration_ms: Int?,
+}
+enum RunStatus {
+  Running "running"
+  Passed "passed"
+  Failed "failed"
+}
+type WorkerCount = {
+  ready: Int,
+  total: Int,
+}
+type RouteCount = {
+  count: Int,
+  prefix: String?,
+}
+type HealthResult = {
+  path: String,
+  status: Int?,
+}
+type RunError = {
+  stage: StageName,
+  code: String,
+  message: String,
+  /// Whose the failure is (`run_code_owner`): the agent fixes it, the person must, or the run was
+  /// cut short. Set whenever the check is stored.
+  owner: RunOwner?,
+  /// The worker would not send this failure to the agent now: the person has a blocking problem
+  /// open (a missing value fails the run too), so it is theirs first.
+  withheld: Bool = false,
+}
+type WaitingOn = {
+  /// The containers that have not connected.
+  containers: String[],
+  /// When the wait was noticed (RFC 3339).
+  since: String,
+}
+type Run = {
+  id: String,
+  check_id: String,
+  commit: String,
+  engine: String,
+  status: RunStatus,
+  started_at: String,
+  finished_at: String?,
+  stages: Stage[],
+  workers: WorkerCount,
+  routes: RouteCount,
+  healthcheck: HealthResult?,
+  not_covered: String[],
+  log_tail: String[],
+  error: RunError?,
+  /// A run of an earlier check answered this one (passed, or failed and not run since):
+  /// nothing ran again.
+  reused: Bool = false,
+  /// The workers stage has gone a minute with no new worker: who it waits for.
+  /// The run is still `running`; null otherwise.
+  waiting_on: WaitingOn?,
+  /// The tracked files the run rewrote and the worker put back as committed when it ended
+  /// (at most 500; their rewritten versions are kept in the run's `left/` folder).
+  restored: String[] = [],
+  /// The untracked files the run created, moved out of the copy into the run's `left/` folder
+  /// when it ended (at most 500).
+  moved: String[] = [],
+  /// The run's whole redacted log, an absolute path (`log_tail` is only 40 diagnostic lines).
+  log_path: String?,
+  /// The copies under this run's `left/` were written with the run's secret values replaced.
+  /// Absent (an older run): `check::read` refuses its kept files.
+  left_redacted: Bool = false,
+}
+type Check = {
+  id: String,
+  environment_id: String,
+  commit: String,
+  /// The environment branch's head when checked.
+  base: String,
+  checked_at: String,
+  duration_ms: Int,
+  plan: PlanPart,
+  here: HerePart,
+  /// Cloud plan first, then the checks here.
+  problems: Problem[],
+  run: Run?,
+  ready: Bool,
+  /// `is_deployable`: the plan accepts it and no check here blocks it, the run-only ones
+  /// aside. Kept in step with `ready`, so the page never recomputes it.
+  deployable: Bool = false,
+  report: String,
+  /// The compose file it was checked with, from the repository root. When it
+  /// is not the environment's, deploying this check switches the environment to it.
+  manifest: String?,
+  /// The hand-off whose agent asked for it; null for the page's own checks.
+  handoff_id: String?,
+  /// The commits of `base..commit`, newest first, at most 50. Empty when the
+  /// base was not read or the commit is not on this machine.
+  commits: CommitLine[] = [],
+}
+/// A check in short, for the page's history (`Status.checks`); the whole
+/// record is `iii-cloud::check::get {id}`.
+type CheckSummary = {
+  id: String,
+  environment_id: String,
+  commit: String,
+  checked_at: String,
+  /// The plan and the checks here; a run's time is in its stages.
+  duration_ms: Int,
+  ready: Bool,
+  /// The problems someone acts on (owner `agent` or `person`).
+  problems: Int,
+  handoff_id: String?,
+  manifest: String?,
+}
+/// Which value of a console override the person keeps.
+enum OverrideChoice {
+  /// The file's value wins at deploy (what the deploy does already).
+  File "file"
+  /// The console's value is kept, which takes a change to the file.
+  Console "console"
+}
+/// Whose a failed run is.
+enum RunOwner {
+  /// The person stopped it (`RUN_CANCELLED`): nothing to fix and nothing to send.
+  Replaced "replaced"
+  /// The agent fixes it in the worktree.
+  Agent "agent"
+  /// The person's: Docker, a tool, the iii binary, or a decision about the routes.
+  Person "person"
+  /// Nobody's fault: the run was cut short; run it again.
+  Interrupted "interrupted"
+}

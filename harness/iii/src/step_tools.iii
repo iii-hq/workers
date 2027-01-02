@@ -1,0 +1,67 @@
+// The tools that a model gets in a step. `decision`: every function that the turn may call, which the hooks see; the model gets
+// them only when the turn shows functions as they are.
+
+type StepTools = { decision: AgentFunction[], sent: AgentFunction[], names: NativeNames }
+fn step_tools(r: TurnRecord, policy: CompiledPolicy, functions: FunctionDescriptor[], strategy: OutputStrategy): StepTools throws HarnessError {
+  const expose = expose_of(r)
+  const all = concrete_tools(r, policy, functions, expose)
+  const own = [
+    if config.descriptions.agent_writes.or(true) && offers(policy, SET_DESCRIPTION_ID) { Some(description_tool()) } else { None },
+    if permits_own(r.options.functions, TODO_ID) { Some(todo_tool()) } else { None },
+  ].compact()
+  const named_ = all.tools.filter(t => !is_bookkeeping(t.name))
+  // Under any policy: they read the one conversation that this side chat is of.
+  const submits = consult_tools(r).concat([submit_tool(strategy)].compact())
+  if expose != Native { return { decision: named_, sent: [agent_call_schema(r.options.response_language)].concat(own).concat(submits), names: all.names } }
+  if named_.is_empty() { log.warn("native exposure matched no registry functions; only harness-owned tools are offered this turn", { session_id: r.session_id }) }
+  const decision = named_.concat(own).sorted_by(t => t.name)
+  return { decision, sent: decision.concat(submits), names: all.names }
+}
+
+type NamedTools = { tools: AgentFunction[], names: NativeNames }
+/// A function of this worker's own namespace has its id as its name. Of the same id in other namespaces, each gets a name of its own, or none
+/// when the model calls through `agent_call`. Functions that the turn got without being told of them as tools are left out.
+fn concrete_tools(r: TurnRecord, policy: CompiledPolicy, functions: FunctionDescriptor[], expose: ExposeMode): NamedTools {
+  let tools = native_control_tools(r.options.functions)
+  let taken = tools.map(t => t.name).concat(r.dispatch_only_functions)
+  let names: NativeNames = map()
+  const offered = functions.filter(d => offers_in(policy, d.namespace, d.function_id) && !r.dispatch_only_functions.contains(d.function_id))
+  for d in offered.filter(d => is_implicit(d)) {
+    if taken.contains(d.function_id) { continue }
+    taken.push(d.function_id)
+    tools.push(tool_of(d, d.function_id, d.description.or("")))
+  }
+  for d in offered.filter(d => !is_implicit(d)).sorted_by(d => d.function_id).sorted_by(d => d.namespace) {
+    if expose == AgentCall && taken.contains(d.function_id) { continue }
+    const name = if expose == Native { native_tool_name(d.namespace, d.function_id, taken) } else { d.function_id }
+    if expose == Native { names.set(name, [d.namespace, d.function_id]) }
+    taken.push(name)
+    tools.push(tool_of(d, name, "Runs in namespace `${d.namespace}`. ${d.description.or("")}"))
+  }
+  return { tools: tools.sorted_by(t => t.name), names }
+}
+fn is_implicit(d: FunctionDescriptor): Bool = d.namespace == resolve_namespace(d.function_id)
+fn tool_of(d: FunctionDescriptor, name: String, description: String): AgentFunction = { name, description, parameters: d.parameters.or({ type: "object" }), execution_mode: Some("sequential") }
+
+const MOST_TOOL_NAME = 64
+/// `namespace::id`, or the start of it with a hash behind when it is too long or taken. On the wire `::` is `__`, so names are compared like that.
+fn native_tool_name(namespace: String, id: String, taken: String[]): String {
+  const base = "${namespace.replace_match("[^A-Za-z0-9-]", _ => "-")}::${id}"
+  const on_wire = taken.map(t => t.replace("::", "__"))
+  if base.len() <= MOST_TOOL_NAME && !on_wire.contains(base.replace("::", "__")) { return base }
+  const head = first_bytes(base, 55).replace_match(":+$", _ => "")
+  let salt = 0
+  while true {
+    const seed = if salt == 0 { "${namespace}/${id}" } else { "${namespace}/${id}/${salt}" }
+    const name = "${head}-${seed.sha256().hex().take(8)}"
+    if !on_wire.contains(name.replace("::", "__")) { return name }
+    salt += 1
+  }
+}
+
+test "a function of another namespace has a name of its own" {
+  expect native_tool_name("lap top", "shell::exec", []) == "lap-top::shell::exec"
+  const second = native_tool_name("lap-top", "shell::exec", ["lap-top::shell::exec"])
+  expect second.starts_with("lap-top::shell::exec-") && second.len() == 29
+  expect native_tool_name("n", "a::${"b".repeat(80)}", []).len() == 64
+}

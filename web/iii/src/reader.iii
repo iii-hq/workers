@@ -38,8 +38,11 @@ fn is_for_reader(p: Asked): Bool {
 }
 /// How long the reader has of the caller's time; None when that is too little to ask it.
 fn reading_time(timeout: Int): Int? = Some(timeout - min(max(timeout / 4, LEAST_RESERVE), MOST_RESERVE)).filter(ms => ms >= LEAST_READING + READER_SLACK)
+/// What the call to the reader carries. It goes along with every call that follows from it, through other workers and queues.
+const MARK = "iii.web.page_reader"
 /// Whether the call comes from the reader's own work: its requests are for us, not for itself.
 fn comes_from(worker: String): Bool {
+  if baggage(MARK) != None { return true }
   const c = caller() ?> { Some(c) => c, None => { return false } }
   return is_of(worker, c.worker_name, c.function_id) || (c.parent ?> { Some(up) => is_of(worker, up.worker_name, up.function_id), None => false })
 }
@@ -66,7 +69,7 @@ fn asked_reader(p: Asked, url: Web, worker: String, within: Int, began: Int): Re
     url: url_text({ ..url, fragment: None }), format: name_of(p.format.or(Markdown)), method: "GET", timeout_ms: within - READER_SLACK, max_bytes: size_for(p),
     headers: if p.headers.len() > 0 { Some(p.headers) } else { None }, offset: p.offset, fresh: if p.fresh && p.offset.or(0) == 0 { Some(true) } else { None },
   }
-  const said: Told = call(id, payload) with { timeout: within } ?> {
+  const said: Told = call(id, payload) with { timeout: within, baggage: { "iii.web.page_reader": worker } } ?> {
     Ok(j) => Reply { json: j }
     Err(e) => NoReply { code: e.code.lower(), message: e.message }
   }

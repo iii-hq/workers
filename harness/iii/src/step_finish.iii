@@ -1,0 +1,171 @@
+// The second half of a step: what the reply means for the turn. The caller holds the session.
+
+/// Replies in a row that were cut before they said anything, after which the turn still goes on.
+const MOST_LENGTH_CUTS = 2
+
+/// Takes in what others wrote to the record while the model answered: a stop, a send, a change of what may be called.
+fn after_reply(q: ReadyStep, g: Generated_): StepDone throws HarnessError execution { in_order } {
+  using t = turn(g.record.session_id) then t.give()
+  const stored = get_turn_unhydrated(g.record.session_id)
+  const mine = stored.filter(s => s.turn_id == g.record.turn_id) ?> { Some(s) => with_writes_of(g.record, s), None => g.record }
+  const filtered = with_filter_of(mine, stored.then(s => s.options.skill_context))
+  const stopped = stored.map(s => s.abort).or(false)
+  return finish_step({ ..filtered, abort: filtered.abort || stopped }, q.strategy, g.outcome, false)
+}
+fn with_writes_of(r: TurnRecord, stored: TurnRecord): TurnRecord = {
+  ..r, stopped_at: later_of(r.stopped_at, stored.stopped_at), written_at: later_of(r.written_at, stored.written_at), sends: stored.sends,
+  options: { ..r.options, functions: stored.options.functions }, functions_acknowledged: stored.functions_acknowledged,
+  fired_observers: r.fired_observers.concat(stored.fired_observers).unique(),
+}
+fn with_filter_of(r: TurnRecord, stored: SkillContext?): TurnRecord {
+  const filter = stored ?> { Some(s) => s.filter, None => { return r } }
+  return { ..r, options: { ..r.options, skill_context: r.options.skill_context.map(c => { ..c, filter }) } }
+}
+
+/// `replayed`: a stored reply that was counted when it came.
+fn finish_step(turn_: TurnRecord, strategy: OutputStrategy, o: ChatOutcome, replayed: Bool): StepDone throws HarnessError execution { in_order } {
+  const m = o.message
+  const counted_: TurnRecord = if replayed { turn_ } else { { ..turn_, turn_count: turn_.turn_count + 1 } }
+  if counted_.abort || m.stop_reason == Some(Aborted) { return finalize_cancelled({ ..counted_, abort: true }, "cancelled") }
+  if is_native_json(strategy) && !counted_.native_json_refused && refused_as_invalid(o) {
+    log.info("the provider refused the JSON schema; retrying with submit_result", { session_id: turn_.session_id, turn_id: turn_.turn_id })
+    return advance({ ..counted_, native_json_refused: true, turn_count: max(counted_.turn_count - 1, 0) })
+  }
+  if !o.ok { return after_failure(counted_, o) }
+  const r = streak_ended(counted_)
+  const cut = cut_before_reply(m)
+  const s = read_reply(r, strategy, m)
+  const known: TurnRecord = { ..r, length_cuts: if cut { r.length_cuts } else { 0 }, kept_reply: kept_beside(r, s, strategy) }
+  if s.calls.is_empty() && s.submit == None { return without_calls(known, strategy, m, cut) }
+  const ran = if s.calls.is_empty() { went_on(known) } else { ran_calls(known, strategy, s, m) }
+  if ran.stopped { return finalize_cancelled(ran.record, "cancelled") }
+  return after_calls(ran.record, strategy, s, m)
+}
+fn is_native_json(s: OutputStrategy): Bool = s ?> { ByProvider => true, _ => false }
+fn is_submitting(s: OutputStrategy): Bool = s ?> { BySubmitting => true, _ => false }
+
+// ── calls
+
+type ReadReply = { calls: PlannedCall[], submit: PlannedCall?, text: String, has_text: Bool, ends: Bool }
+fn read_reply(r: TurnRecord, strategy: OutputStrategy, m: Message): ReadReply {
+  const planned = plan_calls(m, expose_of(r))
+  const all = if expose_of(r) == Native { with_native_names(planned, r.native_names) } else { planned }
+  const calls = all.filter(c => !c.submits)
+  const submit = all.find(c => c.submits)
+  const has_text = has_reply_text(m.content)
+  const ends = ends_on_reply(calls.map(c => NamedCall { function_id: c.function_id, arguments: c.arguments }), has_text, submit != None) && !is_submitting(strategy)
+  return { calls, submit, text: joined(m.content), has_text, ends }
+}
+/// A text beside a description is the answer of the turn if the next step adds nothing. Any other call makes it an old one.
+fn kept_beside(r: TurnRecord, s: ReadReply, strategy: OutputStrategy): String? {
+  const only_notes = s.calls.all(c => is_bookkeeping(c.function_id))
+  if s.calls.is_empty() || !s.has_text && only_notes { return r.kept_reply }
+  return if !s.ends && strategy == AsText && s.submit == None && s.has_text && only_notes { Some(s.text) } else { None }
+}
+fn ran_calls(r: TurnRecord, strategy: OutputStrategy, s: ReadReply, m: Message): CallsRun throws HarnessError execution { in_order } {
+  write_phase(r, "running tools")
+  return run_calls(r, { calls: s.calls, content: m.content, stop_reason: m.stop_reason.or(StopReason::End), has_contract: strategy != AsText })
+}
+fn after_calls(r: TurnRecord, strategy: OutputStrategy, s: ReadReply, m: Message): StepDone throws HarnessError execution { in_order } {
+  if r.calls.values().any(c => c.state == Pending) {
+    const parked: TurnRecord = { ..r, status: TurnStatus::AwaitingFunctions, updated_at: now() }
+    put_turn(parked)
+    write_phase(parked, PARKED_PHASE)
+    return step_done(parked)
+  }
+  s.submit ?> { Some(c) => { return submitted(r, strategy, c) }, None => {} }
+  const asked_ = r.ask_step == Some(r.step)
+  if (asked_ || s.ends) && !is_steered(r) { return end_by_contract(r, strategy, m) }
+  return advance(r)
+}
+/// Somebody wrote meanwhile, and the model has to read it.
+fn is_steered(r: TurnRecord): Bool throws HarnessError = has_user_after(r) || has_queued(r.session_id)
+fn without_calls(r: TurnRecord, strategy: OutputStrategy, m: Message, cut: Bool): StepDone throws HarnessError execution { in_order } {
+  if is_steered(r) { return advance({ ..r, kept_reply: None }) }
+  if cut && strategy == AsText && r.length_cuts < MOST_LENGTH_CUTS {
+    const n = as_notice(LENGTH_CUT_KIND, LENGTH_CUT_NOTICE)
+    append_custom(r.session_id, MODEL_NOTICE, notice_data(n.kind, n.message), length_cut_entry_id(r.turn_id, r.step), Some(origin_of(r.turn_id)))
+    return advance({ ..r, length_cuts: r.length_cuts + 1 })
+  }
+  return end_by_contract(r, strategy, m)
+}
+
+// ── the result
+
+fn submitted(r: TurnRecord, strategy: OutputStrategy, c: PlannedCall): StepDone throws HarnessError execution { in_order } {
+  const misfit = misfit_of(c.arguments, schema_in(strategy))
+  append_result(r, c.id, c.function_id, { content: [said(misfit.or("result recorded"))], is_error: misfit != None, details: null }, {})
+  const next: TurnRecord = { ..r, function_contract_ledger: with_contract_updates(r.function_contract_ledger, c.id, no_updates()) }
+  return misfit ?> { None => end_checked(next, c.arguments), Some(why) => ask_again(next, why, c.arguments, None) }
+}
+/// The reply made no call: its text is the result, or must hold it.
+fn end_by_contract(r: TurnRecord, strategy: OutputStrategy, m: Message): StepDone throws HarnessError {
+  const last = joined(m.content)
+  const text = if last.trim() == "" { r.kept_reply.or(last) } else { last }
+  const next: TurnRecord = { ..r, kept_reply: None }
+  return strategy ?> {
+    AsText => end_checked(next, text)
+    ByProvider { schema } => json_result(text) ?> {
+      Good { value } => misfit_of(value, Some(schema)) ?> { None => end_checked(next, value), Some(why) => ask_again(next, why, text, None) }
+      Bad { why } => ask_again(next, why, text, None)
+    }
+    BySubmitting => ask_again(next, "this turn must produce its result by calling submit_result; no submit_result call was made", text, None)
+  }
+}
+/// The validators have the last word.
+fn end_checked(r: TurnRecord, value: Json): StepDone throws HarnessError execution { in_order } {
+  return run_post_turn(r, r.step, value) ?> { None => finalize_completed(r, Some(value)), Some(no) => ask_again(r, no.reason, value, no.prompt) }
+}
+/// `prompt`: the words of a validator, in place of ours.
+fn ask_again(r: TurnRecord, why: String, value: Json, prompt: String?): StepDone throws HarnessError execution { in_order } {
+  if r.validation_retries >= r.options.max_validation_retries { return finalize_failed({ ..r, result: Some(value) }, why, contract_failure()) }
+  const attempt = r.validation_retries + 1
+  const text = prompt.or("Your previous result was not accepted: ${why}. Please provide a corrected result that satisfies the required output contract.")
+  append_message(r.session_id, user_message(text), Some(validation_nudge_entry_id(r.turn_id, attempt)), None, Some({ turn_id: r.turn_id, validation: true }))
+  return advance({ ..r, validation_retries: attempt })
+}
+
+// ── a reply that failed
+
+fn after_failure(turn_: TurnRecord, o: ChatOutcome): StepDone throws HarnessError execution { in_order } {
+  const m = o.message
+  const e: ChatError = o.error.or({
+    message: "The provider rejected this request.", detail: Some("generation failed"), kind: m.error_kind, retryable: retryable(m.error_kind, m.error_details), error_details: m.error_details,
+  })
+  const trouble = generation_failure(Some(e), m.error_kind, filled(m.provider), filled(m.model))
+  const partial = partial_result(m)
+  const r: TurnRecord = if partial == None { turn_ } else { { ..turn_, result: partial } }
+  return if may_resume(trouble.retryable, r) { resume_later(with_resume_spent(r), e, trouble, has_content(m)) } else { finalize_failed(r, e.message, trouble) }
+}
+/// The next step waits in the background, and keeps neither the queue nor the session busy. A stop ends the pause.
+fn resume_later(r: TurnRecord, e: ChatError, f: TurnTrouble, has_partial: Bool): StepDone throws HarnessError execution { in_order } {
+  const most = r.options.max_transient_resumes
+  recovery_row(r, "recovering", {
+    status: "recovering", summary: "${if has_partial { "Resuming from partial output" } else { "Retrying from the conversation" }} (${r.transient_resumes}/${most}).",
+    reason: e.message, detail: e.detail.or(e.message), code: f.code, class: failure_class(f), provider: or_null(if f.provider == None { r.options.provider } else { f.provider }),
+    model: f.model.or(r.options.model), phase: "generation", attempt: r.transient_resumes, max_attempts: most, partial_result_available: r.result != None, timestamp: now(),
+  })
+  if has_partial { append_resume_nudge(r.session_id, r.turn_id, r.transient_resumes_total, e.message) }
+  const next: TurnRecord = { ..r, step: r.step + 1, status: TurnStatus::Running, updated_at: now() }
+  put_turn(next)
+  const pause = resume_pause(r.transient_resumes)
+  write_phase(next, "retrying in ${pause / 1000} s")
+  enqueue_after(next, pause) with { wait: false }
+  return step_goes_on(next)
+}
+fn enqueue_after(r: TurnRecord, pause: Int) execution { in_order } {
+  using bell = hung_up("resume ${short_uuid()}") then put_away(bell)
+  ring_on_stop(r.turn_id, bell)
+  if !is_fired(r.turn_id) { nap(bell, uptime() + pause) }
+  no_ring(r.turn_id)
+  enqueue_step(r, r.step) ?> { Ok(_) => {}, Err(e) => log.warn("could not enqueue the resumed step", { session_id: r.session_id, turn_id: r.turn_id, error: e.message }) }
+}
+fn streak_ended(r: TurnRecord): TurnRecord {
+  if r.transient_resumes == 0 { return r }
+  const over_ = with_streak_over(r)
+  recovery_row(over_, "recovered", {
+    status: "recovered", summary: "Generation recovered after transient interruption (${r.transient_resumes}/${r.options.max_transient_resumes}).", phase: "generation",
+    attempt: r.transient_resumes, max_attempts: r.options.max_transient_resumes, partial_result_available: r.result != None, timestamp: now(),
+  })
+  return over_
+}

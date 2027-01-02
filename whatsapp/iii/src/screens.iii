@@ -16,5 +16,5 @@ ade::ui::asset { kind: "style", path: "whatsapp/styles.css" } ~> ui_content
 
 test "the page is there" {
   expect ui_content("whatsapp/page.js").content != "" && ui_content("whatsapp/styles.css").content_type == "text/css; charset=utf-8"
-  expect ui_content("../page.js") throws Plain
+  expect ui_content("../page.js") throws Uncoded
 }

@@ -1,0 +1,10 @@
+Done, in iii/src: limits*, asks* (with needs_you and its approvals), subagents* (own ones, those and the turns of other harnesses, ask::open, turn::report), budget, usage, usage_daily,
+ledger, titles, context_* (but context_items), sidechat* (also those that consult: source, mask, translate, judge, talk), metrics (with link-card).
+Checked with stand-ins only: sh /tmp/h3/loop.sh; python3 /tmp/h3/all.py; $IIIC test /tmp/h3/a (78 tests). python3 /tmp/h3/locks.py in src looks for a session lock taken twice.
+sidechat_translate was compared with all cases of tests/side-chat-corpus (450, all the same), sidechat_mask with the cases of the original's tests.
+Nothing ran against an engine.
+
+Left, in this order:
+  1. src/usage_report.rs: the topic harness:usage.
+  2. metadata { internal } of the event child-report.
+  3. A check of the real folder, once observers.iii:434 is solved.

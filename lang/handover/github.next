@@ -1,0 +1,2 @@
+Done: gh through shell::program::run; the webhook store over `database` (never run with a real one); the four sources with `observe(..)`.
+Left: `smaller` in src/media.iii (pictures need a stream of bytes to hand over).

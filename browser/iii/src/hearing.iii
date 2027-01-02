@@ -9,6 +9,7 @@ const MOST_PICKED = 400
 fn shortened(s: String, most: Int): String = if s.len() <= most { s } else { "${s.take(most)}… [truncated]" }
 
 fn heard(from: Target, method: String, p: Json) {
+  if from.line.starts_with("scraper ") { heard_scraper(from, method, p); return }
   const id = Named.get("${from.line} ${from.session}") ?> {
     Some(id) => id
     None => {

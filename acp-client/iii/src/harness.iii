@@ -105,7 +105,7 @@ fn agent_steer(
 ): Steered {
   const m = message.or(None).or(null)
   if session_id == "" || turn_id == "" || user_entry_id == "" { return { accepted: false, reason: "missing session, turn or entry ids" } }
-  if has_files(m, false) { return { accepted: false, reason: "a message with files attached waits for a turn of its own" } }
+  if has_files(m) { return { accepted: false, reason: "a message with files attached waits for a turn of its own" } }
   let blocks = plain_blocks(m, false)
   if blocks.all(b => words(b, "text").or("").trim() == "") { return { accepted: false, reason: "the message is empty" } }
   if may_be_command(first_text(m)) { return { accepted: false, reason: "a slash command runs as a turn of its own" } }
@@ -160,21 +160,36 @@ fn agent_adopt(
   return answer
 }
 fn adopt_now(e: Entry, session: String, id: String, cwd: String, history: Bool): Json throws Trouble {
+  let loaded: Loaded? = None
+  if history {
+    // Checked before the agent starts, and once more below, when nobody else can adopt.
+    const before = taken_elsewhere(e, session, id)
+    before ?> { Some(no) => { return no }, None => {} }
+    loaded = Some(if Knowns.get(e.key).map(k => !k.caps.load_session).or(false) { CannotLoad } else { load_history(e, id, cwd) })
+  }
   // Two imports of one agent session at once would both pass the check.
   using t = turn("acp adopt") then t.give()
-  // Any row counts: a release clears the session and the turn, and keeps the row.
-  if Convs.get(session) != None || load_row(session) != None { return has_started(e.name) }
-  if continued_elsewhere(e.key, id, session) { return no_adopt("in_use", "Another chat already continues this ${e.name} session.") }
+  const taken = taken_elsewhere(e, session, id)
+  taken ?> { Some(no) => { return no }, None => {} }
+  const answer: Json = loaded ?> {
+    None => { status: "adopted" }
+    Some(CannotLoad) => copied("none", 0, None)
+    Some(NoReplay { why }) => { log.warn("acp-client: the agent could not load a session's earlier messages", { agent: e.key, session_id: session, why }); copied("failed", 0, None) }
+    Some(Replayed { h }) => write_history(session, e.name, h)
+  }
   save_row({ ..empty_row(), session_id: session, agent: e.key, fingerprint: fingerprint(e), cwd, acp_session_id: Some(id), adopted: true })
-  if !history { return { status: "adopted" } }
-  // Stands for the copy of the earlier messages, which is not written yet: said as a copy that failed, as the chat has none.
-  log.warn("acp-client: the earlier messages of an adopted session are not copied yet; ${session} starts without them")
-  return { status: "adopted", history: "failed", messages: 0 }
+  return answer
 }
-fn continued_elsewhere(key: String, id: String, except: String): Bool throws Trouble {
+fn taken_elsewhere(e: Entry, session: String, id: String): Json? throws Trouble {
+  // Any row counts: a release clears the session and the turn, and keeps the row.
+  if Convs.get(session) != None || load_row(session) != None { return Some(has_started(e.name)) }
+  const in_use_ = continued_elsewhere(e.key, id, Some(session))
+  return if in_use_ { Some(no_adopt("in_use", "Another chat already continues this ${e.name} session.")) } else { None }
+}
+fn continued_elsewhere(key: String, id: String, except: String?): Bool throws Trouble {
   for v in ask("state::list", { scope: SESSION_SCOPE }, 10000).items() {
     const r = row_from(v) ?> { Some(r) => r, None => continue }
-    if r.session_id == except || r.agent != key || r.acp_session_id != Some(id) { continue }
+    if Some(r.session_id) == except || r.agent != key || r.acp_session_id != Some(id) { continue }
     if ask("session::get", { session_id: r.session_id }, 10000) != null { return true }
   }
   return false

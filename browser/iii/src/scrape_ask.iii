@@ -1,0 +1,187 @@
+// How a page is asked for in a browser of its own.
+
+enum SelectorState { Attached "attached", Detached "detached", Visible "visible", Hidden "hidden" }
+type BrowserAsk = {
+  headless: Bool?,
+  network_idle: Bool?,
+  load_dom: Bool?,
+  timeout: Float?,
+  wait: Float?,
+  wait_selector: String?,
+  wait_selector_state: SelectorState?,
+  disable_resources: Bool?,
+  block_ads: Bool?,
+  blocked_domains: String[]?,
+  proxy: String?,
+  useragent: String?,
+  cookies: Json?,
+  extra_headers: Map<String, String>?,
+  google_search: Bool?,
+  capture_xhr: String?,
+  locale: String?,
+  timezone_id: String?,
+  dns_over_https: Bool?,
+  extra_flags: String[]?,
+  max_pages: Int?,
+  retries: Int?,
+  retry_delay: Float?,
+  real_chrome: Bool?,
+  cdp_url: String?,
+  solve_cloudflare: Bool?,
+  block_webrtc: Bool?,
+  hide_canvas: Bool?,
+  allow_webgl: Bool?,
+  ..
+}
+type ProxyLogin = { user: String, password: String }
+/// The same with its defaults, checked. Times in milliseconds.
+type BrowserPlan = {
+  headless: Bool,
+  idle: Bool,
+  load_dom: Bool,
+  timeout: Int,
+  wait: Int,
+  selector: String?,
+  state: SelectorState,
+  disable_resources: Bool,
+  block_ads: Bool,
+  blocked: Set<String>,
+  proxy: String?,
+  login: ProxyLogin?,
+  user_agent: String?,
+  cookies: Json[],
+  headers: Map<String, String>,
+  referrer: String,
+  capture: Pattern?,
+  locale: String?,
+  timezone: String?,
+  dns_over_https: Bool,
+  flags: String[],
+  tries: Int,
+  pause: Int,
+  cdp_url: String?,
+  real_chrome: Bool,
+  block_webrtc: Bool,
+  hide_canvas: Bool,
+  webgl: Bool,
+  cloudflare: Bool,
+  /// What robots.txt says of each origin, where it counts.
+  robots: Map<String, Robots>?,
+}
+const SCRAPE_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
+const WRONG = "Invalid argument type:"
+
+/// The settings say what a call leaves out. The usual proxy counts only in compat mode, for safe mode refuses each one.
+fn with_defaults(a: BrowserAsk): BrowserAsk {
+  const d = scraping().defaults.or({})
+  return { ..a, headless: Some(a.headless.or(d.headless.or(true))), network_idle: Some(a.network_idle.or(d.network_idle.or(false))), proxy: a.proxy ?> { Some(p) => Some(p), None => if is_safe() { None } else { d.proxy } } }
+}
+fn browser_plan(a: BrowserAsk): BrowserPlan throws BrowserError {
+  const most = max(int(config.max_timeout_ms), 1)
+  const cloudflare = a.solve_cloudflare.or(false)
+  const timeout = at_least_zero(a.timeout, "timeout", 30000.0)
+  const proxy = scrape_proxy(given(a.proxy))
+  at_least_zero(a.retry_delay, "retry_delay", 1.0)
+  within_bounds(a.max_pages, "max_pages", 1, 50)
+  return {
+    headless: a.headless.or(true), idle: a.network_idle.or(false), load_dom: a.load_dom.or(true),
+    timeout: min(int(min(if cloudflare { max(timeout, 60000.0) } else { timeout }, 1000000000.0)), most), wait: min(int(min(at_least_zero(a.wait, "wait", 0.0), 1000000000.0)), most),
+    selector: a.wait_selector, state: a.wait_selector_state.or(Attached), disable_resources: a.disable_resources.or(false), block_ads: a.block_ads.or(false), blocked: set(a.blocked_domains.or([])),
+    proxy: proxy.map(p => p.server), login: proxy.then(p => p.login), user_agent: given(a.useragent), cookies: scrape_cookies(a.cookies), headers: a.extra_headers.or(map()),
+    referrer: if a.google_search.or(true) && !a.extra_headers.or(map()).keys().any(k => k.lower() == "referer") { "https://www.google.com/" } else { "" },
+    capture: given(a.capture_xhr).then(c => c.pattern()), locale: given(a.locale), timezone: given(a.timezone_id), dns_over_https: a.dns_over_https.or(false), flags: a.extra_flags.or([]),
+    tries: within_bounds(a.retries, "retries", 3, 10), pause: int(min(a.retry_delay.or(1.0), 60.0) * 1000.0), cdp_url: cdp_place(given(a.cdp_url)), real_chrome: a.real_chrome.or(false),
+    block_webrtc: a.block_webrtc.or(false), hide_canvas: a.hide_canvas.or(false), webgl: a.allow_webgl.or(true), cloudflare, robots: None,
+  }
+}
+fn at_least_zero(x: Float?, name: String, usual: Float): Float throws BrowserError {
+  const n = x.or(usual)
+  return if n < 0.0 { throw failed("${WRONG} Expected `float` >= 0.0 - at `$.${name}`") } else { n }
+}
+fn within_bounds(x: Int?, name: String, usual: Int, most: Int): Int throws BrowserError {
+  const n = x.or(usual)
+  if n < 1 { throw failed("${WRONG} Expected `int` >= 1 - at `$.${name}`") }
+  return if n > most { throw failed("${WRONG} Expected `int` <= ${most} - at `$.${name}`") } else { n }
+}
+fn cdp_place(url: String?): String? throws BrowserError {
+  const u = url ?> { Some(u) => u, None => return None }
+  if !u.matches(r"^wss?://") { throw failed("${WRONG} CDP URL must use 'ws://' or 'wss://' scheme") }
+  if u.matches(r"^wss?://(?:[/?#]|$)") { throw failed("${WRONG} Invalid hostname for the CDP URL") }
+  return Some(u)
+}
+fn scrape_proxy(text: String?): { server: String, login: ProxyLogin? }? throws BrowserError {
+  const t = text ?> { Some(t) => t, None => return None }
+  const m = t.find_match(r"^(?<scheme>https?|socks[45])://(?:(?<user>[^:@/]*)(?::(?<password>[^@/]*))?@)?(?<place>[^@/?#\s]+)/?$") ?> { Some(m) => m, None => throw failed("${WRONG} Invalid proxy string!") }
+  const login = ProxyLogin { user: m.user.or(""), password: m.password.or("") }
+  return Some({ server: "${m.scheme}://${m.place}", login: if login.user == "" && login.password == "" { None } else { Some(login) } })
+}
+/// As Playwright takes them: a list of records.
+fn scrape_cookies(given_ones: Json?): Json[] throws BrowserError {
+  const j = given_ones.filter(c => c != null) ?> { Some(j) => j, None => return [] }
+  if !j.text().starts_with("[") { throw failed("${WRONG} Expected `array | null`, got `${kind_of(j)}` - at `$.cookies`") }
+  return j.items().indexed().map(c => {
+    if !c.value.text().starts_with("{") { throw failed("${WRONG} Expected `object`, got `${kind_of(c.value)}` - at `$.cookies[${c.index}]`") }
+    let out: Map<String, Json> = map()
+    for f in c.value.read<Map<String, Json>>().or(map()).entries() { if cookie_field_fits(f.key, f.value, c.index) { out.set(f.key, f.value) } }
+    const cookie: Json = out
+    return cookie
+  })
+}
+fn cookie_field_fits(name: String, v: Json, i: Int): Bool throws BrowserError {
+  const want = name ?> {
+    "name" | "value" => "str"
+    "url" | "domain" | "path" | "partitionKey" | "sameSite" => "str | null"
+    "expires" => "float | null"
+    "httpOnly" | "secure" => "bool | null"
+    _ => return false
+  }
+  const fits = v == null || (if want.starts_with("str") { v.string() != None } else if want.starts_with("float") { v.float() != None } else { v.bool() != None })
+  if !fits { throw failed("${WRONG} Expected `${want}`, got `${kind_of(v)}` - at `$.cookies[${i}].${name}`") }
+  if name == "sameSite" && v != null && !["Lax", "None", "Strict"].contains(plain_value(v)) { throw failed("${WRONG} Invalid enum value '${plain_value(v)}' - at `$.cookies[${i}].sameSite`") }
+  return true
+}
+fn kind_of(v: Json): String = if v == null { "null" } else if v.bool() != None { "bool" } else if v.string() != None { "str" } else if v.text().starts_with("[") { "array" } else if v.text().starts_with("{") { "object" } else if v.int() != None { "int" } else { "float" }
+
+/// What only compat mode allows: safe mode says so, and never leaves it out in silence.
+fn allow_plan(p: BrowserPlan) throws BrowserError {
+  if !is_safe() { return }
+  const refused = [{ name: "proxy", on: p.proxy != None }, { name: "cdp_url", on: p.cdp_url != None }, { name: "dns_over_https", on: p.dns_over_https }, { name: "extra_flags", on: p.flags.len() > 0 }, { name: "real_chrome", on: p.real_chrome }].filter(r => r.on).map(r => r.name)
+  if refused.len() > 0 { throw failed("${refused.join(", ")} require browser.scrapling.security_mode=compat") }
+}
+
+// ── how its Chromium starts
+
+const FIRST_ARGS = ["no-pings", "no-first-run", "disable-infobars", "disable-breakpad", "no-service-autorun", "homepage=about:blank", "password-store=basic", "disable-hang-monitor", "no-default-browser-check", "disable-session-crashed-bubble", "disable-search-engine-choice-screen"]
+const ALL_ARGS = embed("texts/scrape_args.json").json()
+fn args_named(name: String): String[] = ALL_ARGS.then(a => a.get(name)).then(l => l.read<String[]>()).or([])
+
+fn scrape_args(p: BrowserPlan, stealth: Bool, profile: String, gate: String?): String[] {
+  let out = args_named(if stealth { "patchright" } else { "playwright" })
+  if p.headless { out = out.concat(["headless", "hide-scrollbars", "mute-audio", "blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4"]) }
+  out.push("no-sandbox")
+  out = out.concat(FIRST_ARGS)
+  // Flags of the caller stand in the place of the ones that hide the browser.
+  if p.flags.len() == 0 && stealth {
+    out = out.concat(args_named("stealth"))
+    if p.block_webrtc { out = out.concat(["webrtc-ip-handling-policy=disable_non_proxied_udp", "force-webrtc-ip-handling-policy"]) }
+    if !p.webgl { out = out.concat(["disable-webgl", "disable-webgl-image-chromium", "disable-webgl2"]) }
+    if p.hide_canvas { out.push("fingerprinting-canvas-image-data-noise") }
+  }
+  let all = out.map(a => "--${a}").concat(p.flags)
+  if p.dns_over_https { all.push("--dns-over-https-templates=https://cloudflare-dns.com/dns-query") }
+  const through = gate ?> { Some(g) => Some(g), None => p.proxy }
+  through ?> { Some(t) => { all = all.concat(["--proxy-server=${t}", "--proxy-bypass-list=<-loopback>"]) }, None => {} }
+  if gate != None { all = all.concat(["--disable-quic", "--force-webrtc-ip-handling-policy", "--webrtc-ip-handling-policy=disable_non_proxied_udp"]) }
+  return all.concat(["--user-data-dir=${profile}", "--remote-debugging-port=0", "about:blank"])
+}
+
+test "what a scraping browser may be asked for" {
+  const p = browser_plan({ retries: Some(2), timeout: Some(999999.0), proxy: Some("http://u:p@1.2.3.4:80") })
+  expect p.timeout == 120000 && p.proxy == Some("http://1.2.3.4:80") && p.login.map(l => l.password) == Some("p")
+  expect allow_plan(p) throws Failed
+  expect browser_plan({ retries: Some(11) }) throws Failed
+  expect browser_plan({ cookies: Some({ a: 1 }) }) throws Failed
+  expect browser_plan({ cookies: Some([{ name: "a", value: "b", sameSite: "Lax", other: 1 }]) }).cookies.len() == 1
+  const safe = scrape_args(browser_plan(BrowserAsk {}), true, "/p", Some("http://127.0.0.1:9"))
+  expect safe.contains("--proxy-server=http://127.0.0.1:9") && safe.contains("--proxy-bypass-list=<-loopback>") && safe.contains("--disable-quic") && safe.contains("--test-type")
+}

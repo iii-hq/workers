@@ -1,0 +1,189 @@
+// Claude Code's accounts as tmux tells them, in the shape of every family. A sign-in in tmux's lists carries its page's link: none of these is ever logged.
+
+const TMUX_USAGE = "tmux::usage::read"
+const TMUX_LOGIN_START = "tmux::accounts::login_start"
+const TMUX_PANE_ACCOUNT = "tmux::panes::account"
+/// The id of Claude Code's built-in account, and of a family's one account.
+const BUILTIN_ACCOUNT = "default"
+/// tmux's word for "the default account, whichever it is".
+const DEFAULT_ACCOUNT = "global"
+
+type ClaudeLimit = { used_percent: Float = 0.0, resets_at_ms: Whole?, reset_since_read: Bool = false, .. }
+type ClaudeModelLimit = { name: String, limit: ClaudeLimit, .. }
+type ClaudeExtra = { enabled: Bool = false, used_percent: Float?, .. }
+type ClaudeUsage = {
+  five_hour: ClaudeLimit?, week: ClaudeLimit?, week_opus: ClaudeLimit?, week_sonnet: ClaudeLimit?, week_models: ClaudeModelLimit[] = [],
+  extra: ClaudeExtra?, as_of_ms: Whole = 0, error: String?, ..
+}
+/// `sign_in_refused`: Anthropic refused its renewal. An older tmux does not say it.
+type ClaudeAccount = {
+  id: String, name: String = "", color: String = "", dir_display: String?, is_default: Bool = false, email: String?, organization: String?, plan: String?,
+  tier: String?, signed_in: Bool = false, token_expired: Bool = false, sign_in_refused: Bool = false, shared: String[] = [], panes: Whole = 0, usage: ClaudeUsage?, ..
+}
+type ClaudeLoginError = { code: String = "", message: String = "", .. }
+/// `landed_on`, with `done`: the account that has the sign-in. `unreadable`, with `failed`: somebody signed in, and tmux can't tell on which account.
+type ClaudeLogin = {
+  login_id: String, account: String, state: String, url: String = "", expires_at_ms: Whole = 0, browser: String?, email: String?, error: ClaudeLoginError?,
+  landed_on: String?, unreadable: Bool = false, ..
+}
+/// Signed in, and nobody can tell as which account: done, and no failure.
+fn is_unplaced(l: ClaudeLogin): Bool = l.state == "failed" && l.unreadable
+/// What `tmux::accounts::list` answers, and its feed has as `usage.claude`.
+type ClaudeSnapshot = {
+  available: Bool = false, global: String = "", runs_as_root: Bool = false, accounts: ClaudeAccount[] = [], rules: Json?, suggestion: Json?, last_switch: Json?,
+  global_history: Json[] = [], pending_global: Json?, switch_delay_s: U32 = 0, logins: ClaudeLogin[] = [], ..
+}
+fn claude_account(s: ClaudeSnapshot, id: String): ClaudeAccount? = s.accounts.find(a => a.id == id)
+fn claude_login(s: ClaudeSnapshot, login_id: String): ClaudeLogin? = s.logins.find(l => l.login_id == login_id)
+/// Whether a sign-in could not be read, which looks signed out. On macOS the login Keychain has them all: one tells for every account.
+fn has_unreadable(s: ClaudeSnapshot): Bool = s.accounts.any(a => a.usage.then(u => u.error) == Some("unreadable"))
+/// The account that a switch waits to make the default.
+fn pending_account(s: ClaudeSnapshot): String? = s.pending_global.then(p => p.text_at("account"))
+fn read_claude(): ClaudeSnapshot throws HarnessError {
+  const v = ask_tmux(TMUX_LIST, {}, ACCOUNTS_MS)
+  return fitting(v.read<ClaudeSnapshot>(), TMUX_LIST)
+}
+
+type CodexCredits = { balance: String = "", unlimited: Bool = false, .. }
+/// Codex's usage, as tmux reads it while no worker holds Codex's accounts.
+type CodexUsage = { plan: String?, five_hour: ClaudeLimit?, week: ClaudeLimit?, credits: CodexCredits?, as_of_ms: Whole = 0, .. }
+/// What `tmux::usage::read` answers, and the feed has as `usage`.
+type TmuxReading = { claude: ClaudeSnapshot?, codex: CodexUsage?, .. }
+
+// ── usage
+
+fn usage_window(kind: WindowKind, model: String?, l: ClaudeLimit): UsageWindow =
+  { kind, model, used_percent: min(max(l.used_percent, 0.0), 100.0), resets_at_ms: Some(l.resets_at_ms), reset_since_read: if l.reset_since_read { Some(true) } else { None } }
+fn headline_windows(five_hour: ClaudeLimit?, week: ClaudeLimit?): UsageWindow[] =
+  [five_hour.map(l => usage_window(FiveHours, None, l)), week.map(l => usage_window(OneWeek, None, l))].compact()
+fn usage_error(code: String): UsageError = code ?> {
+  "rate_limited" => { code: UsageRateLimited, message: "Anthropic asked to wait before reading the usage again." }
+  "unauthorized" => { code: UsageUnauthorized, message: "Anthropic refused this account's sign-in for the usage." }
+  "network" => { code: UsageNetwork, message: "Anthropic could not be reached." }
+  "token_expired" => { code: UsageTokenExpired, message: "The account's sign-in expired." }
+  "not_signed_in" => { code: UsageNotSignedIn, message: "The account is not signed in." }
+  _ => { code: UsageUnreadable, message: "The usage could not be read." }
+}
+/// The five hours, the week, then one week for each model: the older two fields only when the list is empty.
+fn claude_usage(u: ClaudeUsage): AccountUsage {
+  const models = if u.week_models.is_empty() {
+    [u.week_opus.map(l => usage_window(OneWeek, Some("Opus"), l)), u.week_sonnet.map(l => usage_window(OneWeek, Some("Sonnet"), l))].compact()
+  } else { u.week_models.map(m => usage_window(OneWeek, Some(m.name), m.limit)) }
+  return {
+    as_of_ms: u.as_of_ms, windows: headline_windows(u.five_hour, u.week).concat(models), extra: u.extra.map(x => { enabled: x.enabled, used_percent: x.used_percent }),
+    error: u.error.map(e => usage_error(e)),
+  }
+}
+fn codex_usage(u: CodexUsage): AccountUsage =
+  { as_of_ms: u.as_of_ms, windows: headline_windows(u.five_hour, u.week), plan: u.plan, credits: u.credits.map(c => { balance: c.balance, unlimited: c.unlimited }) }
+/// A headline window is full, and its reset is still ahead.
+fn is_at_limit(u: AccountUsage?, at: Int): Bool = u.map(u => u.windows.any(w =>
+  w.model == None && w.group == None && w.used_percent >= 100.0 && w.reset_since_read != Some(true) && w.resets_at_ms.or(None).map(r => r > at).or(false))).or(false)
+fn account_state(signed_in: Bool, refused_: Bool, usage: AccountUsage?, at: Int): AccountState =
+  if !signed_in { SignedOut } else if refused_ { NeedsSignIn } else if is_at_limit(usage, at) { AccountAtLimit } else { AccountOk }
+
+// ── accounts and families
+
+fn shown_account(a: ClaudeAccount, conversations: Int, at: Int): Account {
+  const usage = a.usage.map(u => claude_usage(u))
+  return {
+    id: a.id, name: a.name, color: a.color, builtin: a.is_default || a.id == BUILTIN_ACCOUNT, email: a.email, organization: a.organization, plan: a.plan, tier: a.tier,
+    state: account_state(a.signed_in, a.sign_in_refused, usage, at), token_expired: if a.token_expired { Some(true) } else { None }, usage: Some(usage),
+    used_by: { conversations: Whole(conversations), windows: a.panes }, folder: a.dir_display, shared: Some(a.shared),
+  }
+}
+fn login_state(state: String): SignInState = state ?> { "checking" => SignChecking, "done" => SignDone, "failed" => SignFailed, "expired" => SignExpired, _ => SignWaiting }
+fn login_summary(l: ClaudeLogin): SignInSummary = { login_id: l.login_id, account: l.account, shape: PasteCode, state: login_state(l.state), expires_at_ms: l.expires_at_ms }
+
+/// What of the family does not depend on tmux's answer. `windows`: this tmux can pin a window. `sign_in`: it can sign an account in.
+type ClaudeFrame = { runs: String[], windows: Bool = false, sign_in: Bool = false }
+fn claude_frame(f: ClaudeFrame): AccountFamily = {
+  id: CLAUDE_CODE, name: "Claude Code", owner: "tmux", state: FamilyInstall, runs: f.runs, multi: true, sign_in: if f.sign_in { [PasteCode] } else { [] },
+  can: can_nothing(), default: Some(None), revision: 0, accounts: [], sign_ins: [],
+}
+fn without_tmux(f: ClaudeFrame): AccountFamily = { ..claude_frame(f), detail: Some("Claude Code's accounts need the tmux worker, which is not on this engine.") }
+/// The family when whoever holds it failed to answer.
+fn failing_family(f: AccountFamily, why: Told): AccountFamily = { ..f, state: FamilyUnavailable, detail: Some(why.message), error: Some({ code: why.code, message: why.message }) }
+fn claude_can(f: ClaudeFrame): Can = {
+  add: f.sign_in, set_default: true, update: true, remove: true, sign_out: false, rules: true, usage: true,
+  pin: if f.windows { [PinsConversation, PinsProject, PinsWindow] } else { [PinsConversation, PinsProject] },
+}
+fn map_in(j: Json?): Map<String, Json>? = j.filter(x => is_object(x)).map(x => fields_of(x))
+fn claude_family(s: ClaudeSnapshot, f: ClaudeFrame, counts: AccountCounts, at: Int): AccountFamily {
+  const state = if !s.available { FamilyInstall } else if s.accounts.any(a => a.signed_in) { FamilyReady } else { FamilySignIn }
+  return {
+    ..claude_frame(f), state, detail: if s.available { None } else { Some("Claude Code is not installed on the engine's computer.") },
+    can: if s.available { claude_can(f) } else { can_nothing() }, default: Some(if s.global == "" { None } else { Some(s.global) }),
+    accounts: s.accounts.map(a => shown_account(a, on_account(counts, a.id), at)), sign_ins: s.logins.map(l => login_summary(l)),
+    switch: Some({ delay_s: s.switch_delay_s, pending: map_in(s.pending_global), last: map_in(s.last_switch), history: s.global_history.map(h => fields_of(h)) }),
+    rules: map_in(s.rules), suggestion: map_in(s.suggestion), runs_as_root: Some(s.runs_as_root),
+  }
+}
+fn codex_frame(runs: String[]): AccountFamily = { ..claude_frame({ runs }), id: "codex", name: "Codex", multi: false, sign_in: [] }
+/// Codex's usage as tmux reads it, on the family's one account.
+fn codex_family(u: CodexUsage, runs: String[], at: Int): AccountFamily {
+  const usage = codex_usage(u)
+  return {
+    ..codex_frame(runs), state: FamilyReady, can: { ..can_nothing(), usage: true }, default: Some(Some(BUILTIN_ACCOUNT)),
+    accounts: [{
+      id: BUILTIN_ACCOUNT, name: "Codex", color: "blue", builtin: true, plan: usage.plan, state: account_state(true, false, Some(usage), at), usage: Some(Some(usage)),
+      used_by: { conversations: 0, windows: 0 },
+    }],
+  }
+}
+
+// ── windows
+
+/// For `tmux::panes::account`: None inherits, `global` follows the default account even inside a pinned project.
+fn pane_account_payload(pane: String, account: String?): Json = account ?> {
+  None => { pane, account: DEFAULT_ACCOUNT, over_project: false }
+  Some("global") => { pane, account: DEFAULT_ACCOUNT, over_project: true }
+  Some(id) => { pane, account: id }
+}
+type PaneSeen = { pane: Json, window: Json, session: Json }
+fn panes_in(sessions: Json): PaneSeen[] =
+  sessions.items_at("sessions").flat_map(s => s.items_at("windows").flat_map(w => w.items_at("panes").map(p => { pane: p, window: w, session: s })))
+fn has_pane(sessions: Json, pane: String): Bool = panes_in(sessions).any(p => p.pane.text_at("id") == Some(pane))
+type WindowPin = { pane: String, name: String, folder: String?, session: String?, account: String }
+/// tmux does not say which account a pinned pane is pinned to once its Claude Code ended, so that one is left out; and so is one that its project pins: the
+/// project is the pin.
+fn window_pins(sessions: Json): WindowPin[] = panes_in(sessions).map(p => pin_in(p)).compact()
+fn pin_in(p: PaneSeen): WindowPin? {
+  const claude = p.pane.get("claude")?
+  if claude.text_at("follow") != Some("pinned") || claude.text_at("pinned_by") == Some("project") { return None }
+  const pane = p.pane.text_at("id").filter(t => t != "")?
+  const account = claude.text_at("account").filter(t => t != "")?
+  return Some({
+    pane, account, name: p.window.text_at("name").filter(t => t != "").or(pane), folder: p.pane.text_at("cwd").filter(t => t != ""),
+    session: p.session.text_at("name").filter(t => t != ""),
+  })
+}
+
+test "tmux's accounts in the shape of every family" {
+  const raw: Json = {
+    available: true, global: "a", switch_delay_s: 30, pending_global: { account: "b" }, runs_as_root: false, global_history: [{ at_ms: 1, account: "a" }],
+    accounts: [
+      { id: "a", name: "A", color: "blue", signed_in: true, panes: 2, usage: { five_hour: { used_percent: 120.0, resets_at_ms: 9000 }, week_opus: { used_percent: 5.0 }, as_of_ms: 7, error: "network" } },
+      { id: "default", signed_in: true, sign_in_refused: true }, { id: "c" },
+    ],
+    logins: [{ login_id: "l1", account: "c", state: "waiting_code", url: "https://secret" }],
+  }
+  const s = raw.read<ClaudeSnapshot>()?
+  const counts: AccountCounts = { accounts: map(), families: map(), others: map() }
+  const f = claude_family(s, { runs: ["claude-code"], windows: true, sign_in: true }, counts, 100)
+  expect f.state == FamilyReady && f.accounts.map(a => a.state) == [AccountAtLimit, NeedsSignIn, SignedOut] && f.accounts[1].builtin
+  expect f.accounts[0].usage.or(None).map(u => u.windows.map(w => w.used_percent)) == Some([100.0, 5.0])
+  expect pending_account(s) == Some("b") && f.can.pin.len() == 3
+  const shown: Json = f
+  expect !shown.text().contains("secret") && f.sign_ins.map(x => x.state) == [SignWaiting]
+  expect claude_family({ ..s, available: false }, { runs: [] }, counts, 100).can == can_nothing()
+}
+test "the pins of windows" {
+  const sessions: Json = { sessions: [{ name: "s", windows: [{ name: "w", panes: [
+    { id: "%1", cwd: "/a", claude: { follow: "pinned", account: "a" } }, { id: "%2", claude: { follow: "pinned", pinned_by: "project", account: "a" } },
+    { id: "%3", claude: { follow: "pinned" } }, { id: "%4" },
+  ] }] }] }
+  expect window_pins(sessions) == [{ pane: "%1", name: "w", folder: Some("/a"), session: Some("s"), account: "a" }]
+  expect has_pane(sessions, "%4") && !has_pane(sessions, "%5")
+  expect pane_account_payload("%1", None) == { pane: "%1", account: "global", over_project: false }
+}

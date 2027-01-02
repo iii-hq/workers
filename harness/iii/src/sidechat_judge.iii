@@ -1,0 +1,171 @@
+// What a side chat may do: what the conversation that it consults may do at that moment, asked of the harness that runs it
+// (`<harness>::permissions::check`), for every call. What the harness judged is what runs. A call the conversation would run runs, one
+// it would refuse is refused, and for one it would ask about the person gets a card in the side chat, and the call is held. What the
+// harness has no name for, what is not understood in full and anything it does not answer is a card. A call is judged again when its
+// card is allowed: what the conversation refuses by then does not run. The hooks still judge it after this.
+
+const CONSULT_HOLDER = "harness::side-chat::judge"
+/// `deliver_to` of its cards: the answer comes back here, to no worker.
+const CONSULT_DELIVERS_TO = "harness::side-chat"
+const CHECK_TIMEOUT = 8000
+/// Functions that only tell what iii has: no conversation's rules speak of them.
+const TELLS_OF_III = ["engine::functions::list", "engine::functions::info", "engine::workers::list", "engine::workers::info"]
+/// The functions that "always" may be said of by their name: each only tells what its name says, whatever it is given. For any other,
+/// what a call does is in what it is given, so the person is asked each time, unless the harness offers a rule of its own.
+const REMEMBERED_BY_NAME = [
+  "cron::runs::list", "cron::schedules::get", "cron::schedules::list", "github::issue::list", "github::issue::view", "github::pr::diff",
+  "github::pr::files", "github::pr::list", "github::pr::view", "github::repo::view", "kanban::ticket::get", "kanban::ticket::list",
+]
+
+/// The answer of the check. `decision`: allow, deny or ask. `reads`: it only reads. `rule`: what would allow it from now on. `card`:
+/// for `ask`, as the harness draws its own. `leaves_out`: for a search, files and folders (`…/`). `runs`: the words that must run.
+type Checked = { decision: String, reason: String?, reads: Bool = false, rule: String?, card: Json?, leaves_out: String[] = [], runs: String[]?, .. }
+/// `NeedsYes_`: the harness's card, or none: then it is one of the call itself.
+enum ConsultVerdict { Runs_ { reads: Bool }, Refuses_ { why: String }, NeedsYes_ { card: Json? } }
+type ConsultJudged = { verdict: ConsultVerdict, arguments: Json }
+
+/// Why it can't be told, when it throws.
+fn checked_there(c: ConsultRecord, t: ToolCall): Checked throws HarnessError {
+  const id = "${c.harness}::permissions::check"
+  const answer = call(id, { session_id: c.conversation_id, tool: t.tool, input: t.input, allow: c.allowed.or([]) }) with { timeout: CHECK_TIMEOUT } ?> {
+    Ok(v) => v
+    Err(e) => throw Dependency { why: "${id}: ${in_words(e.code, e.message)}" }
+  }
+  const read = answer.read<Checked>() ?> { Some(r) => r, None => throw Dependency { why: "${id}: ${answer.misread<Checked>().or("unreadable")}" } }
+  if !["allow", "deny", "ask"].contains(read.decision) { throw Dependency { why: "${id}: unknown decision ${quoted(read.decision)}" } }
+  if read.card.map(k => k != null && !is_object(k)).or(false) { throw Dependency { why: "${id}: its card is no record" } }
+  return read
+}
+fn refused_as(why: String, arguments: Json): ConsultJudged = { verdict: Refuses_ { why }, arguments }
+/// What becomes of a call, and the arguments that it runs with when it does.
+fn consult_verdict(c: ConsultRecord, function_id: String, namespace: String, args: Json, root: String?): ConsultJudged {
+  const here = is_here(function_id, namespace)
+  if here && TELLS_OF_III.contains(function_id) { return { verdict: Runs_ { reads: true }, arguments: args } }
+  // Another machine's files and commands are not the conversation's.
+  const said_ = if here { plan_in_their_words(function_id, args, root) } else { NoWords }
+  const plan = said_ ?> {
+    Planned { plan } => plan
+    CantRun { why } => return refused_as(why, args)
+    NoWords => {
+      const allowed = REMEMBERED_BY_NAME.contains(function_id) && c.allowed_functions.or([]).contains(function_name(function_id, namespace))
+      return { verdict: if allowed { Runs_ { reads: false } } else { NeedsYes_ { card: None } }, arguments: args }
+    }
+  }
+  let arguments = plan.arguments
+  let reads = true
+  let asks: Json[] = []
+  for t in plan.calls {
+    const checked = checked_there(c, t) ?> {
+      Ok(k) => k
+      Err(e) => {
+        log.warn("the conversation's harness did not say whether a side chat's call may run; the person is asked", { session_id: c.session_id, error: e.message })
+        asks.push({})
+        continue
+      }
+    }
+    const folder = t.input.text_at("file_path").or("")
+    arguments = leaving_out(function_id, arguments, folder, checked.leaves_out) ?> {
+      Some(a) => a
+      None => return refused_as("The conversation may not read some files in there, and they could not be left out: search a narrower folder.", args)
+    }
+    checked.runs ?> {
+      Some(argv) => {
+        arguments = run_as_judged(function_id, arguments, argv) ?> { Some(a) => a, None => return refused_as("It could not be made to run as the conversation allows it.", args) }
+      }
+      None => {}
+    }
+    if checked.decision == "allow" { reads = reads && checked.reads } else if checked.decision == "deny" {
+      return refused_as(checked.reason.or("${c.name} does not allow this in the conversation."), args)
+    } else {
+      const card = there(checked.card).or({}).without("side_chat_rule")
+      asks.push(checked.rule ?> { Some(rule) => card.and("side_chat_rule", rule), None => card })
+    }
+  }
+  // The harness's card would not show what is not in its words, and of several things it would show one alone.
+  const shown = if plan.sure && asks.len() == 1 { asks.first().filter(k => k.get("plain") != None) } else { None }
+  return { arguments, verdict: if plan.sure && asks.is_empty() { Runs_ { reads } } else { NeedsYes_ { card: shown } } }
+}
+
+/// The judgement of such a side chat, then the hooks. Any other session goes on to them at once. `may_hold` is false where nothing could
+/// be shown to the person: what they would be asked about is then refused.
+fn consult_pre_call(r: TurnRecord, c: PreCall, may_hold: Bool): PreCallOutcome execution { in_order } {
+  const consult = consultation_of(r) ?> {
+    Ok(Some(k)) => k
+    Ok(None) => return run_pre_call(r, c, None)
+    // A session that may be one must not run as one that is not.
+    Err(e) => return PreCallOutcome::Deny { why: e.message }
+  }
+  const j = consult_verdict(consult, c.function_id, c.namespace, c.arguments, r.options.filesystem_root())
+  j.verdict ?> { Refuses_ { why } => { return PreCallOutcome::Deny { why } }, _ => {} }
+  if j.verdict != (Runs_ { reads: true }) {
+    unfinished_words(r) ?> { Some(why) => { return PreCallOutcome::Deny { why } }, None => {} }
+  }
+  const asked = j.verdict ?> { NeedsYes_ { card } => card, _ => return run_pre_call(r, PreCall { ..c, arguments: j.arguments }, None) }
+  if !may_hold { return PreCallOutcome::Deny { why: "The person would have to allow this, and cannot be asked from here." } }
+  return open_consult_card(r, c, asked.or(function_card(c.function_id, c.namespace, j.arguments))) ?> {
+    Ok(_) => PreCallOutcome::Held { held_by: CONSULT_HOLDER, arguments: j.arguments, annotations: map() }
+    Err(e) => PreCallOutcome::Deny { why: "The person would have to allow this, and could not be asked: ${e.message}" }
+  }
+}
+/// The hooks that run when a held call goes on: those after the one that held it, and all of them when this held it, before any hook.
+fn resumes_after(held_by: String): String? = if held_by == CONSULT_HOLDER { None } else { Some(held_by) }
+/// A held call that the person allowed, about to run: what the conversation refuses by now is refused, whoever held it.
+fn consult_release(r: TurnRecord, c: PreCall): Release {
+  const consult = consultation_of(r) ?> {
+    Ok(Some(k)) => k
+    Ok(None) => return Released { arguments: c.arguments }
+    Err(e) => return StillHeld { why: e.message }
+  }
+  const j = consult_verdict(consult, c.function_id, c.namespace, c.arguments, r.options.filesystem_root())
+  return j.verdict ?> { Refuses_ { why } => StillHeld { why }, _ => Released { arguments: j.arguments } }
+}
+
+/// What "always" keeps, when it may be said at all.
+fn kept_by_always(function_id: String, namespace: String, card: Json): Json? {
+  if card.text_at("risk.level") == Some("high") { return None }
+  const rule = card.text_at("side_chat_rule")
+  if card.text_at("kind") != Some("function") { return rule.map(t => { const k: Json = { text: t, plain: t }; k }) }
+  if rule != None || !REMEMBERED_BY_NAME.contains(function_id) { return None }
+  const named_ = function_name(function_id, namespace)
+  return Some({ text: named_, plain: "every call of ${named_}" })
+}
+fn open_consult_card(r: TurnRecord, c: PreCall, card: Json) throws HarnessError = open_card({
+  session_id: r.session_id, turn_id: r.turn_id, call_id: c.call_id, question_id: card_id("sc_", r, c.call_id), card,
+  // What the harness's own card offers (a rule in the conversation) would change the conversation: this one stays in here.
+  always: kept_by_always(c.function_id, c.namespace, card).map(rule => AlwaysChoice { id: "always_side_chat", label: "Always allow in this side chat", scope: "side_chat", offered: "side_chat_only", rule }),
+  asker: "The side chat asks", on_deny: "The side chat goes on without it", deliver_to: CONSULT_DELIVERS_TO,
+})
+/// The person answered: the held call runs, or ends with their no. False: nothing waits for it any more.
+fn consult_answered(e: AskEntry): Bool {
+  const answer = card_answer(e) ?> { Some(a) => a, None => return false }
+  answer.always ?> {
+    Some(rule) => {
+      allow_in_side_chat(e.session_id, e.permission.or({}), rule) ?> {
+        Ok(_) => {}
+        // It still runs this once: the person said yes to it.
+        Err(x) => log.warn("could not keep what the side chat may do", { session_id: e.session_id, error: x.message })
+      }
+    }
+    None => {}
+  }
+  settle_card(e, answer)
+  return true
+}
+fn allow_in_side_chat(session_id: String, permission: Json, rule: String) throws HarnessError {
+  if permission.text_at("kind") == Some("function") { change_consultation(session_id, c => { ..c, allowed_functions: Some(with_one(c.allowed_functions, rule)) }) } else { change_consultation(session_id, c => { ..c, allowed: Some(with_one(c.allowed, rule)) }) }
+}
+fn with_one(list: String[]?, one: String): String[] = list.or([]).concat([one]).unique()
+/// A turn of a side chat ended: its open cards ask about nothing any more.
+fn withdraw_consult_cards(session_id: String, turn_id: String) {
+  consultation(session_id) ?> {
+    Ok(Some(_)) => withdraw_cards(session_id, turn_id, CONSULT_DELIVERS_TO)
+    Ok(None) => {}
+    Err(e) => log.warn("could not tell whether a side chat has open cards", { session_id, error: e.message })
+  }
+}
+
+test "a call held here runs the whole chain when it is released, and always is offered only where it may be" {
+  expect resumes_after(CONSULT_HOLDER) == None && resumes_after("approval::gate") == Some("approval::gate")
+  expect kept_by_always("shell::exec", "a", { kind: "command", side_chat_rule: "Bash(npm test *)" }) == Some({ text: "Bash(npm test *)", plain: "Bash(npm test *)" })
+  expect kept_by_always("shell::exec", "a", { kind: "command", side_chat_rule: "x", risk: { level: "high" } }) == None && kept_by_always("shell::exec", "a", { kind: "function" }) == None
+}

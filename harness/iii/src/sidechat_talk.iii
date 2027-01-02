@@ -1,0 +1,172 @@
+// What a voice talk does with a side chat: it reads a digest to start with, writes down what was said, says when the person stopped
+// speaking, and takes back words that turned out to be half a sentence.
+
+/// How long a call that does more than read waits for the person to stop speaking. The voice worker settles a second after they do.
+const SETTLE_WAIT = 20000
+/// How long a turn that is taken back may take to stop.
+const TAKE_BACK_WAIT = 5000
+const STOP_LOOK = 40
+/// The longest stretch of a talk that is written at once.
+const SAID_BYTES = 16000
+/// The spoken messages whose person has stopped speaking. In this process only: a message settled before a restart is not settled after
+/// it, so its turn asks again rather than act on half a sentence.
+resource SettledWords = memory<Bool>() aside
+
+/// The message that a turn answers and must not act on before the person has finished saying it.
+fn unsettled_words(r: TurnRecord): String? = voice_mark(r.options).filter(m => m.bool_at("settles") == Some(true)).then(m => m.text_at("entry_id"))
+/// Waits until the words that this turn answers are whole. Gives why the call does not run, when they never were or the turn was stopped.
+fn unfinished_words(r: TurnRecord): String? {
+  const entry_id = unsettled_words(r)?
+  const until = uptime() + SETTLE_WAIT
+  while uptime() < until {
+    if SettledWords.get(entry_id) == Some(true) { return None }
+    if is_fired(r.turn_id) { return Some("The person went on speaking: this did not run.") }
+    sleep(STOP_LOOK)
+  }
+  return if SettledWords.get(entry_id) == Some(true) { None } else { Some("The person has not finished speaking: this did not run. Say what you would do, and do it when they say so.") }
+}
+
+/// Internal: how the conversation a side chat consults began and its last messages, word for word with their commands (18 KB at most), for a real-time speech model to start a talk with, as data; with `after` (the `position` of a former answer), one short note of what the conversation got since, `text` null when nothing. A real-time model must have the person's yes before it is given either.
+export fn side_chat_digest as "side-chat::digest"(
+  /// The side chat.
+  session_id: String,
+  after: SourcePosition?,
+  ..
+): {
+  text: String??,
+  /// How far `text` goes; give it back as `after`.
+  position: SourcePosition?,
+  /// The conversation waits for the person's answer on the screen.
+  waits_for_person: Bool,
+  /// The conversation's harness, by name.
+  harness_name: String,
+} throws HarnessError metadata { internal: true } {
+  const c = consulting(session_id)
+  const source = read_consulted(c)
+  const title = session_summary(c.conversation_id).then(s => s.title).or("")
+  const told = after ?> { Some(p) => talk_note(source, p), None => talk_digest(source, title) }
+  const position = told ?> { Some(t) => Some(t.position), None => after }
+  return { text: Some(told.map(t => t.text).filter(t => t != "")), position, waits_for_person: waits(c.conversation_id), harness_name: c.name }
+}
+
+/// The harness of a conversation that takes what is said in it.
+fn own_conversation(session_id: String): String throws HarnessError execution { in_order } {
+  ensure_live(session_id)
+  const s = session_summary(session_id)? ?> { Some(s) => s, None => throw rejected("session/not_found", "This conversation does not exist.", { session_id }) }
+  ensure_writable(metadata_of(s), session_id)
+  return s.harness.filter(h => h != "").or("iii")
+}
+fn turn_runs_now(session_id: String, foreign: Bool): Bool throws HarnessError {
+  if foreign { return get_external(session_id).map(t => !is_over(t.status)).or(false) }
+  return get_turn_unhydrated(session_id).map(t => !is_over(t.status)).or(false)
+}
+/// Internal: write down words of a voice talk in a side chat, the person's or the voice's, without starting a turn. `written: false` while a turn runs: write them again after it. With `own`, in any conversation: one that another harness runs gets them before its next message, for its agent never reads the transcript.
+export fn side_chat_said as "side-chat::said"(
+  /// The side chat.
+  session_id: String,
+  /// The caller's id of these words, letters, digits, `_` and `-`: written once however often they are sent.
+  id: String,
+  by: SaidBy,
+  text: String,
+  /// Who the voice is, as the provider names it (`gpt-live-1.2`, `openai`).
+  model: String?,
+  provider: String?,
+  /// The voice's words tell the answer of this message (the entry id of the message the side chat answered).
+  answers: String?,
+  /// The talk is in a conversation of its own, and not in a side chat of another.
+  own: Bool = false,
+  ..
+): {
+  written: Bool,
+  /// Its entry in the side chat, once written.
+  entry_id: String?,
+} throws HarnessError metadata { internal: true } execution { in_order } {
+  if !own { consulting(session_id) }
+  const words = text.trim()
+  if words == "" || words.len() > SAID_BYTES || !id.matches("^[A-Za-z0-9_-]{1,96}$") || id.contains("\n") {
+    throw InvalidRequest { why: "said takes an `id` of letters, digits, `_` and `-`, and 1 to ${SAID_BYTES} bytes of text" }
+  }
+  return write_said(session_id, { id, by, text: words }, model, provider, answers, own)
+}
+/// Between a turn's steps nothing is written into its transcript: a line between a call and its result would part them.
+fn write_said(session_id: String, line: SaidLine, model: String?, provider: String?, answers: String?, own: Bool): { written: Bool, entry_id: String? } throws HarnessError execution { in_order } {
+  using t = turn(session_id) then t.give()
+  const foreign = own && own_conversation(session_id) != "iii"
+  if turn_runs_now(session_id, foreign) { return { written: false } }
+  const spoken: Json = { by: line.by }
+  const message = if line.by == ByPerson { user_text(line.text) } else {
+    Message { role: Assistant, content: [said(line.text)], stop_reason: Some(StopReason::End), streaming: Some(false), model: Some(model.or("voice")), provider: Some(provider.or("voice")), timestamp: now() }
+  }
+  const origin: Json = { spoken: spoken.also("answers", if line.by == ByVoice { answers } else { None }) }
+  const entry_id = append_message(session_id, message, Some("e_said_${line.id}"), None, Some(origin))
+  // What tells an answer of the agent's is no news to it.
+  if foreign && answers == None { keep_said(session_id, line) }
+  return { written: true, entry_id: Some(entry_id) }
+}
+
+/// Internal: the person stopped speaking after the words of a message sent with `options.voice.settles`: from now on its turn may do what is more than reading, and ask the person for what needs a yes.
+export fn side_chat_settle as "side-chat::settle"(
+  /// The side chat.
+  session_id: String,
+  /// The message, by the `idempotency_key` it was sent with.
+  key: String,
+  ..
+): { settled: Bool } throws HarnessError metadata { internal: true } execution { in_order } {
+  consulting(session_id)
+  // A message that is in here is never taken back.
+  SettledWords.set(idem_user_entry_id(key), true)
+  return { settled: true }
+}
+
+/// Internal: the person went on speaking: the message's turn stops and the message leaves the side chat with what was answered to it, to be sent again whole. `taken: false` once it was settled, or when it joined a turn that ran already.
+export fn side_chat_take_back as "side-chat::take-back"(
+  /// The side chat.
+  session_id: String,
+  /// The message, by the `idempotency_key` it was sent with.
+  key: String,
+  ..
+): { taken: Bool } throws HarnessError metadata { internal: true } execution { in_order } {
+  const entry_id = idem_user_entry_id(key)
+  consulting(session_id)
+  if SettledWords.get(entry_id) == Some(true) { return { taken: false } }
+  if unqueue(session_id, entry_id).removed { return { taken: true } }
+  const turn_ = get_turn_unhydrated(session_id).filter(t => unsettled_words(t) == Some(entry_id)) ?> { Some(t) => t, None => return { taken: false } }
+  const path = session_messages(session_id, true)
+  const at = path.find_index(e => e.entry_id == entry_id) ?> { Some(i) => i, None => return { taken: false } }
+  if !began_its_turn(path, at, turn_.turn_id) { return { taken: false } }
+  if !is_over(turn_.status) {
+    stop(session_id, Some(turn_.turn_id), false)
+    if !ended_in_time(session_id, turn_.turn_id) { return { taken: false } }
+  }
+  return { taken: leave_before(session_id, entry_id, path, at) }
+}
+/// Only words that began their turn, with nothing of the person's after them, can go without taking something else along.
+fn began_its_turn(path: LoadedEntry[], at: Int, turn_id: String): Bool {
+  const said_after = path.skip(at + 1).any(e => e.message.map(m => m.role == User).or(false) && there(e.origin) == None)
+  return at > 0 && !said_after && !path.take(at).any(e => e.origin.then(o => o.text_at("turn_id")) == Some(turn_id))
+}
+fn ended_in_time(session_id: String, turn_id: String): Bool throws HarnessError {
+  const until = uptime() + TAKE_BACK_WAIT
+  while uptime() < until {
+    if get_turn_unhydrated(session_id).map(t => t.turn_id != turn_id || is_over(t.status)).or(true) { return true }
+    sleep(STOP_LOOK)
+  }
+  return false
+}
+fn leave_before(session_id: String, entry_id: String, path: LoadedEntry[], at: Int): Bool throws HarnessError execution { in_order } {
+  using t = turn(session_id) then t.give()
+  if SettledWords.get(entry_id) == Some(true) { return false }
+  ask_sessions("session::set-active-leaf", { session_id, entry_id: path[at - 1].entry_id })
+  path[at].message ?> { Some(m) => { if m.role == User { unname_after(session_id, words_of(m.content)) } }, None => {} }
+  return true
+}
+/// The words that named the side chat are gone: the next ones name it.
+fn unname_after(session_id: String, words: String) {
+  const title = session_summary(session_id) ?> { Ok(s) => s.then(x => x.title), Err(_) => None }
+  if title != None && title == side_chat_title(words) { side_chat_sent(session_id, { retitle: Some(SIDE_CHAT_TITLE) }) }
+}
+
+test "only words that began their turn are taken back" {
+  const path = [said_entry("e_0", User, "hi"), said_entry("e_1", User, "and then"), { ..said_entry("e_2", Assistant, "Yes."), origin: Some({ turn_id: "t" }) }]
+  expect began_its_turn(path, 1, "t") && !began_its_turn(path, 0, "t") && !began_its_turn(path.concat([said_entry("e_3", User, "more")]), 1, "t")
+}

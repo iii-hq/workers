@@ -1,5 +1,5 @@
 // What runs by itself: what the engine tells comes in, is queued, and becomes a group; the store is kept clean; what never rang is caught
-// up with. The observers are always there, and each looks at the settings when it is called.
+// up with.
 
 type TraceActivity = { trace_ids: String[]?, .. }
 type StoredLog = {
@@ -12,10 +12,41 @@ type QueuedResponse = {
   phantom_dropped: Int,
 }
 const NOTHING_QUEUED = QueuedResponse { queued: 0, phantom_dropped: 0 }
-observability::on-span ~> on_trace_activity
-observability::on-log ~> (l: StoredLog) if l.severity_number.or(0) >= 17 => { on_log(Some(l)) }
-harness::on-turn-completed ~> on_turn_completed
-cron::on-tick { expression: "0 * * * * *" } ~> () => { prune_when_due() }
+/// The observers that are there now, by what they are for.
+resource Observing_ = memory<Watched>() aside
+type Watched = { id: String, detail: String }
+/// Whether an observer has to begin, and the one that ends. `detail`: what it is made with, so that another one takes its place.
+fn change_of(key: String, wanted: Bool, detail: String): { begin: String?, ends: String? } {
+  const old = Observing_.get(key)
+  if wanted && old.map(o => o.detail) == Some(detail) { return { begin: None, ends: None } }
+  const ends = old.map(o => o.id)
+  if !wanted { Observing_.delete(key); return { begin: None, ends } }
+  const id = uuid()
+  Observing_.set(key, { id, detail })
+  return { begin: Some(id), ends }
+}
+/// Brings the observers in step with the settings: each is there only while its source is on. One whose function nobody has yet waits for
+/// it.
+fn follow_sources() {
+  const c = settings()
+  const spans = change_of("trace", c.enabled && c.sources.trace.enabled, "")
+  spans.begin ?> { Some(id) => { observe(id, "observability::on-span", to: on_trace_activity, namespace: "default", capture: ["output"]); log.info("watching span activity for errors") }, None => {} }
+  const logs = change_of("log", c.enabled && c.sources.log.enabled, "")
+  logs.begin ?> { Some(id) => { observe(id, "observability::on-log", to: on_log, when: { "input.severity_number": { "$gte": 17 } }, namespace: "default", capture: ["output"]); log.info("watching error logs") }, None => {} }
+  const turns = change_of("turn", c.enabled, "")
+  turns.begin ?> { Some(id) => { observe(id, "harness::on-turn-completed", to: on_turn_completed, capture: ["output"]); log.info("listening for finished investigation turns") }, None => {} }
+  const clock = change_of("prune", c.enabled, c.retention.cron)
+  clock.begin ?> { Some(id) => { observe(id, "cron::on-tick", to: on_schedule, args: { expression: c.retention.cron }, capture: ["output"]); log.info("daily prune scheduled", { expression: c.retention.cron }) }, None => {} }
+  for id in [spans.ends, logs.ends, turns.ends, clock.ends].compact() { unobserve(id) }
+}
+test "an observer begins, stays, moves and ends" {
+  const first = change_of("t", true, "a")
+  expect first.begin != None && first.ends == None
+  expect change_of("t", true, "a").begin == None
+  const other = change_of("t", true, "b")
+  expect other.begin != None && other.ends == first.begin
+  expect change_of("t", false, "b").ends == other.begin && change_of("t", false, "b").ends == None
+}
 
 /// Internal observer of observability::on-span; reads the tick's traces in one call and queues those that hold an error.
 export fn on_trace_activity as "on-trace-activity"(output: TraceActivity?, ..): QueuedResponse metadata { internal: true, trace_hidden: true } {
@@ -92,20 +123,7 @@ export fn on_turn_completed as "on-turn-completed"(output: TurnCompletedEvent?, 
 }
 
 /// Internal daily prune of buckets and archived groups.
-export fn on_schedule as "on-schedule"(): Pruned metadata { internal: true, trace_hidden: true } throws Refusal = prune(settings(), now())?
-/// The next time of `retention.cron`. An observer can't take its schedule from the settings, so it is looked at each minute, and `cron`
-/// says when the next time is.
-type NextPrune = { expression: String, at: Int? }
-resource Plan = memory<NextPrune>() aside
-fn prune_when_due() {
-  const c = settings()
-  if !c.enabled || !is_ready() { return }
-  const known = Plan.get("").filter(p => p.expression == c.retention.cron)
-  if known.then(p => p.at).map(at => at > now()).or(false) { return }
-  if known.then(p => p.at).is_some() { on_schedule() ?> { Ok(_) => {}, Err(e) => log.warn("the daily prune failed", { error: e.message }) } }
-  const at = ask_mesh("cron::schedules::preview", { expression: c.retention.cron, count: 1 }) ?> { Ok(a) => items_of(a, "fires").first().then(f => f.int()), Err(e) => { log.warn("could not read when the daily prune is", { error: e.message }); None } }
-  Plan.set("", { expression: c.retention.cron, at })
-}
+export fn on_schedule as "on-schedule"(output: Json?, ..): Pruned metadata { internal: true, trace_hidden: true } throws Refusal = prune(settings(), now())?
 
 /// The functions are there first, and then the store and the queue are claimed. One that is not up yet is usual while everything starts, so
 /// this tries for ever.
@@ -143,6 +161,7 @@ fn keep_going() {
   keep_clean() with { wait: false }
   while true {
     const c = settings()
+    follow_sources()
     watch(c.enabled && c.sources.trace.enabled, c.enabled && c.sources.log.enabled)
     broadcast(catch_up())
     sleep(30000)

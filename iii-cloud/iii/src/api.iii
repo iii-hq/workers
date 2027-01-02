@@ -56,7 +56,7 @@ fn without_signatures(j: Json): Json throws Never = j ?> {
   _ => j
 }
 
-/// Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. What a resource holds (its rows, values, messages, files) and the link to its export are PERSONS_DATA: the person opens them. /variables, /config and the log routes (/logs, a deployment's /events and /diagnoses) are PERSON_ONLY too in this version. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /plan, /resources, /domains, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body, hidden?}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.
+/// Read any iii cloud route as the person (GET only); temporary credentials are refused. A change is PERSON_ONLY: the person makes it on the page. What a resource holds (its rows, values, messages, files) and the link to its export are PERSONS_DATA: the person opens them. In /variables and /config what is or looks like a secret reads [redacted], and `hidden` counts those values: never save one back. The log routes (/logs, a deployment's /events and /diagnoses) are PERSON_ONLY in this version. Every path starts with /teams/{team_id}: an environment is /teams/{team}/environments/{env} (+ /deployments, /deployments/{id}, /health, /machines, /plan, /resources, /domains, /variables, /commits), a project /teams/{team}/projects/{project} (+ /environments, /activity). Filters go in `query`, never `?` in `path`. In a hand-off the ids are in the brief (team_id, environment_id); another project's are in iii-cloud::status (recent_projects). Answers {status, body, hidden?}: a non-2xx is an answer, not an error. Skill iii-cloud, Reading what runs: what each answers.
 export fn api(
   method: String,
   /// Relative to `/api/v1`; starts with `/`, no `..`, `//` or scheme.
@@ -65,14 +65,16 @@ export fn api(
   body: Json? = None,
   if_match: String? = None,
   idempotency_key: String? = None,
-): ApiAnswer {
+): ApiAnswer throws No misread (why) => invalid(why) execution { unobservable } {
   if verb_of(method) != Get { throw person_only("iii-cloud::api only reads (GET). Changes to iii cloud (deploys, variables, settings) are the person's: ask them to make it on the iii cloud page.") }
   persons_data(path) ?> { Some(why) => throw no(trouble("PERSONS_DATA", why)), None => {} }
-  if has_part(path, ["variables", "config", "logs", "events", "diagnoses"]) && !is_person() {
-    throw person_only("An environment's variables, configuration and log can hold secrets, and this version can't hide them yet: the person reads them on the iii cloud page.")
-  }
+  const settings = has_part(path, ["variables", "config"])
+  const log = has_part(path, ["logs", "events", "diagnoses"])
+  const closed = (settings || log) && !is_person()
+  if closed && log { throw person_only("The words of a log can hold secrets, and this version can't hide them yet: the person reads the log on the iii cloud page.") }
   const a = send_route(Get, path, query, body, if_match, idempotency_key)
-  return { ...a, body: without_signatures(a.body) }
+  const shown = if closed { hide_settings(a.body) } else { { body: a.body, hidden: 0 } }
+  return { status: a.status, body: without_signatures(shown.body), hidden: if closed { Some(shown.hidden) } else { None } }
 }
 /// The page's own: change an iii cloud route as the person (POST, PUT, PATCH, DELETE); secret values are refused. Agents never call it.
 export fn api_write as "api::write"(
@@ -83,7 +85,7 @@ export fn api_write as "api::write"(
   body: Json? = None,
   if_match: String? = None,
   idempotency_key: String? = None,
-): ApiAnswer {
+): ApiAnswer throws No misread (why) => invalid(why) execution { unobservable } {
   guard("iii-cloud::api::write")
   return send_route(verb_of(method), path, query, body, if_match, idempotency_key)
 }
@@ -139,7 +141,7 @@ resource Offered = memory<KeptOptions>() aside
 const MOST_OPTIONS = 64
 
 /// The active environments of the person's projects, as the options of a widget's parameter: { options: [{ value, label, detail }] }, production first, then by project; `detail` is the team. At most 64. Empty when nobody is signed in or iii cloud does not answer. An agent gets the environment of its own hand-off, and no other.
-export fn environment_options as "environments::options"(): { options: EnvironmentOption[] } {
+export fn environment_options as "environments::options"(): { options: EnvironmentOption[] } throws No misread (why) => invalid(why) execution { unobservable } {
   const conn = connection()
   if conn.status != Connected || !on_a_screen() { return { options: [] } }
   const any: EnvironmentOption = { value: "any", label: "The one that needs a look", detail: None }
@@ -175,7 +177,7 @@ fn of_key(id: String): EnvironmentOption[] {
 }
 
 /// The page's own: dismiss the notice that some of this worker's local records were set aside when it started (status.reset). Agents never call it.
-export fn dismiss_reset as "state::reset::dismiss"(): { dismissed: Int } {
+export fn dismiss_reset as "state::reset::dismiss"(): { dismissed: Int } throws No misread (why) => invalid(why) execution { unobservable } {
   guard("iii-cloud::state::reset::dismiss")
   const had = record("reset") != None
   keep(s => with_section(s, "reset", null))

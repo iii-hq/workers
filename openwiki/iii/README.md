@@ -5,8 +5,6 @@ an engine.
 
 ## Not there yet
 
-- **A cron string as a schedule.** `off`, `3h`, `6h`, `12h`, `daily` and `weekly` work. A cron string is refused, and one that is
-  stored from before does not run, which the log says at the start. It needs `observe(..)` with what only the running program knows.
 - **The live feed.** `GET /openwiki/api/wikis/:id/events` answers 501, and the page then asks for the status every 1.5 seconds, as it
   does in the original when nothing streams. The lines about what an agent reads are missing.
 - `openwiki::on-turn-started` and `openwiki::on-turn-completed`, which only fed that feed.

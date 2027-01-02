@@ -1,0 +1,268 @@
+// Pages in a browser of their own: dynamic, stealthy, and only when plain HTTP is not enough.
+
+/// Scrape a JS-rendered URL with Playwright/Chromium: waits, XHR capture, CDP.
+export fn dynamic_fetch as "dynamic-fetch"(
+  url: String?,
+  urls: String[]?,
+  headless: Bool?,
+  network_idle: Bool?,
+  load_dom: Bool?,
+  /// milliseconds (browser fetcher)
+  timeout: Float?,
+  /// extra ms to wait after load
+  wait: Float?,
+  wait_selector: String?,
+  wait_selector_state: SelectorState?,
+  disable_resources: Bool?,
+  block_ads: Bool?,
+  blocked_domains: String[]?,
+  proxy: String?,
+  useragent: String?,
+  /// a list of cookies, as Playwright takes them
+  cookies: Json?,
+  extra_headers: Map<String, String>?,
+  google_search: Bool?,
+  capture_xhr: String?,
+  locale: String?,
+  timezone_id: String?,
+  dns_over_https: Bool?,
+  extra_flags: String[]?,
+  max_pages: Int?,
+  retries: Int?,
+  retry_delay: Float?,
+  real_chrome: Bool?,
+  cdp_url: String?,
+  selectors: Selector[]?,
+  include_html: Bool?,
+  /// add `metadata`: title, description, language, canonical_url and og:* tags of the page
+  include_metadata: Bool?,
+  /// add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates
+  include_links: Bool?,
+  /// render page body to this format
+  format: TextForm?,
+  /// strip nav/scripts/hidden before rendering
+  main_content_only: Bool?,
+  /// scope the render to this CSS subtree (e.g. a page's content div)
+  css_selector: String?,
+  ..
+): PageAnswer throws BrowserError {
+  const wanted = Wanted { selectors, include_html: include_html.or(scraping().defaults.or({}).include_html.or(false)), include_metadata, include_links, format, main_content_only, css_selector }
+  return in_browser({
+    headless, network_idle, load_dom, timeout, wait, wait_selector, wait_selector_state, disable_resources, block_ads, blocked_domains, proxy, useragent, cookies, extra_headers, google_search, capture_xhr, locale, timezone_id,
+    dns_over_https, extra_flags, max_pages, retries, retry_delay, real_chrome, cdp_url,
+  }, wanted, url, urls, false)
+}
+/// Scrape a bot-protected URL: Camoufox stealth solves Cloudflare, hardens WebRTC/canvas.
+export fn stealthy_fetch as "stealthy-fetch"(
+  url: String?,
+  urls: String[]?,
+  headless: Bool?,
+  network_idle: Bool?,
+  load_dom: Bool?,
+  /// milliseconds (browser fetcher)
+  timeout: Float?,
+  /// extra ms to wait after load
+  wait: Float?,
+  wait_selector: String?,
+  wait_selector_state: SelectorState?,
+  disable_resources: Bool?,
+  block_ads: Bool?,
+  blocked_domains: String[]?,
+  proxy: String?,
+  useragent: String?,
+  /// a list of cookies, as Playwright takes them
+  cookies: Json?,
+  extra_headers: Map<String, String>?,
+  google_search: Bool?,
+  capture_xhr: String?,
+  locale: String?,
+  timezone_id: String?,
+  dns_over_https: Bool?,
+  extra_flags: String[]?,
+  max_pages: Int?,
+  retries: Int?,
+  retry_delay: Float?,
+  solve_cloudflare: Bool?,
+  block_webrtc: Bool?,
+  hide_canvas: Bool?,
+  allow_webgl: Bool?,
+  selectors: Selector[]?,
+  include_html: Bool?,
+  /// add `metadata`: title, description, language, canonical_url and og:* tags of the page
+  include_metadata: Bool?,
+  /// add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates
+  include_links: Bool?,
+  /// render page body to this format
+  format: TextForm?,
+  /// strip nav/scripts/hidden before rendering
+  main_content_only: Bool?,
+  /// scope the render to this CSS subtree (e.g. a page's content div)
+  css_selector: String?,
+  ..
+): PageAnswer throws BrowserError {
+  const wanted = Wanted { selectors, include_html: include_html.or(scraping().defaults.or({}).include_html.or(false)), include_metadata, include_links, format, main_content_only, css_selector }
+  return in_browser({
+    headless, network_idle, load_dom, timeout, wait, wait_selector, wait_selector_state, disable_resources, block_ads, blocked_domains, proxy, useragent, cookies, extra_headers, google_search, capture_xhr, locale, timezone_id,
+    dns_over_https, extra_flags, max_pages, retries, retry_delay,
+    solve_cloudflare, block_webrtc, hide_canvas, allow_webgl,
+  }, wanted, url, urls, true)
+}
+/// Scrape one URL over HTTP, switching to Chromium only for a JavaScript shell or a refused request; `tier` says which one the result came from.
+export fn auto_fetch as "auto-fetch"(
+  url: String,
+  selectors: Selector[]?,
+  include_html: Bool?,
+  /// add `metadata`: title, description, language, canonical_url and og:* tags of the page
+  include_metadata: Bool?,
+  /// add `links`: the page's <a href> targets as absolute http(s) URLs, no fragment, no duplicates
+  include_links: Bool?,
+  /// render page body to this format
+  format: TextForm?,
+  /// strip nav/scripts/hidden before rendering
+  main_content_only: Bool?,
+  /// scope the render to this CSS subtree (e.g. a page's content div)
+  css_selector: String?,
+  ..
+): {
+  status: Int??,
+  url: String?,
+  headers: Map<String, String>?,
+  cookies: Map<String, String>?,
+  encoding: String??,
+  extracted: Json?,
+  format: String?,
+  /// markdown/text render when `format` requested
+  content: String?,
+  html: String?,
+  /// with include_metadata: title, description, language, canonical_url (string or null) and og (og:* tags without the prefix, at most 64); a string is cut at 2048 bytes, and a longer canonical_url or a value over the safe-mode budget is null
+  metadata: Json?,
+  /// with include_links: absolute http(s) URLs; safe mode keeps only the whole URLs that fit
+  links: String[]?,
+  /// which tier produced the page
+  tier: Tier,
+  /// present when the page needed Chromium but the HTTP page was kept, saying why
+  warnings: String[]?,
+} throws BrowserError {
+  if url == "" { throw failed("provide `url`") }
+  const wanted = Wanted { selectors, include_html: include_html.or(scraping().defaults.or({}).include_html.or(false)), include_metadata, include_links, format, main_content_only, css_selector }
+  const got = auto_page(url)
+  const a = page_answer(if got.tier == ByHttp { as_text(got.page, format) } else { got.page }, wanted, safe_room())
+  return { status: a.status, url: a.url, headers: a.headers, cookies: a.cookies, encoding: a.encoding, extracted: a.extracted, format: a.format, content: a.content, html: a.html, metadata: a.metadata, links: a.links, tier: got.tier, warnings: got.warning.map(w => [w]) }
+}
+
+/// Each page gets a browser of its own, which is gone when its answer is there.
+fn in_browser(ask: BrowserAsk, w: Wanted, url: String?, urls: String[]?, stealth: Bool): PageAnswer throws BrowserError {
+  const plan = browser_plan(with_defaults(ask))
+  allow_plan(plan)
+  const asked = wanted_urls(url, urls)
+  if !asked.many { return page_answer(alone(asked.all[0], plan, stealth), w, safe_room()) }
+  const room = safe_room().map(r => r / asked.all.len())
+  let results: PageAnswer[] = []
+  for some in asked.all.chunks(at_once()) {
+    const running = some.map(u => spawn browser_answer(u, plan, stealth, w, room))
+    for r in running { results.push(r.join()) }
+  }
+  return { results }
+}
+fn browser_answer(url: String, plan: BrowserPlan, stealth: Bool, w: Wanted, room: Int?): PageAnswer = one_browser_answer(url, plan, stealth, w, room) ?> { Ok(a) => a, Err(e) => not_fetched(url, e.message) }
+fn one_browser_answer(url: String, plan: BrowserPlan, stealth: Bool, w: Wanted, room: Int?): PageAnswer throws BrowserError = page_answer(alone(url, plan, stealth), w, room)
+fn alone(url: String, plan: BrowserPlan, stealth: Bool): Fetched throws BrowserError {
+  const s = start_scraper(plan, stealth)
+  const got = scraped(s, url, plan) ?> { Ok(p) => p, Err(e) => { end_scraper(s); throw e } }
+  end_scraper(s)
+  return got
+}
+
+// ── HTTP first, and Chromium only when that page is no page
+
+enum Tier { ByHttp "http", ByBrowser "dynamic" }
+enum Escalation { Shell, Barred }
+const LARGEST_READ = 1048576
+const LOAD_MOST = 60000
+
+fn auto_page(url: String): { page: Fetched, tier: Tier, warning: String? } throws BrowserError {
+  // What both ask for is read before anything goes out.
+  const defaults = scraping().defaults.or({})
+  const http = http_plan({ impersonate: defaults.impersonate }, is_safe())
+  const plan = browser_plan(with_defaults(BrowserAsk {}))
+  const page = http_page(url, { ..http, strict: true })
+  const why = escalation(page) ?> { Some(w) => w, None => return { page, tier: ByHttp, warning: None } }
+  const warning = loaded_soon(url, { ..plan, idle: true, tries: 1 }) ?> {
+    Ok(better) => {
+      if is_better(why, page, better) { return { page: better, tier: ByBrowser, warning: None } }
+      kept_because(why, None)
+    }
+    Err(e) => kept_because(why, Some(e.message))
+  }
+  return { page, tier: ByHttp, warning: Some(warning) }
+}
+/// The start of the browser counts too: one that never answers would hold back the page that is there.
+fn loaded_soon(url: String, plan: BrowserPlan): Fetched throws BrowserError {
+  const end = uptime() + LOAD_MOST
+  const s = start_scraper(plan, false)
+  end_later(s, end) with { wait: false }
+  const got = scraped(s, url, plan) ?> { Ok(p) => p, Err(e) => { end_scraper(s); throw failed(if uptime() >= end { "the page did not finish loading in 60 s" } else { e.message }) } }
+  end_scraper(s)
+  return got
+}
+fn end_later(s: Scraper, end: Int) {
+  while uptime() < end && Scrapers.get(s.line) != None { sleep(min(1000, max(end - uptime(), 1))) }
+  end_scraper(s)
+}
+/// Why plain HTTP was not enough, or None when it was.
+fn escalation(p: Fetched): Escalation? {
+  if !p.headers.get("content-type").or("").lower().contains("html") || is_document(p) { return None }
+  const status = p.status.or(0)
+  if status == 403 || status == 503 || cloudflare_kind(p.html) != None { return Some(Barred) }
+  if status < 200 || status >= 400 || p.html.len() > LARGEST_READ { return None }
+  const d = doc_of(p.html) ?> { Ok(d) => d, Err(_) => return None }
+  if !elements_in(d, 0).any(i => d.nodes[i].name == "script") { return None }
+  const seen = seen_letters(d)
+  const size = p.html.len()
+  return if seen < 60 || seen < 300 && seen * 100 < size * 3 || seen < 1500 && size > 20000 && seen * 100 < size { Some(Shell) } else { None }
+}
+fn is_better(why: Escalation, before: Fetched, after: Fetched): Bool {
+  if cloudflare_kind(after.html) != None { return false }
+  const had = letters_of(before.html).or(0)
+  const has = letters_of(after.html).or(letters_outside(after.html))
+  return why ?> { Shell => after.status.map(s => s < 400).or(true) && has > 0 && has * 10 >= had * 8, Barred => has > max(had, 200) }
+}
+fn kept_because(why: Escalation, error: String?): String {
+  const lead = why ?> { Shell => "the HTTP page looks like a JavaScript shell", Barred => "the site refused the HTTP request" }
+  const end = error ?> {
+    Some(e) => ", but Chromium failed: ${e.chars().take(300).join("")}"
+    None => why ?> { Shell => ", but the Chromium page was no better", Barred => ", and the Chromium page was refused too or had little text" }
+  }
+  return "${lead}${end}. This is the HTTP page."
+}
+/// Letters that a person sees, without blanks. None when the page is too large to read.
+fn letters_of(html: String): Int? = if html.len() > LARGEST_READ { None } else { Some(doc_of(html) ?> { Ok(d) => seen_letters(d), Err(_) => 0 }) }
+fn seen_letters(d: Doc): Int {
+  // `font-size:0.9em` is not hidden, so a style stays only when a whole value of it hides.
+  const honest = Doc { ..d, nodes: d.nodes.map(n => { ..n, attrs: n.attrs.filter(a => a.name != "style" || hides(a.value)) }) }
+  const main = main_part(honest)
+  return rendered(main, [Tagged { id: body_or_root(main) }], AsText) ?> { Ok(t) => letter_count(t), Err(_) => 0 }
+}
+fn letter_count(t: String): Int = t.replace_match(r"\s+", "").char_count()
+fn hides(style: String): Bool = HIDDEN.any(h => {
+  let from = 0
+  while true {
+    const at = style.slice(from, style.len()).index_of(h) ?> { Some(i) => from + i, None => return false }
+    const next = style.slice(at + h.len(), style.len())
+    if !style.slice(0, at).ends_with("-") && !next.matches(r"^[.0-9]") { return true }
+    from = at + h.len()
+  }
+})
+/// Of a page that is too large to read: what stands between its tags, hidden or not.
+fn letters_outside(html: String): Int = letter_count(html.split_match(r"(?is)<!--.*?(?:-->|\z)|<script[\s>].*?(?:</script>|\z)|<style[\s>].*?(?:</style>|\z)|<noscript[\s>].*?(?:</noscript>|\z)|<[a-z/!](?:[^>\x22]|\x22[^\x22]*(?:\x22|\z))*(?:>|\z)").join(""))
+
+test "when plain HTTP is not enough" {
+  let headers: Map<String, String> = map()
+  headers.set("content-type", "text/html")
+  const shell = Fetched { status: Some(200), url: "https://e.com/", headers, cookies: map(), encoding: None, html: "<div id=root></div><script src=a.js></script>", raw: None, document: None, caught: false }
+  const full = Fetched { ..shell, html: "<p>${"word ".repeat(100)}</p>" }
+  expect escalation(shell) == Some(Shell) && escalation(full) == None && escalation({ ..full, status: Some(403) }) == Some(Barred) && escalation({ ..shell, status: Some(404) }) == None
+  expect is_better(Shell, shell, full) && !is_better(Barred, full, shell) && !is_better(Shell, shell, { ..full, html: "cType: 'managed'" })
+  expect hides("color:red;display:none") && !hides("font-size:0.9em;min-width:0") && hides("width:0")
+  expect letters_outside("<!-- a --><script>x</script>b <p title=\">\">c d</p><style>e") == 3
+}

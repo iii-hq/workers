@@ -1,0 +1,145 @@
+// Why a turn failed, and how a person reads it.
+
+const USAGE_LIMIT_CODE = "llm.usage_limit"
+type TurnTrouble = {
+  code: String,
+  phase: String,
+  retryable: Bool,
+  kind: ErrorKind?,
+  /// What the record of errors says; otherwise the message that the person reads.
+  detail: String?,
+  provider: String?,
+  model: String?,
+  /// The usage limit that was hit.
+  limit: ErrorDetails?,
+}
+fn failure_of(code: String, phase: String, retryable: Bool = false): TurnTrouble = { code, phase, retryable }
+/// Its account could not be read when the turn started, and the retries ran out.
+fn accounts_unavailable(): TurnTrouble = failure_of(ACCOUNTS_UNAVAILABLE_CODE, "pre_turn", true)
+/// Pinned to an account that is gone.
+fn unknown_account(): TurnTrouble = failure_of(UNKNOWN_ACCOUNT_CODE, "pre_turn")
+fn internal_failure(): TurnTrouble = failure_of("harness.turn_internal", "execution")
+fn overflow_failure(): TurnTrouble = { ..failure_of("harness.context_overflow", "context_assembly"), kind: Some(ContextOverflow) }
+fn budget_exceeded(): TurnTrouble = failure_of("harness.budget_exceeded", "budget_preflight")
+fn budget_unavailable(): TurnTrouble = failure_of("harness.budget_unavailable", "budget_preflight")
+fn enqueue_failure(): TurnTrouble = failure_of("harness.enqueue_failed", "scheduling", true)
+fn contract_failure(): TurnTrouble = failure_of("harness.output_contract_invalid", "output_validation")
+fn pre_turn_denied(): TurnTrouble = failure_of("harness.pre_turn_denied", "pre_turn")
+const UNKNOWN_MODEL_CODE = "harness.unknown_model"
+/// A model that the catalog does not list was measured with careful guesses: then the overflow says nothing about the conversation.
+fn overflow_of(o: TurnOptions): TurnTrouble = if model_listed(o.provider, o.model) == Some(false) { failure_of(UNKNOWN_MODEL_CODE, "context_assembly") } else { overflow_failure() }
+
+/// What the record keeps of it. A usage limit, and a pin to an account that is gone, name the account.
+fn kept_failure(r: TurnRecord, f: TurnTrouble): TurnFailure {
+  const limit = f.limit.map(l => TurnFailureDetails { usage_limit: l.usage_limit, window: l.window, resets_at_ms: l.resets_at_ms })
+  const named_ = limit != None || f.code == UNKNOWN_ACCOUNT_CODE
+  const details = r.account.filter(_ => named_) ?> { Some(a) => Some({ ..limit.or(TurnFailureDetails {}), account: Some(a.id) }), None => limit }
+  return { code: f.code, retryable: f.retryable, details }
+}
+fn kind_code(k: ErrorKind): String = "llm.${k}"
+fn failure_class(f: TurnTrouble): String {
+  if f.code == UNKNOWN_MODEL_CODE { return "llm.unknown_model" }
+  return f.kind.map(k => kind_code(k)).or(if f.retryable { "llm.transient" } else { "llm.unknown" })
+}
+/// The failure of a generation.
+fn generation_failure(e: ChatError?, ended: ErrorKind?, provider: String?, model: String?): TurnTrouble {
+  const kind = e.then(x => x.kind).map(k => Some(k)).or(ended)
+  const limit = e.then(x => x.error_details).filter(d => is_usage_limit(Some(d)))
+  const own = e.then(x => x.code).filter(c => c != "")
+  const may_retry = e.then(x => x.retryable).or(kind.map(k => may_pass(k)).or(false))
+  return {
+    code: if limit != None { USAGE_LIMIT_CODE } else { own.or(kind.map(k => kind_code(k)).or("llm.generation_failed")) },
+    phase: "generation", retryable: limit == None && may_retry, kind, detail: e.then(x => x.detail), provider, model, limit,
+  }
+}
+
+/// What the person reads, and what they can do.
+type Advice = { summary: String, next_actions: String[] }
+const OTHER_MODEL = "Choose another model."
+const OTHER_PROVIDER = "Choose another available provider or model."
+const IN_A_MOMENT = "Retry the turn in a moment."
+const GO_ON = "Retry the turn to continue."
+fn advice(message: String, f: TurnTrouble): Advice = f.code ?> {
+  "router/not_configured" => { summary: "The selected provider is not configured.", next_actions: ["Open LLM Router settings and complete the provider setup.", "Retry the turn after the provider is configured."] }
+  "router/provider_unavailable" => { summary: "The selected provider is temporarily unavailable.", next_actions: [IN_A_MOMENT, OTHER_PROVIDER] }
+  "router/unknown_provider" => { summary: "The selected provider is no longer registered.", next_actions: ["Refresh the model list and choose another provider."] }
+  "router/no_provider_for_model" => { summary: "No configured provider can serve the selected model.", next_actions: [OTHER_MODEL, "Configure a provider that supports this model."] }
+  "router/ambiguous_model" => { summary: "The selected model is available from multiple providers.", next_actions: ["Choose a provider explicitly, then try again."] }
+  "router/invalid_request" => { summary: "The model request is invalid.", next_actions: ["Review the request fields, then try again."] }
+  "router/structured_output_unsupported" => { summary: "The selected model does not support structured output.", next_actions: [OTHER_MODEL, "Disable structured output, then try again."] }
+  "router/request_in_progress" => { summary: "A request with the same ID is already in progress.", next_actions: ["Wait for the active request to finish, then try again."] }
+  "router/capacity_exceeded" => { summary: "The provider is busy right now.", next_actions: ["Wait a moment, then retry the turn.", OTHER_PROVIDER] }
+  "router/stream_setup_failed" => { summary: "The response stream could not be started.", next_actions: [IN_A_MOMENT] }
+  "router/stream_idle_timeout" => { summary: "The provider stopped responding before the answer completed.", next_actions: [GO_ON] }
+  "router/stream_incomplete" => { summary: "The provider disconnected before completing the response.", next_actions: [GO_ON] }
+  "router/stream_timeout" => {
+    summary: "The response ran past the LLM Router stream time limit.",
+    next_actions: [
+      "Raise the stream timeout (stream_timeout_ms) in LLM Router settings, and keep the Harness router timeout (router_timeout_ms) above it.",
+      "Lower the thinking level (reasoning effort) or split the task, then retry the turn.",
+    ],
+  }
+  "router/provider_auth_expired" => { summary: "The provider authentication needs attention.", next_actions: ["Update the provider credentials in LLM Router settings.", "Retry the turn after the credentials are updated."] }
+  "router/provider_rate_limited" => { summary: "The provider is busy right now.", next_actions: ["Wait a moment, then retry the turn."] }
+  "harness.unknown_model" => { summary: "The selected model is not in the model catalog.", next_actions: [OTHER_MODEL, "Check the model id, or configure a provider that serves it."] }
+  "harness.context_overflow" => {
+    summary: "The conversation could not be compacted to fit the selected model.",
+    next_actions: ["Switch back to a model with a larger context window and compact the conversation before switching again.", "Shorten the input or start a new conversation."],
+  }
+  "router/context_overflow" => { summary: "The conversation is too large for the selected model.", next_actions: ["Compact or shorten the conversation.", "Choose a model with a larger context window."] }
+  "router/provider_transient" => { summary: "The provider temporarily failed while generating a response.", next_actions: [IN_A_MOMENT] }
+  "router/provider_rejected" => { summary: "The provider rejected this request.", next_actions: ["Review the selected model and provider settings, then try again."] }
+  "llm.usage_limit" => limit_advice(f.provider)
+  "harness.accounts_unavailable" => { summary: "The Claude Code accounts could not be read.", next_actions: ["Check that the tmux worker is running and the projects file is readable.", "Then retry the turn."] }
+  "harness.unknown_account" => { summary: "The Claude Code account this conversation runs on no longer exists.", next_actions: ["Choose another account for the conversation or its project.", "Then retry the turn."] }
+  _ => advice_by_kind(message, f.kind)
+}
+fn limit_advice(provider: String?): Advice = if provider.map(p => p != "claude-code").or(false) {
+  Advice { summary: "The provider's plan reached its usage limit.", next_actions: ["Wait until the limit resets, then retry the turn.", "Or choose a model from another provider."] }
+} else {
+  Advice { summary: "This Claude Code account reached its usage limit.", next_actions: ["Continue on another Claude Code account.", "Or wait until the limit resets, then retry the turn."] }
+}
+fn advice_by_kind(message: String, kind: ErrorKind?): Advice = kind ?> {
+  Some(AuthExpired) => { summary: "The provider authentication needs attention.", next_actions: ["Update the provider credentials, then try again."] }
+  Some(RateLimited) => { summary: "The provider is busy right now.", next_actions: ["Wait a moment, then retry the turn."] }
+  Some(ContextOverflow) => { summary: "The conversation is too large for the selected model.", next_actions: ["Compact or shorten the conversation.", "Choose a model with a larger context window."] }
+  Some(Transient) => { summary: "The provider temporarily failed while generating a response.", next_actions: [IN_A_MOMENT] }
+  Some(Permanent) => { summary: "The provider rejected this request.", next_actions: ["Review the selected model and provider settings, then try again."] }
+  None => { summary: message, next_actions: ["Inspect the failure details.", "Retry only after correcting the dependency or request."] }
+}
+
+fn user_message(text: String): Message = { role: User, content: [said(text)], timestamp: now() }
+
+// ── trying again
+
+fn may_resume(retryable: Bool, r: TurnRecord): Bool = retryable && r.transient_resumes < r.options.max_transient_resumes && r.turn_count < r.options.max_turns
+/// Its attempts begin anew after a success. The ids of its entries count on over the whole turn.
+fn with_resume_spent(r: TurnRecord): TurnRecord = { ..r, transient_resumes: r.transient_resumes + 1, transient_resumes_total: max(r.transient_resumes_total, r.transient_resumes) + 1 }
+fn with_streak_over(r: TurnRecord): TurnRecord = { ..r, transient_resumes: 0, transient_resumes_total: max(r.transient_resumes_total, r.transient_resumes) }
+/// 2 s, 8 s, then 30 s: an overload outlasts a retry at once, and a stalled turn must still answer.
+fn resume_pause(attempt: Int): Int {
+  let pause = 2000
+  for _ in 1..min(attempt, 4) { pause = pause * 4 }
+  return min(pause, 30000)
+}
+/// Goes on from what a reply that was cut had said already.
+fn append_resume_nudge(session_id: String, turn_id: String, attempt: Int, reason: String) throws HarnessError {
+  const text = "The provider/router ended transiently after streaming the previous partial response: ${reason}. Resume from the transcript and return the complete deliverable, incorporating the previous partial even if it was already nearly complete. Do not repeat function calls that already have successful results."
+  append_message(session_id, user_message(text), Some(transient_resume_nudge_entry_id(turn_id, attempt)), None, Some({ turn_id, resume: true }))
+}
+/// What a failed turn leaves to those who wait for it: the text, or else the blocks.
+fn partial_result(m: Message): Json? {
+  const text = joined(m.content)
+  if text.trim() != "" { return Some(text) }
+  return if has_content(m) { Some(m.content) } else { None }
+}
+
+test "a failure is explained by its code, then by its kind" {
+  expect advice("x", failure_of("router/stream_incomplete", "generation", true)).next_actions == [GO_ON]
+  expect advice("could not", internal_failure()).summary == "could not"
+  expect advice("x", { ..failure_of("llm.usage_limit", "generation"), provider: Some("codex") }).summary.starts_with("The provider's plan")
+  expect failure_class(overflow_failure()) == "llm.context_overflow"
+}
+test "the pauses between retries grow to half a minute" {
+  expect [1, 2, 3, 9].map(a => resume_pause(a)) == [2000, 8000, 30000, 30000]
+}

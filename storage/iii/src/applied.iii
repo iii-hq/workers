@@ -96,7 +96,7 @@ fn publish(next: Applied, live: Map<String, Built>, broken: Map<String, Unusable
   for name in Wired.keys() { if !sourced.contains(name) || live.get(name) == None || deaf.get(name) != None { Wired.delete(name) } }
   for name in sourced { if live.get(name) != None && deaf.get(name) == None { Wired.set(name, true) } }
   InUse.set("", next)
-  tell_unsourced(sourced.concat(next.invalid.keys()))
+  reject_unsourced(sourced.concat(next.invalid.keys()))
   log.debug("storage configuration applied", { buckets: next.entries.len() + next.invalid.len(), unavailable: broken.len(), notification_sources: Polling.len() })
 }
 /// A folder that one bucket locks can not be open under another name.

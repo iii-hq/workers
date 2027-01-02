@@ -1,0 +1,122 @@
+// A message holds `@attachment(id="a_…")` where the person put a file. The agent reads the file's name there. A name reads as one
+// name: neither markup nor a line of its own, and nothing that an agent acts on: a `/` may begin a command or a path, and an `@`
+// opens a file. The same as in the harness, for the reader that is an agent.
+
+/// One mention in a text: from where up to where, and of which id.
+type Mention = { from: Int, to: Int, name: String, id: String, token: String }
+fn mentions(text: String): Mention[] = text.match_all("@(?P<name>[a-z][a-z0-9-]{0,39})\\(id=\"(?:(?P<strict>(?:[^\"\\\\\\x00-\\x1f]|\\\\[\"\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*)\"\\)|(?P<open>[^\"\\\\)\\x00-\\x1f\\x7f]+)\\))").map(m => {
+  const id = m.strict ?> { Some(s) => "\"${s}\"".json().then(j => j.string()).or(""), None => m.open.or("") }
+  if id == "" || id.char_count() > 512 || text.slice(0, m.start).matches(r"[\p{L}\p{N}_]$") { None } else { Some(Mention { from: m.start, to: m.end, name: m.name, id, token: m.text }) }
+}).compact()
+/// Those outside of code: the apps show no name there either.
+fn prose_mentions(text: String): Mention[] = prose(text).flat_map(part => mentions(text.slice(part.from, part.to)).map(m => { ..m, from: m.from + part.from, to: m.to + part.from }))
+type Stretch = { from: Int, to: Int }
+/// What is not between a run of backticks and the next one of the same length. A run without another is text.
+fn prose(text: String): Stretch[] {
+  const runs = text.match_all("`+")
+  let parts: Stretch[] = []
+  let from = 0
+  let i = 0
+  while i < runs.len() {
+    const len = runs[i].text.len()
+    const end = runs.skip(i + 1).find_index(r => r.text.len() == len)
+    end ?> {
+      Some(n) => {
+        parts.push({ from, to: runs[i].start })
+        from = runs[i + 1 + n].end
+        i = i + n + 2
+      }
+      None => { i += 1 }
+    }
+  }
+  parts.push({ from, to: text.len() })
+  return parts
+}
+fn attachment_mentions(text: String): Mention[] = prose_mentions(text).filter(m => m.name == "attachment")
+
+// ── names
+
+/// Draws nothing: a control character, one that Unicode says to ignore, or a mark of a note between lines or of how hieroglyphs are laid out.
+fn unseen(c: String): Bool {
+  const n = c.code()
+  return n < 32 || n >= 127 && n < 160 || n == 173 || n == 847 || n == 1564 || n == 4447 || n == 4448 || n == 6068 || n == 6069 || n >= 6155 && n <= 6159 || n >= 8203 && n <= 8207 || n >= 8234 && n <= 8238 || n >= 8288 && n <= 8303 || n == 12644 || n >= 65024 && n <= 65039 || n == 65279 || n == 65440 || n >= 65520 && n <= 65531 || n >= 78896 && n <= 78911 || n >= 113824 && n <= 113827 || n >= 119155 && n <= 119162 || n >= 917504 && n <= 921599
+}
+/// What words and emoji need, and nobody sees by itself.
+fn joins(c: String): Bool {
+  const n = c.code()
+  return n == 8204 || n == 8205 || n >= 65024 && n <= 65039
+}
+/// Whether a character begins markup, code, a mention (none does after a letter: `logo@2x.png`) or a path, ends a line, or doesn't show.
+fn acts_on(before: String, c: String): Bool {
+  const n = c.code()
+  if c == "<" || c == ">" || c == "`" || n == 8232 || n == 8233 || unseen(c) && !joins(c) { return true }
+  return (c == "/" || c == "@" && !before.matches(r"[\p{L}\p{N}_]$"))
+}
+fn as_quoted(name: String): String {
+  let out = ""
+  for c in text_json(name).text().chars() { out = "${out}${if acts_on(out, c) { escaped(c) } else { c }}" }
+  return out
+}
+/// As JSON writes a character by its number.
+fn escaped(c: String): String {
+  const n = c.code()
+  if n < 65536 { return "\\u${hex4(n)}" }
+  const rest = n - 65536
+  return "\\u${hex4(55296 + rest / 1024)}\\u${hex4(56320 + rest % 1024)}"
+}
+fn hex4(n: Int): String {
+  const digits = "0123456789abcdef"
+  return [n / 4096, n / 256 % 16, n / 16 % 16, n % 16].map(d => digits.slice(d, d + 1)).join("")
+}
+/// A name where a text has the file. A plain one that stands `apart` from the words goes as it is (`report.pdf`), any other in quotes.
+fn written(name: String, apart: Bool): String {
+  const as_it_is = apart && name.contains(".") && name.matches(r"^[\p{L}\p{N}._-]+$") && name.matches(r"^[\p{L}\p{N}]") && name.matches(r"[\p{L}\p{N}]$") && !name.chars().any(c => unseen(c))
+  return if as_it_is { name } else { as_quoted(name) }
+}
+/// With the id of its file behind it, for two files that go by one name.
+fn with_file_id(name: String, id: String): String = "${name} (${if id.matches("^[A-Za-z0-9_-]*$") { id } else { as_quoted(id) }})"
+/// What a person tells two names apart by: all blanks look alike.
+fn look_of(name: String): String = name.chars().filter(c => !unseen(c)).join("").replace_match(r"\s", m => " ").lower()
+
+fn opens(before: String): Bool = before == "" || before.matches("[\\s(\\[{\"'“‘«]$")
+fn closes(after: String): Bool = after.matches("^[.,;:!?…)\\]}\"'”’»]*(\\s|$)")
+/// A text with what `f` has for each token, given whether it stands apart from the words around it.
+fn with_names(text: String, f: (Mention, Bool) => String?): String {
+  let out = ""
+  let at = 0
+  for m in attachment_mentions(text) {
+    const before = text.slice(0, m.from)
+    // `@` and a name would be a file to open.
+    const is_opened = before.ends_with("@")
+    f(m, (is_opened || opens(before)) && closes(text.slice(m.to, text.len()))) ?> {
+      Some(name) => {
+        out = "${out}${text.slice(at, m.from)}${if is_opened { " " } else { "" }}${name}"
+        at = m.to
+      }
+      None => {}
+    }
+  }
+  return "${out}${text.slice(at, text.len())}"
+}
+
+/// For a file whose path a prompt has as it is: a `-` in the place of each character that would be an escape.
+fn for_path(name: String): String {
+  let out = ""
+  for c in name.chars() { out = "${out}${if acts_on(out, c) { "-" } else { c }}" }
+  return out
+}
+/// The files of a message, each with its id when it has one.
+type Named = { id: String?, name: String }
+/// With the id behind it when another file goes by the same name: older conversations have such files.
+fn name_written(files: Named[], id: String?, name: String, apart: Bool): String {
+  const own = written(name, apart)
+  return id ?> { Some(i) => if files.any(f => f.id != id && look_of(f.name) == look_of(name)) { with_file_id(own, i) } else { own }, None => own }
+}
+fn names_in_text(files: Named[], text: String): String = with_names(text, (m, apart) => files.find(f => f.id == Some(m.id)).map(f => name_written(files, f.id, f.name, apart)))
+
+test "names in a text" {
+  const files: Named[] = [{ id: "a_1", name: "report.pdf" }, { id: "a_2", name: "x /y.txt" }, { id: "a_3", name: "Report.pdf" }]
+  expect names_in_text(files.take(2), "See @attachment(id=\"a_1\"), then `@attachment(id=\"a_1\")` and @attachment(id=\"no\")") == "See report.pdf, then `@attachment(id=\"a_1\")` and @attachment(id=\"no\")"
+  expect names_in_text(files, "@attachment(id=\"a_1\")") == "report.pdf (a_1)" && names_in_text(files, "@attachment(id=\"a_2\")") == "\"x \\u002fy.txt\""
+  expect for_path("a/@b<c") == "a--b-c" && for_path("logo@2x.png") == "logo@2x.png"
+}

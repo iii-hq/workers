@@ -1,0 +1,167 @@
+// Which account a call runs on, and its token. While the `tmux` worker holds the accounts, it says so, and the vault is neither
+// read nor written: two that renew one sign-in lose it. Without `tmux` there is one account, the vault's or this machine's.
+// A call for one account never runs on the token of another.
+
+const CREDENTIAL_FN = "tmux::accounts::credential"
+const ACCOUNTS_FN = "tmux::accounts::list"
+/// No id of an account: the one that is global now.
+const GLOBAL = "global"
+const KNOWN_FOR = 30000
+const MARGIN_MS = 60000
+const CREDENTIAL_MS = 30000
+const LIST_MS = 15000
+const SIGN_IN_PLACE = "Claude Code accounts in the iii app or the ADE"
+
+/// `expires_at_ms`: a token whose end is not known is never kept.
+type AccountToken = { account: String, access_token: String, expires_at_ms: Int? }
+enum AccountError {
+  /// `id` is `global` when nobody is signed in as the global one.
+  NotSignedIn { id: String } says "${not_signed_in(id)}"
+  TokenExpired { id: String } says "The sign-in of the Claude Code account \"${id}\" has expired and could not be renewed. Sign it in again from ${SIGN_IN_PLACE}, then try again."
+  Busy { id: String } says "The Claude Code account \"${id}\" is busy renewing its sign-in. Try again in a moment."
+  UnknownAccount { id: String } says "There is no Claude Code account \"${id}\". Choose another account, then try again."
+  /// `tmux` could not be asked, or its answer could not be read.
+  AccountsUnread { why: String } says "The Claude Code accounts could not be read (${why}). Try again."
+}
+fn not_signed_in(id: String): String = if id == GLOBAL { "No Claude Code account is signed in as the global one. Sign one in from ${SIGN_IN_PLACE}, then try again." } else { "The Claude Code account \"${id}\" is not signed in. Sign it in from ${SIGN_IN_PLACE}, then try again." }
+fn rejected_message(id: String): String = "Claude Code rejected the sign-in of the account \"${id}\". Sign it in again from ${SIGN_IN_PLACE}, then try again."
+/// An error as a value, with what it means for who asked.
+type Wrong = { kind: ErrorKind, why: String }
+
+resource Held = memory<{ at: Int, held: Bool }>() aside
+resource GlobalId = memory<{ at: Int, id: String }>() aside
+resource Tokens = memory<AccountToken>() aside
+/// How often an account's token was dropped: one that was asked for before that is not kept after it.
+resource Drops = memory<Int>() aside
+
+/// Whether `tmux` has the accounts. A list that can not be read is never taken for a no: what was known stands, and with nothing
+/// known it is an error.
+fn holds_accounts(): Bool throws AccountError {
+  const last = Held.get("")
+  last.filter(l => uptime() - l.at < KNOWN_FOR) ?> { Some(l) => { return l.held }, None => {} }
+  let why = ""
+  for i in 0..3 {
+    if i > 0 { sleep(250 * i) }
+    ask("engine::functions::list", { prefix: "tmux::accounts::", include_internal: true }, 5000) ?> {
+      Ok(all) => {
+        const held = lists(all, CREDENTIAL_FN)
+        Held.set("", { at: uptime(), held })
+        return held
+      }
+      Err(e) => { why = e.message }
+    }
+    last ?> { Some(l) => { Held.set("", { at: uptime(), held: l.held }); return l.held }, None => {} }
+  }
+  throw AccountsUnread { why: "engine::functions::list: ${why}" }
+}
+fn lists(all: Json, id: String): Bool = list_at(all, "functions").any(f => is(f, "function_id", id))
+
+/// A call of `tmux`, whose own errors come as `{"code": "busy", ..}` in the text of a failed call, or as a code.
+fn ask_tmux(id: String, input: Json, within: Int, account: String): Json throws AccountError = call(id, input) with { timeout: within } ?> {
+  Ok(v) => v
+  Err(e) => {
+    const code = tmux_code(e.code, e.message)
+    if code == "not_signed_in" { throw NotSignedIn { id: account } }
+    if code == "token_expired" { throw TokenExpired { id: account } }
+    if code == "busy" { throw Busy { id: account } }
+    if code == "unknown_account" { GlobalId.delete(""); throw UnknownAccount { id: account } }
+    if e.code == "function_not_found" { Held.delete(""); GlobalId.delete("") }
+    throw AccountsUnread { why: "${id}: ${in_words(e.code, e.message)}" }
+  }
+}
+fn tmux_code(code: String, message: String): String {
+  const known = ["not_signed_in", "token_expired", "busy", "unknown_account"]
+  const own = code.split("/").last().or("")
+  if known.contains(own) { return own }
+  const from = message.index_of("{") ?> { Some(i) => i, None => { return "" } }
+  const to = message.last_index_of("}") ?> { Some(i) if i > from => i, _ => { return "" } }
+  const inner = json_in(message.slice(from, to + 1)).then(v => words(v, "code")).or("")
+  return if known.contains(inner) { inner } else { "" }
+}
+
+fn is_fresh(t: AccountToken): Bool = t.expires_at_ms.map(e => now() < e - MARGIN_MS).or(false)
+fn token_of(account: String): AccountToken throws AccountError {
+  Tokens.get(account).filter(t => is_fresh(t)) ?> { Some(t) => { return t }, None => {} }
+  const drops = Drops.get(account).or(0)
+  const t = token_in(ask_tmux(CREDENTIAL_FN, { account }, CREDENTIAL_MS, account), account)
+  if t.expires_at_ms.map(e => e <= now()).or(false) { throw TokenExpired { id: account } }
+  if Drops.get(account).or(0) == drops { if is_fresh(t) { Tokens.set(account, t) } else { Tokens.delete(account) } }
+  return t
+}
+/// The token in what `tmux` answered. When it names an account, that has to be the one asked for.
+fn token_in(raw: Json, account: String): AccountToken throws AccountError {
+  const named = present(raw, "account")
+  if named != None && named.then(n => n.string()).map(n => n.trim()) != Some(account) { throw AccountsUnread { why: "${CREDENTIAL_FN} answered for the account ${named.or(null).text()}, not \"${account}\"" } }
+  const token = words(raw, "access_token").map(t => t.trim()).filter(t => t != "") ?> { Some(t) => t, None => throw AccountsUnread { why: "${CREDENTIAL_FN} answered no access_token" } }
+  return { account, access_token: token, expires_at_ms: raw.get("expires_at_ms").then(e => e.int()) }
+}
+/// Anthropic turned it down. The global account may be another one by now too.
+fn drop_token(account: String) {
+  Tokens.delete(account)
+  Drops.set(account, Drops.get(account).or(0) + 1)
+  GlobalId.delete("")
+}
+fn global_account(): String throws AccountError {
+  GlobalId.get("").filter(g => uptime() - g.at < KNOWN_FOR) ?> { Some(g) => { return g.id }, None => {} }
+  const id = global_in(ask_tmux(ACCOUNTS_FN, no_fields(), LIST_MS, GLOBAL))
+  GlobalId.set("", { at: uptime(), id })
+  return id
+}
+fn global_in(raw: Json): String throws AccountError {
+  const g = raw.get("global") ?> { Some(g) => g, None => throw AccountsUnread { why: "${ACCOUNTS_FN} named no global account" } }
+  if g == null { throw NotSignedIn { id: GLOBAL } }
+  const id = g.string().map(i => i.trim()) ?> { Some(i) => i, None => throw AccountsUnread { why: "${ACCOUNTS_FN} named no global account" } }
+  if id == "" { throw NotSignedIn { id: GLOBAL } }
+  if id == GLOBAL { throw AccountsUnread { why: "${ACCOUNTS_FN} named no global account" } }
+  return id
+}
+
+/// The account of a turn, as the harness set it. None is the global one.
+fn requested_account(options: Json): String? = words(options, "account").map(a => a.trim()).filter(a => a != "")
+/// The credential of a call, and the account's token when `tmux` gave it.
+type CallCredential = { cred: Json?, token: AccountToken? }
+enum CredentialError { NoCredential { wrong: Wrong } says "${wrong.why}" }
+fn credential_for(requested: String?): CallCredential throws CredentialError = find_credential(requested.filter(id => id != GLOBAL)) ?> {
+  Ok(c) => c
+  Err(NotSignedIn { id }) => throw NoCredential { wrong: { kind: AuthExpired, why: not_signed_in(id) } }
+  Err(TokenExpired { id }) => throw NoCredential { wrong: { kind: AuthExpired, why: "${TokenExpired { id }}" } }
+  Err(UnknownAccount { id }) => throw NoCredential { wrong: { kind: Permanent, why: "${UnknownAccount { id }}" } }
+  Err(e) => throw NoCredential { wrong: { kind: Transient, why: e.message } }
+}
+fn find_credential(pinned: String?): CallCredential throws AccountError {
+  const held = holds_accounts()
+  if !held {
+    if pinned != None { throw AccountsUnread { why: "the tmux worker that holds the account \"${pinned.or("")}\" is not running" } }
+    return { cred: fresh_credential() }
+  }
+  const id = pinned ?> { Some(id) => id, None => global_account() }
+  const t = token_of(id)
+  return { cred: Some(as_credential(t)), token: Some(t) }
+}
+/// As the vault has one.
+fn as_credential(t: AccountToken): Json {
+  const c: Json = { type: "oauth", provider: PROVIDER, access_token: t.access_token }
+  const ends: Json? = t.expires_at_ms.map(ms => ms / 1000)
+  return c.and_some("expires_at", ends)
+}
+/// After a 401: another token than the refused one, or None when there is only that, and the 401 stands.
+fn ask_again(refused: AccountToken): AccountToken? throws CredentialError {
+  drop_token(refused.account)
+  const fresh = credential_for(Some(refused.account))
+  const t = fresh.token.filter(t => t.access_token != refused.access_token)
+  if t == None { drop_token(refused.account) }
+  return t
+}
+
+test "what tmux answers" {
+  expect token_in({ account: "a", access_token: " t ", expires_at_ms: 5 }, "a")? == { account: "a", access_token: "t", expires_at_ms: Some(5) }
+  expect token_in({ access_token: "t" }, "a")?.expires_at_ms == None
+  expect token_in({ account: "b", access_token: "t" }, "a") throws AccountsUnread
+  expect token_in({ account: "a", access_token: " " }, "a") throws AccountsUnread
+  expect global_in({ global: " x " })? == "x"
+  expect global_in({ global: null }) throws NotSignedIn
+  expect global_in({ global: "global" }) throws AccountsUnread
+  expect global_in(no_fields()) throws AccountsUnread
+  expect tmux_code("invocation_failed", "handler error: {\"code\":\"busy\",\"message\":\"x\"}") == "busy" && tmux_code("tmux/busy", "") == "busy" && tmux_code("timeout", "x {") == ""
+  expect !is_fresh({ account: "a", access_token: "t" }) && is_fresh({ account: "a", access_token: "t", expires_at_ms: Some(now() + 90000) }) && !is_fresh({ account: "a", access_token: "t", expires_at_ms: Some(now() + 30000) })
+}

@@ -1,0 +1,9 @@
+Done: the whole Messages API half; src/cli/config.rs, src/cli/bg.rs (without trust_folder), catalog.rs, needs.rs (reading), inbox.rs, edit.rs, accounts.rs as far as the Messages API needs it.
+Checked: `check` is clean, 41 of 41 tests. No engine, no real claude, no Anthropic.
+
+Left, all of src/cli/. First settle how a hook of Claude Code reaches the worker (gap 1), as the permission check depends on it:
+  hooks.rs, settings.rs, permission.rs, permit.rs, rules.rs, check.rs and check/, skip.rs, limited.rs, held.rs
+Then a turn:
+  bg.rs (trust_folder), bgproc.rs, folder.rs, owner.rs, stream.rs, sess.rs, worker.rs, turns.rs, message.rs, mirror.rs, chat.rs, steer.rs, ended.rs, behind.rs, cards.rs, labels.rs, ask.rs, named.rs, js.rs, shell.rs, attachments.rs and attachments/ (see uploads.iii and file_names.iii of acp-client), proxy.rs
+Then what stands beside it:
+  accounts.rs, switch.rs, in_use.rs, background.rs, subagents.rs, delegated.rs, peer.rs, pane.rs, needs.rs (writing), surface.rs (describe last, as the Chat lists the harness by it).

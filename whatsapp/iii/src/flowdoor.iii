@@ -1,0 +1,94 @@
+// The endpoint that Meta asks while somebody fills in a Flow. What is asked and what is answered is encrypted, and neither is logged.
+
+const MOST_ENVELOPE = 262144
+const MOST_PLAIN = 65536
+const USUAL_FLOW_PATH = "/webhooks/whatsapp-flows/whatsapp"
+const NO_DECRYPTION = "Unable to decrypt Flow request"
+fn flow_path(): String = webhook_path().replace("/webhooks/whatsapp-cloud/", "/webhooks/whatsapp-flows/")
+
+/// Read local encrypted Flow endpoint readiness and callback path. Does not contact Meta.
+export fn flow_endpoint_status as "cloud::flows::endpoint::status"(): { path: String, configured: Bool, private_key_set: Bool, handler_function: String, handler_namespace: String } throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
+  const c = running().cloud
+  return { path: flow_path(), configured: c.enabled && c.flow_private_key != "" && c.app_secret != "" && c.flow_handler_function != "", private_key_set: c.flow_private_key != "", handler_function: c.flow_handler_function, handler_namespace: c.flow_handler_namespace }
+}
+
+/// Answers one encrypted request of a Flow. Only the configured function sees what is in it.
+export fn flow_endpoint as "cloud::flows::endpoint"(headers: Map<String, String>, request_body: Stream<String>, ..): WebAnswer metadata { internal: true, trace_hidden: true } {
+  const c = running().cloud
+  if flow_path() != USUAL_FLOW_PATH || !c.enabled || c.flow_private_key == "" || c.app_secret == "" { return web_answer(503, "Flow endpoint is not configured") }
+  const signature = signature_in(headers) ?> { Some(s) => s, None => { return web_answer(403, "Invalid signature") } }
+  const body = read_up_to(request_body, MOST_ENVELOPE) ?> { Some(b) => b, None => { return web_answer(413, "Flow payload exceeds the size limit") } }
+  if !is_signed(c.app_secret, body, signature) { return web_answer(403, "Invalid signature") }
+  if !is_private_key(c.flow_private_key) { return web_answer(503, "Flow encryption is not configured") }
+  const envelope = body.text().then(t => json_in(t)).filter(v => is_object(v)) ?> { Some(v) => v, None => { return web_answer(400, "Invalid Flow envelope") } }
+  const opened = unsealed(c, envelope) ?> { Some(o) => o, None => { return web_answer(421, NO_DECRYPTION) } }
+  return flow_answer(c, opened.plain) ?> {
+    Ok(answer) => web_answer(200, sealed_answer(opened, "${answer}"))
+    Err(Turned { status, why }) => web_answer(status, why)
+  }
+}
+http::on-request { method: "POST", path: "/webhooks/whatsapp-flows/whatsapp", public_webhook: true } ~> whatsapp::cloud::flows::endpoint
+
+// ── the envelope
+
+type Opened = { key: Bytes, iv: Bytes, plain: Bytes }
+fn strict_base64(v: Json, name: String): Bytes? = v.get(name).then(t => t.string()).then(t => t.from_base64().filter(b => b.base64() == t))
+/// A key of this one request comes under the RSA key, and everything else under that key.
+fn unsealed(c: Cloud, envelope: Json): Opened? {
+  const locked = strict_base64(envelope, "encrypted_aes_key").filter(k => k.len() == 256) ?> { Some(k) => k, None => { return None } }
+  const iv = strict_base64(envelope, "initial_vector").filter(i => i.len() == 16) ?> { Some(i) => i, None => { return None } }
+  const data = strict_base64(envelope, "encrypted_flow_data").filter(d => d.len() <= MOST_PLAIN + 16) ?> { Some(d) => d, None => { return None } }
+  const key = locked.decrypt_rsa(c.flow_private_key) ?> { Ok(Some(k)) if k.len() == 16 => k, _ => { return None } }
+  return data.unseal_gcm(key, iv, "".bytes()) ?> { Ok(Some(plain)) => Some({ key, iv, plain }), _ => None }
+}
+/// Meta wants the same key, and the iv with every bit turned over.
+fn sealed_answer(o: Opened, answer: String): String throws CryptoError = answer.bytes().seal_gcm(o.key, turned_over(o.iv), "".bytes()).base64()
+fn turned_over(iv: Bytes): Bytes = iv.list().map(b => (255 - int(b)).text(16).pad_start(2, "0")).join("").from_hex().or("".bytes())
+
+// ── what is in it
+
+enum FlowRefusal { Turned { status: Int, why: String } }
+fn turned(status: Int, why: String): FlowRefusal = Turned { status, why }
+fn flow_answer(c: Cloud, plain_: Bytes): Json throws FlowRefusal {
+  const v = plain_.text().then(t => json_in(t)).filter(v => is_object(v) && text_at(v, "version") == "3.0") ?> { Some(v) => v, None => throw turned(400, "Unsupported Flow payload or data API version") }
+  const action = text_at(v, "action")
+  if action == "ping" { return { data: { status: "active" } } }
+  if !["INIT", "BACK", "data_exchange"].contains(action) { throw turned(400, "Unsupported Flow action") }
+  const token = text_at(v, "flow_token")
+  if token == "" || token.len() > 4096 { throw turned(400, "Invalid Flow token") }
+  v.get("data").filter(d => is_object(d)).then(d => d.get("error")) ?> {
+    Some(e) => {
+      const code = e.string().or("")
+      if code == "" || code.len() > 1024 || action == "BACK" { throw turned(400, "Invalid Flow error notification") }
+      // The client tells of an error of its own. Nothing of the business runs a second time for it.
+      return { data: { acknowledged: true } }
+    }
+    None => {}
+  }
+  return handled(c, v)
+}
+fn handled(c: Cloud, v: Json): Json throws FlowRefusal {
+  if c.flow_handler_function == "" { throw turned(503, "Flow business handler is not configured") }
+  const namespace = if c.flow_handler_namespace == "" { own_namespace() } else { c.flow_handler_namespace }
+  const answer = call(c.flow_handler_function, v) with { timeout: 8000, namespace } ?> { Ok(a) => a, Err(_) => throw turned(503, "Flow business handler failed") }
+  if !is_object(answer) || "${answer}".len() > MOST_PLAIN { throw turned(502, "Flow handler returned an invalid response") }
+  const screen = text_at(answer, "screen")
+  if screen == "" || screen.len() > 128 { throw turned(502, "Flow handler must return a screen") }
+  if !answer.get("data").map(d => is_object(d)).or(false) { throw turned(502, "Flow handler must return a data object") }
+  return clean(c, answer)
+}
+
+test "what the endpoint says without the business" {
+  const c = sample_cloud()
+  expect flow_answer(c, "{\"version\":\"3.0\",\"action\":\"ping\"}".bytes()) == { data: { status: "active" } }
+  expect flow_answer(c, "{\"version\":\"3.0\",\"action\":\"INIT\",\"flow_token\":\"t\",\"data\":{\"error\":\"x\"}}".bytes()) == { data: { acknowledged: true } }
+  expect flow_answer(c, "{\"version\":\"3.0\",\"action\":\"BACK\",\"flow_token\":\"t\",\"data\":{\"error\":\"x\"}}".bytes()) throws Turned
+  expect flow_answer(c, "{\"version\":\"2.0\",\"action\":\"ping\"}".bytes()) throws Turned
+  expect flow_answer(c, "{\"version\":\"3.0\",\"action\":\"INIT\",\"flow_token\":\"t\"}".bytes()) throws Turned
+  expect turned_over("00ff10".from_hex().or("".bytes())).hex() == "ff00ef"
+}
+test "an answer is sealed with the iv turned over" {
+  const o = Opened { key: "0123456789abcdef".bytes(), iv: "fedcba9876543210".bytes(), plain: "".bytes() }
+  const s = sealed_answer(o, "{\"a\":1}").from_base64().or("".bytes())
+  expect s.unseal_gcm(o.key, turned_over(o.iv), "".bytes()) == Some("{\"a\":1}".bytes()) && s.unseal_gcm(o.key, o.iv, "".bytes()) == None
+}

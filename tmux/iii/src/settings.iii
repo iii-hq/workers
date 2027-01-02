@@ -1,0 +1,107 @@
+// The settings. One that is out of its limits keeps the ones before.
+
+type AgentMatcher = {
+  /// Stable id reported in pane status, e.g. `claude`.
+  id: String,
+  /// Display name, e.g. `Claude Code`.
+  label: String,
+  /// Process names (or argv[0]/argv[1] basenames) that identify the agent.
+  process: String[],
+  /// Case-insensitive regexes over the pane's bottom lines that mean the agent is working.
+  working_patterns: String[] = [],
+  /// Case-insensitive regexes over the pane's bottom lines that mean the agent is waiting for you.
+  waiting_patterns: String[] = [],
+}
+
+/// Terminal server, refresh rates and agent detection.
+config "tmux" {
+  /// tmux executable name (looked up on PATH, never this worker's own binary) or absolute path.
+  tmux_binary: String = "tmux",
+  /// tmux server socket name (`tmux -L`). Unset uses the default server.
+  socket_name: String?,
+  /// tmux server socket path (`tmux -S`). Wins over `socket_name`.
+  socket_path: String?,
+  /// How often the live feed re-reads sessions, windows and agent state, in milliseconds.
+  poll_interval_ms: Int = 1000,
+  /// How often the process table and listening ports are re-scanned, in milliseconds.
+  ports_interval_ms: Int = 3000,
+  /// An agent without `working_patterns` counts as working while its pane changed within this window, in milliseconds.
+  busy_window_ms: Int = 2000,
+  /// Maximum time for one tmux command, in milliseconds.
+  command_timeout_ms: Int = 5000,
+  /// Maximum concurrent console terminals (each one is an attached tmux client).
+  max_terminals: Int = 8,
+  /// A console terminal with no input or resize heartbeat for this long is detached, in milliseconds.
+  terminal_idle_timeout_ms: Int = 30000,
+  /// Agent CLIs recognised in pane process trees, first match wins.
+  agents: AgentMatcher[] = default_agents(),
+}
+changed (was) => { take_settings() }
+
+/// What is used: the last settings that were within their limits.
+type Used = {
+  tmux_binary: String = "tmux",
+  socket_name: String?,
+  socket_path: String?,
+  poll_interval_ms: Int = 1000,
+  ports_interval_ms: Int = 3000,
+  busy_window_ms: Int = 2000,
+  command_timeout_ms: Int = 5000,
+  max_terminals: Int = 8,
+  terminal_idle_timeout_ms: Int = 30000,
+  agents: AgentMatcher[],
+}
+resource InUse = memory<Used>() aside
+
+fn use_now(): Used = InUse.get("") ?> { Some(u) => u, None => take_settings() }
+fn take_settings(): Used {
+  const next = Used {
+    tmux_binary: config.tmux_binary, socket_name: config.socket_name, socket_path: config.socket_path, poll_interval_ms: config.poll_interval_ms,
+    ports_interval_ms: config.ports_interval_ms, busy_window_ms: config.busy_window_ms, command_timeout_ms: config.command_timeout_ms,
+    max_terminals: config.max_terminals, terminal_idle_timeout_ms: config.terminal_idle_timeout_ms, agents: config.agents,
+  }
+  const wrong = problem_of(next)
+  const good = if wrong == None { next } else { InUse.get("").or(Used { agents: default_agents() }) }
+  wrong ?> { Some(why) => log.error("tmux configuration reload failed; keeping the previous one", { error: why }), None => {} }
+  InUse.set("", good)
+  return good
+}
+
+/// Claude Code shows `esc to interrupt` only while a turn runs, and numbered choices for permission and plan prompts. In a narrow
+/// pane the status line loses that tail, so the running clock of its spinner line, and Codex's `Working (93s`, count as well.
+fn default_agents(): AgentMatcher[] = [
+  { id: "claude", label: "Claude Code", process: ["claude"], working_patterns: [r"esc to interrupt", r"…\s*\(\d+[hms]\b"], waiting_patterns: [r"❯\s*1\.\s*Yes", r"Do you want to proceed\?", r"Enter to select"] },
+  { id: "codex", label: "Codex", process: ["codex"], working_patterns: [r"esc to interrupt", r"\bWorking\s*\(\d+"], waiting_patterns: [r"Would you like to (run|make|apply)", r"Yes, proceed", r"Allow command\?"] },
+  { id: "opencode", label: "OpenCode", process: ["opencode"], working_patterns: [r"esc (to )?interrupt"], waiting_patterns: [r"Permission required", r"Allow once"] },
+  { id: "gemini", label: "Gemini CLI", process: ["gemini"], working_patterns: [r"esc to cancel"], waiting_patterns: [r"Allow execution", r"Waiting for user confirmation", r"Apply this change\?"] },
+]
+fn outside(name: String, v: Int, least: Int, most: Int): String? = if v < least || v > most { Some("${name} must be between ${least} and ${most}") } else { None }
+fn problem_of(u: Used): String? {
+  if u.tmux_binary.trim() == "" { return Some("tmux_binary must not be empty") }
+  if u.socket_name.map(s => s.trim()) == Some("") { return Some("socket_name must be omitted or non-empty") }
+  if u.socket_path.map(s => s.trim()) == Some("") { return Some("socket_path must be omitted or non-empty") }
+  const ranges = [
+    outside("poll_interval_ms", u.poll_interval_ms, 250, 60000), outside("ports_interval_ms", u.ports_interval_ms, 1000, 300000),
+    outside("busy_window_ms", u.busy_window_ms, 250, 60000), outside("command_timeout_ms", u.command_timeout_ms, 500, 60000),
+    outside("max_terminals", u.max_terminals, 1, 64), outside("terminal_idle_timeout_ms", u.terminal_idle_timeout_ms, 5000, 3600000),
+  ].compact()
+  if !ranges.is_empty() { return ranges.first() }
+  let ids: String[] = []
+  for a in u.agents {
+    if a.id.trim() == "" || a.label.trim() == "" { return Some("every agent needs a non-empty id and label") }
+    if ids.contains(a.id) { return Some("agent id '${a.id}' is listed twice") }
+    ids.push(a.id)
+    if a.process.all(n => n.trim() == "") { return Some("agent '${a.id}' needs at least one process name") }
+    for p in a.working_patterns.concat(a.waiting_patterns) { if loose(p) == None { return Some("agent '${a.id}': invalid pattern '${p}'") } }
+  }
+  return None
+}
+fn loose(p: String): Pattern? = "(?i)${p}".pattern()
+
+test "settings have limits" {
+  const u = Used { agents: default_agents() }
+  expect problem_of(u) == None
+  expect problem_of({ ..u, poll_interval_ms: 100 }) == Some("poll_interval_ms must be between 250 and 60000")
+  expect problem_of({ ..u, agents: u.agents.concat(u.agents) }) == Some("agent id 'claude' is listed twice")
+  expect problem_of({ ..u, agents: [{ id: "a", label: "A", process: ["a"], working_patterns: ["("] }] }) == Some("agent 'a': invalid pattern '('")
+}

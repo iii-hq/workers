@@ -1,0 +1,257 @@
+// What each entry of a conversation brings to the list of `harness::context-items`: links, pull requests, attachments, images, files.
+
+const WEB_FETCH = "web::fetch"
+/// The fetch tool of an agent that another worker runs. Its result is only text.
+const AGENT_FETCH = "agent::fetch"
+/// The calls of such an agent: their worker completes one where it stands while it runs, so its arguments can come later than the entry.
+const AGENT_CALLS = "agent::"
+const PR_CREATE = "github::pr::create"
+const HEADING_CHARS = 200
+
+type LinkHit = { url: String, title: String?, fetched: Bool }
+type PrHit = { repo: String, number: Int, url: String, created: Bool }
+type AttachmentItem = {
+  attachment_id: String?,
+  name: String,
+  mime: String,
+  size: Whole?,
+  /// `sent` (in a user message) or `received` (in a function result or an assistant message, or a file the agent wrote).
+  direction: String,
+  entry_id: String,
+  /// For a file the agent wrote: its absolute path on the engine's computer.
+  path: String?,
+}
+type ImageItem = {
+  attachment_id: String?,
+  mime: String,
+  /// `sent` or `received`, by the attachments' rule.
+  direction: String,
+  entry_id: String,
+  /// The `image` block's index in the entry's message content.
+  block_index: Whole,
+}
+type EntryItems = { entry_id: String, at: Int, links: LinkHit[], prs: PrHit[], attachments: AttachmentItem[], images: ImageItem[], files: FileTouch[] }
+type WrittenFile = { path: String, size: Int? }
+type PageAsked = { url: String, markdown: Bool }
+/// A call that waits for its result. `held_by`: the entry of an `agent::` call.
+type PendingCall = { held_by: String?, written: WrittenFile[], function: FileFunction?, touches: FileTouch[], page: PageAsked? }
+
+// ── what a text names
+
+const URL_IN_TEXT = "https?://[^\\s<>()\\[\\]{}\"'`|\\\\]+"
+const TRAILING_PUNCTUATION = "[.,;:!?*_~)'\"]+$"
+fn without_punctuation(url: String): String = url.replace_match(TRAILING_PUNCTUATION, "")
+fn urls_in(text: String): String[] = text.match_all(URL_IN_TEXT).map(m => without_punctuation(m.text))
+/// GitHub's names have no case, so one spelling gives one row.
+fn pull_request_in(url: String, created: Bool): PrHit? {
+  const m = url.find_match("^https://github\\.com/(?P<repo>[\\w.-]+/[\\w.-]+)/pull/(?P<number>[0-9]+)")?
+  const number = m.number.int()?
+  const repo = m.repo.lower()
+  return Some({ repo, number, url: "https://github.com/${repo}/pull/${number}", created })
+}
+/// The titles of Markdown links, by address.
+fn markdown_titles(text: String): Map<String, String> {
+  let titles: Map<String, String> = map()
+  for m in text.match_all("\\[(?P<title>[^\\]\\n]+)\\]\\((?P<url>https?://[^)\\s]+)\\)") {
+    const title = m.title.trim()
+    const url = without_punctuation(m.url)
+    if title != "" && title != url { titles.set(url, title) }
+  }
+  return titles
+}
+fn host_of(url: String): String? {
+  if !url.starts_with("https://") && !url.starts_with("http://") { return None }
+  const authority = url.after("://").split_match("[/?#]").first().or("")
+  const host = authority.split("@").last().or("")
+  return if host == "" { None } else { Some(host.lower()) }
+}
+fn first_heading(markdown: String): String? = markdown.lines().map(l => heading_in(l.trim_start())).compact().first()
+fn heading_in(line: String): String? {
+  if !line.matches("^#{1,6}[ \\t]") { return None }
+  const text = line.replace_match("^#+", "").trim().replace_match("#+$", "").trim()
+  return if text == "" { None } else { Some(one_line(text).chars().take(HEADING_CHARS).join("").trim_end()) }
+}
+
+// ── a page that was fetched
+
+/// Where the answer came from, after all redirects. None for a fetch that failed.
+fn fetched_page(asked: PageAsked, details: Json): LinkHit? {
+  if details.bool_at("ok") != Some(true) { return None }
+  if details.int_at("status").map(s => s < 200 || s >= 400).or(false) { return None }
+  const url = details.text_at("final_url").filter(u => host_of(u) != None).or(asked.url)
+  if host_of(url) == None { return None }
+  const body = details.text_at("body").filter(_ => asked.markdown || details.text_at("transformed") == Some("markdown"))
+  return Some({ url, title: body.then(b => first_heading(b)), fetched: true })
+}
+/// In the input of the call, else in its title ("Fetch https://.."). A search names none.
+fn agent_page(arguments: Json): String? {
+  const input = arguments.get("input").filter(i => is_object(i)).or({})
+  const named = fields_of(input).entries().filter(f => f.key.lower() == "url").map(f => f.value.string()).compact().first()
+  const url = named ?> { Some(u) => Some(u), None => urls_in(arguments.text_at("title").or("")).first() }
+  return url.filter(u => host_of(u) != None)
+}
+
+// ── calls
+
+type RealTarget = { id: String, arguments: Json }
+/// The function that is really called, where a call goes through `agent_call`.
+fn real_target(function_id: String, arguments: Json): RealTarget {
+  const target = arguments.text_at("function").filter(_ => is_agent_call(function_id)) ?> { Some(t) => t, None => { return { id: function_id, arguments } } }
+  const payload = arguments.get("payload").or(null)
+  return { id: target, arguments: payload.string() ?> { Some(text) => json_in(text).or(null), None => payload } }
+}
+/// Only writes on the host: a path in a sandbox opens nothing on the engine's computer.
+fn written_files(id: String, arguments: Json): WrittenFile[] {
+  if id != "shell::fs::write" && id != "fs::write" { return [] }
+  const rows = arguments.get("files").filter(f => is_list(f)) ?> { Some(f) => f.items(), None => [arguments] }
+  return rows.map(r => r.text_at("path").filter(p => p.starts_with("/")).map(path => WrittenFile { path, size: r.text_at("content").map(c => c.len()) })).compact()
+}
+fn mime_of(name: String): String = (if name.contains(".") { name.split(".").last().or("").lower() } else { "" }) ?> {
+  "md" => "text/markdown"
+  "markdown" => "text/markdown"
+  "txt" => "text/plain"
+  "log" => "text/plain"
+  "csv" => "text/csv"
+  "html" => "text/html"
+  "htm" => "text/html"
+  "json" => "application/json"
+  "yaml" => "application/yaml"
+  "yml" => "application/yaml"
+  "toml" => "application/toml"
+  "pdf" => "application/pdf"
+  "zip" => "application/zip"
+  "png" => "image/png"
+  "jpg" => "image/jpeg"
+  "jpeg" => "image/jpeg"
+  "gif" => "image/gif"
+  "webp" => "image/webp"
+  "svg" => "image/svg+xml"
+  "js" => "text/javascript"
+  "mjs" => "text/javascript"
+  "ts" => "text/typescript"
+  "tsx" => "text/typescript"
+  "rs" => "text/x-rust"
+  "py" => "text/x-python"
+  "sh" => "text/x-shellscript"
+  _ => "application/octet-stream"
+}
+fn pending_call(entry_id: String, block: Json): PendingCall? {
+  const function_id = block.text_at("function_id").or("")
+  const t = real_target(function_id, block.get("arguments").or(null))
+  const written = written_files(t.id, t.arguments)
+  const function = file_function(t.id)
+  const url = if t.id == WEB_FETCH { t.arguments.text_at("url") } else if t.id == AGENT_FETCH { agent_page(t.arguments) } else { None }
+  const held_by = if function_id.starts_with(AGENT_CALLS) { Some(entry_id) } else { None }
+  if written.is_empty() && function == None && url == None && held_by == None { return None }
+  const markdown = t.id == WEB_FETCH && t.arguments.text_at("format") == Some("markdown")
+  return Some({ held_by, written, function, touches: function.map(f => named_touches(f, t.arguments)).or([]), page: url.map(u => PageAsked { url: u, markdown }) })
+}
+
+// ── an entry
+
+type Scanned = { items: EntryItems, pending: Map<String, PendingCall> }
+fn scan_entry(item: Json, before: Map<String, PendingCall>): Scanned {
+  const entry_id = item.text_at("entry_id").or("")
+  const message = item.get("message").or({})
+  const nothing: EntryItems = { entry_id, at: message.int_at("timestamp").or(0), links: [], prs: [], attachments: [], images: [], files: [] }
+  const content = message.items_at("content")
+  return message.text_at("role").or("") ?> {
+    "user" => { items: with_media(with_text(nothing, content), content, "sent"), pending: before }
+    "assistant" => { items: with_media(with_text(nothing, content), content, "received"), pending: with_calls(before, entry_id, content) }
+    "function_result" => scan_result(with_media(nothing, content, "received"), message, content, before)
+    _ => { items: nothing, pending: before }
+  }
+}
+fn texts_of(content: Json[]): String[] = content.filter(b => b.text_at("type") == Some("text")).map(b => b.text_at("text")).compact()
+fn with_text(e: EntryItems, content: Json[]): EntryItems {
+  let links: LinkHit[] = []
+  let prs: PrHit[] = []
+  for text in texts_of(content) {
+    const titles = markdown_titles(text)
+    for url in urls_in(text) {
+      pull_request_in(url, false) ?> { Some(pr) => { prs.push(pr) }, None => { links.push({ url, title: titles.get(url), fetched: false }) } }
+    }
+  }
+  return { ..e, links, prs }
+}
+fn with_media(e: EntryItems, content: Json[], direction: String): EntryItems {
+  const files = content.filter(b => b.text_at("type") == Some("file")).map(b => {
+    const name = b.text_at("name").or("file")
+    AttachmentItem { attachment_id: b.text_at("attachment_id"), name, mime: b.text_at("mime").or(mime_of(name)), size: b.int_at("size").filter(n => n >= 0).map(n => Whole(n)), direction, entry_id: e.entry_id }
+  })
+  const images = content.indexed().filter(b => b.value.text_at("type") == Some("image")).map(b => {
+    ImageItem { attachment_id: b.value.text_at("attachment_id"), mime: b.value.text_at("mime").or("image/png"), direction, entry_id: e.entry_id, block_index: Whole(b.index) }
+  })
+  return { ..e, attachments: files, images }
+}
+fn with_calls(before: Map<String, PendingCall>, entry_id: String, content: Json[]): Map<String, PendingCall> {
+  let pending = before
+  for b in content.filter(b => b.text_at("type") == Some("function_call")) {
+    pending_call(entry_id, b) ?> { Some(c) => { pending.set(b.text_at("id").or(""), c) }, None => {} }
+  }
+  return pending
+}
+fn scan_result(e: EntryItems, message: Json, content: Json[], before: Map<String, PendingCall>): Scanned {
+  const function_id = message.text_at("function_id").or("")
+  const failed = message.bool_at("is_error") == Some(true)
+  const details = message.get("details").or(null)
+  const said_ = texts_of(content).join("\n")
+  const text = if details == null { said_ } else { "${said_}\n${details.text()}" }
+  const created = function_id == PR_CREATE && !failed
+  let prs: PrHit[] = []
+  for pr in urls_in(text).map(u => pull_request_in(u, created)).compact() { if !prs.any(p => p.url == pr.url) { prs.push(pr) } }
+  const call_id = message.text_at("function_call_id").or("")
+  const call_ = before.get(call_id).filter(_ => !failed)
+  let pending = before
+  pending.delete(call_id)
+  const c = call_ ?> { Some(c) => c, None => { return { items: { ..e, prs }, pending } } }
+  const page = c.page.then(p => if function_id == AGENT_FETCH { Some(LinkHit { url: p.url, fetched: true }) } else { fetched_page(p, details) })
+  return { items: { ..e, prs, links: [page].compact(), files: files_of_call(c, details, text), attachments: e.attachments.concat(c.written.map(w => written_attachment(w, e.entry_id))) }, pending }
+}
+fn files_of_call(c: PendingCall, details: Json, text: String): FileTouch[] = c.function ?> {
+  Some(ByAgent { action: FileEdited }) if c.touches.is_empty() => edited_in(text)
+  Some(f) => reported_touches(f, details).or(c.touches)
+  None => []
+}
+fn written_attachment(w: WrittenFile, entry_id: String): AttachmentItem {
+  const name = w.path.split("/").last().or(w.path)
+  return { name, mime: mime_of(name), size: w.size.map(n => Whole(n)), direction: "received", entry_id, path: Some(w.path) }
+}
+
+// ── a whole conversation
+
+/// `count` and `updated_at`: the session as it was scanned. `last` is scanned again the next time: it may not have been complete.
+type SessionIndex = { count: Int, updated_at: Int, last: String?, entries: EntryItems[], pending: Map<String, PendingCall>, before_last: Map<String, PendingCall> }
+fn empty_index(): SessionIndex = { count: 0, updated_at: 0, entries: [], pending: map(), before_last: map() }
+fn brings_something(e: EntryItems): Bool = weight_of(e) > 1
+fn weight_of(e: EntryItems): Int = 1 + e.links.len() + e.prs.len() + e.attachments.len() + e.images.len() + e.files.len()
+fn index_weight(x: SessionIndex): Int = x.entries.map(e => weight_of(e)).sum()
+/// `again`: the first item is the last one of the scan before, and what that one brought is replaced.
+fn indexed_with(x: SessionIndex, items: Json[], again: Bool): SessionIndex {
+  const repeats = again && x.last != None && items.first().then(i => i.text_at("entry_id")) == x.last
+  let entries = if repeats { x.entries.filter(e => Some(e.entry_id) != x.last) } else { x.entries }
+  let pending = if repeats { x.before_last } else { x.pending }
+  let before_last = x.before_last
+  let last = x.last
+  for item in items {
+    before_last = pending
+    const s = scan_entry(item, pending)
+    pending = s.pending
+    last = item.text_at("entry_id") ?> { Some(id) => Some(id), None => last }
+    if brings_something(s.items) { entries.push(s.items) }
+  }
+  return { ..x, entries, pending, before_last, last }
+}
+/// The entries before `items` that hold an `agent::` call whose result is among `items`.
+fn holders_of(x: SessionIndex, items: Json[]): String[] = items.filter(i => i.text_at("message.role") == Some("function_result"))
+  .map(i => i.text_at("message.function_call_id").then(id => x.pending.get(id)).then(c => c.held_by)).compact().unique()
+  .filter(h => !items.any(i => i.text_at("entry_id") == Some(h)))
+fn with_calls_again(x: SessionIndex, entry: Json): SessionIndex {
+  const now_ = scan_entry(entry, map()).pending
+  return { ..x, pending: x.pending.map_values_with(now_), before_last: x.before_last.map_values_with(now_) }
+}
+fn map_values_with(held: Map<String, PendingCall>, now_: Map<String, PendingCall>): Map<String, PendingCall> {
+  let all = held
+  for c in now_.entries() { if held.has(c.key) { all.set(c.key, c.value) } }
+  return all
+}

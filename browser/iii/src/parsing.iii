@@ -28,8 +28,7 @@ export fn extract(
   adaptive_domain: String?,
 ): { extracted: Json } throws BrowserError {
   const d = read_html(html)
-  if adaptive.or(false) { throw no_adaptive() }
-  return { extracted: selected(d, d.root, selectors) }
+  return { extracted: selected(d, d.root, selectors, keep_of(adaptive, auto_save, adaptive_domain)) }
 }
 /// Query HTML with a CSS selector; first-or-all; `attr` pulls an attribute.
 export fn css(
@@ -47,8 +46,8 @@ export fn css(
   adaptive_domain: String?,
 ): { result: Json } throws BrowserError {
   const d = read_html(html)
-  if adaptive.or(false) { throw no_adaptive() }
-  return { result: pulled(d, by_css(d, d.root, query), first.or(false), given(attr), false) }
+  const hits = keep_of(adaptive, auto_save, adaptive_domain) ?> { Some(k) => kept_css(d, query, given(identifier).or(query), k), None => by_css(d, d.root, query) }
+  return { result: pulled(d, hits, first.or(false), given(attr), false) }
 }
 /// Query HTML with an XPath expression; first-or-all; `attr` pulls an attribute.
 export fn xpath(
@@ -66,14 +65,14 @@ export fn xpath(
   adaptive_domain: String?,
 ): { result: Json } throws BrowserError {
   const d = read_html(html)
-  if adaptive.or(false) { throw no_adaptive() }
   const wanted = given(attr)
-  const hits = by_xpath(d, d.root, query) ?> {
+  const hits = xpath_hits(d, query, given(identifier).or(query), keep_of(adaptive, auto_save, adaptive_domain)) ?> {
     Ok(h) => h
     Err(e) => throw failed(if wanted != None && e.message == "'str' object has no attribute 'iter'" { "'str' object has no attribute 'attrib'" } else { e.message })
   }
   return { result: pulled(d, hits, first.or(false), wanted, false) }
 }
+fn xpath_hits(d: Doc, query: String, name: String, keep: Keep?): Hit[] throws BrowserError = keep ?> { Some(k) => kept_xpath(d, query, name, k), None => by_xpath(d, d.root, query) }
 /// Run a regex over the visible text of provided HTML; `first` returns the first match, else all.
 export fn regex(html: String, pattern: String, first: Bool?): { result: Json } throws BrowserError {
   const d = read_html(html)
@@ -199,13 +198,21 @@ fn words_apart(text: String): String[] = text.split_match(r"\s+").filter(w => w 
 fn cleaned_text(text: String): String = text.replace_match(r"[\t\r\n]", " ").replace_match(r" +", " ").trim()
 fn lead_of(d: Doc, id: Int, clean: Bool?): String = if clean.or(true) { cleaned_text(leading_text(d, id)) } else { leading_text(d, id) }
 fn regex_of(pattern: String, any_case: Bool): Pattern throws BrowserError = (if any_case { "(?i)${pattern}" } else { pattern }).pattern() ?> { Some(p) => p, None => throw failed("invalid regular expression: ${pattern}") }
-/// The language has no places of a pattern that is made while this runs, only whether it fits.
+/// Each place as Python's `findall` gives it: with groups in the pattern, what each of them took.
 fn places_of(pattern: String, text: String): String[] throws BrowserError {
   const p = regex_of(pattern, false)
-  if !p.fits(text) { return [] }
-  throw failed("this worker can not take out what a `regex` finds yet; use `css`, `xpath` or browser::find-by-regex")
+  return p.places(text).flat_map(m => if m.groups.is_empty() { [m.text] } else { m.groups.map(g => g.or("")) }).map(t => resolved_strictly(t))
 }
-fn no_adaptive(): BrowserError = failed("`adaptive` is not in this worker yet: it keeps no identities of elements; call without it")
+/// With `&amp;` and its like as what they stand for. One with a `;` that nobody knows is left out.
+fn resolved_strictly(text: String): String = text.replace_match(r"&(?:#[xX](?<hex>[0-9a-fA-F]+);?|#(?<number>[0-9]+);?|(?<name>[A-Za-z0-9]+)(?<end_>;?))", m => {
+  const known = if m.name == None { numbered(if m.hex != None { m.hex.then(h => h.int_of(16)) } else { m.number.then(n => n.int()) }) } else { named_letter(m.name.or("")) }
+  return known.or(if m.end_ == Some(";") || m.name == None && m.text.ends_with(";") { "" } else { m.text })
+})
+fn named_letter(name: String): String? {
+  if name.lower() == "apos" { return None }
+  const whole = NAMED.get(name)
+  return if whole == None { NAMED.get(name.lower()) } else { whole }
+}
 
 fn tag_names(tag: Json?): String[] = tag ?> {
   Some(t) => t.string() ?> { Some(s) => if s == "" { [] } else { [s] }, None => t.items().flat_map(x => x.string() ?> { Some(s) => [s], None => [] }) }
@@ -229,12 +236,12 @@ fn pull(d: Doc, h: Hit, attr: String?, html: Bool): String? = h ?> {
   Tagged { id } => attr ?> { Some(a) => attribute_of(d.nodes[id], a), None => Some(if html { outer_html(d, id) } else { all_text(d, id) }) }
   Phrase { value } => if attr == None { Some(value) } else { None }
 }
-fn selected(d: Doc, scope: Int, all: Selector[]): Json throws BrowserError {
+fn selected(d: Doc, scope: Int, all: Selector[], keep: Keep? = None): Json throws BrowserError {
   let out: Map<String, Json> = map()
-  for s in all { out.set(s.name, one_selected(d, scope, s)) }
+  for s in all { out.set(s.name, one_selected(d, scope, s, keep)) }
   return out
 }
-fn one_selected(d: Doc, scope: Int, s: Selector): Json throws BrowserError {
+fn one_selected(d: Doc, scope: Int, s: Selector, keep: Keep?): Json throws BrowserError {
   const every = s.all.or(false)
   given(s.regex) ?> {
     Some(p) => {
@@ -243,7 +250,10 @@ fn one_selected(d: Doc, scope: Int, s: Selector): Json throws BrowserError {
     }
     None => {}
   }
-  const hits = given(s.css) ?> { Some(q) => by_css(d, scope, q), None => given(s.xpath) ?> { Some(q) => by_xpath(d, scope, q), None => [] } }
+  const hits = given(s.css) ?> {
+    Some(q) => keep ?> { Some(k) => kept_css(d, q, s.name, k), None => by_css(d, scope, q) }
+    None => given(s.xpath) ?> { Some(q) => keep ?> { Some(k) => kept_xpath(d, q, s.name, k), None => by_xpath(d, scope, q) }, None => [] }
+  }
   return pulled(d, hits, !every, given(s.attr), s.html.or(false))
 }
 
@@ -296,4 +306,5 @@ test "what the parsing functions answer" {
   expect xpath("<p>x</p>", "string(//p)", None, Some("href"), None, None, None, None) throws Failed
   expect find_similar(LIST_PAGE, "li", None, None, None).count == 2
   expect regex(LIST_PAGE, "zzz", Some(true)).result == null
+  expect places_of("(a+)(b)?", "aab a") == ["aa", "b", "a", ""] && places_of("[0-9]+", "1 22") == ["1", "22"] && places_of(".+", "x&amp;y&nope;&nope") == ["x&y&nope"]
 }

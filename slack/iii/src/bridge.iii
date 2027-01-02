@@ -2,23 +2,21 @@
 
 fn start() {
   spawn keep_listening()
-  spawn keep_identity()
+  spawn follow_settings()
 }
 fn stop() { OpenSocket.get("") ?> { Some(s) => end_socket(s, 1005, ""), None => {} } }
-/// The settings can name another bot at any time.
-fn keep_identity() {
-  let last = ""
-  while true {
-    const c = settings()
-    const key = "${bot_key(c)} ${way_in_blocked(c).or("")}"
-    if key != last {
-      last = key
-      refresh_bot()
-      way_in_blocked(c) ?> { Some(why) => log.warn("slack bridge stays off", { why }), None => {} }
-      if by_http(c) { log.info("http bridge enabled — point Slack Event Subscriptions here", { events_url: "${public_root(c).or("")}/slack/events" }) }
-    }
-    sleep(1000)
-  }
+/// What the settings last said of the bot and the ways in.
+resource SetUp = memory<String>() aside
+/// At the start, and with each change: the settings can name another bot, or another way in.
+fn follow_settings() {
+  const c = settings()
+  follow_routes()
+  const key = "${bot_key(c)} ${way_in_blocked(c).or("")}"
+  if SetUp.get("") == Some(key) { return }
+  SetUp.set("", key)
+  way_in_blocked(c) ?> { Some(why) => log.warn("slack bridge stays off", { why }), None => {} }
+  if by_http(c) { log.info("http bridge enabled — point Slack Event Subscriptions here", { events_url: "${public_root(c).or("")}/slack/events" }) }
+  refresh_bot()
 }
 
 type MessageAdded = { session_id: String, entry_id: String, message: Spoken?, .. }

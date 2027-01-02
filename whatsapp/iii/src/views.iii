@@ -1,0 +1,139 @@
+// What a message of a linked phone says, as the archive and the observers get it. `whatsapp-link` gives the message as the
+// protocol has it, in JSON with the protocol's own field names.
+
+/// A message with what the library says around it. `quoted`: the message that it quotes, already out of its wrappers.
+type PhoneInfo = { id: String, chat: String, sender: String, sender_alt: String = "", from_me: Bool = false, group: Bool = false, addressing_mode: String = "", push_name: String = "", timestamp_ms: Int = 0 }
+/// How long a message of the history lasts, in seconds.
+type Lasts = { duration: Int?, start: Int?, expiration: Int?, message: Json? }
+type PhoneMessage = { info: PhoneInfo, message: Json?, is_edit: Bool = false, is_ephemeral: Bool = false, is_view_once: Bool = false, web: Lasts?, quoted: Json? }
+/// `context`: what it quotes and whom it mentions. A message that disappears has none, so that a quote cannot tell it.
+type Sight = { entry: Entry, file_name: String, context: Json }
+
+fn part(v: Json, path: String): Json {
+  let at: Json = v
+  for name in path.split(".") { at = at.get(name).or(null) }
+  return at
+}
+fn part_text(v: Json, path: String): String = part(v, path).string().or("")
+fn shows_once(m: Json): Bool = ["imageMessage", "videoMessage", "audioMessage", "extendedTextMessage"].any(k => part(m, "${k}.viewOnce") == true)
+
+type Carrier = { field: String, kind: String, text: String }
+const CARRIERS = [
+  Carrier { field: "extendedTextMessage", kind: "text", text: "text" }, Carrier { field: "imageMessage", kind: "image", text: "caption" }, Carrier { field: "videoMessage", kind: "video", text: "caption" },
+  Carrier { field: "audioMessage", kind: "audio", text: "" }, Carrier { field: "documentMessage", kind: "document", text: "caption" }, Carrier { field: "stickerMessage", kind: "sticker", text: "" },
+  Carrier { field: "contactMessage", kind: "contact", text: "displayName" }, Carrier { field: "contactsArrayMessage", kind: "contact", text: "displayName" }, Carrier { field: "locationMessage", kind: "location", text: "name" },
+  Carrier { field: "reactionMessage", kind: "reaction", text: "text" }, Carrier { field: "pollCreationMessage", kind: "poll", text: "name" }, Carrier { field: "pollCreationMessageV2", kind: "poll", text: "name" }, Carrier { field: "pollCreationMessageV3", kind: "poll", text: "name" },
+]
+type Content = { kind: String, text: String, file_name: String, context: Json }
+fn content_of(m: Json): Content {
+  m.get("conversation").then(c => c.string()) ?> { Some(text) => { return { kind: "text", text, file_name: "", context: null } }, None => {} }
+  const c = CARRIERS.find(c => is_object(part(m, c.field))) ?> { Some(c) => c, None => { return { kind: "unknown", text: "", file_name: "", context: null } } }
+  const body = part(m, c.field)
+  const file_name = if c.kind == "document" { text_at(body, "fileName") } else { "" }
+  const text = if c.text == "" { "" } else { text_at(body, c.text) }
+  return { kind: c.kind, text: if text == "" { file_name } else { text }, file_name, context: if c.kind == "reaction" { null } else { part(body, "contextInfo") } }
+}
+
+const MOST_SECONDS = 9223372036854775
+/// When a message disappears, and whether it does at a time that nobody knows.
+fn lasting(e: PhoneMessage, context: Json): { at: Int?, unknown: Bool } {
+  const web = e.web.or({ duration: None, start: None, expiration: None, message: None })
+  let seconds = web.duration.filter(d => d > 0).or(part(context, "expiration").int().or(0))
+  let start = e.info.timestamp_ms
+  web.start ?> { Some(s) => { if s <= MOST_SECONDS { start = s * 1000 } else { seconds = 0 } }, None => {} }
+  const told_ = web.expiration.filter(x => x <= MOST_SECONDS).map(x => x * 1000)
+  const counted = if seconds > 0 && start >= 0 && start <= 9223372036854775807 - seconds * 1000 { Some(start + seconds * 1000) } else { None }
+  const at = told_ ?> { Some(t) => Some(min(t, counted.or(t))), None => counted }
+  return { at, unknown: at == None && (e.is_ephemeral || seconds > 0 || web.start != None || web.expiration != None) }
+}
+
+/// Of some messages only the kind is told.
+fn only(about: Message, edited: Bool, kind: String, at: Int? = None): Sight = { entry: { message: Message { ..about, kind }, expires_at_ms: at, edited }, file_name: "", context: null }
+fn sight(e: PhoneMessage, source: String): Sight {
+  const i = e.info
+  // An edit in the history comes as the new text alone. Its envelope says which message it was.
+  const raw = e.web.then(w => w.message).or(null)
+  let m = if part_text(raw, "protocolMessage.type") == "MESSAGE_EDIT" { raw } else { e.message.or(null) }
+  const bare_ = Message { sequence: 0, message_id: i.id, chat_id: whole(i.chat), sender_id: whole(i.sender), sender_name: told(Some(i.push_name)), from_me: i.from_me, timestamp_ms: i.timestamp_ms, kind: "unknown", text: "", source, status: if i.from_me { Some("sent") } else { None } }
+  let about = bare_
+  let edited = e.is_edit
+  if e.is_view_once || shows_once(m) { return only(about, edited, "view_once") }
+  if !is_object(m) { return only(about, edited, "unknown") }
+  const p = part(m, "protocolMessage")
+  const kind = text_at(p, "type")
+  // The protocol leaves out a REVOKE, since it is the first of the list.
+  const revoked = is_object(p) && (kind == "REVOKE" || kind == "")
+  if revoked || kind == "MESSAGE_EDIT" && is_object(part(p, "editedMessage")) {
+    about = Message { ..bare_, message_id: part_text(p, "key.ID"), from_me: part(p, "key.fromMe") == true, sender_id: told(Some(part_text(p, "key.participant"))).or(bare_.sender_id) }
+    if revoked { return only(about, edited, "deleted") }
+    edited = true
+    m = part(p, "editedMessage")
+    if shows_once(m) { return only(about, edited, "view_once") }
+  }
+  const c = content_of(m)
+  const until = lasting(e, c.context)
+  if until.at.map(t => t <= now()).or(false) { return only(about, edited, "expired", until.at) }
+  if until.unknown { return only(about, edited, "ephemeral") }
+  return { entry: { message: Message { ..about, kind: c.kind, text: c.text }, expires_at_ms: until.at, edited }, file_name: c.file_name, context: if until.at == None { c.context } else { null } }
+}
+
+fn or_null(s: String): Json = if s == "" { null } else { s }
+/// Whether an address is that of the linked account, by its number or its hidden one.
+fn is_own(p: Phone, j: String): Bool = j.contains("@") && (whole(j) == p.account || p.hidden_account != "" && whole(j) == p.hidden_account)
+/// What observers of `message.received` get. Nothing of a message that disappears is in it.
+fn received(e: PhoneMessage, s: Sight, p: Phone): Json throws Never {
+  const m = s.entry.message
+  const lasts = s.entry.expires_at_ms == None
+  const mentioned = part(s.context, "mentionedJID").items().map(j => j.string().or(""))
+  const mine = mentioned.filter(j => is_own(p, j))
+  // Who takes back or edits somebody else's message is not its sender, so the name on the envelope is not the sender's either.
+  const same = m.sender_id == whole(e.info.sender)
+  return {
+    info: {
+      id: m.message_id, timestamp_ms: m.timestamp_ms, push_name: if same { e.info.push_name } else { "" }, edited: s.entry.edited,
+      source: { chat: m.chat_id, sender: m.sender_id, sender_alt: if same { or_null(whole(e.info.sender_alt)) } else { null }, is_from_me: m.from_me, is_group: e.info.group, addressing_mode: or_null(e.info.addressing_mode) },
+    },
+    message: { conversation: if lasts { m.text } else { "" }, mentioned_jids: mentioned, mentions_me: mine.len() > 0, mentioned_me_jids: mine, file_name: if lasts { s.file_name } else { "" }, quoted: quote_in(e, s.context, p) },
+    kind: m.kind,
+  }
+}
+fn quote_in(e: PhoneMessage, context: Json, p: Phone): Json {
+  const id = text_at(context, "stanzaID")
+  if id == "" { return null }
+  const participant = text_at(context, "participant")
+  const wrapped = e.quoted.or({})
+  const q = sight({ info: { id: "", chat: "", sender: "", timestamp_ms: e.info.timestamp_ms }, message: wrapped.get("message"), is_ephemeral: part(wrapped, "is_ephemeral") == true, is_view_once: part(wrapped, "is_view_once") == true, web: None, quoted: None }, "quoted")
+  const lasts = q.entry.expires_at_ms == None
+  return { id, participant, is_me: is_own(p, participant), kind: q.entry.message.kind, text: if lasts { clipped(q.entry.message.text, 4096) } else { "" }, file_name: if lasts { q.file_name } else { "" } }
+}
+
+fn said_now(message: Json): PhoneMessage = { info: { id: "m1", chat: "12-3@g.us", sender: "15550000001:4@s.whatsapp.net", sender_alt: "9:2@lid", group: true, push_name: "Ann", timestamp_ms: now() }, message: Some(message), web: None, quoted: None }
+test "what a message says" {
+  const m = sight(said_now({ documentMessage: { fileName: "a.pdf", contextInfo: { stanzaID: "q" } } }), "live")
+  expect m.entry.message.kind == "document" && m.entry.message.text == "a.pdf" && m.entry.message.sender_id == "15550000001@s.whatsapp.net" && text_at(m.context, "stanzaID") == "q"
+  expect sight(said_now({ conversation: "" }), "live").entry.message.kind == "text"
+  expect sight(said_now({ imageMessage: { viewOnce: true, caption: "secret" } }), "live").entry.message.text == ""
+  expect sight(said_now({ stickerSyncRMRMessage: {} }), "live").entry.message.kind == "unknown"
+}
+test "what was taken back or edited is the first message" {
+  const gone = sight(said_now({ protocolMessage: { type: "REVOKE", key: { ID: "m0", participant: "7@lid" } } }), "live").entry.message
+  expect gone.message_id == "m0" && gone.kind == "deleted" && gone.sender_id == "7@lid"
+  const e = said_now({ protocolMessage: { type: "MESSAGE_EDIT", key: { ID: "m0", fromMe: false }, editedMessage: { conversation: "new" } } })
+  const s = sight(e, "live")
+  expect s.entry.message.text == "new" && s.entry.edited && s.entry.message.message_id == "m0"
+  const old = PhoneMessage { ..said_now({ conversation: "new" }), web: Some({ duration: None, start: None, expiration: None, message: e.message }) }
+  expect sight(old, "history").entry.message.message_id == "m0"
+}
+test "a message that disappears tells nobody" {
+  const p = Phone { ..phone_of({ session_id: "a", created_at_ms: 1, next_sequence: 1, backend: "whatsmeow" }), account: "5@s.whatsapp.net", hidden_account: "9@lid" }
+  const e = said_now({ extendedTextMessage: { text: "hush", contextInfo: { expiration: 60, stanzaID: "q", mentionedJID: ["9:3@lid"] } } })
+  const s = sight(e, "live")
+  expect s.entry.message.text == "hush" && s.entry.expires_at_ms == Some(e.info.timestamp_ms + 60000)
+  const told_ = received(e, s, p)
+  expect part_text(told_, "message.conversation") == "" && part(told_, "message.quoted") == null && part(told_, "message.mentions_me") == false
+  expect sight(PhoneMessage { ..e, info: PhoneInfo { ..e.info, timestamp_ms: 1000 } }, "live").entry.message.kind == "expired"
+  expect sight(PhoneMessage { ..said_now({ conversation: "x" }), is_ephemeral: true }, "live").entry.message.kind == "ephemeral"
+  const open_ = PhoneMessage { ..said_now({ extendedTextMessage: { text: "hi", contextInfo: { stanzaID: "q", participant: "5:1@s.whatsapp.net", mentionedJID: ["9:3@lid", "8@lid"] } } }), quoted: Some({ message: { conversation: "before" } }) }
+  const all = received(open_, sight(open_, "live"), p)
+  expect part(all, "message.mentioned_me_jids") == ["9:3@lid"] && part(all, "message.quoted.is_me") == true && part_text(all, "message.quoted.text") == "before"
+}

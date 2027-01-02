@@ -9,19 +9,22 @@
     "src/builtin.iii": "sha256:34f42db7040eb12d76333fd2e8af5ac92d3c1243685a8b3f7041a7f9175e24fb",
     "src/cards.iii": "sha256:be77e91b048d43ae66e37f0d62c3f033c7a94b7ce8b753b00a088f61ff74f3a7",
     "src/describe.iii": "sha256:56749ea52a91fedb153602cfe8ecdaf007e0e21411634049e0b15e74888004a6",
+    "src/file_names.iii": "sha256:3eca6bd4cd7db4b5a898878d9bb4296458ad8ba4887d4d9b94dfb30bc7fb3b25",
     "src/forms.iii": "sha256:1aed5c1be8e0bc68dccdab9b42d71da84a5c19716cce696e57bace82bbf93bbe",
-    "src/harness.iii": "sha256:79bf4cff01b009f59bf8a2cbb99196758694f93075dde1d6651adf9e705ab6bb",
+    "src/harness.iii": "sha256:b392b3596e9c490d799703e71d7d6453d5736abe0823e751e4dc38bab8076a5b",
+    "src/history.iii": "sha256:99bb000b38186b31224786f945df0ec503af73ff41df84ac8ba86ddb69feafbe",
     "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
     "src/known.iii": "sha256:8db0b8a7b86543c6a86c0f7f3c56a1fe785da7fdedfa297e53afa375422df042",
     "src/line.iii": "sha256:a4993eb207c97787dda45ce3e88a428de4d75b8406424213d69bf684b38bb0ea",
     "src/manager.iii": "sha256:544aaeb5f2a6cf30580f267cd451923839b24a7291f63f60c46dd3109837bbee",
     "src/mesh.iii": "sha256:c90070f47a4d6d3ded266811a557513b1f75523f6add057f44702f7c878b33b1",
-    "src/missing.iii": "sha256:506fb2aca238ba76c2c536a04afb450c1be1fda07fafdef293112e01bdec71b1",
+    "src/missing.iii": "sha256:606fe3b411a2da4f532d011519a53c625711880810d069aff65ffe58d4c6aaf6",
     "src/note.iii": "sha256:a84f4da02ae32f4d76493b854bdccbe573e4a257122ec52fcad245a1e600d4df",
     "src/options.iii": "sha256:ef3d7855be40e5af026cbcf169df673cc084e16d2292127e3db6b7862b9341de",
     "src/places.iii": "sha256:17b5d2c0215b9e15f1b5643d7a12726736d0b5b02ac71651c0094a7086884beb",
+    "src/preview.iii": "sha256:e9ad9f0a7b36ccd3e70228749bddaf406f8c2aecc4faffe31819c7ba0e396b8d",
     "src/probe.iii": "sha256:37ea246db0585be96ce72828fe37918a5614ee102e79faa9fe35303709415b0f",
-    "src/prompt.iii": "sha256:825625e2d75e988cf83b5e85ae1b6d05286b81530fea5a5e89738cf69994f41d",
+    "src/prompt.iii": "sha256:e804b641b1fccac5ac97433838ccad8053ed7e73e4f4f1e54af940ac3e856f41",
     "src/question.iii": "sha256:50589911ef321386a9d21b3b7d0e17b831d637f2dd11f8e415e40d520dea2c2f",
     "src/report.iii": "sha256:0a8b58df6b9013b585d130061dcca4ccd6a8521bf23f0b11e62493071dfc2c72",
     "src/runs.iii": "sha256:283c9aa352303a59719c73877372bff56ca33059c78e5056e764f9814731011e",
@@ -31,7 +34,8 @@
     "src/start.iii": "sha256:86a835f94d855e839395f072e2c959faa7b757aac7f83c2db1feb5a36ef4e1f1",
     "src/task.iii": "sha256:ef1ee8bca64bcc2d83378fdb986b81b14d78c8e919cd4036089c932908a8072e",
     "src/transcript.iii": "sha256:c4cba3cf27d820ce2651a3bc71c7b791913e94cc2b5cf3cce6c1001489a8015e",
-    "src/turn.iii": "sha256:ea8e8c041732cbffa2977227c888ca97959e761399f42fbced8ee4610682123f",
+    "src/turn.iii": "sha256:6cc589d52d35eea9b9b63931dbba44f11619bba177156ca1151ff5fc54d01789",
+    "src/uploads.iii": "sha256:25b547bd19f068074ba7da537b523d6abe3280a4a0addfb061c2e6098b358843",
     "src/wire.iii": "sha256:f445374ec4c7714349042ca92f8bba3c1ef9e8d579e58f7cb398d2b8277261d1",
     "src/writer.iii": "sha256:dc6be2891576827e8a01e1b35892021f0c4df869c0f4eed034b6ca0fd557e922",
     "dist/page.js": "sha256:d55c6003e7cad7c630ce71dbfd3b99e0af50e0674d5360b5ba999799aa832732",
@@ -704,7 +708,7 @@
     },
     {
       "id": "acp-client::sessions::preview",
-      "description": "The end of a session an ACP agent lists, as the agent replays it on ACP session/load, for the ADE's import dialog: {status: ok, messages: [{id, role, text, calls?, call_id?, function_id?, is_error?}], truncated} (the last 50 messages, at most 1 MiB) or {status: unsupported | continued | failed, message}. Answers failed for now.",
+      "description": "The end of a session an ACP agent lists, as the agent replays it on ACP session/load, for the ADE's import dialog: {status: ok, messages: [{id, role, text, calls?, call_id?, function_id?, is_error?}], truncated} (the last 50 messages, at most 1 MiB) or {status: unsupported | continued | failed, message}.",
       "request": {
         "type": "object",
         "properties": {
@@ -738,12 +742,192 @@
         "tool": "iiic 0.1.0",
         "method": "compiled",
         "language": "iii",
-        "gaps": [],
-        "varies": false
+        "gaps": [
+          "nobody says what `*` does"
+        ],
+        "varies": true
       },
-      "grade": "confirmed",
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "read",
+          "name": "acp-client:Now_",
+          "place": {
+            "memory": "Now_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "acp-client:Previewing",
+          "place": {
+            "memory": "Previewing"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "acp-client:Previewing",
+          "place": {
+            "memory": "Previewing"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "acp-client:Knowns",
+          "place": {
+            "memory": "Knowns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "acp-client:Previewing",
+          "place": {
+            "memory": "Previewing"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "acp-client:Paths",
+          "place": {
+            "memory": "Paths"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "acp-client:Paths",
+          "place": {
+            "memory": "Paths"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "acp-client:Lines",
+          "place": {
+            "memory": "Lines"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "acp-client:Lines",
+          "place": {
+            "memory": "Lines"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "acp-client:env.III_URL",
+          "place": {
+            "variable": "III_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "acp-client:Knowns",
+          "place": {
+            "memory": "Knowns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "acp-client:Now_",
+          "place": {
+            "memory": "Now_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "acp-client:Lines",
+          "place": {
+            "memory": "Lines"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "unknown",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "agent": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent"
+            ]
+          }
+        },
+        {
+          "code": "no_such",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "agent": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent"
+            ]
+          }
+        },
+        {
+          "code": "stopping",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "trouble",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
     },
     {
       "id": "acp-client::sign_in::cancel",

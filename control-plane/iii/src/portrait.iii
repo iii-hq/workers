@@ -1,0 +1,174 @@
+// The portrait of one scope, worked out from what the other workers said: its runs, what waits for a person, and a hash of it all.
+
+enum RunState { AtWork "working", Waiting "waiting", Stalled "stalled", Done "done", Broke "failed" }
+enum Urgency { Now "now", NoRush "no-rush" }
+enum ItemKind { Asks "question", Stands "stalled", Marked "card", Reply "reply", Found "found" }
+type AgentCheck = { waiting: Bool, text: String, recommendation: String, checked_at: String }
+type Item = {
+  id: String, kind: ItemKind,
+  /// The session behind it; empty for a card that no session works on.
+  sessionId: String,
+  title: String, card: Json?, blockedCards: Int, createdAt: Int, urgency: Urgency, agent: AgentCheck?,
+  questionId: String?, question: String?, questionClass: String?, why: String?, blocks: String[]?, state: String?, entry: Json?, sessionTitle: String?, currentTurnId: String??,
+  marks: String[]?,
+  lastMessage: String?,
+  lastProgress: Int?, observers: WatchedUntil[]?,
+}
+type Run = {
+  session: { session_id: String, title: String, created_at: Int, updated_at: Int },
+  status: HarnessStatus, card: Json?, subtasks: Json[]??, progress: Progress[], needsYou: Item[],
+  lastProgress: Int, lastAssistant: String, context_size: Int, state: RunState, profile: String?, startedBy: String, descendantSessionIds: String[],
+}
+type Errors = { board: String??, sessions: String??, needsYou: String??, questions: String??, prs: String?? }
+type Loading = { board: Bool = false, sessions: Bool = false, needsYou: Bool = false, questions: Bool = false, prs: Bool = false }
+type Portrait = {
+  projects: Json[], releases: Json[], releaseCatalog: Json[], tickets: Json[],
+  board: { columns: Json[], doneStatus: String, canceledStatus: String??, idPrefix: String },
+  completed_root_turns: String[], as_of: String, sourceHash: String,
+  runs: Run[], items: Item[], questions: Question[], prs: Pull[], repositories: String[],
+  median_decision_wait_ms: Float??, loading: Loading, errors: Errors,
+}
+type Sources = { board: Board, rows: Root[], asks: Json[], questions: Json[], aside: Set<String>, errors: Errors }
+
+const ESCALATES = [AskClass::Security, AskClass::Publish, AskClass::ExternalCost, AskClass::Data]
+const DAY = 86400000
+fn is_live(r: Run): Bool = [AtWork, Waiting, Stalled].contains(r.state)
+fn escalates(project: String?, class: String): Bool {
+  const classes = project.then(p => config.escalate.get(p)).or(ESCALATES)
+  const kind: Json = class
+  return kind.read<AskClass>().map(c => classes.contains(c)).or(false)
+}
+fn root_of(rows: Root[], id: String): Root? = rows.find(r => r.session.id == id || r.below.contains(id))
+
+fn portrait(s: Sources, scope: String, at: Int): Portrait {
+  const b = s.board
+  const questions = merged(s.asks, s.questions).filter(q => {
+    const card = find_card(b.tickets, q.ticketId ?> { Some(t) => Some(t), None => root_of(s.rows, q.sessionId).then(r => ticket_of(r.session)) })
+    return scope == ALL || q.board.is_some() || in_scope(scope, project_of(card))
+  })
+  const asking = questions.filter(q => is_open(q.state)).map(q => asks_you(q, s.rows, b.tickets))
+  const runs = s.rows.map(r => run_of(r, b, scope, at)).compact()
+  const covered = asking.map(i => i.card).compact().map(c => word(c, "id")).set()
+  const marked = b.tickets.filter(c => !is_closed(c, b) && !covered.has(word(c, "id")) && in_scope(scope, project_of(Some(c)))).map(c => marked_for_you(c, runs, at)).compact()
+  const replies = s.rows.map(r => wants_reply(r, b.tickets, covered, scope, at)).compact()
+  const items = in_order(asking.concat(marked).concat(replies).concat(runs.filter(r => r.state == Stalled).map(stands_still)))
+  const mine = s.rows.filter(r => in_scope(scope, project_of(card_of(r.session, b.tickets))))
+  return {
+    projects: b.projects.map(p => p.raw), releases: b.releases, releaseCatalog: b.catalog, tickets: b.tickets,
+    board: { columns: b.columns, doneStatus: b.done, canceledStatus: b.canceled, idPrefix: b.prefix },
+    completed_root_turns: mine.filter(r => r.completed_turn.is_some() || is_over(r.status)).map(r => "${r.session.id}/${r.completed_turn.or(turn_of(r.status).or(""))}").sorted(),
+    as_of: at.iso(), sourceHash: "",
+    runs: runs.map(r => Run { ..r, needsYou: items.filter(i => belongs(i, r)) }),
+    items, questions, prs: [],
+    repositories: b.projects.filter(p => in_scope(scope, Some(p.id))).flat_map(p => p.repos).unique().sorted(),
+    median_decision_wait_ms: or_null(median_wait(questions, at)),
+    loading: Loading {}, errors: s.errors,
+  }
+}
+
+// ── runs
+
+fn run_of(r: Root, b: Board, scope: String, at: Int): Run? {
+  const card = card_of(r.session, b.tickets)
+  if !in_scope(scope, project_of(card)) { return None }
+  const subtasks = r.subtasks.or([])
+  const progress = last_progress(r.session, card, subtasks)
+  const asks = r.status.open_asks.or(0) + r.child_asks > 0
+  const observing = is_observing(r.status)
+  const active = r.session.status == "working" || is_running(r.status) || r.running_children > 0
+  const recent = card.is_some() && at - r.session.updated_at < DAY
+  if !active && !asks && !observing && !recent { return None }
+  const s = r.session
+  return Some({
+    session: { session_id: s.id, title: s.title, created_at: s.created_at, updated_at: s.updated_at },
+    status: { session_id: r.status.session_id, turn_id: r.status.turn_id, status: r.status.status, children: Some(r.status.children.or([])), observing: Some(observing), open_asks: r.status.open_asks, observers: observers_of(r.status) },
+    card, subtasks: or_null(r.subtasks), progress: progress_of(subtasks, b), needsYou: [],
+    lastProgress: progress, lastAssistant: r.last_assistant, context_size: r.context_size,
+    state: if r.subtasks.is_some() && is_stalled(r, progress, at, minutes(config.stall_after_min)) { Stalled } else if s.status == "error" { Broke } else if active { AtWork } else if asks || observing { Waiting } else { Done },
+    profile: part(s.metadata, "agent_profile") ?> { Text(p) => Some(p), p => p.get("id").map(i => i.string().or(i.text())) },
+    startedBy: if s.id.starts_with("dispatch-") { "board dispatch" } else if s.kind == "automation" { "automation" } else { "chat" },
+    descendantSessionIds: r.below,
+  })
+}
+
+// ── what waits for a person
+
+fn bare_item(id: String, kind: ItemKind, session: String, title: String): Item = { id, kind, sessionId: session, title, blockedCards: 0, createdAt: 0, urgency: NoRush }
+type AskShown = { session_id: String, question_id: String, turn_id: String, questions: Json, about: Json, asked_at: Int, on_expiry: String, state: String }
+fn asks_you(q: Question, rows: Root[], cards: Json[]): Item {
+  const root = root_of(rows, q.sessionId)
+  const entry: Json = q.harness.or(AskShown { session_id: q.sessionId, question_id: q.questionId, turn_id: "", questions: q.questions, about: q.about, asked_at: q.askedAt, on_expiry: "block", state: q.state })
+  const named = [maybe(q.about, "ticket"), q.ticketId, root.then(r => ticket_of(r.session))].compact().first()
+  const card = find_card(cards, named)
+  const question = q.questions.at(0).then(x => maybe(x, "question"))
+  const class = maybe(q.about, "class").or("scope")
+  const blocks = words_of(q.about, "blocks")
+  return Item {
+    ..bare_item("question:${q.sessionId}:${q.questionId}", Asks, q.sessionId, question.or("Question")),
+    questionId: Some(q.questionId), question: Some(question.or("")), questionClass: Some(class), why: maybe(q.about, "why"),
+    blocks: Some(blocks), blockedCards: blocks.len(), createdAt: q.askedAt, state: Some(q.state), entry: Some(entry),
+    sessionTitle: root.map(r => r.session.title), currentTurnId: root.then(r => r.status.turn_id), card,
+    urgency: if escalates(project_of(card), class) { Now } else { NoRush },
+  }
+}
+/// A card that somebody marked: with the pill, or with one of the labels of the settings.
+fn marked_for_you(card: Json, runs: Run[], at: Int): Item? {
+  const pill = items_of(card, "pills").any(p => same_word(word(p, "text"), "needs you"))
+  const labels = words_of(card, "labels")
+  const ours = labels.filter(l => config.needs_you.card_labels.any(c => same_word(c, l)))
+  const marks = if pill { ["needs you"].concat(ours) } else { ours }
+  if marks.is_empty() { return None }
+  const stops = pill || labels.contains("blocked")
+  const run = runs.find(r => r.card.map(c => word(c, "id") == word(card, "id")).or(false))
+  const since = time_of(card, "updated_at")
+  return Some(Item {
+    ..bare_item("card:${word(card, "key")}", Marked, run.map(r => r.session.session_id).or(""), word(card, "title")),
+    marks: Some(marks), blockedCards: if stops { 1 } else { 0 }, createdAt: if since == 0 { at } else { since }, card: Some(card),
+    urgency: if stops { Now } else { NoRush },
+  })
+}
+/// A chat whose agent ended with a question, and nobody replied for up to seven days.
+fn wants_reply(r: Root, cards: Json[], covered: Set<String>, scope: String, at: Int): Item? {
+  const card = card_of(r.session, cards)
+  const idle = r.session.status != "working" && !is_running(r.status) && r.running_children == 0 && r.status.open_asks.or(0) == 0 && r.child_asks == 0
+  const old = at - r.session.updated_at > 7 * DAY
+  const known = card.map(c => covered.has(word(c, "id"))).or(false)
+  if !r.ends_with_question || !idle || r.session.kind == "automation" || old || known || !in_scope(scope, project_of(card)) { return None }
+  const title = if r.session.title == "" { "Chat" } else { r.session.title }
+  return Some(Item { ..bare_item("reply:${r.session.id}", Reply, r.session.id, title), lastMessage: Some(last_chars(r.last_assistant, 600)), createdAt: r.session.updated_at, card })
+}
+fn stands_still(r: Run): Item = Item {
+  ..bare_item("stalled:${r.session.session_id}", Stands, r.session.session_id, r.session.title),
+  blockedCards: if r.card.is_some() { 1 } else { 0 }, createdAt: r.lastProgress, lastProgress: Some(r.lastProgress), observers: observers_of(r.status), card: r.card, urgency: Now,
+}
+/// What is urgent first, then what holds up the most cards, then the oldest.
+fn in_order(items: Item[]): Item[] = items.sorted_by(i => i.createdAt).sorted_by(i => -i.blockedCards).sorted_by(i => if i.urgency == Now { 0 } else { 1 })
+fn belongs(i: Item, r: Run): Bool {
+  const same_card = i.card.map(c => r.card.map(d => word(c, "id") == word(d, "id")).or(false)).or(false)
+  return i.sessionId == r.session.session_id || r.descendantSessionIds.contains(i.sessionId) || same_card
+}
+/// How long the questions of the last seven days waited for a decision.
+fn median_wait(questions: Question[], at: Int): Float? {
+  const waits = questions.map(q => decision_wait(q, at)).compact().sorted()
+  if waits.is_empty() { return None }
+  return Some(float(waits[(waits.len() - 1) / 2] + waits[waits.len() / 2]) / 2.0)
+}
+fn decision_wait(q: Question, at: Int): Int? {
+  const settled = q.settledAt ?> { Some(t) if q.harness.is_some() && !is_open(q.state) => t, _ => { return None } }
+  return if settled >= at - 7 * DAY && settled <= at && settled >= q.askedAt { Some(settled - q.askedAt) } else { None }
+}
+
+// ── the hash
+
+/// What a summary was written from. The text is the one that the worker in JavaScript hashes, so a summary stays valid.
+fn hash_of(p: Portrait): String {
+  const cards: Json = p.tickets.concat(p.runs.flat_map(r => r.subtasks.then(s => s).or([]))).map(c => row_text([c.get("id").or(null), c.get("updated_at").or(null)])).unique().sorted()
+  const completed: Json = p.completed_root_turns
+  const prs: Json = p.prs.map(r => row_text([r.repo, r.number, r.headRefName, r.updatedAt, r.checks, r.failing])).sorted()
+  const asks: Json = p.questions.filter(q => is_open(q.state)).map(q => row_text([q.key, q.state])).sorted()
+  return "{\"cards\":${cards.text()},\"completed\":${completed.text()},\"prs\":${prs.text()},\"asks\":${asks.text()}}".sha256().hex()
+}
+fn row_text(row: Json[]): String {
+  const j: Json = row
+  return j.text()
+}

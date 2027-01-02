@@ -1,0 +1,80 @@
+// robots.txt as RFC 9309 says. Only the group for `*` counts: the worker sends the name of a browser, and none of its own.
+
+/// `pattern` is in one spelling, as `one_spelling` writes it.
+type RobotsRule = { allow: Bool, pattern: String }
+/// `delay` in milliseconds.
+type Robots = { rules: RobotsRule[], delay: Int?, sitemaps: String[] }
+
+const ROBOTS_MOST = 512000
+/// A longer path is not compared, so that a hostile file and a huge link cost nothing.
+const LONGEST_PATH = 8192
+
+fn robots_of(text: String): Robots {
+  let rules: RobotsRule[] = []
+  let delay: Int? = None
+  let sitemaps: String[] = []
+  let read = 0
+  let ours = false
+  let naming = false
+  for raw in text.replace_match("^\u{feff}", "").split_match(r"[\r\n]") {
+    if read + raw.len() > ROBOTS_MOST { break }
+    read += raw.len() + 1
+    const line = raw.before("#").split_once(":") ?> { Some(l) => l, None => continue }
+    const value = line.after.trim()
+    line.before.trim().lower() ?> {
+      "user-agent" => {
+        ours = naming && ours || value == "*"
+        naming = true
+      }
+      "allow" | "disallow" => {
+        naming = false
+        if ours && value != "" { rules.push({ allow: line.before.trim().lower() == "allow", pattern: one_spelling(value) }) }
+      }
+      "crawl-delay" => {
+        const s = value.float().or(0.0)
+        if ours && s > 0.0 { delay = Some(max(delay.or(0), int(min(s, 1000000000.0) * 1000.0))) }
+      }
+      "sitemap" => { if value != "" { sitemaps.push(value) } }
+      _ => {}
+    }
+  }
+  return { rules, delay, sitemaps }
+}
+fn no_rules(): Robots = { rules: [], delay: None, sitemaps: [] }
+/// The longest rule that fits counts, and of two as long the one that allows.
+fn robots_allow(r: Robots, path: String): Bool {
+  if path == "/robots.txt" || r.rules.all(x => x.allow) { return true }
+  if path.len() > LONGEST_PATH { return false }
+  const p = one_spelling(path)
+  const fitting = r.rules.filter(x => rule_fits(x.pattern, p))
+  const longest = fitting.map(x => x.pattern.len()).max() ?> { Some(n) => n, None => return true }
+  return fitting.any(x => x.allow && x.pattern.len() == longest)
+}
+/// Patterns and paths can write one letter in several ways.
+fn one_spelling(text: String): String = text.replace_match(r"%[0-9a-fA-F]{2}|[^\x00-\x7f]+", m => {
+  if !m.text.starts_with("%") { return percent(m.text) }
+  const code = m.text.slice(1, 3).int_of(16).or(0)
+  const plain = if code < 128 { code.char() } else { "" }
+  return if plain.matches(r"^[A-Za-z0-9\-._~]$") { plain } else { m.text.upper() }
+})
+/// Each part between stars is taken at its first place after the one before, so a pattern goes over the path once.
+fn rule_fits(pattern: String, path: String): Bool {
+  const anchored = pattern.ends_with("$")
+  const parts = (if anchored { pattern.slice(0, pattern.len() - 1) } else { pattern }).split("*")
+  if !path.starts_with(parts[0]) { return false }
+  let rest = path.slice(parts[0].len(), path.len())
+  if parts.len() == 1 { return !anchored || rest == "" }
+  for part in parts.slice(1, parts.len() - 1) { if part != "" { rest = rest.split_once(part) ?> { Some(c) => c.after, None => return false } } }
+  const tail = parts[parts.len() - 1]
+  return if anchored { rest.ends_with(tail) } else { rest.contains(tail) }
+}
+
+test "robots.txt: groups, the longest rule, stars and ends" {
+  const r = robots_of("\u{feff}User-agent: a\nUser-agent: *\nDisallow: /p # x\nAllow: /p/q\ncrawl-delay: 1.5\nUser-agent: b\nDisallow: /\nSitemap: https://e.com/s.xml\n")
+  expect robots_allow(r, "/") && !robots_allow(r, "/p") && !robots_allow(r, "/pa?x=1") && robots_allow(r, "/p/q")
+  expect r.delay == Some(1500)
+  expect r.sitemaps == ["https://e.com/s.xml"]
+  const s = robots_of("User-agent: *\nDisallow: /*.php$\nDisallow: /a*b*c\nDisallow: /%7euser\nDisallow: /caf\u{e9}\nAllow: /x\nDisallow: /x")
+  expect !robots_allow(s, "/i/x.php") && robots_allow(s, "/x.php5") && !robots_allow(s, "/a1b2c3") && robots_allow(s, "/a1c") && !robots_allow(s, "/~user/") && !robots_allow(s, "/caf%c3%a9") && robots_allow(s, "/x")
+  expect robots_allow(robots_of("nothing"), "/") && robots_allow(robots_of("User-agent: *\nDisallow:"), "/z")
+}

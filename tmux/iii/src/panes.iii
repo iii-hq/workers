@@ -1,0 +1,186 @@
+// Panes: chosen, read, split, started again and ended.
+
+type Selected = {
+  /// Session id the pane was resolved in.
+  session_id: String,
+  /// Window id holding the pane.
+  window_id: String,
+  /// Pane id now active in its window.
+  pane_id: String,
+  /// The window is zoomed on the active pane.
+  zoomed: Bool,
+}
+type Described = { pane: Selected, panes: Int }
+fn describe_pane(t: Tmux, pane: String): Described throws Refusal {
+  const f = pane_fields(t, pane, ["#{session_id}", "#{window_id}", "#{window_zoomed_flag}", "#{window_panes}"])
+  return { pane: { session_id: f[0], window_id: f[1], pane_id: pane, zoomed: flag(f[2]) }, panes: number(f[3]) }
+}
+/// Make a pane the active pane of its window. zoom sets the window's zoom, it never toggles: true zooms the window on this pane (or keeps it zoomed there), false unzooms it, and without zoom the window keeps its zoom state, moved to this pane. A window with one pane can't zoom: the answer says zoomed false. Like tmux itself, every client looking at that window follows, your terminal included. It does not change the session's current window (tmux::windows::select does).
+export fn panes_select as "panes::select"(
+  /// Pane id, e.g. `%5`.
+  pane: String,
+  /// true zooms the window on this pane, false unzooms it, absent keeps the window's zoom.
+  zoom: Bool?,
+  ..
+): Selected throws Refusal {
+  const id = pane_arg(pane)
+  const t = tmux()
+  const was = describe_pane(t, id).pane.zoomed
+  const wanted = zoom.or(was)
+  ask(t, if wanted && was && at_least(t, 3, 1) { ["select-pane", "-Z", "-t", id] } else { ["select-pane", "-t", id] })
+  // tmux only turns a zoom around, and somebody else can do it in between. So it is looked at again.
+  for _ in 0..2 {
+    const d = describe_pane(t, id)
+    if d.pane.zoomed == wanted || d.panes < 2 { break }
+    ask(t, ["resize-pane", "-Z", "-t", id])
+  }
+  const after = describe_pane(t, id).pane
+  poke()
+  return after
+}
+
+type Capture = {
+  /// Pane id.
+  pane_id: String,
+  /// Width in columns.
+  width: Int,
+  /// Height in rows.
+  height: Int,
+  /// Cursor column, from 0.
+  cursor_x: Int,
+  /// Cursor row, from 0.
+  cursor_y: Int,
+  /// The pane shows its alternate screen (a full-screen program).
+  alternate: Bool,
+  /// The visible screen, one line per row separated by `\n`, with SGR escapes.
+  text: String,
+}
+/// The visible screen of one pane as text with its colour and style escapes (capture-pane -e), plus the pane's size, cursor position and whether a full-screen program has the alternate screen. Read-only.
+export fn panes_capture as "panes::capture"(
+  /// Pane id, e.g. `%5`.
+  pane: String,
+  ..
+): Capture throws Refusal {
+  const id = pane_arg(pane)
+  const t = tmux()
+  const out = ask(t, ["display-message", "-p", "-t", id, format_of(["#{pane_width}", "#{pane_height}", "#{cursor_x}", "#{cursor_y}", "#{alternate_on}"]), ";", "capture-pane", "-p", "-e", "-t", id])
+  return capture_in(id, out)?
+}
+/// The line with the numbers comes first, so nothing on the screen is taken for it.
+fn capture_in(id: String, out: String): Capture throws Refusal {
+  const head = made_line(out.before("\n"), 5)
+  const text = out.after("\n")
+  return { pane_id: id, width: number(head[0]), height: number(head[1]), cursor_x: number(head[2]), cursor_y: number(head[3]), alternate: flag(head[4]), text: if text.ends_with("\n") { text.slice(0, text.len() - 1) } else { text } }
+}
+
+/// Where a split puts the new pane.
+enum SplitDirection {
+  /// To the right of the pane (tmux `split-window -h`).
+  Right "right"
+  /// Below the pane (tmux `split-window -v`).
+  Below "below"
+}
+/// Split a pane in two: the new pane goes to its right or below it, starts in that pane's current directory (or cwd) and runs the default shell (or command). It becomes the window's active pane unless select is false. Like tmux, splitting a zoomed window unzooms it. With remain_on_exit, the new pane stays once its program ends, dead, for tmux::panes::respawn to restart it.
+export fn panes_split as "panes::split"(
+  /// Pane id to split, e.g. `%5`.
+  pane: String,
+  /// Where the new pane goes: `right` or `below`.
+  direction: SplitDirection,
+  /// Working directory, absolute or `~/…`. Defaults to the split pane's current directory.
+  cwd: String?,
+  /// Shell command to run instead of the default shell.
+  command: String?,
+  /// Make the new pane the window's active pane (default true).
+  select: Bool?,
+  /// Keep the new pane once its program ends, shown dead, so tmux::panes::respawn can restart it (default false: tmux closes it). On tmux before 3.0, which has no pane options, every pane of its window is kept.
+  remain_on_exit: Bool = false,
+  ..
+): {
+  /// Session id.
+  session_id: String,
+  /// Window id holding both panes.
+  window_id: String,
+  /// The new pane's id.
+  pane_id: String,
+} throws Refusal {
+  const id = pane_arg(pane)
+  const folder = cwd ?> { Some(c) => Some(folder_for(c)), None => None }
+  const command_args = first_command(command, remain_on_exit)
+  const t = tmux()
+  // tmux would read `#{pane_current_path}` of the active pane, and not of this one.
+  const here = pane_fields(t, id, ["#{pane_current_path}"])[0]
+  const from = folder.map(f => literal(f)).or(if here == "" { "#{session_path}" } else { literal(here) })
+  let args = ["split-window", if direction == Right { "-h" } else { "-v" }, "-P", "-F", format_of(["#{session_id}", "#{window_id}", "#{pane_id}"])]
+  if select == Some(false) { args.push("-d") }
+  const out = run(t, args.concat(["-t", id, "-c", from]).concat(command_args)) ?> { Ok(o) => o, Err(e) => throw refused(split_sentence(e.code, e.message)) }
+  poke()
+  const f = made_line(out, 3)
+  if remain_on_exit { keep_when_done(t, f[2], command) }
+  return { session_id: f[0], window_id: f[1], pane_id: f[2] }
+}
+fn split_sentence(code: String, m: String): String = if m.contains("no space for") || m.contains("pane too small") { "The pane is too small to split." } else { sentence(code, m) }
+
+/// Kill a pane and the program running in it. Killing a window's last pane closes the window, and its session's last window closes the session; the answer says which closed.
+export fn panes_kill as "panes::kill"(
+  /// Pane id, e.g. `%5`.
+  pane: String,
+  ..
+): {
+  /// Always true.
+  killed: Bool,
+  /// It was its window's last pane, so the window closed.
+  window_closed: Bool,
+  /// That window was its session's last, so the session closed.
+  session_closed: Bool,
+} throws Refusal {
+  const id = pane_arg(pane)
+  const out = ask(tmux(), ["display-message", "-p", "-t", id, format_of(["#{window_panes}", "#{session_windows}"]), ";", "kill-pane", "-t", id])
+  poke()
+  const f = made_line(out, 2)
+  const closed = number(f[0]) <= 1
+  return { killed: true, window_closed: closed, session_closed: closed && number(f[1]) <= 1 }
+}
+
+/// tmux lists its options a line each, so a folder that would break the line is not kept. A `;` at the end would end the command.
+fn folder_mark(folder: String): String? {
+  if folder.chars().any(c => c.code() < 32 || c.code() >= 127 && c.code() < 160) { return None }
+  return Some(if folder.ends_with(";") { "${folder.slice(0, folder.len() - 1)}\\;" } else { folder })
+}
+const STILL_RUNNING = "The pane's program is still running; pass kill to restart it."
+/// Start a pane's program again in the same pane: the command it was started with (or command), in its starting directory (or cwd). A pane whose program is still running is refused unless kill is true, which ends that program first.
+export fn panes_respawn as "panes::respawn"(
+  /// Pane id, e.g. `%5`.
+  pane: String,
+  /// Shell command to run instead of the one the pane was started with.
+  command: String?,
+  /// Working directory, absolute or `~/…`. Defaults to the pane's starting directory.
+  cwd: String?,
+  /// End the pane's program first when it is still running (default false).
+  kill: Bool?,
+  ..
+): {
+  /// Pane id, the same as before.
+  pane_id: String,
+} throws Refusal {
+  const id = pane_arg(pane)
+  const folder = cwd ?> { Some(c) => Some(folder_for(c)), None => None }
+  const command_args = first_command(command, false)
+  const ends = kill.or(false)
+  const t = tmux()
+  const state = pane_fields(t, id, ["#{pane_dead}", "#{@iii_folder}", "#{window_panes}"])
+  if !ends && !flag(state[0]) { throw refused(STILL_RUNNING) }
+  let args = ["respawn-pane"]
+  if ends { args.push("-k") }
+  args = args.concat(["-t", id]).concat(folder.map(f => ["-c", literal(f)]).or([])).concat(command_args)
+  // The mark of the Rust worker says for which folder the pane was opened. This is another one now.
+  if folder != None && state[1] != "" && (pane_scope(t) == "-p" || flag(state[2])) { args = args.concat([";", "set-option", pane_scope(t)]).concat(folder_mark(folder.or("")) ?> { Some(m) => ["-t", id, "@iii_folder", m], None => ["-u", "-t", id, "@iii_folder"] }) }
+  run(t, args) ?> { Ok(_) => {}, Err(e) => throw refused(if e.message.contains("still active") { STILL_RUNNING } else { sentence(e.code, e.message) }) }
+  poke()
+  return { pane_id: id }
+}
+
+test "a screen with its numbers" {
+  const c = capture_in("%1", "${["80", "24", "3", "4", "1"].join(SEP)}\na${SEP}\n\n")?
+  expect c.width == 80 && c.alternate && c.text == "a${SEP}\n"
+  expect capture_in("%1", "nothing") throws Refused
+}

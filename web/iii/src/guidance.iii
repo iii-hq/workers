@@ -6,7 +6,7 @@ type Mutations = {
   /// Full replacement system prompt (base + appended guidance). The harness overwrites, it does not merge.
   system_prompt: String?,
 }
-/// Internal pre_generate hook: appends web::fetch usage guidance to the agent system prompt. Observes harness::hook::on-pre-generate from worker startup; not called directly.
+/// Internal pre_generate hook: appends web::fetch usage guidance to the agent system prompt. Observes harness::hook::on-pre-generate while inject_guidance is on; not called directly.
 export fn inject_guidance as "inject-guidance"(
   generate: {
     /// The system prompt assembled so far (base + any prior hook's mutation).
@@ -17,8 +17,21 @@ export fn inject_guidance as "inject-guidance"(
 ): { mutations: Mutations } metadata { internal: true } = { mutations: mutations_for(generate.then(g => g.system_prompt).or(""), config.inject_guidance) }
 /// Without a prompt to add to there is none to replace: the harness keeps its own.
 fn mutations_for(base: String, on: Bool): Mutations = if base == "" || !on { {} } else { { system_prompt: Some("${base}\n\n${GUIDANCE}") } }
-// A turn never stops because this is missing.
-harness::hook::on-pre-generate { on_error: "fail_open", input: ["generate.system_prompt"] } ~> inject_guidance
+/// The observer that stands while `inject_guidance` is on.
+resource Hook = memory<String>() aside
+fn follow_guidance() {
+  if !config.inject_guidance {
+    Hook.get("") ?> { Some(id) => { unobserve(id); Hook.delete(""); log.info("inject_guidance off: web::fetch guidance stays out of agent system prompts") }, None => {} }
+    return
+  }
+  if Hook.get("") != None { return }
+  const id = uuid()
+  Hook.set("", id)
+  // A turn never stops because this is missing.
+  observe(id, "harness::hook::on-pre-generate", to: inject_guidance, args: { on_error: "fail_open", inject_prompt: GUIDANCE }, capture: [])
+  log.info("inject_guidance on: appending web::fetch guidance to agent system prompts")
+}
+fn start() { follow_guidance() }
 
 test "the guidance comes after the prompt that is there" {
   expect mutations_for("BASE", true).system_prompt.or("").starts_with("BASE\n\nFor any HTTP(S) request")

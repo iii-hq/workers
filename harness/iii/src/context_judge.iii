@@ -9,8 +9,10 @@ const SECRET_KEYS = ["password", "token", "api_key", "apikey", "secret", "auth",
 /// Until when a provider is left alone. Each by itself, so that one session's failing judge never stops another's.
 resource JudgePauses = memory<Int>() aside
 
-/// The judge of this session, which the step of the turn puts on its calls. The language has no way to read it yet, so the hub chooses.
-fn judge_provider_now(): String? = None
+const JUDGE_BAGGAGE = "iii.judge.provider"
+/// The judge of this session, which the step of the turn puts on its calls. None: the hub chooses.
+fn judge_provider_now(): String? = baggage(JUDGE_BAGGAGE).filter(p => is_judge_provider(p))
+fn is_judge_provider(p: String): Bool = p.len() <= 64 && p.matches(r"^[a-z0-9-]+$")
 fn is_secret_key(key: String): Bool = SECRET_KEYS.any(s => key.lower() == s || key.lower().ends_with("_${s}"))
 /// As the judge sees it: no secrets, and no long texts.
 fn judge_bounded(v: Json): Json throws Never {

@@ -22,6 +22,9 @@ fn known_targets(): ForeignTarget[]? = RoutesNow.get("").filter(r => r.changes =
 /// The names of those that hold a conversation to a policy that asks, as far as they are known now.
 fn harnesses_holding(): String[] = known_targets().or([]).filter(t => t.limits).map(t => t.name).sorted()
 
+/// The name of the harness behind a namespace, when it is known without asking.
+fn route_name(namespace: String): String? = known_targets().then(all => all.find(t => t.namespace == namespace)).map(t => t.name)
+
 /// Only the namespace that the id names serves it, so nobody else takes the conversations of a harness.
 fn targets_in(all: HarnessSaid[]): ForeignTarget[] = entries_in(all).filter(d => d.entry.id == describer_namespace(d.by)).map(d => target_of(d.entry))
 fn target_of(e: HarnessEntry): ForeignTarget {

@@ -121,6 +121,7 @@ config strict "browser" metadata { ui_form: "browser" } {
   /// Native Scrapling compatibility settings. These are isolated from the interactive browser runtime above.
   scrapling: Scrapling?,
 }
+changed (was) => { if was.scrapling.then(s => s.inject_guidance) != scraping().inject_guidance { follow_guidance() } }
 
 /// It can hold a password by mistake, so a wrong one is never repeated.
 type ProxyAddress = String where plain_proxy(it) != None

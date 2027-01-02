@@ -57,9 +57,9 @@ fn heard_program(launch: String, sequence: Int, stream: String?, data: String?, 
 /// All that it wrote so far, in order.
 fn said(launch: String): String = Said.keys(launch).sorted().flat_map(k => Said.get(launch, k) ?> { Some(b) => [b], None => [] }).fold("".bytes(), (a, b) => a.concat(b)).text().or("")
 
-fn open_program(launch: String, program: String, args: String[]): Program throws BrowserError {
+fn open_program(launch: String, program: String, args: String[], variables: Map<String, String>? = None): Program throws BrowserError {
   offer(heard_program, program_function(launch), given: { launch }, about: "Internal: takes what the browser of this worker writes.", metadata: { internal: true, trace_hidden: true })
-  const a: Json = call("shell::program::open", { program, args, output_function_id: program_function(launch) }) with { timeout: 30000 } ?> {
+  const a: Json = call("shell::program::open", { program, args, env: variables, output_function_id: program_function(launch) }) with { timeout: 30000 } ?> {
     Ok(v) => v
     Err(e) => {
       const gone = withdraw(program_function(launch))
@@ -79,8 +79,8 @@ fn forget_launch(launch: String) {
 // ── Chromium
 
 /// Starts Chromium on the profile, and says where it listens.
-fn start_chromium(launch: String, path: String, args: String[]): { program: Program, url: String } throws BrowserError {
-  const program = open_program(launch, path, args)
+fn start_chromium(launch: String, path: String, args: String[], variables: Map<String, String>? = None): { program: Program, url: String } throws BrowserError {
+  const program = open_program(launch, path, args, variables)
   const end = uptime() + START_TIME
   while true {
     const words = said(launch)
@@ -100,23 +100,46 @@ fn start_chromium(launch: String, path: String, args: String[]): { program: Prog
     const _more = wait_for("launch ${launch}", end - uptime())
   }
 }
-fn launch_chromium(headless: Bool): { launch: String, program: Program, url: String } throws BrowserError {
-  if config.chromium_provider != None { log.warn("this version does not ask a chromium_provider; the browser starts its own Chromium") }
-  const found = find_chromium() ?> { Some(f) => f, None => throw failed(missing_chromium()) }
+type LaunchedBrowser = { launch: String, program: Program, url: String }
+/// The build of the provider when there is one and it starts, or else the browser's own Chromium.
+fn launch_chromium(headless: Bool): LaunchedBrowser throws BrowserError {
   const profile = made_folder("profile")
+  prepared_launch(headless) ?> {
+    Some(p) => {
+      const build = p.launch.build.id
+      const why = launched_at({ path: p.path, source: Managed }, profile, headless, Some(p.launch)) ?> {
+        Ok(l) => { note_provider(p.launch.worker, Launched, { build, path: p.path }); return l }
+        Err(e) => e.message
+      }
+      // What the build wrote could repeat what its provider gave it, so only its exit status is told.
+      const code = why.find_match(r"exited with status exit status: (?<code>[0-9]+) ").then(m => m.code.int())
+      log.warn("the provided chromium did not start; launching the browser's own Chromium", { worker: p.launch.worker, build, exit_code: code, code: "launch_failed" })
+      note_provider(p.launch.worker, NotUsed, { build, path: p.path, code: "launch_failed", detail: code ?> { Some(c) => "the provided build exited with status ${c} at launch", None => "the provided build did not start" }, exit_code: code })
+    }
+    None => {}
+  }
+  const found = find_chromium() ?> { Some(f) => f, None => throw failed(missing_chromium()) }
+  return launched_at(found, profile, headless, None)
+}
+/// Once more when a Chromium of an earlier worker held the profile, or when this one could not seal itself in.
+fn launched_at(found: Found, profile: String, headless: Bool, provided: ProvidedLaunch?): LaunchedBrowser throws BrowserError {
   const sandbox = !(is_cache_copy(found.source) && sandbox_blocked())
   if !sandbox { log.warn("launching chromium with --no-sandbox: this Linux blocks the user-namespace sandbox for binaries without an AppArmor profile", { path: found.path }) }
+  const variables = provided.map(p => p.env)
+  const args = chromium_args(profile, headless, sandbox)
   const first = new_launch()
-  const why = start_chromium(first, found.path, chromium_args(profile, headless, sandbox)) ?> {
+  const why = start_chromium(first, found.path, provided.map(p => with_provided(args, p)).or(args), variables) ?> {
     Ok(s) => return { launch: first, program: s.program, url: s.url }
     Err(e) => e
   }
   const no_sandbox = is_cache_copy(found.source) && why.message.contains("No usable sandbox")
-  if no_sandbox { NoSandbox.set("", true) }
+  // A build of a provider says nothing about the sandbox of this machine.
+  if no_sandbox && provided == None { NoSandbox.set("", true) }
   if !end_orphan(profile) && !(sandbox && no_sandbox) { throw failed(why.message) }
-  log.warn("the browser did not start; once more", { error: why.message, no_sandbox })
+  log.warn("the browser did not start; once more", { error: if provided == None { why.message } else { "<provided build>" }, no_sandbox })
   const second = new_launch()
-  const s = start_chromium(second, found.path, chromium_args(profile, headless, sandbox && !no_sandbox))
+  const again = chromium_args(profile, headless, sandbox && !no_sandbox)
+  const s = start_chromium(second, found.path, provided.map(p => with_provided(again, p)).or(again), variables)
   return { launch: second, program: s.program, url: s.url }
 }
 fn new_launch(): String = uuid().replace("-", "")

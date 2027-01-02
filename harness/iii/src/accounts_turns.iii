@@ -141,7 +141,7 @@ fn stored_foreign(session_id: String): AccountTurn? throws HarnessError {
 type AccountCounts = { accounts: Map<String, Int>, families: Map<String, Int>, others: Map<String, Int> }
 /// A record in doubt that can't be read now counts as it was known.
 fn conversation_counts(): AccountCounts {
-  settle_doubts(Some(now() + OWNER_MS)) ?> {
+  settle_doubts(Some(now() + ACCOUNTS_MS)) ?> {
     Ok(_) => {}
     Err(e) => log.debug("a turn record in doubt could not be read; counted as known", { error: e.message })
   }

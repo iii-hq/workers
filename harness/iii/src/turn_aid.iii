@@ -1,0 +1,81 @@
+// What a model is told about the session it runs in: its folder, its language, and what it may call. It only helps: what may be
+// called is decided again at each call.
+
+type RuntimeAid = { session_id: String, root: String?, boundary: FilesystemBoundary, language: ResponseLanguage?, composer_args: String?, functions: FunctionPolicy?, co_author: String? }
+/// `co_author`: the model that a commit names, when the settings want that.
+fn runtime_context(a: RuntimeAid): String {
+  const note = if a.boundary == ConfiguredRoots { " (default directory, not an access boundary)" } else { "" }
+  const lines = [
+    Some("Your session id is ${a.session_id}."),
+    a.root.map(dir => "Your working directory is ${dir}${note}."),
+    a.language.map(l => language_line(l)),
+    a.composer_args.map(args => composer_line(args)),
+    policy_aid(a.functions),
+    a.co_author.map(model => "End every git commit message you write with a blank line, then the trailer `Co-authored-by: iii harness (${model}) <noreply@iii.dev>`."),
+  ]
+  return lines.compact().join("\n")
+}
+/// Of a turn. `seeded`: contracts that stand at its end, as in sessions from before 1.15.
+fn turn_aid(r: TurnRecord, seeded: String?): String {
+  const aid = runtime_context({
+    session_id: r.session_id, root: r.options.filesystem_root(), boundary: filesystem_boundary("shell::exec", Some(r.options)), language: r.options.response_language,
+    composer_args: r.options.composer_args, functions: r.options.functions, co_author: if config.co_author { Some(r.options.model) } else { None },
+  })
+  return seeded.map(block => "${aid}\n\n${block}").or(aid)
+}
+
+// ── what it may call
+
+const POLICY_LIST_BYTES = 8192
+const NO_CALLS = "Function dispatch is entirely disabled this turn — do not call any function."
+type Preview = { shown: String, left_out: Int }
+/// Only whole patterns.
+fn previewed(entries: String[], budget: Int): Preview {
+  let shown = ""
+  let count = 0
+  for e in entries {
+    const more = if count == 0 { e } else { ", ${e}" }
+    if shown.len() + more.len() > budget { break }
+    shown = "${shown}${more}"
+    count += 1
+  }
+  return { shown, left_out: entries.len() - count }
+}
+/// None when everything is allowed. An agent that is held to less looks for functions first and is refused, unless it is told.
+fn policy_aid(policy: FunctionPolicy?): String? {
+  const p = policy ?> { Some(p) => p, None => { return Some(NO_CALLS) } }
+  if p.asks() && !p.reach().is_empty() { return Some(asking_aid(p)) }
+  if p.allowed().contains("*") { return None }
+  if p.allowed().is_empty() { return Some(NO_CALLS) }
+  const c = compiled(Some(p))
+  const own = if permits_own(Some(p), TODO_ID) { [TODO_ID] } else { [] }
+  const denied_ = previewed(p.denied(), POLICY_LIST_BYTES)
+  const allowed_ = previewed(p.allowed().concat(own).sorted().unique(), POLICY_LIST_BYTES - denied_.shown.len())
+  const observe_ = if allows(c, "harness::observe") { "" } else {
+    " harness::observe is not available in this turn, so the guidance to observe future work and not to poll does not apply: if an outcome depends on future events, wait for it inside your allowed calls before you end the turn."
+  }
+  const direct = "This narrowed-policy instruction OVERRIDES the general discovery requirement for this turn: call the listed target ids directly when the task already supplies their arguments."
+  if denied_.left_out > 0 || allowed_.left_out > 0 {
+    return Some("Your narrowed dispatch policy is only partially shown. Allow patterns: [${allowed_.shown}] (${allowed_.left_out} omitted). Deny patterns take precedence: [${denied_.shown}] (${denied_.left_out} omitted). Absence from this preview does not mean denial. In their implicit namespaces, engine::functions::list is ${allowed_word(c, "engine::functions::list")} and engine::functions::info is ${allowed_word(c, "engine::functions::info")}. ${direct} Use permitted discovery when needed; do not guess contracts or probe denied functions.${observe_}")
+  }
+  const deny = if p.denied().is_empty() { "" } else { " Deny-listed on top: ${denied_.shown}." }
+  return Some("Your dispatch policy allows ONLY these functions: ${allowed_.shown}.${deny} ${direct} Anything else — including discovery (engine::functions::list / ::info) unless listed above — is denied. Do not probe: if the task genuinely needs an unlisted function or an unknown contract, report that blocker and finish.${observe_}")
+}
+fn allowed_word(c: CompiledPolicy, id: String): String = if allows(c, id) { "allowed" } else { "denied" }
+fn asking_aid(p: FunctionPolicy): String =
+  "In this conversation the person decides what you may call. These run by themselves: ${short_list(p.allowed())}. These wait for the person's yes on a permission card, which appears by itself when you call them: ${short_list(p.asked())}. Among all of them, these ask at every call: ${short_list(p.asked_each())}. These are denied, whatever the other lists say: ${short_list(p.denied())}. A function no list names is denied too. Call what the task needs without asking for permission in words first: the card does that, and the call's result comes once it is answered. After a no or a denial, do not look for another way to the same thing: go on without it, or say what you would need."
+fn short_list(globs: String[]): String {
+  if globs.is_empty() { return "none" }
+  const p = previewed(globs, POLICY_LIST_BYTES / 4)
+  return if p.left_out == 0 { p.shown } else { "${p.shown} (${p.left_out} more)" }
+}
+
+test "a narrowed turn is told what it may call" {
+  expect policy_aid(None) == Some(NO_CALLS) && policy_aid(Some({ allow: Some(["*"]) })) == None
+  const narrow = policy_aid(Some({ allow: Some(["a::b"]), deny: Some(["a::c"]) })).or("")
+  expect narrow.contains("ONLY these functions: a::b, harness::todo. Deny-listed on top: a::c.") && narrow.contains("harness::observe is not available")
+  expect previewed(["abc", "de"], 5) == Preview { shown: "abc", left_out: 1 }
+  const many = (0..2000).map(n => "worker${n}::*")
+  expect policy_aid(Some({ allow: Some(many) })).or("").contains("only partially shown")
+  expect policy_aid(Some({ allow: Some(["a::b"]), ask: Some(["c::d"]) })).or("").contains("permission card, which appears by itself when you call them: c::d.")
+}

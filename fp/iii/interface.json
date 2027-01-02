@@ -7,7 +7,7 @@
     "src/batch.iii": "sha256:4806620fe29d22cb9117f36cd15be268a0256c33ab274315faaca82e770be93d",
     "src/condition.iii": "sha256:5ba019f019b358c47fd920c2a9826928a2f719073ca396ad23f9ec5ecaf0e1a5",
     "src/functions.iii": "sha256:093642d3ff0c2ee6b2b9e7689116bb8616d2fb9086ca83fe5b7205f26d1f4a53",
-    "src/guidance.iii": "sha256:1e61eef384279553b0075d5e76769ce05dd5918097136be657da6fe6807b0faa",
+    "src/guidance.iii": "sha256:b609ed850124415012fc69d626e17c1b089829e154c2d69e4d320df2971aa42e",
     "src/pipe.iii": "sha256:6478e106c42b761364b03c24d3dfc5b3a7c82e615515c2cf35f2227955a127b0",
     "src/refusals.iii": "sha256:6e9c4c4a85b848540f9f0b5047b2752b56eaecfdb5546bc5858153ad3a4fbbe4",
     "src/transforms.iii": "sha256:3fb3c185d7f6e2937edda9c4500ad9a66f2a98e4f9574d8b5cd6e305e1f0e797",
@@ -1843,6 +1843,35 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "fp:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "fp:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "fp:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "harness::hook::on-pre-generate",
+          "evidence": "in code"
+        },
+        {
           "kind": "unknown",
           "function": "configuration::get",
           "from": {
@@ -2852,8 +2881,58 @@
       ]
     }
   ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "fp:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "fp:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "fp:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "fp:Hook",
+          "place": {
+            "memory": "Hook"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "observe",
+          "function": "harness::hook::on-pre-generate",
+          "evidence": "in code"
+        }
+      ],
+      "grade": "confirmed",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      }
+    }
+  },
   "observes": [
-    "configuration::on-updated",
-    "harness::hook::on-pre-generate"
+    "configuration::on-updated"
   ]
 }

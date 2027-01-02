@@ -226,32 +226,18 @@ fn redact(r: Redactor, t: String): Redacted {
     if !finds.is_empty() { hits = hits + finds.len(); text = rewritten(text, finds) }
   }
   for p in r.patterns.indexed() {
-    const taken = without_custom(text, p.value, "[redacted:custom:${p.index}]")
-    hits = hits + taken.hits
-    text = taken.text
+    const finds = custom_finds(text, p.value, "[redacted:custom:${p.index}]", true)
+    hits = hits + finds.len()
+    text = rewritten(text, finds)
   }
   return cut ?> {
     Some(c) => { text: (if c.whole_words { text } else { text.take(max(text.len() - LAST_WORD, 0)) }) + "…", hits }
     None => { text, hits }
   }
 }
-/// `[0-9]+` is in `[redacted:custom:0]` as well.
-fn unmarked(t: String): String = t.replace_match(r"\[redacted:[^\]]{0,29}\]", "")
-/// The places of a pattern that is only known now can't be found, only whether it fits (see gaps/sentinel.md). So the line goes that it
-/// is in, and everything when it is in no line alone.
-fn without_custom(t: String, pattern: String, mark: String): Redacted {
-  const p = pattern.pattern() ?> { Some(p) => p, None => { return { text: t, hits: 0 } } }
-  if !p.fits(unmarked(t)) { return { text: t, hits: 0 } }
-  let hits = 0
-  let lines: String[] = []
-  for line in t.split("\n") {
-    const fits = line != "" && p.fits(unmarked(line))
-    lines.push(if fits { mark } else { line })
-    hits = hits + if fits { 1 } else { 0 }
-  }
-  const text = lines.join("\n")
-  return if hits == 0 || p.fits(unmarked(text)) { { text: mark, hits: max(hits, 1) } } else { { text, hits } }
-}
+/// What a pattern of this deployment finds. `[0-9]+` is in `[redacted:custom:0]` as well, and that stays.
+fn custom_finds(t: String, pattern: String, mark: String, prose: Bool): Find[] =
+  pattern.pattern() ?> { Some(p) => joined(t, p.places(t).filter(m => m.end > m.start).map(m => { from: m.start, to: m.end, written: mark }), prose, true), None => [] }
 
 type RedactedJson = { value: Json, hits: Int }
 /// Every text in a document: the names stay, and what is kept under the name of a secret goes whole.
@@ -309,10 +295,16 @@ fn redact_source(r: Redactor, t: String): Redacted throws SourceFault {
     text = rewritten(text, finds.map(f => Find { ..f, written: now_text.slice(f.from, f.to).split("\n").map(l => if l == "" { "" } else { "[redacted:source]" }).join("\n") }))
   }
   for p in r.patterns {
-    const taken = without_custom(text, p, "[redacted:source]")
-    hits = hits + taken.hits
-    // Nothing of a file is shown where the lines can't be told apart.
-    text = if taken.text == "[redacted:source]" && text.contains("\n") { text.split("\n").map(l => if l == "" { "" } else { "[redacted:source]" }).join("\n") } else { taken.text }
+    const finds = custom_finds(text, p, "[redacted:source]", false)
+    hits = hits + finds.len()
+    const now_text = text
+    text = rewritten(text, finds.map(f => Find { ..f, written: now_text.slice(f.from, f.to).split("\n").map(l => if l == "" { "" } else { "[redacted:source]" }).join("\n") }))
   }
   return { text, hits }
+}
+
+test "a pattern of one's own takes only its place" {
+  const r = redact({ patterns: ["ACME-[0-9]+", "[0-9]+"], stored: false }, "order ACME-12 failed\nafter 7 tries")
+  expect r.text == "order [redacted:custom:0] failed\nafter [redacted:custom:1] tries"
+  expect r.hits == 2
 }

@@ -1,0 +1,14 @@
+# harness-1: done and left, after round 3
+`check` of the real folder is clean with /home/user/lang/iiic/target/release/iiic (04:34). With the older /home/user/lang/bin/iiic (04:03, the one in /tmp/henv) it stops at
+observers.iii:434, where `to:` is a text. All tests of the folder pass (`iiic test`). Nothing ran against an engine.
+
+Done in round 3 (original files): turn_loop.rs, functions/turn, stop, status, sweep_pending, queue.rs, turn_compaction.rs, the start of main.rs, context_items.rs and context_items/files.rs.
+Of the joining: start, step and end of a turn call what harness-2.md and harness-3.md name; a consulting side chat gets its source's notices, its two tools and their answers.
+Every function with a golden schema exists. The names of the arguments and which are required were compared by a script for all of them (/tmp/h1/gold.py):
+only `account` of harness::accounts::pin differs (required there, optional here; harness-2).
+
+Left:
+1. The topic `harness:usage` (usage_telemetry): `report_usage` in start.iii is the one place, called at each end of a turn with the outcome and the kind of error.
+2. Old keys of the settings: see gap 11 in harness-1.md.
+3. Answers and descriptions against tests/golden/schemas: only the arguments were compared.
+4. A run against an engine: first one turn without calls, then one with a call, a stop, a restart in between.

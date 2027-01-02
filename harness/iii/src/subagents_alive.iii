@@ -1,0 +1,162 @@
+// Stopping a turn in another harness, and the check on workers that are gone.
+
+/// How long a worker's turn function may be away before its running turns end as failed.
+const ABSENCE_GRACE = 30000
+/// The longest wait for the next look.
+const LIVENESS_TICK = 60000
+/// The stop of each session whose time runs, by a token. In this process only: the next look starts it again after a restart.
+resource ForeignStops = memory<String>() aside
+/// Since when the turn function of a worker is away.
+resource WorkersAbsent = memory<Int>() aside
+
+// ── stop
+
+/// None when the session has no turn of another harness. Else whether something is being stopped. Its worker is asked to cancel, and has so long
+/// to report the end.
+fn stop_foreign(session_id: String, turn_id: String?): Bool? throws HarnessError {
+  // Before the lock: the stop of an own session must not wait for its turn.
+  if get_external(session_id) == None { return None }
+  return Some(stop_there(session_id, turn_id))
+}
+fn stop_there(session_id: String, turn_id: String?): Bool throws HarnessError execution { in_order } {
+  using lock = turn(session_id) then lock.give()
+  const last = get_external(session_id)
+  const r = last.filter(x => x.status == TurnStatus::Running && turn_id.map(id => id == x.turn_id).or(true)) ?> { Some(r) => r, None => { return false } }
+  if is_set(r.stopping) {
+    if ForeignStops.get(session_id) == None { arm_foreign_stop(r) }
+    return true
+  }
+  if !swap_external(Some(r), Some({ ..r, stopping: Some(true) })) { throw external_changed(session_id, "while it was being stopped") }
+  cancel_there(r) with { wait: false }
+  arm_foreign_stop(r)
+  return true
+}
+fn arm_foreign_stop(r: ExternalRecord) {
+  const token = uuid()
+  ForeignStops.set(r.session_id, token)
+  stop_when_due(r.session_id, r.turn_id, token) with { wait: false }
+}
+fn stop_when_due(session_id: String, turn_id: String, token: String) execution { in_order } {
+  sleep(STOP_DEADLINE)
+  if ForeignStops.get(session_id) != Some(token) { return }
+  using lock = turn(session_id) then lock.give()
+  // Taken out before its end, as the end of any turn does.
+  if ForeignStops.get(session_id) != Some(token) { return }
+  ForeignStops.delete(session_id)
+  end_there(session_id, turn_id, end_by_harness(TurnStatus::Cancelled, Some("stopped"))) ?> { Ok(_) => {}, Err(e) => log.warn("could not end the stopped foreign turn", { session_id, turn_id, error: e.message }) }
+}
+fn cancel_there(r: ExternalRecord) {
+  const id = "${r.namespace}::harness::cancel"
+  call(id, { session_id: r.session_id, turn_id: r.turn_id }) with { timeout: CANCEL_WITHIN } ?> { Ok(_) => {}, Err(e) => log.warn("foreign turn cancel failed or did not answer", { function_id: id, error: e.message }) }
+}
+/// Before the deletion of a session.
+fn stop_external(session_id: String) throws HarnessError { stop_foreign(session_id, None) }
+/// At the deletion of a session, with its turn in hand: a running agent is told to stop, and a later report of it is stale.
+fn forget_external(session_id: String) throws HarnessError execution { in_order } {
+  for _ in 0..3 {
+    const r = get_external(session_id)? ?> { Some(r) => r, None => { return } }
+    if swap_external(Some(r), None) {
+      if r.status == TurnStatus::Running { cancel_there(r) with { wait: false } }
+      return
+    }
+  }
+  throw State { why: "the turn record of session ${session_id} kept changing while the session was deleted" }
+}
+
+// ── the check
+
+/// `asked`: how often somebody asked for a look. `seen`: how far the last look goes back. `next`: the token of the next look by time.
+resource LivenessCounts = memory<Int>() aside
+resource LivenessNext = memory<String>() aside
+/// A look at the start, whenever the functions of the mesh change, and after each start of a turn. And at least once a minute.
+fn kick_foreign_turns() {
+  const asked_ = LivenessCounts.get("asked").or(0) + 1
+  LivenessCounts.set("asked", asked_)
+  look_after_foreign(asked_) with { wait: false }
+}
+fn look_after_foreign(asked_: Int) execution { in_order } {
+  using lock = turn("harness foreign turns") then lock.give()
+  // Another look began since.
+  if LivenessCounts.get("seen").or(0) >= asked_ { return }
+  LivenessCounts.set("seen", LivenessCounts.get("asked").or(asked_))
+  const wait = look_at_foreign(now())
+  const token = uuid()
+  LivenessNext.set("", token)
+  look_again(token, wait) with { wait: false }
+}
+fn look_again(token: String, wait: Int) execution { in_order } {
+  sleep(wait)
+  if LivenessNext.get("") == Some(token) { kick_foreign_turns() }
+}
+/// How long until the next look.
+fn look_at_foreign(at: Int): Int execution { in_order } {
+  const running = list_external() ?> {
+    Ok(all) => all.filter(r => r.status == TurnStatus::Running)
+    Err(e) => {
+      log.warn("liveness: the foreign turn records are unreadable", { error: e.message })
+      return LIVENESS_TICK
+    }
+  }
+  const away = workers_away(running.map(r => r.namespace).unique(), at)
+  for r in running {
+    if away.gone.contains(r.namespace) {
+      end_abandoned(r)
+    } else if is_set(r.stopping) && ForeignStops.get(r.session_id) == None { arm_foreign_stop(r) }
+  }
+  settle_lost(running.map(r => r.session_id))
+  return away.wait
+}
+type WorkersAway = { gone: String[], wait: Int }
+fn workers_away(namespaces: String[], at: Int): WorkersAway {
+  for n in WorkersAbsent.keys() { if !namespaces.contains(n) { WorkersAbsent.delete(n) } }
+  if namespaces.is_empty() { return { gone: [], wait: LIVENESS_TICK } }
+  // Read anew: what is known of the functions can be older than the change that asked for this look.
+  const ids = all_function_ids()
+  const missing = namespaces.filter(n => !(ids ?> { Some(all) => all.has("${n}::harness::turn"), None => is_registered("${n}::harness::turn") }))
+  return note_away(namespaces, missing, at)
+}
+fn note_away(namespaces: String[], missing: String[], at: Int): WorkersAway {
+  let gone: String[] = []
+  let wait = LIVENESS_TICK
+  for n in namespaces {
+    if !missing.contains(n) {
+      WorkersAbsent.delete(n)
+      continue
+    }
+    const since = WorkersAbsent.get(n).or(at)
+    WorkersAbsent.set(n, since)
+    const left = since + ABSENCE_GRACE - at
+    if left <= 0 { gone.push(n) } else { wait = min(wait, left) }
+  }
+  return { gone, wait }
+}
+fn end_abandoned(r: ExternalRecord) execution { in_order } {
+  using lock = turn(r.session_id) then lock.give()
+  const end = { ..end_by_harness(TurnStatus::Failed, Some("${r.name} stopped: the ${r.worker} worker is not running.")), error_notice: Some("harness_worker_gone") }
+  end_there(r.session_id, r.turn_id, end) ?> { Ok(_) => {}, Err(e) => log.warn("liveness: could not end a foreign turn whose worker is gone", { session_id: r.session_id, error: e.message }) }
+}
+/// Sessions of other harnesses that are marked as working, and have no running turn.
+fn settle_lost(running: String[]) {
+  const working = working_sessions() ?> {
+    Ok(all) => all
+    Err(e) => {
+      log.warn("liveness: the working sessions are unreadable", { error: e.message })
+      return
+    }
+  }
+  for s in working.filter(x => x.harness.or("iii") != "iii" && !running.contains(x.session_id)) {
+    reconcile_status(s.session_id) ?> { Ok(_) => {}, Err(e) => log.warn("liveness: could not repair a working foreign session", { session_id: s.session_id, error: e.message }) }
+  }
+}
+
+// ── for `harness::status`
+
+/// The words of Claude Code's own sign-in reach no agent.
+fn shown_words(r: ExternalRecord, text: String?): String? = text.map(t => if ran_claude_code(r) { without_claude_code_sign_in(t, r.status == TurnStatus::Failed) } else { t })
+
+test "a worker may be away for a while" {
+  expect note_away(["a", "b"], ["a"], 1000) == { gone: [], wait: 30000 }
+  expect note_away(["a", "b"], ["a"], 21000) == { gone: [], wait: 10000 }
+  expect note_away(["a", "b"], ["a"], 31000) == { gone: ["a"], wait: 60000 }
+  expect note_away(["a"], [], 32000) == { gone: [], wait: 60000 } && note_away(["a"], ["a"], 40000).gone == []
+}

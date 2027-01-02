@@ -1,0 +1,136 @@
+// The work of an agent on a hand-off.
+
+enum AgentPhase {
+  Starting "starting"
+  Working "working"
+  WaitingForYou "waiting_for_you"
+  /// The turn ended while the agent is observing (an active observer that notifies
+  /// its chat, unfired and unexpired): it waits on an event, not on the person.
+  Waiting "waiting"
+  Stalled "stalled"
+  Done "done"
+  Stopped "stopped"
+}
+enum QuestionSource {
+  /// An ask the agent made in its session.
+  Agent "agent"
+  /// The worker's own words about what the check leaves open.
+  Check "check"
+}
+/// What the person authorized the agent to do now. The worker enforces it: the function policy of
+/// every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.
+enum Intent {
+  /// Explain from what is known: read nothing new, change nothing.
+  Ask "ask"
+  /// Read the code, the logs and the evidence; change nothing, run nothing with side effects.
+  Investigate "investigate"
+  /// Fix the chosen scope in the worktree and check it again. A hand-off made before intents is one.
+  Fix "fix"
+}
+enum HandoffKind {
+  Ready "ready"
+  DeployFix "deploy_fix"
+  /// The project is not in iii cloud yet.
+  Import "import"
+  PullRequest "pull_request"
+  /// The whole way: import (the person's click), readiness, the local run, and the deploy
+  /// of a non-production environment.
+  Auto "auto"
+  /// The person asks about the environment (`intent` ask or investigate): the agent explains and
+  /// changes nothing. A fix the person authorizes later turns it into `ready` or `deploy_fix`.
+  Ask "ask"
+  /// The environment is up and something is wrong in it: `moment` says when and where. No check is needed.
+  LiveFix "live_fix"
+}
+/// What the agent is doing for a hand-off, as the worker sees it. Descriptions
+/// only: no message body, call input or result is ever copied here.
+type AgentState = {
+  handoff_id: String,
+  /// What the hand-off is for, so the page can place its row.
+  kind: HandoffKind?,
+  session_id: String?,
+  state: AgentPhase,
+  started_at: String,
+  last_activity_at: String?,
+  /// Function calls the session has made.
+  steps: Int,
+  /// The last call's description, plain text, at most 120 characters.
+  current: String?,
+  /// The open question's text, when the agent waits for an answer.
+  question: String?,
+  /// Ids of the newest check's problems the agent is working on now (the
+  /// page shows a spinner on them). Cleared when they leave a newer check
+  /// or the hand-off ends.
+  working_on: String[] = [],
+  /// One plain line from the agent about what it is doing, at most 120 characters.
+  note: String?,
+  /// What the agent waits for when `state` is `waiting` ("the run here to end").
+  waiting_for: String?,
+  /// Where `question` comes from: a real ask from the agent's session, or text this
+  /// worker made from the check's open problems. Absent when there is no question.
+  question_source: QuestionSource?,
+  /// The items this hand-off covers (`Problem.id`s, `"local_run"`); empty: all of them.
+  problem_ids: String[] = [],
+  /// The message waits in a chat for the person to send it: until a chat carries the
+  /// marker, the agent has not started.
+  draft: Bool = false,
+  /// The worker could not read the agent's chat for a while: `state` is the last one it heard and
+  /// `last_activity_at` is when it last heard from it. The page must not show it as current.
+  unreachable: Bool = false,
+  /// This machine's harness has no chat functions (`function_not_found` on `harness::ask::list` or
+  /// `session::messages-tail`): `state` is what the hand-off itself last recorded, and `unreachable` is never set.
+  chat_unsupported: Bool = false,
+  /// In `Status.agents`, for a done hand-off: `true` when its pull request is known to be open; absent when
+  /// the worker can't tell (another project's: it is listed for 24 h after the agent finished).
+  pr_open: Bool?,
+  /// The environment the hand-off is for (set on `Status.agent`, `Status.agents` and every `agent` change event).
+  environment_id: String?,
+  /// The project folder the hand-off is for (in `Status.agents`).
+  path: String?,
+  /// The iii cloud project the hand-off is for (in `Status.agents`).
+  cloud_project_id: String?,
+  /// What the person authorized now. `ask` or `investigate` on a fix kind: the fix waits (no check,
+  /// no continue of the worker's) until the person says to go on.
+  intent: Intent = Fix,
+  /// Where the person was when they last talked to it (no log line is kept).
+  context: ChatContext?,
+}
+type BriefProblem = {
+  id: String,
+  code: String,
+  owner: Owner,
+  severity: Severity,
+  title: String,
+  file: String?,
+  line: Int?,
+  detail: String?,
+  fix: String?,
+}
+/// The place of the page the person talks from.
+enum ChatPlace {
+  Overview "overview"
+  Check "check"
+  Deployment "deployment"
+  Logs "logs"
+  Settings "settings"
+  Secrets "secrets"
+}
+/// Where the person is when they talk to the agent: references the worker resolves from its own
+/// records, never a value (a secret is named, with whether it is set). Another environment's ids are dropped.
+type ChatContext = {
+  place: ChatPlace,
+  check_id: String?,
+  /// A problem of that check (`Problem.id`), or `local_run`.
+  problem_id: String?,
+  /// A stage of the check's local run (`install` … `healthcheck`).
+  stage: String?,
+  deployment_id: String?,
+  /// Logs: the worker the lines are of, and the window.
+  worker: String?,
+  since: String?,
+  until: String?,
+  /// Logs: the lines the person selected. At most 20 go into the message, cut and redacted; never stored.
+  excerpt: String[] = [],
+  /// Settings: the setting. Secrets & variables: the name.
+  name: String?,
+}

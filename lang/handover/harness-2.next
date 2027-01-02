@@ -1,0 +1,17 @@
+# harness-2: done and left
+
+Checked: my files with the real files of the others, in a copy: clean, 50 of 50 of my tests pass. In that copy six functions of the others that do not check yet are cut out,
+their tests are left out, and names that nobody has are stood in for (`harness-2.stubs.iii`).
+Not checked: the worker in place. It stops at names that the others have twice or not yet. Nothing ran against an engine.
+
+## Done
+bindings/*, observers, observer_deliver, observers_list, conditions, subscriptions, timer, engine_events, filesystem_*, hooks_list, functions/observe; accounts.rs, conversations.rs; who holds a family's accounts
+(from accounts_facade/owners.rs); discovery, skills, projects, folders, skip_permissions, json_file; agents, agent_extend; harnesses, switch, chat_settings; delete_session_tree, deletion_events, session_tree,
+on_session_deleted; system_prompt, ui.
+
+## Left
+1. accounts_facade: handlers, pins, feed, switch_now, sign_in, tmux, wire. Sign-in links, codes and keys must never be logged.
+2. Validators (see the gap in `harness-2.md`), and observing them again after an absence.
+3. compose::on-operation-progress in the namespace of III_COMPOSE_NAMESPACE: `import .. in env` can do it now.
+4. `harness-2.later-tests.iii`: two more tests, for delivery and expiry, not run since the real state.iii is there.
+5. Schemas against tests/golden/schemas: not compared.

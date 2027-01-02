@@ -7,10 +7,17 @@ enum Wish by "type" {
   /// `iii.registerFunction`, in Node. The handler stays in the runtime, by this id.
   Register "register" { function_id: String, description: String?, request_format: Json?, response_format: Json?, args_format: Json?, private: Bool? }
   Unregister "unregister" { function_id: String }
-  /// `iii.observe`.
-  Observe "observe" { source: String, target: String, .. }
+  /// `iii.observe`. The answer is the id, which `dispose` takes.
+  Observe "observe" { source: Watch, target: String, options: WatchOptions? }
+  Dispose "dispose" { observer_id: String }
 }
+type Watch = { function_id: String, namespace: String?, args: Json?, filters: Json?, capture: String[]? }
+type WatchOptions = { id: String?, metadata: Json?, max_fires: Int?, expires_in_ms: Int?, max_in_flight: Int? }
+/// What a runtime observes, by the id of the observer. It goes with its runtime.
+type Watching = { runtime: String, target: String, metadata: Json? }
+resource Watched = memory<Watching>()
 const MOST_PUBLISHED = 256
+const FULL = "this runtime already holds ${MOST_PUBLISHED} registrations (functions, observers, and observer hooks share one budget); reuse an id or tear the runtime down"
 const MOST_PAYLOAD = 1048576
 
 /// Internal: what code in a runtime of code-engine asks of the mesh. Nobody but code-engine is answered.
@@ -35,9 +42,13 @@ export fn guest_asks as "guest"(
       Runtimes.get(id).filter(r => r.functions.contains(function_id)) ?> { Some(r) => taken_back(id, r, function_id), None => {} }
       null
     }
-    Observe { source, target } => {
-      check_observe(source, target)?
-      throw Refused { why: "iii.observe is not there yet in this code-runner" }
+    Observe { source, target, options } => watch(id, source, target, options.or(WatchOptions {}))
+    Dispose { observer_id } => {
+      const full = observer_name(id, observer_id)
+      if Watched.get(full) == None { throw Refused { why: "no such observer: ${observer_id}" } }
+      Watched.delete(full)
+      const gone = unobserve(full)
+      null
     }
   }
 }
@@ -78,12 +89,51 @@ fn publish_own(runtime: String, id: String, about: String?) throws RunnerError {
     if about.or("") == "" { return }
     const old = withdraw(id)
   } else {
-    if r.functions.len() >= MOST_PUBLISHED { throw InvalidRequest { why: "this runtime already holds ${MOST_PUBLISHED} registrations (functions, observers, and observer hooks share one budget); reuse an id or tear the runtime down" } }
+    if held_by(runtime) >= MOST_PUBLISHED { throw InvalidRequest { why: FULL } }
     if Ids.get(id) != None { throw InvalidRequest { why: "id ${id} is already registered" } }
     Ids.set(id, "node ${namespace_for(runtime)}")
     Runtimes.set(runtime, Runtime { ..r, functions: r.functions.concat([id]) })
   }
   offer(published, id, given: { runtime, id }, about: about.filter(a => a != "").or(ABOUT))
+}
+fn held_by(runtime: String): Int = Runtimes.get(runtime).map(r => r.functions.len()).or(0) + Watched.keys().filter(k => Watched.get(k).map(w => w.runtime) == Some(runtime)).len()
+/// The name that code-engine has for the runtime goes in front, so that no guest takes the observer of another one by its id.
+fn observer_name(runtime: String, id: String): String = "${Runtimes.get(runtime).map(r => r.engine).or("")}:${id}"
+/// The observer runs `deliver`, which calls the target: `observe` takes only functions of this worker. The code could call that function itself, so it gets no more than it has.
+fn watch(runtime: String, source: Watch, target: String, o: WatchOptions): Json throws RunnerError | Refusal {
+  check_observe(source.function_id, target)?
+  if o.max_in_flight != None { throw Refused { why: "`max_in_flight` of iii.observe is not there yet" } }
+  const id = o.id.or(uuid())
+  const full = observer_name(runtime, id)
+  if Watched.get(full) != None { throw Refused { why: "observer id ${quoted(id)} is already in use" } }
+  if held_by(runtime) >= MOST_PUBLISHED { throw InvalidRequest { why: FULL } }
+  Watched.set(full, Watching { runtime, target, metadata: o.metadata })
+  observe(full, source.function_id, to: deliver, args: source.args, when: source.filters, namespace: source.namespace, capture: source.capture, metadata: o.metadata, times: o.max_fires, expires_in: o.expires_in_ms, news: watch_told)
+  observer_state(full) ?> {
+    Some(Failed { code, message }) => {
+      unwatch(full)
+      throw Refused { why: "${code}: ${message}" }
+    }
+    _ => {}
+  }
+  return id
+}
+fn unwatch(full: String) {
+  Watched.delete(full)
+  const gone = unobserve(full)
+}
+fn unwatch_all(runtime: String) { for k in Watched.keys() { if Watched.get(k).map(w => w.runtime) == Some(runtime) { unwatch(k) } } }
+fn watch_told(id: String, state: ObserverState) {
+  state ?> {
+    Over { code: _, message: _ } => { Watched.delete(id) }
+    Failed { code, message } => { log.warn("an observer of a runtime was refused", { code, message }) }
+    _ => {}
+  }
+}
+fn deliver(all envelope: Json): Json throws Refusal {
+  const w = observer().then(id => Watched.get(id)) ?> { Some(w) => w, None => throw Refused { why: "this observer is not there any more" } }
+  Runtimes.get(w.runtime) ?> { Some(_) => touch(w.runtime), None => throw Refused { why: "this runtime is not there any more" } }
+  return call(w.target, envelope) ?> { Ok(v) => v, Err(e) => throw remote(e.code, e.message) }
 }
 fn taken_back(runtime: String, r: Runtime, id: String) {
   const gone = withdraw(id)
@@ -105,4 +155,13 @@ test "nobody else speaks for a guest" {
   expect guest_asks("e9", Unregister { function_id: "app::x" }) throws Refused
   expect passed("code-engine::eval", {}, 1000, None, true) throws Refused
   expect passed("code-runner::guest", {}, 1000, None, true) throws Refused
+}
+test "observers go with their runtime, and have names of their own" {
+  Runtimes.set("rt-9", Runtime { lang: Node, pinned: false, used: 0, functions: [], engine: "e9" })
+  expect watch("rt-9", Watch { function_id: "secrets::set" }, "app::x", WatchOptions {}) throws Refused
+  expect watch("rt-9", Watch { function_id: "state::on-changed" }, "app::x", WatchOptions { id: Some("a") })? == "a"
+  expect Watched.get("e9:a") != None && held_by("rt-9") == 1
+  expect watch("rt-9", Watch { function_id: "state::on-changed" }, "app::x", WatchOptions { id: Some("a") }) throws Refused
+  unwatch_all("rt-9")
+  expect Watched.len() == 0
 }

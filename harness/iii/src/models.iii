@@ -140,7 +140,7 @@ const DRAIN_STEP = 750
 
 fn ask_router(pipe: String, bell: String, input: Json) {
   const heard = call("router::chat", input) with { timeout: int(config.router_timeout_ms) } ?> {
-    Ok(v) => Answered { value: v }
+    Ok(v) => RouterSaid::Answered { value: v }
     Err(e) => Refused { code: e.code, message: e.message }
   }
   // Nobody waits any more when the turn was stopped.
@@ -399,6 +399,6 @@ test "a reply grows by its frames" {
 test "a usage limit is never tried again" {
   const s = settled(None, None, Refused { code: "router/rate_limited", message: "{\"message\":\"limit\",\"kind\":\"rate_limited\",\"retryable\":true,\"error_details\":{\"usage_limit\":true}}" }, "p", "m")
   expect s.error?.retryable == Some(false) && s.error?.message == "limit" && s.message.error_kind == Some(RateLimited) && s.message.stop_reason == Some(Error)
-  expect settled(None, None, Answered { value: { ok: true } }, "p", "m").error != None
-  expect settled(Some(empty_assistant("p", "m")), None, Answered { value: {} }, "p", "m").error == None
+  expect settled(None, None, RouterSaid::Answered { value: { ok: true } }, "p", "m").error != None
+  expect settled(Some(empty_assistant("p", "m")), None, RouterSaid::Answered { value: {} }, "p", "m").error == None
 }

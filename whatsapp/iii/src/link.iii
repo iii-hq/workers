@@ -1,0 +1,21 @@
+// The way to `whatsapp-link`, the worker that speaks the protocol of linked phones: encryption, connections, and nothing else.
+// It does not exist yet. Each name that is asked for here is one small function there, and the README says what it must see to.
+
+/// Errors of the library are told as they are. `quiet`: this call carries an address with a secret, so its error says nothing.
+fn link(name: String, input: Json, within: Int, quiet: String = ""): Json throws WaError = call("whatsapp-link::${name}", input) with { timeout: within } ?> {
+  Ok(v) => v
+  Err(e) => throw plain(link_trouble(e.code, e.message, quiet))
+}
+fn link_trouble(code: String, message: String, quiet: String): String = code ?> {
+  "function_not_found" => "linked phones need the worker whatsapp-link, which is not running"
+  "NO_ANSWER" | "timeout" | "TIMEOUT" => "context deadline exceeded"
+  _ => if quiet == "" { message } else { quiet }
+}
+
+/// A session that is connected now.
+type Line = { session_id: String, run: String, within: Int, most_bytes: Int }
+/// Asks the library something for a connected account.
+fn ask_phone(l: Line, name: String, input: Json, quiet: String = ""): Json throws WaError {
+  const who: Json = { run: l.run }
+  return link(name, who.over(input), l.within, quiet)
+}

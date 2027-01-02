@@ -1,0 +1,140 @@
+// The calls of the accounts' functions to whoever holds the accounts, each with a bound, and their failures as the client reads them.
+
+const TMUX_LIST = "tmux::accounts::list"
+const ACCOUNTS_MS = 10000
+const USAGE_REFRESH_MS = 25000
+const SIGN_IN_START_MS = 80000
+const SIGN_IN_INPUT_MS = 70000
+const SWITCH_MS = 80000
+/// How long the engine has to describe a function.
+const FUNCTION_INFO_MS = 2000
+
+enum OwnerCall {
+  Answered { value: Json },
+  /// No such function: no such worker, or one too old for it.
+  OwnerAbsent,
+  OwnerLate,
+  /// It refused with an object of its own, `{code, message, ..}`, which is passed on.
+  OwnerRefused { body: Json },
+  /// It refused with a plain sentence, as tmux does.
+  OwnerWords { why: String },
+  /// The bus failed. Whether the call was carried out nobody knows.
+  BusFailed { why: String },
+}
+fn call_owner(id: String, payload: Json, within_: Int): OwnerCall = call(id, payload) with { timeout: within_ } ?> {
+  Ok(value) => Answered { value }
+  Err(e) => owner_failure(id, e.code, e.message)
+}
+fn owner_failure(id: String, code: String, message: String): OwnerCall = code ?> {
+  "TIMEOUT" => OwnerLate
+  "not_connected" | "engine_lost" | "invocation_stopped" => BusFailed { why: in_words(code, message) }
+  "function_not_found" | "NOT_FOUND" if !names_another(id, message) => OwnerAbsent
+  _ => refusal_in(message) ?> { Some(body) => OwnerRefused { body }, None => OwnerWords { why: message.trim().replace_match(r"^(handler error:\s*)+", m => "") } }
+}
+/// "Not found" can be about a function that the owner itself called.
+fn names_another(id: String, message: String): Bool {
+  const named_ = message.replace_match(r"[^\p{L}\p{N}_:.-]+", m => " ").split(" ").map(w => w.replace_match(r"^[.:]+|[.:]+$", m => "")).filter(w => w.contains("::"))
+  return !named_.is_empty() && !named_.contains(id)
+}
+/// `who`: "The tmux worker".
+fn call_failed(who: String, id: String, c: OwnerCall): HarnessError = c ?> {
+  Answered => unreadable(id)
+  OwnerAbsent => owner_unavailable("${who} is not on this engine.")
+  OwnerLate => owner_unavailable("${who} did not answer ${id} in time: try again.")
+  BusFailed { why } => owner_unavailable("${who} could not be reached (${why}): try again.")
+  OwnerRefused { body } => HarnessError::Rejected { why: (if body.text_at("message") == None { body.and("message", "${id} refused.") } else { body }).text() }
+  OwnerWords { why } => refused("failed", why)
+}
+/// Whether a worker turned a payload down for its shape, not for what it says.
+fn refused_shape(c: OwnerCall): Bool = c ?> {
+  OwnerWords { why } => ["missing field", "unknown field", "invalid type"].any(w => why.contains(w))
+  OwnerRefused { body } => ["invalid_params", "invalid_payload", "validation_failed"].contains(body.text_at("code").or(""))
+  _ => false
+}
+
+// ── tmux, which holds Claude Code's accounts
+
+fn tmux_failed(id: String, c: OwnerCall): HarnessError = c ?> {
+  OwnerAbsent => owner_unavailable("The tmux worker, which holds Claude Code's accounts, is not on this engine.")
+  _ => call_failed("The tmux worker", id, c)
+}
+/// As `tmux_failed`, but for a tmux that is there and lacks only this function: trying again won't change that.
+fn tmux_refused(id: String, c: OwnerCall): HarnessError {
+  if c == OwnerAbsent && tmux_lacks(tmux_functions(), id) { return refused("not_supported", "The tmux worker on this engine has no ${id}: update it.") }
+  return tmux_failed(id, c)
+}
+fn ask_tmux(id: String, payload: Json, within_: Int): Json throws HarnessError {
+  const c = call_owner(id, payload, within_)
+  return c ?> { Answered { value } => value, _ => throw tmux_refused(id, c) }
+}
+/// The functions of the tmux on this engine. None: none that holds accounts was seen. The engine is asked when the catalog, which is read a moment after a
+/// worker joins, shows no tmux.
+fn tmux_functions(): Set<String>? {
+  const c = functions_now()
+  const known = c.all_ids.list().concat(c.functions.map(f => f.function_id)).filter(id => id.starts_with("tmux::")).set()
+  if known.has(TMUX_LIST) { return Some(known) }
+  return all_function_ids().filter(ids => ids.has(TMUX_LIST))
+}
+/// One that was not seen lacks nothing that is known: the call finds out.
+fn tmux_lacks(ids: Set<String>?, id: String): Bool = ids.map(s => !s.has(id)).or(false)
+
+type SchemaSeen = { changes: Int, properties: Json }
+resource SchemasSeen = memory<SchemaSeen>() aside
+/// Whether tmux's function, as it is registered now, takes this field. None when neither the catalog nor the engine tells.
+fn tmux_takes(id: String, field: String): Bool? {
+  const c = functions_now()
+  const listed = c.functions.find(f => f.function_id == id).then(f => f.parameters)
+  const schema = listed ?> { Some(s) => s, None => asked_schema(id, c.changes)? }
+  const properties = schema.get("properties").filter(p => is_object(p))?
+  return Some(properties.get(field) != None)
+}
+fn asked_schema(id: String, changes: Int): Json? {
+  const seen = SchemasSeen.get(id).filter(s => s.changes == changes)
+  if seen != None { return seen.map(s => s.properties) }
+  const schema = call_owner("engine::functions::info", { function_id: id }, FUNCTION_INFO_MS) ?> { Answered { value } => value.get("request_schema").filter(s => is_object(s))?, _ => { return None } }
+  SchemasSeen.set(id, { changes, properties: schema })
+  return Some(schema)
+}
+
+// ── who serves a family
+
+enum ServedBy { ByTmux, ByOwner { owned: Owned } }
+/// Codex without a worker is only listed, with its usage, and can't do `what` was asked.
+fn served_by(harness: String, what: String): ServedBy throws HarnessError {
+  const family = harness.trim()
+  if family == CLAUDE_CODE { return ByTmux }
+  if family == "" { throw invalid_input("`harness` names the account family, e.g. claude-code.") }
+  return find_owned(family) ?> {
+    Some(owned) => ByOwner { owned }
+    None => throw if family == "codex" { not_supported("Codex", what) } else { unknown_harness(family) }
+  }
+}
+/// Which harness runs on which family, as of one state of the catalog. `until`: one of them did not answer, and is asked again then.
+type RunsSeen = { changes: Int, until: Int?, runs: { harness: String, family: String }[] }
+resource RunsNow = memory<RunsSeen>() aside
+/// The Chat harnesses whose turns run on a family, as they say of themselves.
+fn runs_on(family: String): String[] {
+  const c = functions_now()
+  const seen = RunsNow.get("").filter(s => s.changes == c.changes && s.until.map(u => uptime() < u).or(true)) ?> {
+    Some(s) => s
+    None => {
+      const all = describe_harnesses()
+      const asked_ = c.all_ids.list().concat(c.functions.map(f => f.function_id)).filter(id => is_describer(id)).unique().len()
+      const runs = [own_harness()].concat(catalogue(all)).map(e => family_in(e).map(f => { harness: e.id, family: f })).compact()
+      const fresh = RunsSeen { changes: c.changes, until: if all.len() < asked_ { Some(uptime() + ASK_OWNER_AGAIN) } else { None }, runs }
+      RunsNow.set("", fresh)
+      fresh
+    }
+  }
+  return seen.runs.filter(r => r.family == family).map(r => r.harness)
+}
+
+test "what a call came to" {
+  expect owner_failure("tmux::a", "function_not_found", "no function tmux::a") == OwnerAbsent
+  expect owner_failure("tmux::a", "NOT_FOUND", "") == OwnerAbsent
+  expect owner_failure("tmux::a", "NOT_FOUND", "no function shell::exec.") == OwnerWords { why: "no function shell::exec." }
+  expect owner_failure("tmux::a", "invocation_failed", "handler error: {\"code\":\"busy\",\"message\":\"wait\"}") == OwnerRefused { body: { code: "busy", message: "wait" } }
+  expect owner_failure("tmux::a", "invocation_failed", "handler error: no such account") == OwnerWords { why: "no such account" }
+  expect owner_failure("tmux::a", "TIMEOUT", "x") == OwnerLate
+  expect told_of(words(call_failed("The x worker", "x::a", OwnerRefused { body: { code: "odd" } }))) == { code: "odd", message: "x::a refused." }
+}

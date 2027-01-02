@@ -1,0 +1,27 @@
+// Cards, releases, projects and asks stay the JSON that their workers gave, since the page gets them as they are.
+
+fn word(j: Json, key: String): String = maybe(j, key).or("")
+fn maybe(j: Json, key: String): String? = j.get(key).then(v => v.string())
+fn number(j: Json, key: String): Int = j.get(key).then(v => v.float()).map(n => int(n)).or(0)
+fn items_of(j: Json, key: String): Json[] = j.get(key).map(v => v.items()).or([])
+fn words_of(j: Json, key: String): String[] = items_of(j, key).map(v => v.string()).compact()
+fn time_of(j: Json, key: String): Int = maybe(j, key).then(t => t.time()).or(0)
+/// Whether there is something in this field: no null, no `false`, no 0 and no empty text.
+fn filled(j: Json, key: String): Bool = j.get(key) ?> {
+  None | Some(Null) | Some(Bool(false)) => false
+  Some(v) => v != "" && v != 0
+}
+/// Null, and not nothing at all, when it is not there.
+fn or_null<T>(x: T?): T?? = Some(x)
+fn last_chars(s: String, n: Int): String = s.chars().skip(max(0, s.char_count() - n)).join("")
+fn same_word(a: String, b: String): Bool = a.lower() == b.lower()
+
+test "what is in a field" {
+  const j: Json = { a: "", b: null, c: 1.5, d: ["x", 2], e: false }
+  expect !filled(j, "a") && !filled(j, "b") && filled(j, "c") && !filled(j, "e") && !filled(j, "z")
+  expect words_of(j, "d") == ["x"] && number(j, "c") == 1 && last_chars("añb", 2) == "ñb"
+  const r: { x: String?? } = { x: or_null(None) }
+  const shown: Json = r
+  expect shown.text() == "{\"x\":null}"
+  expect "2026-02-30T12:00:00Z".time() == None && 0.iso() == "1970-01-01T00:00:00.000Z"
+}

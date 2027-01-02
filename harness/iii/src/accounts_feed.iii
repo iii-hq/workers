@@ -1,0 +1,269 @@
+// Telling the clients that something in a family's accounts changed. tmux's feed and the owners' events are observed only while somebody observes ours.
+
+/// Changes of one family within this go out as one event.
+const CHANGES_TOGETHER_MS = 250
+
+/// What one change is about, when it is about one thing.
+type ChangeAbout = { account: String?, login_id: String?, state: SignInState? }
+fn about_account(id: String?): ChangeAbout = { account: id }
+
+/// Private event: something in a family's accounts changed. { revision, harness, change: accounts | default | sign_in | pins | rules | usage, account?, login_id?, state? }. A hint to read harness::accounts::list again (and ::pins, if shown): changes within 250 ms go out as one, named by the first of these kinds. Never a link, a code or a key.
+export event on_accounts_changed as "accounts::on-changed"(revision: Whole, harness: String, change: AccountChange, account: String?, login_id: String?, state: SignInState?) for ()
+joins (id, asked, to) => {
+  refuse_spawn_target(to)
+  follow_sources(true) with { wait: false }
+}
+leaves (id, asked) => { follow_sources(false) with { wait: false } }
+
+// ── the counter of a family
+
+/// It moves with every event, and with every `list` that reads something else than the one before it: the changes that no event told. `announced`: an event
+/// went out since the last `list`. It starts from the clock, so that a harness that was restarted never answers an old one.
+type FamilyRevision = { value: Int, listed: String?, announced: Bool }
+resource Revisions = memory<FamilyRevision>() aside
+fn revision_of(family: String): FamilyRevision = Revisions.get(family).or({ value: now(), announced: false })
+fn revision_listed(f: AccountFamily): Int {
+  const shown: Json = f
+  const print = timeless(shown).text().sha256().hex()
+  const r = revision_of(f.id)
+  const value = if r.listed.map(l => l != print).or(false) && !r.announced { r.value + 1 } else { r.value }
+  Revisions.set(f.id, { value, listed: Some(print), announced: false })
+  return value
+}
+/// Without what changes by itself.
+fn timeless(j: Json): Json {
+  if j.is_list() { return given(j.items().map(x => timeless(x))) }
+  if !is_object(j) { return j }
+  const left: Json = fields_of(j).filter((k, v) => k != "as_of_ms" && k != "revision").map_values(v => timeless(v))
+  return left
+}
+
+// ── one event for what changed together
+
+/// `about` is None once there are two.
+type PendingChange = { kind: AccountChange, about: ChangeAbout? }
+resource PendingChanges = memory<PendingChange[]>() aside
+fn with_change(all: PendingChange[], kind: AccountChange, about: ChangeAbout): PendingChange[] = all.find(c => c.kind == kind) ?> {
+  None => all.concat([{ kind, about: Some(about) }])
+  Some(c) => {
+    const same = c.about.map(a => a.account == about.account && a.login_id == about.login_id).or(false)
+    all.map(x => if x.kind == kind { { kind, about: if same { Some(about) } else { None } } } else { x })
+  }
+}
+fn first_change(all: PendingChange[]): PendingChange? = all.min_by(c => CHANGE_ORDER.index_of("${c.kind}").or(9))
+fn accounts_changed(family: String, kind: AccountChange, about: ChangeAbout) {
+  if !observed(on_accounts_changed) { return }
+  const before = PendingChanges.get(family).or([])
+  PendingChanges.set(family, with_change(before, kind, about))
+  if before.is_empty() { tell_later(family) with { wait: false } }
+}
+fn tell_later(family: String) {
+  sleep(CHANGES_TOGETHER_MS)
+  const change = first_change(PendingChanges.get(family).or([])) ?> { Some(c) => c, None => { return } }
+  PendingChanges.delete(family)
+  const about = change.about.or({ account: None })
+  // An owner's events may arrive out of order: how the sign-in stands is read.
+  const state = if family != CLAUDE_CODE && change.kind == SignInChanged { about.login_id.then(id => sign_in_state_now(family, id)) } else { about.state }
+  const r = revision_of(family)
+  Revisions.set(family, { ..r, value: r.value + 1, announced: true })
+  on_accounts_changed(Whole(r.value + 1), family, change.kind, about.account, about.login_id, state)
+}
+fn sign_in_state_now(family: String, login_id: String): SignInState? {
+  const since = uptime()
+  const owned = find_owned(family)?
+  return read_family(owned, since) ?> {
+    Ok(f) => f.sign_ins.find(s => s.login_id == login_id).map(s => s.state)
+    Err(e) => {
+      log.debug("a sign-in's state could not be read; told without it", { code: told_of(e.message).code })
+      None
+    }
+  }
+}
+
+// ── whom we observe, and until when
+
+/// `tag`: of this process, so that two harnesses never end each other's observers.
+type Following = { tag: String, prefixes: String[] }
+resource FollowingNow = memory<Following>() aside
+const FOLLOW_TURN = "the sources of the accounts"
+const TMUX_FEED = "tmux::on-changed"
+fn owner_event(prefix: String): String = "${prefix}::accounts::on-changed"
+
+/// `joined`: an observer was just let in, which `observed` may not know yet.
+fn follow_sources(joined: Bool) {
+  using t = turn(FOLLOW_TURN) then t.give()
+  const wanted = joined || observed(on_accounts_changed)
+  FollowingNow.get("") ?> {
+    None if wanted => {
+      // What is there when somebody starts to observe is no change.
+      FeedNow.delete("")
+      project_pins_now() ?> { Some(p) => ProjectPinsSeen.set("", p), None => { ProjectPinsSeen.delete("") } }
+      known_owned() ?> { Some(o) => OwnedTold.set("", o), None => { OwnedTold.delete("") } }
+      const tag = "harness:accounts:${uuid()}"
+      FollowingNow.set("", { tag, prefixes: [] })
+      observe("${tag}:tmux", TMUX_FEED, to: accounts_on_tmux_changed, capture: ["output"])
+      look_around() with { wait: false }
+    }
+    Some(f) if !wanted => {
+      FollowingNow.delete("")
+      unobserve("${f.tag}:tmux")
+      for p in f.prefixes { unobserve("${f.tag}:${p}") }
+    }
+    _ => {}
+  }
+}
+
+/// The families as they were last told of.
+resource OwnedTold = memory<Owned[]>() aside
+resource LookAgain = memory<Bool>() aside
+/// Looks who holds what: when workers come or go, when an owner says that something did, and again while one doesn't answer. However many say so while it
+/// looks, it looks once more.
+fn look_around() {
+  if FollowingNow.get("") == None { return }
+  LookAgain.set("", true)
+  while LookAgain.get("") != None {
+    const t = free_turn("looking who holds the accounts") ?> { Some(t) => t, None => { return } }
+    LookAgain.delete("")
+    look_once()
+    t.give()
+  }
+  owners_due() ?> { Some(at) => { look_when_due(at) with { wait: false } }, None => {} }
+}
+fn look_when_due(at: Int) {
+  sleep(max(at - uptime(), 0))
+  if owners_due().map(d => d <= uptime()).or(false) { look_around() }
+}
+fn look_once() {
+  follow_owners(owner_prefixes())
+  const all = owned_families()
+  const before = OwnedTold.get("")
+  OwnedTold.set("", all)
+  for family in before.map(b => changed_hands(b, all)).or([]) { accounts_changed(family, AccountsChanged, about_account(None)) }
+}
+/// The event of every worker with accounts, also of one that holds none now: it may say that it does.
+fn follow_owners(prefixes: String[]) {
+  using t = turn(FOLLOW_TURN) then t.give()
+  const f = FollowingNow.get("") ?> { Some(f) => f, None => { return } }
+  for p in prefixes.filter(p => !f.prefixes.contains(p)) { observe("${f.tag}:${p}", owner_event(p), to: accounts_on_owner_changed, capture: ["output"]) }
+  for p in f.prefixes.filter(p => !prefixes.contains(p)) { unobserve("${f.tag}:${p}") }
+  FollowingNow.set("", { ..f, prefixes })
+}
+fn changed_hands(before: Owned[], after_: Owned[]): String[] =
+  before.concat(after_).map(o => o.info.id).unique().sorted().filter(id => before.find(o => o.info.id == id) != after_.find(o => o.info.id == id))
+
+type OwnerChanged = { family: String, change: AccountChange, account: String?, login_id: String?, state: SignInState?, .. }
+/// Internal: the event of a worker that holds a family's accounts (<prefix>::accounts::on-changed) while harness::accounts::on-changed is observed.
+export fn accounts_on_owner_changed as "accounts::on-owner-changed"(all call: Observed): { ok: Bool } metadata { internal: true } {
+  const suffix = "::accounts::on-changed"
+  const source = call.function_id
+  const e = call.output.then(o => o.read<OwnerChanged>()).filter(_ => source.ends_with(suffix)) ?> { Some(e) => e, None => { return { ok: true } } }
+  const prefix = source.slice(0, source.len() - suffix.len())
+  const held = known_owned().or([]).any(o => o.prefix == prefix && o.info.id == e.family)
+  doubt_owner(prefix)
+  // One about a family that its worker doesn't hold is not passed on: looking again tells whether it holds it from now on.
+  if held { accounts_changed(e.family, e.change, { account: e.account, login_id: e.login_id }) }
+  look_around() with { wait: false }
+  return { ok: true }
+}
+
+// ── tmux's feed
+
+type LoginSeen = { account: String, state: SignInState }
+/// tmux's feed as last seen, in the parts that the event tells apart, without links and times.
+type FeedSeen = { accounts: Map<String, Json>, default: Json, sign_ins: Map<String, LoginSeen>, usage: Map<String, Json>, rules: Json, codex: Json?, windows: Map<String, WindowPin> }
+/// `newest_ms`: two of them may be delivered the other way round.
+type FeedAt = { newest_ms: Int, seen: FeedSeen }
+resource FeedNow = memory<FeedAt>() aside
+fn nothing_seen(): FeedSeen = { accounts: map(), default: null, sign_ins: map(), usage: map(), rules: null, windows: map() }
+
+/// Internal: tmux's feed (tmux::on-changed) while harness::accounts::on-changed is observed.
+export fn accounts_on_tmux_changed as "accounts::on-tmux-changed"(all call: Observed): { ok: Bool } metadata { internal: true } {
+  const overview = call.output.filter(o => is_object(o)) ?> { Some(o) => o, None => { return { ok: true } } }
+  using t = turn("the feed of tmux") then t.give()
+  const at = ["sessions", "usage"].map(p => overview.int_at("${p}.generated_at_ms")).compact().max().or(0)
+  const before = FeedNow.get("")
+  if before.map(b => at < b.newest_ms).or(false) { return { ok: true } }
+  const usage = overview.get("usage").then(u => u.read<TmuxReading>())
+  const sessions = overview.get("sessions").filter(s => s != null)
+  let seen = before.map(b => b.seen).or(nothing_seen())
+  usage ?> { Some(u) => { seen = seen_usage(seen, u) }, None => {} }
+  sessions ?> { Some(s) => { seen = { ..seen, windows: window_pins(s).key_by(p => p.pane) } }, None => {} }
+  FeedNow.set("", { newest_ms: at, seen })
+  const claude = usage.then(u => u.claude)
+  claude ?> { Some(s) if follow_tmux(s, None) => { look_at_sign_ins() with { wait: false } }, _ => {} }
+  const held = known_owned().or([]).map(o => o.info.id)
+  for c in before.map(b => feed_changes(b.seen, seen)).or([]) { if !held.contains(c.family) { accounts_changed(c.family, c.kind, c.about) } }
+  return { ok: true }
+}
+fn seen_usage(seen: FeedSeen, u: TmuxReading): FeedSeen {
+  const codex: Json? = u.codex.map(c => timeless(given(codex_usage(c))))
+  const s = u.claude ?> { Some(s) => s, None => { return { ..seen, codex } } }
+  const at = now()
+  const shown: Map<String, Json> = s.accounts.key_by(a => a.id).map_values(a => given(shown_account(a, 0, at)))
+  return {
+    ..seen, codex, accounts: shown.map_values(a => a.without("usage").without("used_by")), usage: shown.map_values(a => timeless(a.get("usage").or(null))),
+    default: { available: s.available, global: s.global, pending: pending_account(s) },
+    sign_ins: s.logins.key_by(l => l.login_id).map_values(l => { account: l.account, state: login_state(l.state) }), rules: [s.rules.or(null), s.suggestion.or(null)],
+  }
+}
+type FeedChange = { family: String, kind: AccountChange, about: ChangeAbout }
+fn feed_changes(a: FeedSeen, b: FeedSeen): FeedChange[] {
+  const accounts = differing(a.accounts, b.accounts).map(id => claude_change(AccountsChanged, about_account(Some(id))))
+  const defaults = if a.default != b.default { [claude_change(DefaultChanged, about_account(b.default.text_at("global").filter(id => id != "")))] } else { [] }
+  const sign_ins = differing(a.sign_ins, b.sign_ins).map(id => b.sign_ins.get(id).map(l => claude_change(SignInChanged, { account: Some(l.account), login_id: Some(id), state: Some(l.state) }))).compact()
+  const windows = differing(a.windows, b.windows).map(p => claude_change(PinsChanged, about_account(b.windows.get(p).map(w => w.account))))
+  const rules = if a.rules != b.rules { [claude_change(RulesChanged, about_account(None))] } else { [] }
+  const usage = differing(a.usage, b.usage).filter(id => a.usage.has(id) && b.usage.has(id)).map(id => claude_change(UsageChanged, about_account(Some(id))))
+  const codex = if a.codex != b.codex { [FeedChange { family: "codex", kind: UsageChanged, about: about_account(Some(BUILTIN_ACCOUNT)) }] } else { [] }
+  return accounts.concat(defaults).concat(sign_ins).concat(windows).concat(rules).concat(usage).concat(codex)
+}
+fn claude_change(kind: AccountChange, about: ChangeAbout): FeedChange = { family: CLAUDE_CODE, kind, about }
+fn differing<T>(a: Map<String, T>, b: Map<String, T>): String[] = a.keys().concat(b.keys()).unique().sorted().filter(k => a.get(k) != b.get(k))
+
+// ── the pins of projects
+
+/// As `pins` shows it.
+type ProjectPinSeen = { family: String, account: String, name: String, folder: String? }
+/// By family and project.
+resource ProjectPinsSeen = memory<Map<String, ProjectPinSeen>>() aside
+fn project_pins_now(): Map<String, ProjectPinSeen>? {
+  const d = projects_document() ?> { Ok(d) => d, Err(_) => { return None } }
+  let pins: Map<String, ProjectPinSeen> = map()
+  for p in d.projects {
+    for family in [CLAUDE_CODE].concat(fields_of(p.accounts.or(null)).keys()) {
+      pinned_in(p, family) ?> { Some(account) => { pins.set("${family} ${p.id}", { family, account, name: p.name, folder: p.folders.first() }) }, None => {} }
+    }
+  }
+  return Some(pins)
+}
+/// The projects changed, whoever wrote them: it is told when a pin did.
+fn accounts_see_projects() {
+  if !observed(on_accounts_changed) { return }
+  const pins = project_pins_now() ?> { Some(p) => p, None => { return } }
+  const before = ProjectPinsSeen.get("")
+  ProjectPinsSeen.set("", pins)
+  for key in before.map(b => differing(b, pins)).or([]) { accounts_changed(key.before(" "), PinsChanged, about_account(pins.get(key).map(p => p.account))) }
+}
+
+test "what a feed of tmux changed" {
+  const one: TmuxReading = { claude: Some({ global: "a", accounts: [{ id: "a", usage: Some({ as_of_ms: 1 }) }], logins: [{ login_id: "l", account: "a", state: "waiting_code", url: "https://secret" }] }) }
+  const a = seen_usage(nothing_seen(), one)
+  expect feed_changes(a, seen_usage(a, one)).is_empty()
+  const later: TmuxReading = { claude: Some({ global: "b", accounts: [{ id: "a", usage: Some({ as_of_ms: 9, five_hour: Some({ used_percent: 4.0 }) }) }, { id: "b" }], logins: [{ login_id: "l", account: "a", state: "done" }] }) }
+  const b = seen_usage(a, later)
+  expect feed_changes(a, b).map(c => "${c.kind} ${c.about.account.or("-")}") == ["accounts b", "default b", "sign_in a", "usage a"]
+  const shown: Json = given(b.accounts)
+  expect !shown.text().contains("secret")
+}
+test "changes that go out as one" {
+  const one = with_change([], UsageChanged, about_account(Some("a")))
+  const two = with_change(with_change(one, AccountsChanged, about_account(Some("b"))), AccountsChanged, about_account(Some("c")))
+  expect first_change(two) == Some({ kind: AccountsChanged, about: None })
+  expect first_change(with_change(one, UsageChanged, about_account(Some("a")))) == Some({ kind: UsageChanged, about: Some(about_account(Some("a"))) })
+}
+test "a family's counter moves when something else is listed" {
+  const f = codex_frame([])
+  const first = revision_listed(f)
+  expect revision_listed({ ..f, revision: 9 }) == first
+  expect revision_listed({ ..f, name: "X" }) == first + 1
+}

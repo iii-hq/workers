@@ -1,0 +1,158 @@
+// Finds an element again after a page has changed: what it was like is kept under a name, in a SQLite file that the
+// `database` worker opens.
+
+const IDENTITIES = "browser-scrapling"
+/// The file of the setting. It counts from the start of the worker, as the database keeps it open.
+resource IdentityFile = folder(setting "scrapling.adaptive_storage_path", "./data/scrapling/elements.db")
+resource IdentitiesOpen = memory<Bool>() aside
+const ALIKE_ENOUGH = 40.0
+
+/// How a caller wants elements to be found again. `name`: under what they are kept.
+type Keep = { site: String, save: Bool }
+fn keep_of(adaptive: Bool?, auto_save: Bool?, domain: String?): Keep? = if adaptive.or(false) { Some({ site: site_key(domain), save: auto_save.or(true) }) } else { None }
+
+fn kept_css(d: Doc, query: String, name: String, k: Keep): Hit[] throws BrowserError {
+  if !query.contains(",") { return found_again(d, by_css(d, d.root, query), name, k) }
+  const parts = xpaths_for(query) ?> { Ok(p) => p, Err(e) => throw failed("Invalid CSS selector '${query}': ${e.message}") }
+  let out: Hit[] = []
+  for p in parts { out = out.concat(found_again(d, by_xpath(d, d.root, p), name, k)) }
+  return out
+}
+fn kept_xpath(d: Doc, query: String, name: String, k: Keep): Hit[] throws BrowserError = found_again(d, by_xpath(d, d.root, query)?, name, k)
+/// What was found, or else what is most like the element of last time.
+fn found_again(d: Doc, direct: Hit[], name: String, k: Keep): Hit[] throws BrowserError {
+  direct.first() ?> {
+    Some(h) => {
+      if k.save { save_identity(k.site, name, identity_of(d, h ?> { Tagged { id } => id, Phrase { value: _, up } => up })) }
+      return direct
+    }
+    None => {}
+  }
+  const was = saved_identity(k.site, name)? ?> { Some(w) => w, None => return [] }
+  const found = most_alike(d, was)
+  found.first() ?> { Some(i) if k.save => save_identity(k.site, name, identity_of(d, i)), _ => {} }
+  return found.map(i => Tagged { id: i })
+}
+
+// ── what an element is like
+
+type Identity = {
+  tag: String,
+  attributes: Map<String, String>,
+  text: String?,
+  /// The names from the root down to it.
+  path: String[],
+  parent_name: String?,
+  parent_attribs: Map<String, String>?,
+  parent_text: String?,
+  siblings: String[]?,
+  children: String[]?,
+}
+fn identity_of(d: Doc, id: Int): Identity {
+  const up = parent_of(d, id).filter(u => is_element(d.nodes[u]))
+  let attributes: Map<String, String> = map()
+  for a in d.nodes[id].attrs { if a.value.trim() != "" { attributes.set(a.name, a.value.trim()) } }
+  let above: Map<String, String> = map()
+  for a in up.map(u => d.nodes[u].attrs).or([]) { above.set(a.name, a.value) }
+  return {
+    tag: d.nodes[id].name, attributes, text: own_words(d, id), path: lineage(d, id).filter(i => is_element(d.nodes[i])).map(i => d.nodes[i].name).reverse(),
+    parent_name: up.map(u => d.nodes[u].name), parent_attribs: Some(above).filter(a => a.len() > 0), parent_text: up.then(u => own_words(d, u)),
+    siblings: up.map(u => element_kids(d, u).filter(k => k != id).map(k => d.nodes[k].name)).filter(s => s.len() > 0), children: Some(element_kids(d, id).map(k => d.nodes[k].name)).filter(c => c.len() > 0),
+  }
+}
+fn own_words(d: Doc, id: Int): String? = Some(leading_text(d, id)).filter(t => t != "").map(t => t.trim())
+/// All that are equally the most alike, when that is enough.
+fn most_alike(d: Doc, was: Identity): Int[] {
+  let best = -1.0
+  let out: Int[] = []
+  for i in elements_in(d, 0) {
+    const score = likeness(was, identity_of(d, i))
+    if score > best { best = score; out = [i] } else if score == best { out.push(i) }
+  }
+  return if best >= ALIKE_ENOUGH { out } else { [] }
+}
+fn likeness(a: Identity, b: Identity): Float {
+  let all = [if a.tag == b.tag { 1.0 } else { 0.0 }]
+  given(a.text) ?> { Some(t) => all.push(ratio(t, b.text.or(""))), None => {} }
+  all.push(attrs_ratio(a.attributes, b.attributes))
+  for name in ["class", "id", "href", "src"] { given(a.attributes.get(name)) ?> { Some(v) => all.push(ratio(v, b.attributes.get(name).or(""))), None => {} } }
+  all.push(list_ratio(a.path, b.path))
+  given(a.parent_name) ?> {
+    Some(p) if b.parent_name != None => {
+      all.push(ratio(p, b.parent_name.or("")))
+      all.push(attrs_ratio(a.parent_attribs.or(map()), b.parent_attribs.or(map())))
+      given(a.parent_text) ?> { Some(t) => all.push(ratio(t, b.parent_text.or(""))), None => {} }
+    }
+    _ => {}
+  }
+  a.siblings.filter(s => s.len() > 0) ?> { Some(s) => all.push(list_ratio(s, b.siblings.or([]))), None => {} }
+  return (all.sum() / float(all.len()) * 100.0).round(2)
+}
+fn attrs_ratio(a: Map<String, String>, b: Map<String, String>): Float = list_ratio(a.keys(), b.keys()) * 0.5 + list_ratio(a.entries().map(e => e.value), b.entries().map(e => e.value)) * 0.5
+
+// ── where they are kept
+
+fn open_identities() throws BrowserError {
+  if IdentitiesOpen.get("") != None { return }
+  const path = identity_file() ?> { Ok(p) => p, Err(e) => throw failed(e.message) }
+  const there = call("database::getConnection", { name: IDENTITIES }) ?> { Ok(_) => true, Err(_) => false }
+  const said: Json = call("database::saveConnection", { name: IDENTITIES, connection: { url: "sqlite:${path}" }, previous_name: if there { Some(IDENTITIES) } else { None } }) ?> { Ok(v) => v, Err(e) => throw failed(e.message) }
+  said.get("error").filter(e => e != null) ?> { Some(e) => throw failed(e.string().or(e.text())), None => {} }
+  call("database::execute", { db: IDENTITIES, sql: "CREATE TABLE IF NOT EXISTS storage (\n    id INTEGER PRIMARY KEY,\n    url TEXT,\n    identifier TEXT,\n    element_data TEXT,\n    UNIQUE (url, identifier)\n)" }) ?> { Ok(_) => {}, Err(e) => throw failed(e.message) }
+  IdentitiesOpen.set("", true)
+}
+fn identity_file(): String throws FileError {
+  if !IdentityFile.exists() { IdentityFile.create("".bytes(), 420) }
+  return IdentityFile.real().path
+}
+fn saved_identity(site: String, name: String): Identity? throws BrowserError {
+  open_identities()
+  const said: Json = call("database::query", { db: IDENTITIES, sql: "SELECT CAST(element_data AS TEXT) AS element_data FROM storage WHERE url = ? AND identifier = ?", params: [site, name] }) ?> { Ok(v) => v, Err(e) => throw failed(e.message) }
+  const row = list_in(said, "rows").first() ?> { Some(r) => r, None => return None }
+  return words(row, "element_data").json().then(j => j.read<Identity>()) ?> { Some(i) => Some(i), None => throw failed("what is kept of `${name}` can not be read") }
+}
+/// Nothing is written when the file would grow past its limit: the second statement then fails, and takes the first one back.
+fn save_identity(site: String, name: String, i: Identity) throws BrowserError {
+  open_identities()
+  const data: Json = i
+  const write = { sql: "INSERT OR REPLACE INTO storage (url, identifier, element_data) VALUES (?, ?, ?)", params: [site, name, data.text()] }
+  const most = int(scraping().adaptive_max_bytes.or(268435456))
+  const held_back = { sql: "SELECT CASE WHEN (SELECT page_count FROM pragma_page_count()) * (SELECT page_size FROM pragma_page_size()) > CAST(? AS INTEGER) THEN json('too much') END", params: ["${most}"] }
+  const said: Json = call("database::transaction", { db: IDENTITIES, statements: if is_safe() { [write, held_back] } else { [write] } }) ?> { Ok(v) => v, Err(e) => throw failed(if e.message.contains("malformed JSON") { full_store(most) } else { e.message }) }
+  if said.get("committed") == Some(true) { return }
+  throw failed(if said.get("failed_index") == Some(1) { full_store(most) } else { said.get("error").map(e => e.text()).or("the identity was not kept") })
+}
+fn full_store(most: Int): String = "adaptive storage quota exceeded (${most} bytes); raise browser.scrapling.adaptive_max_bytes or disable adaptive mode"
+
+// ── the site that it is kept for
+
+const SUFFIXES = set(embed("texts/suffixes.txt").split("\n"))
+/// The domain that somebody registered, so that all hosts of a site share what is kept. `default` when there is none.
+fn site_key(domain: String?): String {
+  const raw = given(domain).map(d => d.lower()) ?> { Some(r) => r, None => return "default" }
+  const plain = web_url(raw)
+  const host = (if plain == None { web_url("http://${raw}") } else { plain }).map(u => u.host) ?> { Some(h) => h, None => return "default" }
+  return registered(host).or("default")
+}
+fn registered(host: String): String? {
+  const labels = host.split(".")
+  const all = (0..labels.len()).map(i => labels.slice(i, labels.len()).join("."))
+  for i in 0..all.len() {
+    const above = if i + 1 < all.len() { "*.${all[i + 1]}" } else { "" }
+    if SUFFIXES.has("!${all[i]}") { return Some(all[i]) }
+    if SUFFIXES.has(all[i]) || above != "" && SUFFIXES.has(above) { return Some(all[max(i - 1, 0)]) }
+  }
+  return None
+}
+
+test "what is kept belongs to the registered domain" {
+  expect site_key(None) == "default" && site_key(Some("https://a.b.example.co.uk/x")) == "example.co.uk" && site_key(Some("Shop.Example.com")) == "example.com"
+  expect site_key(Some("127.0.0.1")) == "default" && site_key(Some("a.b.ck")) == "a.b.ck" && site_key(Some("x.www.ck")) == "www.ck" && site_key(Some("com")) == "com"
+}
+test "an element is found again after the page changed" {
+  const before = read_html("<div class=list><p id=first class='item big'>Hello World</p><p>other</p></div>")
+  const after = read_html("<main><div class=list><span>x</span><p id=one class='item large'>Hello World</p><p>none</p></div></main>")
+  const was = identity_of(before, elements_in(before, 0).find(i => attribute_of(before.nodes[i], "id") == Some("first")).or(0))
+  expect most_alike(after, was).map(i => attribute_of(after.nodes[i], "id")) == [Some("one")]
+  expect likeness(was, was) == 100.0
+}

@@ -1,0 +1,85 @@
+// A file that is pasted into a terminal: kept in the cache folder of the person, so that the page can paste its path.
+
+const MOST_UPLOAD = 12582912
+const MOST_KEPT = 268435456
+const UPLOAD = embed("scripts/upload.sh")
+type Image = { mime: String, extensions: String[] }
+/// The images that agents know, by their first bytes.
+fn image_in(b: Bytes): Image? {
+  const head = b.slice(0, min(12, b.len())).hex()
+  if head.starts_with("89504e470d0a1a0a") { return Some({ mime: "image/png", extensions: ["png"] }) }
+  if head.starts_with("ffd8ff") { return Some({ mime: "image/jpeg", extensions: ["jpg", "jpeg"] }) }
+  if head.starts_with("474946383761") || head.starts_with("474946383961") { return Some({ mime: "image/gif", extensions: ["gif"] }) }
+  return if head.len() == 24 && head.starts_with("52494646") && head.ends_with("57454250") { Some({ mime: "image/webp", extensions: ["webp"] }) } else { None }
+}
+/// One word for a shell, whatever it was called: its base name, other signs as `-`, no dot in front, and its extension.
+fn safe_name(raw: String, image: Image?): String {
+  const base = raw.split_match(r"[/\\]").last().or("")
+  const plain = base.chars().map(c => if c.matches("^[A-Za-z0-9._-]$") { c } else { "-" }).join("").replace_match("[-.]*[.][-.]*", m => ".").replace_match("-+", m => "-").replace_match("^[-.]+|[-.]+$", m => "")
+  const cut = plain.find_match(r"^(?<stem>.+)\.(?<ext>[A-Za-z0-9]{1,16})$")
+  const stem = cut.map(c => c.stem).or(plain)
+  const named = cut.map(c => c.ext)
+  const ext = image ?> { Some(i) => if named.map(e => i.extensions.contains(e.lower())).or(false) { named } else { Some(i.extensions[0]) }, None => named }
+  const room = 100 - ext.map(e => e.len() + 1).or(0)
+  const short = stem.slice(0, min(room, stem.len())).replace_match("[-.]+$", m => "")
+  return "${if short == "" { "file" } else { short }}${ext.map(e => ".${e}").or("")}"
+}
+fn mime_of(image: Image?, given_: String?): String = image.map(i => i.mime).or(given_.map(m => m.trim()).filter(m => m.len() <= 127 && m.matches(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")).map(m => m.lower()).or("application/octet-stream"))
+fn upload_sentence(code: String): String = code ?> {
+  "home" => "This computer's user has no home folder to keep the file in."
+  "link" => "The folder for uploaded files is a symbolic link, so no file is kept there."
+  "folder" => "Something that isn't a folder is where uploaded files go, so no file is kept there."
+  "owner" => "The folder for uploaded files belongs to another user, so no file is kept there."
+  "open" => "Any user can change this user's cache folder, so no uploaded file is kept there."
+  _ => "The file could not be saved."
+}
+/// `20260102-030405-` and eight signs that nobody can guess.
+fn upload_folder(): String = "${now().iso().slice(0, 19).replace("-", "").replace(":", "").replace("T", "-")}-${uuid().slice(0, 8)}"
+
+/// Save a file being pasted into a console terminal (any type, base64, at most 12 MiB) in a new folder of its own in the cache folder of the user this worker runs as, under its name made safe, and answer its path for the page to paste. It types nothing; uploads older than 7 days, and the oldest past 256 MiB, are removed.
+export fn terminal_upload as "terminal::upload"(
+  /// Terminal handle from `open`.
+  terminal_id: String,
+  /// Credential from `open`.
+  access_key: String,
+  /// The file's name. Only its base name is kept, made one safe token: characters outside `A-Z a-z 0-9 . _ -` become `-`, no leading dot, at most 100 bytes; empty is `file`. A known image (PNG, JPEG, GIF, WebP) gets the extension its content has.
+  name: String,
+  /// The file, base64, any type, at most 12 MiB decoded.
+  data: String,
+  /// Its type as the page knows it; the answer names what the bytes are when they are a known image.
+  mime: String?,
+  ..
+): {
+  /// Absolute path of the new file, to paste into the terminal as text (no spaces in its name).
+  path: String,
+  /// Its size in bytes.
+  bytes: Int,
+  /// Its type: what the bytes are when they are a known image, else the request's, else `application/octet-stream`.
+  mime: String,
+} throws Refusal execution { unobservable } metadata { internal: true, trace_hidden: true } {
+  mine(terminal_id, access_key)
+  if data.len() > MOST_UPLOAD / 3 * 4 { throw refused("The file is larger than 12 MiB.") }
+  const bytes = data.from_base64() ?> { Some(b) => b, None => throw refused("The file is not valid base64.") }
+  if bytes.len() > MOST_UPLOAD { throw refused("The file is larger than 12 MiB.") }
+  const image = image_in(bytes)
+  const out = script(UPLOAD, ["save", upload_folder(), safe_name(name, image), "${MOST_KEPT}"], 60000, Some(bytes.base64())) ?> {
+    Ok(r) => r.stdout
+    Err(e) => {
+      log.warn("uploaded file or its folder", { error: e.message })
+      throw refused(upload_sentence(""))
+    }
+  }
+  const line = out.lines().first().or("")
+  if !line.starts_with("path\t") { throw refused(upload_sentence(line.after("\t"))) }
+  return { path: line.after("\t"), bytes: bytes.len(), mime: mime_of(image, mime) }
+}
+/// What is too old goes at the start too.
+fn sweep_uploads() { script(UPLOAD, ["sweep", "", "", "${MOST_KEPT}"], 60000, None) ?> { Ok(_) => {}, Err(e) => log.debug("old uploads were not looked at", { error: e.message }) } }
+
+test "a name that is one word" {
+  expect safe_name("/a/b/My photo (1).HEIC", None) == "My-photo-1.HEIC" && safe_name("../..", None) == "file" && safe_name("", None) == "file"
+  const jpeg = image_in("ffd8ffe0".from_hex().or("".bytes()))
+  expect safe_name("photo.HEIC", jpeg) == "photo.jpg" && safe_name("a.JPEG", jpeg) == "a.JPEG" && mime_of(jpeg, Some("text/plain")) == "image/jpeg"
+  expect safe_name("${"x".repeat(200)}.txt", None).len() == 100 && safe_name("\$(rm -rf).sh", None) == "rm-rf.sh"
+  expect mime_of(None, Some("Text/Plain")) == "text/plain" && mime_of(None, Some("a b")) == "application/octet-stream"
+}

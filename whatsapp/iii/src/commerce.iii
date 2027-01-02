@@ -1,0 +1,118 @@
+// What a shop sends: products of a catalogue, requests for an address in India, and orders in Brazil.
+
+type CatalogId = String where it.char_count() >= 1 && it.char_count() <= 128
+type ProductId = String where it.char_count() >= 1 && it.char_count() <= 256
+type Body1024 = String where it.char_count() <= 1024
+type Footer = String where it.char_count() <= 60
+type Reference_ = String where it.matches("^[A-Za-z0-9_.-]{1,60}$")
+
+fn catalog_ok(id: String) throws WaError { field_text("catalog_id", id, 128, true) }
+fn product_ok(id: String) throws WaError { field_text("product_retailer_id", id, 256, true) }
+/// Meta refuses nulls, and an empty text is a field that nobody filled in.
+fn without_blanks(v: Json): Json throws Never = v ?> {
+  Object(all) => {
+    let out: Map<String, Json> = map()
+    for e in all.entries() { if e.value != null && e.value != "" { out.set(e.key, without_blanks(e.value)) } }
+    return out
+  }
+  List(all) => all.map(x => without_blanks(x))
+  other => other
+}
+
+/// Send the WABA connected catalog in the customer service window. Optional thumbnail SKU selects a product image. Requires existing connected inventory. API acceptance only; no automatic retry.
+export fn send_catalog as "cloud::messages::send_catalog"(
+  chat_id: ChatId, text: Body1024, footer: Footer?,
+  /// Catalog SKU/content ID; 256-character worker limit.
+  thumbnail_product_retailer_id: ProductId?,
+  reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  const action: Json = thumbnail_product_retailer_id ?> {
+    Some(id) => { product_ok(id); { name: "catalog_message", parameters: { thumbnail_product_retailer_id: id } } }
+    None => { name: "catalog_message" }
+  }
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header: None, footer }, "catalog_message", 1024, action)
+}
+/// Send one connected-catalog product in the customer service window, with optional body/footer. API acceptance only; no automatic retry.
+export fn send_product as "cloud::messages::send_product"(
+  chat_id: ChatId, text: Body1024?, footer: Footer?,
+  /// Meta catalog ID; 128-character worker limit.
+  catalog_id: CatalogId,
+  /// Catalog SKU/content ID; 256-character worker limit.
+  product_retailer_id: ProductId,
+  reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  catalog_ok(catalog_id)
+  product_ok(product_retailer_id)
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text: said(text), header: None, footer }, "product", 1024, { catalog_id, product_retailer_id })
+}
+type ProductSection = { title: String, product_retailer_ids: ProductId[] }
+fn product_sections(all: ProductSection[]): Json[] throws WaError {
+  for s in all {
+    field_text("section.title", s.title, 24, true)
+    for id in s.product_retailer_ids { product_ok(id) }
+  }
+  if all.flat_map(s => s.product_retailer_ids).len() > 30 { throw bad("multi-product messages allow at most 30 products in total") }
+  return all.map(s => { title: s.title, product_items: s.product_retailer_ids.map(id => { product_retailer_id: id }) })
+}
+/// Send a multi-product message: 1..10 sections, up to 30 products total, required text header. Requires customer service window and connected catalog. API acceptance only; no automatic retry.
+export fn send_products as "cloud::messages::send_products"(
+  chat_id: ChatId, text: Body1024, footer: Footer?, header_text: String where it.char_count() >= 1 && it.char_count() <= 60,
+  /// Meta catalog ID; 128-character worker limit.
+  catalog_id: CatalogId,
+  sections: ProductSection[], reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  fit(sections.len() >= 1 && sections.len() <= 10 && sections.all(s => s.product_retailer_ids.len() >= 1 && s.product_retailer_ids.len() <= 30))
+  catalog_ok(catalog_id)
+  const header = InteractiveHeader { type: TextHeader, text: Some(header_text), media_id: None }
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header: Some(header), footer }, "product_list", 1024, { catalog_id, sections: product_sections(sections) })
+}
+/// Send 2..10 product carousel cards from one connected catalog inside the customer service window. Card indices follow input order. API acceptance only; no automatic retry.
+export fn send_product_carousel as "cloud::messages::send_product_carousel"(
+  chat_id: ChatId, text: Words1024,
+  /// Meta catalog ID; 128-character worker limit.
+  catalog_id: CatalogId,
+  product_retailer_ids: ProductId[], reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  fit(product_retailer_ids.len() >= 2 && product_retailer_ids.len() <= 10)
+  catalog_ok(catalog_id)
+  for id in product_retailer_ids { product_ok(id) }
+  const cards = product_retailer_ids.indexed().map(p => { card_index: p.index, type: "product", action: { catalog_id, product_retailer_id: p.value } })
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header: None, footer: None }, "carousel", 1024, { cards })
+}
+
+// ── an address in India
+
+enum AddressCountry { India "IN" }
+type AddressValues = {
+  name: String?, phone_number: String?, in_pin_code: String?, house_number: String?, floor_number: String?, tower_number: String?,
+  building_name: String?, address: String?, landmark_area: String?, city: String?, state: String?,
+}
+type SavedAddress = { id: String, value: AddressValues }
+fn is_indian(phone: String): Bool = recipient(phone) ?> { Ok(id) => id.starts_with("+91"), Err(_) => false }
+fn address_size(v: AddressValues) throws WaError {
+  const all: Json = v
+  if "${without_blanks(all)}".len() > 8192 { throw bad("address data exceeds 8192 JSON bytes (worker limit)") }
+}
+fn check_address(v: AddressValues) throws WaError {
+  address_size(v)
+  if !said(v.in_pin_code).matches("^[0-9]{0,6}$") { throw bad("in_pin_code must contain at most six digits") }
+  if said(v.phone_number) != "" && !is_indian(said(v.phone_number)) { throw bad("address phone_number must be an Indian international phone number") }
+}
+/// Request an address from an Indian phone recipient. Available only to businesses based in India. country must be IN. Address data capped at 8192 JSON bytes per object; at most 10 saved addresses (worker bounds). Replies arrive via messages webhook. API acceptance only; no automatic retry.
+export fn request_address as "cloud::messages::request_address"(
+  chat_id: ChatId, text: Body1024, footer: Footer?, country: AddressCountry, values: AddressValues?, validation_errors: AddressValues?, saved_addresses: SavedAddress[]?,
+  reply_to_message_id: MessageRef?, recipient_identity_key_hash: IdentityHash?,
+): SentMessage throws WaError misread (why) => Bad { why: MISFIT } {
+  const saved = saved_addresses.or([])
+  fit(saved.len() <= 10)
+  if !is_indian(chat_id) { throw bad("address requests are available only for India businesses and Indian phone recipients") }
+  values ?> { Some(v) => check_address(v), None => {} }
+  validation_errors ?> { Some(v) => address_size(v), None => {} }
+  for s in saved {
+    field_text("saved_address.id", s.id, 256, true)
+    if saved.filter(o => o.id == s.id).len() > 1 { throw bad("saved address IDs must be unique") }
+    check_address(s.value)
+  }
+  const parameters = without_blanks({ country, values, validation_errors, saved_addresses: if saved.len() > 0 { Some(saved) } else { None } })
+  return send_interactive({ to: { chat_id, reply_to_message_id, recipient_identity_key_hash }, text, header: None, footer }, "address_message", 1024, { name: "address_message", parameters })
+}

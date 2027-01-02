@@ -1,0 +1,4 @@
+Done: settings, tmux_cli, binary, events, collector, agents (state from the screen), compose, procs (Linux), functions/{mod,sessions,windows,panes},
+terminal/*, ui. Checked, 19 tests pass. The scripts and the arguments of tmux were tried by hand with tmux 3.4. Never run against an engine.
+Left, each of them a function in src/absent.iii that refuses: install.rs; activity* and transcript* (sub-agents, and what an agent says of its own
+state); accounts/* and functions/{accounts,codex_launch,usage}.rs, with `panes::account` and the launches; procs/macos.rs.

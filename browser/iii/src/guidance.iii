@@ -1,0 +1,38 @@
+// What agents are told about pages and scraping.
+
+const GUIDANCE = embed("texts/guidance.md")
+
+type Mutations = {
+  /// The whole system prompt: the one that came, and the guidance after it.
+  system_prompt: String?,
+}
+/// Internal: appends browser::* scraping and HTML parsing guidance to the agent system prompt.
+export fn inject_guidance as "inject-guidance"(
+  generate: {
+    system_prompt: String?,
+    ..
+  }?,
+  ..
+): { mutations: Mutations } metadata { internal: true } = { mutations: mutations_for(generate.then(g => g.system_prompt).or("")) }
+/// Without a prompt to add to there is none to replace: the harness keeps its own.
+fn mutations_for(base: String): Mutations = if base == "" { {} } else { { system_prompt: Some("${base}\n\n${GUIDANCE}") } }
+
+/// The observer that stands while `inject_guidance` is on.
+resource Hook = memory<String>() aside
+fn follow_guidance() {
+  if !scraping().inject_guidance.or(true) {
+    Hook.get("") ?> { Some(id) => { unobserve(id); Hook.delete(""); log.info("inject_guidance off: browser::* scraping guidance stays out of agent system prompts") }, None => {} }
+    return
+  }
+  if Hook.get("") != None { return }
+  const id = uuid()
+  Hook.set("", id)
+  // A turn never stops because this is missing, and with the text in the args the harness adds it without a call.
+  observe(id, "harness::hook::on-pre-generate", to: inject_guidance, args: { on_error: "fail_open", inject_prompt: GUIDANCE }, capture: [])
+  log.info("inject_guidance on: appending browser::* scraping guidance to agent system prompts")
+}
+
+test "the guidance comes after the prompt that is there" {
+  expect mutations_for("BASE").system_prompt.or("").starts_with("BASE\n\n## Showing a page vs scraping one")
+  expect mutations_for("") == {}
+}
