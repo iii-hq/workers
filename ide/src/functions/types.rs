@@ -131,6 +131,18 @@ pub struct ExecRequest {
     /// `{ kind: "sandbox", sandbox_id }` to forward the call to a microVM.
     #[serde(default)]
     pub target: Target,
+    // This worker does not resolve secret references. Remember only field presence.
+    #[serde(
+        default,
+        rename = "secret_env",
+        deserialize_with = "secret_env_present"
+    )]
+    #[schemars(skip)]
+    pub has_secret_env: bool,
+}
+
+fn secret_env_present<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(|_| true)
 }
 
 /// Wire request for `shell::exec_bg`.

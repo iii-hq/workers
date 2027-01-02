@@ -12,6 +12,8 @@
 //! arrived and in one bounded buffer, because the record's two texts have no
 //! order between them and, while the job runs, no offsets to read on from.
 
+pub(crate) mod running;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -893,6 +895,7 @@ async fn flush() {
 }
 
 pub fn register(iii: &IIIClient) {
+    running::register(iii);
     let _ = CLIENT.set(iii.clone());
     let internal = || serde_json::json!({ "internal": true });
     iii.register_function(

@@ -320,6 +320,9 @@ export interface FunctionCallMessage {
   id: string
   role: 'function-call'
   functionId: string
+  /** The transcript call and the session it belongs to, when known. */
+  functionCallId?: string
+  sessionId?: string
   /** Short user-facing action supplied by the agent_call wrapper. */
   description?: string
   input: unknown

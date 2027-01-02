@@ -95,6 +95,11 @@ impl Engine {
                 continue;
             }
             let result = match frame["function_id"].as_str().unwrap() {
+                "engine::functions::list"
+                    if frame["data"]["prefix"] == "iii::background::running" =>
+                {
+                    json!({"functions":[{"function_id":"iii::background::running"}]})
+                }
                 "configuration::ensure" => {
                     *self.configuration.lock().unwrap() = frame["data"]["initial_value"].clone();
                     json!({ "action": "seeded" })
@@ -196,6 +201,8 @@ async fn what_is_typed_stays_out_of_traces_and_errors() {
             .args(["--url", &url, "--config", "none.yaml"])
             .current_dir(folder.path())
             .env("HOME", folder.path())
+            .env("III_ENGINE_WS_URL", &url)
+            .env("III_URL", &url)
             // Asked to keep payloads and to log everything.
             .env("III_DISABLE_TRACE_PAYLOADS", "0")
             .env("RUST_LOG", "trace")
@@ -227,6 +234,18 @@ async fn what_is_typed_stays_out_of_traces_and_errors() {
             "{registration}"
         );
     }
+
+    let read = "shell::background::running";
+    let marker = "foreground-read-marker";
+    let answer = engine
+        .call(read, json!({"session_id":"s","call_id":"c","run":marker}))
+        .await;
+    assert_eq!(answer["result"], json!({}));
+    until(read, || {
+        (engine.ended("execute shell::background::running") > 0).then_some(())
+    })
+    .await;
+    assert!(!engine.traced(marker));
 
     let open = |args: Value, env: Value| {
         json!({ "cwd": folder.path(), "cols": 80, "rows": 24, "output_function_id": PAGE,
@@ -304,5 +323,79 @@ async fn what_is_typed_stays_out_of_traces_and_errors() {
     assert!(holds(&logged, "DEBUG"), "the log has no debug lines");
     for kept in [TYPED, &typed] {
         assert!(!holds(&logged, kept), "{kept} is in the log");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replaced_harness_gets_one_post_call_hook() {
+    const POST: &str = "shell::turns::on-post-call";
+    let (engine, url) = Engine::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let _worker = Worker(
+        Command::new(env!("CARGO_BIN_EXE_ide"))
+            .args(["--url", &url, "--config", "none.yaml"])
+            .current_dir(folder.path())
+            .env("HOME", folder.path())
+            .env("III_ENGINE_WS_URL", &url)
+            .env("III_URL", &url)
+            .env_remove("III_NAMESPACE")
+            .env_remove("III_WORKER_NAME")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let hooks = || {
+        engine
+            .wire
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path == "/")
+            .filter_map(|(_, bytes)| serde_json::from_slice::<Value>(bytes).ok())
+            .filter(|f| f["type"] == "observe" && f["target"]["function_id"] == POST)
+            .collect::<Vec<_>>()
+    };
+    let first = until("initial hook", || hooks().first().cloned()).await;
+    assert_eq!(first["source"]["args"]["changes_result"], false);
+    engine
+        .to_worker
+        .send(
+            json!({"type":"observeresult","id":first["id"],"state":"error",
+        "error":{"code":"INVALID_ARGS","message":"unknown changes_result"}}),
+        )
+        .unwrap();
+    for n in 1..=2 {
+        let next = until("replacement hook", || hooks().get(n).cloned()).await;
+        if n == 1 {
+            assert!(next["source"]["args"]["changes_result"].is_null());
+        } else {
+            assert_eq!(next["source"]["args"]["changes_result"], false);
+            let old = hooks()[1]["id"].clone();
+            let bus: Vec<Value> = engine
+                .wire
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(path, _)| path == "/")
+                .filter_map(|(_, bytes)| serde_json::from_slice(bytes).ok())
+                .collect();
+            let removed = bus
+                .iter()
+                .position(|f| f["type"] == "unobserve" && f["id"] == old)
+                .unwrap();
+            assert!(removed < bus.iter().position(|f| *f == next).unwrap());
+            engine
+                .to_worker
+                .send(json!({"type":"observerstatechanged","id":old,"state":"disposed","fires":1}))
+                .unwrap();
+        }
+        engine
+            .to_worker
+            .send(json!({"type":"observeresult","id":next["id"],"state":"active"}))
+            .unwrap();
+        let answer=engine.call(POST,json!({"session_id":"s","turn_id":"t","call":{"id":format!("c{n}"),"function_id":"shell::exec"}})).await;
+        assert_eq!(answer["result"]["decision"], "continue");
+        assert_eq!(hooks().len(), n + 1);
     }
 }

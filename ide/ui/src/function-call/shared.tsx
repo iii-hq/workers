@@ -53,6 +53,7 @@ interface TerminalCardProps {
   command?: string
   /** Pulsing header + `calling…` in place of the body. */
   running?: boolean
+  runningBody?: ReactNode
   /** Label/value pairs of the metadata strip. */
   items?: MetaRowItem[]
   /** Free-form chips/badges that trail the items. */
@@ -63,7 +64,7 @@ interface TerminalCardProps {
 }
 
 /** The terminal-shaped card: command line, metadata strip, body, footer. */
-export function TerminalCard({ command, running, items, chips, children, footer }: TerminalCardProps) {
+export function TerminalCard({ command, running, runningBody, items, chips, children, footer }: TerminalCardProps) {
   return (
     <div className="shui-card">
       {command !== undefined ? (
@@ -72,7 +73,7 @@ export function TerminalCard({ command, running, items, chips, children, footer 
         </div>
       ) : null}
       {items?.length || chips ? <MetaRow items={items}>{chips}</MetaRow> : null}
-      {running ? <div className="shui-running">calling…</div> : children}
+      {running ? (runningBody ?? <div className="shui-running">calling…</div>) : children}
       {footer ? <div className="shui-card-foot">{footer}</div> : null}
     </div>
   )

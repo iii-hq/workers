@@ -80,6 +80,8 @@
   (APFS, Btrfs, XFS; other disks get none). No install runs.
   `shell::worktree::packages` waits for them and says why some are missing.
   With `worktrees.packages: false`, `create` does not start it.
+- Open a running host command in Chat to see its latest lines until the
+  finished result arrives. While a hook may still change a command's result, its row waits for the end.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

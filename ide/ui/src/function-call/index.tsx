@@ -66,7 +66,16 @@ function render(
 
   switch (message.functionId) {
     case 'shell::exec':
-      return <ShellExecView input={input} output={output} running={running} />
+      return (
+        <ShellExecView
+          host={host}
+          sessionId={message.sessionId}
+          callId={message.functionCallId}
+          input={input}
+          output={output}
+          running={running}
+        />
+      )
     case 'shell::exec_bg':
       return (
         <ShellExecBgView
