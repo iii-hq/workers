@@ -17,6 +17,8 @@ const listeners = new Set<() => void>()
 const onPage = new Map<string, number>()
 /** Sessions the user hid, with the last activity seen since. */
 const dismissed = new Map<string, number>()
+/** The chat whose agent drove each session last; none for one no chat has driven. */
+const drivers = new Map<string, string>()
 /** Sessions that gave no picture (a Wayland desktop): never on the deck. */
 const blind = new Set<string>()
 
@@ -34,6 +36,16 @@ export function subscribeOverlay(listener: () => void): () => void {
 
 export function overlaySessions(): readonly string[] {
   return order
+}
+
+export const driverOf = (sessionId: string): string | undefined => drivers.get(sessionId)
+
+/** Who drives the session now. The same card can move from one chat to another. */
+export function setDriver(sessionId: string, chat: string): void {
+  if (drivers.get(sessionId) === chat) return
+  drivers.set(sessionId, chat)
+  // A new list, so that whoever shows it looks at the drivers again.
+  set([...order])
 }
 
 /**
@@ -74,6 +86,7 @@ export function markBlind(sessionId: string): void {
 
 /** The session stopped: drop its card and everything remembered about it. */
 export function forgetSession(sessionId: string): void {
+  drivers.delete(sessionId)
   blind.delete(sessionId)
   dismissed.delete(sessionId)
   hideCard(sessionId)
@@ -108,4 +121,5 @@ export function resetOverlayStore(): void {
   onPage.clear()
   dismissed.clear()
   blind.clear()
+  drivers.clear()
 }

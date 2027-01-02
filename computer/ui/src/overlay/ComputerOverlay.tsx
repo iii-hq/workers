@@ -1,4 +1,4 @@
-import { Card, type Host, IconButton } from '@iii-dev/console-ui'
+import { Card, type Host, IconButton, type OverlayRenderProps } from '@iii-dev/console-ui'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Maximize, X } from '@iii-workers/icons'
 import {
@@ -7,10 +7,12 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from 'react'
+import { askParents, belongsTo, chatParents, subscribeChats } from '../lib/chats'
 import { ON_ACTIVITY_FUNCTION_ID, ON_SESSION_STOPPED_FUNCTION_ID, RUN_FUNCTION_ID } from '../lib/computer'
 import { useLiveFrames } from '../page/useLiveFrames'
 import {
@@ -31,10 +33,12 @@ import { type Limits, overlayLimits, pinchDistance, pinchWidth, settleWidth, tog
 import {
   bringToFront,
   dismissCard,
+  driverOf,
   forgetSession,
   markBlind,
   openComputerPane,
   overlaySessions,
+  setDriver,
   showCard,
   subscribeOverlay,
 } from './store'
@@ -48,8 +52,10 @@ import {
  * coasts and settles inside the viewport, a pinch or a double-click resizes
  * it. Several sessions stack like a deck: tapping the front fans it out (and
  * shows its controls: open the computer page, hide), tapping another card
- * brings it forward. Watching a run here also leaves a way to stop it: input
- * on the desktop ends a `computer::run` as `interrupted`.
+ * brings it forward. Only the sessions of the chat on screen show, and of the
+ * helpers it started; those of other chats wait until theirs is open. Watching
+ * a run here also leaves a way to stop it: input on the desktop ends a
+ * `computer::run` as `interrupted`.
  *
  * A session without a picture (a Wayland desktop takes no screenshots)
  * leaves the deck as soon as its card finds out, and the deck reveals only
@@ -122,8 +128,15 @@ function useSessionEvents(host: Host) {
     try {
       offs.push(
         observe(ON_ACTIVITY_FUNCTION_ID, 'activity', (e) => {
+          if (typeof e.session_id !== 'string') return
+          const chat = (e.conversation as { id?: unknown } | undefined)?.id
+          // A person or a script leaves it with the chat that drove it last.
+          if (typeof chat === 'string') {
+            setDriver(e.session_id, chat)
+            void askParents(host.iii, chat)
+          }
           // A new run is a new task worth seeing; plain acts respect a hide.
-          if (typeof e.session_id === 'string') showCard(e.session_id, e.function === RUN_FUNCTION_ID)
+          showCard(e.session_id, e.function === RUN_FUNCTION_ID)
         }),
       )
       offs.push(
@@ -141,8 +154,10 @@ function useSessionEvents(host: Host) {
   }, [host, instance])
 }
 
-export function ComputerOverlay({ host }: { host: Host }) {
-  const sessions = useSyncExternalStore(subscribeOverlay, overlaySessions)
+export function ComputerOverlay({ host, conversationId: chat = null }: { host: Host } & OverlayRenderProps) {
+  const all = useSyncExternalStore(subscribeOverlay, overlaySessions)
+  const parents = useSyncExternalStore(subscribeChats, chatParents)
+  const sessions = useMemo(() => all.filter((id) => belongsTo(driverOf(id), chat, parents)), [all, chat, parents])
   useSessionEvents(host)
 
   // The cards outlive an emptied deck by one exit transition.

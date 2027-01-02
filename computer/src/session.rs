@@ -1253,13 +1253,14 @@ impl Sessions {
 
     /// A caller started driving `id` with `function`: the console's live
     /// preview shows it. Fire-and-forget, like every event here.
-    pub async fn activity(&self, id: &str, function: &str) {
+    pub async fn activity(&self, id: &str, function: &str, who: Option<Conversation>) {
         self.emitter
             .emit(
                 EventKind::Activity,
                 &crate::events::ActivityEvent {
                     session_id: id.to_string(),
                     function: function.to_string(),
+                    conversation: who,
                     timestamp: now_ms(),
                 },
             )

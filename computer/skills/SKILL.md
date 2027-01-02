@@ -205,7 +205,7 @@ session activity instead of polling. The functions:
 `computer::on-session-stopped` (the event carries `reason`),
 `computer::on-session-changed` (`what`: `hold`, `run`, `name` or `screen`),
 `computer::on-activity` (a `computer::act` call reached the session, or a
-`computer::run` started on it; the event carries `function`) and
+`computer::run` started on it; the event carries `function` and `conversation`) and
 `computer::on-acted` (one action: which, where, and once the screen settled,
 whether it changed). None takes args; select a session with a filter on
 `input.session_id`. `computer::act` and `computer::run` themselves cannot be

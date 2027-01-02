@@ -5,11 +5,13 @@ import {
   bringToFront,
   claimOnPage,
   dismissCard,
+  driverOf,
   forgetSession,
   hideCard,
   markBlind,
   overlaySessions,
   resetOverlayStore,
+  setDriver,
   showCard,
 } from './store.ts'
 
@@ -26,6 +28,20 @@ describe('computer overlay store', () => {
     assert.deepEqual(overlaySessions(), ['c1', 'c2'])
     hideCard('c2')
     assert.deepEqual(overlaySessions(), ['c1'])
+  })
+
+  it('knows which chat drove a session last, until it stops', () => {
+    showCard('c1')
+    const before = overlaySessions()
+    setDriver('c1', 'chat-a')
+    assert.equal(driverOf('c1'), 'chat-a')
+    assert.notEqual(overlaySessions(), before, 'whoever shows the cards looks again')
+    const after = overlaySessions()
+    setDriver('c1', 'chat-a')
+    assert.equal(overlaySessions(), after, 'the same chat again changes nothing')
+    setDriver('c1', 'chat-b')
+    forgetSession('c1')
+    assert.equal(driverOf('c1'), undefined)
   })
 
   it('never covers a session the page shows live, until the page lets go', () => {

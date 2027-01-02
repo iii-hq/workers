@@ -12,7 +12,7 @@
  * - src/function-call-message/ — how every `computer::*` call renders in
  *   chat and the traces span tab.
  * - src/overlay/ — the live preview: corner desktops of the sessions an agent
- *   drives (`computer::act`, `computer::run`), like the browser and
+ *   of the chat on screen drives (`computer::act`, `computer::run`), like the browser and
  *   ios-simulator workers'; expanding one opens the page.
  * - src/lib/snapshots — puts a person's SnapShots into the draft of a chat, or
  *   asks where one goes when a worker would take it (src/overlay/SnapShotQuestion).
@@ -47,7 +47,7 @@ export default function setup(host: Host) {
 
   // A console without the overlays slot shows no preview; the page still
   // reaches every session.
-  host.overlays?.register({ id: 'computer-live', render: () => <ComputerOverlay host={host} /> })
+  host.overlays?.register({ id: 'computer-live', render: (props) => <ComputerOverlay host={host} {...props} /> })
 
   // Without that slot nobody could be asked: each goes into the draft.
   host.overlays?.register({ id: 'computer-snapshot', render: SnapShotQuestion })

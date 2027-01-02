@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::driver::Screen;
 use crate::frames::AGENTS_TARGET;
-use crate::journal::Act;
+use crate::journal::{Act, Conversation};
 
 pub const ON_SESSION_STARTED_FN: &str = "computer::on-session-started";
 pub const ON_SESSION_STOPPED_FN: &str = "computer::on-session-stopped";
@@ -124,6 +124,9 @@ pub struct ActivityEvent {
     pub session_id: String,
     /// The function called: `computer::act` or `computer::run`.
     pub function: String,
+    /// For whom: left out when no conversation made the call (a person, a script).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<Conversation>,
     pub timestamp: i64,
 }
 
@@ -414,6 +417,7 @@ mod tests {
                 &ActivityEvent {
                     session_id: "c1".to_string(),
                     function: "computer::act".to_string(),
+                    conversation: None,
                     timestamp: 0,
                 },
             )

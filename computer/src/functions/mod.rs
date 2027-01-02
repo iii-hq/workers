@@ -542,8 +542,9 @@ fn register_act(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
         RegisterFunction::new_async(move |req: act::ActInput| {
             let sessions = sessions.clone();
             async move {
+                let who = Conversation::calling();
                 let session = get_session(&sessions, &req.session_id).await?;
-                sessions.activity(&session.id, ACT_ID).await;
+                sessions.activity(&session.id, ACT_ID, who).await;
                 act::handle(&session, req).await
             }
         })
@@ -576,6 +577,7 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     }
                 };
                 let who = Conversation::calling();
+                let shown_for = who.clone();
                 let background = req.background;
                 // The live preview hears of a run only once it holds the
                 // session; so does a caller that does not wait for its end.
@@ -583,7 +585,7 @@ fn register_run(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let run = async move {
                     let started = |run: &str| {
                         let _ = tell.send(run.to_string());
-                        sessions.activity(&session.id, RUN_ID)
+                        sessions.activity(&session.id, RUN_ID, shown_for)
                     };
                     run::announced(&session, req, judge, who, started).await
                 };

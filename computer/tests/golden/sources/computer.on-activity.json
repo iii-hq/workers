@@ -3,8 +3,39 @@
   "description": "A caller drove a desktop session (computer::act or computer::run); the console's live preview shows that session. No args; filter on input.session_id.",
   "event_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Conversation": {
+        "description": "The conversation an act was made for, as the caller's turn carries it.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      }
+    },
     "description": "What `computer::on-activity` returns: a caller drove a session. Called when a `computer::act` call reaches it, or a `computer::run` passed its checks and holds it.",
     "properties": {
+      "conversation": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Conversation"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "For whom: left out when no conversation made the call (a person, a script)."
+      },
       "function": {
         "description": "The function called: `computer::act` or `computer::run`.",
         "type": "string"
