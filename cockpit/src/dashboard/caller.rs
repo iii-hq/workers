@@ -45,6 +45,9 @@ const LOOKS: usize = 3;
 const APART: Duration = Duration::from_millis(50);
 /// Characters in a chat's id.
 const MAX_SESSION: usize = 200;
+/// Connections whose device is remembered, and chats whose harness is: both
+/// come and go for as long as the worker runs.
+const MOST: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
@@ -87,8 +90,7 @@ impl Caller {
         said: Option<&str>,
     ) -> Result<Self, Refusal> {
         let marked = Self::marked(metadata, said)?;
-        let program = name.and_then(|name| name.split(':').next());
-        if program.is_some_and(|program| SCRIPTS.contains(&program)) {
+        if is_a_script(name) {
             return Err(forbidden("call it yourself, and not from a script"));
         }
         let stamped = metadata.is_some_and(|metadata| !metadata[STAMP].is_null());
@@ -111,6 +113,29 @@ impl Caller {
         }
     }
 
+    /// Who arranges what is the person's, over a connection called `name`: the
+    /// person, or an agent itself. `None`: a worker, or what somebody wrote down
+    /// before, also when an agent had it run.
+    fn arranging(
+        metadata: Option<&Value>,
+        name: Option<&str>,
+        said: Option<&str>,
+    ) -> Result<Option<Self>, Refusal> {
+        let marked = Self::marked(metadata, said)?;
+        if is_a_script(name) {
+            return Ok(None);
+        }
+        let named = || {
+            let who = who(name);
+            (who != Who::Worker).then_some(Self {
+                who,
+                session: None,
+                worker: None,
+            })
+        };
+        Ok(marked.or_else(named))
+    }
+
     /// The mark for a call made on this caller's behalf: a worker that keeps
     /// something from agents keeps it from them here too.
     pub fn mark(&self) -> Option<Value> {
@@ -128,6 +153,11 @@ fn forbidden(instead: &str) -> Refusal {
         FORBIDDEN,
         format!("cockpit::open is for agents and workers: {instead}"),
     )
+}
+
+fn is_a_script(name: Option<&str>) -> bool {
+    let program = name.and_then(|name| name.split(':').next());
+    program.is_some_and(|program| SCRIPTS.contains(&program))
 }
 
 /// Whether the connection called `name` is one of the person's apps.
@@ -154,10 +184,13 @@ fn who(name: Option<&str>) -> Who {
     }
 }
 
-/// Knows who calls, and which harness each chat runs in.
+/// Knows who calls, which harness each chat runs in, and on which device each of
+/// the person's apps does.
 pub struct Callers {
     bus: Arc<dyn Bus>,
     harnesses: Mutex<HashMap<String, String>>,
+    /// By the name of the app's connection.
+    devices: Mutex<HashMap<String, DeviceName>>,
 }
 
 impl Callers {
@@ -165,6 +198,7 @@ impl Callers {
         Self {
             bus,
             harnesses: Mutex::default(),
+            devices: Mutex::default(),
         }
     }
 
@@ -190,6 +224,46 @@ impl Callers {
         let metadata = call.as_ref().and_then(|call| call.metadata.clone());
         let name = self.name_behind(call).await;
         Caller::asking(metadata.as_ref(), name.as_deref(), said)
+    }
+
+    /// Who arranges what is the person's, in the call being served, and the name
+    /// of the connection when it is one of their apps. `None`: nobody who may.
+    pub async fn arranging(
+        &self,
+        said: Option<&str>,
+    ) -> Result<Option<(Caller, Option<String>)>, Refusal> {
+        let call = iii_sdk::current_invocation();
+        let metadata = call.as_ref().and_then(|call| call.metadata.clone());
+        let name = self.name_behind(call).await;
+        let caller = Caller::arranging(metadata.as_ref(), name.as_deref(), said)?;
+        Ok(caller.map(|caller| {
+            let app = name.filter(|_| caller.who == Who::Person);
+            (caller, app)
+        }))
+    }
+
+    /// The app that makes the call being served says that it runs on `device`.
+    /// What it does next without saying it is done there.
+    pub async fn runs_on(&self, device: DeviceName) {
+        let name = self.name_behind(iii_sdk::current_invocation()).await;
+        if let Some(app) = name.filter(|name| is_an_app(name)) {
+            self.app_runs_on(app, device);
+        }
+    }
+
+    fn app_runs_on(&self, app: String, device: DeviceName) {
+        let mut known = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        if known.len() >= MOST && !known.contains_key(&app) {
+            known.clear();
+        }
+        known.insert(app, device);
+    }
+
+    /// The device that the app called `app` said it runs on, since this worker
+    /// started.
+    pub fn device_of(&self, app: &str) -> Option<DeviceName> {
+        let known = self.devices.lock().unwrap_or_else(PoisonError::into_inner);
+        known.get(app).cloned()
     }
 
     async fn name_behind(&self, call: Option<InvocationCtx>) -> Option<String> {
@@ -248,8 +322,7 @@ impl Callers {
         let answer = self.bus.call(ask).await.ok()?;
         let harness = harness_of(&answer["meta"])?;
         let mut known = known();
-        // Chats come and go for as long as the worker runs.
-        if known.len() >= 1000 {
+        if known.len() >= MOST {
             known.clear();
         }
         known.insert(session.to_string(), harness.clone());
@@ -351,6 +424,36 @@ mod tests {
                 assert_eq!(refused.code, FORBIDDEN, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn only_the_person_and_an_agent_itself_arrange_what_is_the_persons() {
+        let of = |metadata: Value, name: Option<&str>, said: Option<&str>| {
+            let caller = Caller::arranging(Some(&metadata), name, said).unwrap();
+            caller.map(|caller| (caller.who, caller.session))
+        };
+        let mark = json!({ "__harness_session": "s-1" });
+        let agent = Some((Who::Agent, Some("s-1".to_string())));
+        assert_eq!(of(mark.clone(), Some("harness"), None), agent);
+        assert_eq!(of(mark.clone(), None, None), agent);
+        for name in ["iii-cli:call", "my-computer:309794"] {
+            assert_eq!(of(json!({}), Some(name), Some("s-1")), agent);
+            assert_eq!(of(json!({}), Some(name), None), Some((Who::Agent, None)));
+        }
+        for app in ["iii-desktop-1a2b3c4d", "ide-android-884bb31224de-2d89d0a8"] {
+            assert_eq!(of(json!({}), Some(app), None), Some((Who::Person, None)));
+        }
+        for worker in [Some("kanban"), Some("cockpit"), None] {
+            assert_eq!(of(json!({}), worker, None), None, "{worker:?}");
+        }
+        // What an agent has run is no agent, whatever it says.
+        for script in ["code-runner", "sandbox-code-runner:run", "fp", "iii-engine"] {
+            for metadata in [json!({}), mark.clone()] {
+                assert_eq!(of(metadata, Some(script), Some("s-1")), None, "{script}");
+            }
+        }
+        let other = Caller::arranging(Some(&mark), Some("harness"), Some("s-2"));
+        assert!(other.is_err(), "nobody is another chat");
     }
 
     /// The names an engine 0.28.1 has for each of them.

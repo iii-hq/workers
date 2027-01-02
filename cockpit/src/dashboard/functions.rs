@@ -556,8 +556,10 @@ impl Home {
     async fn here(&self, request: HereRequest) -> Result<HereAnswer, Refusal> {
         let instead = "To see who is looking at the Dashboard call cockpit::dashboard::look, and to open a view there cockpit::dashboard::show";
         self.person(HERE_FN, instead).await?;
+        let device = itself(request.device)?;
+        self.callers.runs_on(device.clone().into()).await;
         let said = Said {
-            device: itself(request.device)?,
+            device,
             view: request.view,
             visible: request.visible,
             touched: request.touched.unwrap_or_default(),

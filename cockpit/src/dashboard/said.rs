@@ -16,7 +16,7 @@ use crate::dashboard::table::TABLE;
 /// Things that a sentence names; it counts the others.
 const MOST_SAID: usize = 3;
 /// The names that devices have which nobody named, in a sentence.
-const PLAIN: [(&str, &str); 4] = [
+pub(crate) const PLAIN: [(&str, &str); 4] = [
     ("Phone", "a phone"),
     ("Tablet", "a tablet"),
     ("Computer", "a computer"),
