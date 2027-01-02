@@ -152,7 +152,7 @@ The agent CLIs the worker knows:
 | `auggie` | Auggie CLI | `auggie --acp` | ACP registry | Not checked |
 | `autohand` | Autohand Code | `autohand --acp` | ACP registry | Not checked |
 | `bob` | Bob | `bob acp` | ACP registry | Not checked, off |
-| `cline` | Cline | `cline --acp` | ACP registry | Not checked |
+| `cline` | Cline | `cline --acp` | ACP registry | Yes |
 | `codebuddy` | Codebuddy Code | `codebuddy --acp` | ACP registry | Not checked |
 | `codex` | Codex | `codex-acp`, else `npx --prefix=<prefix> -y @agentclientprotocol/codex-acp@2.18.0` when `codex` and `npx` are found | ACP registry | Yes |
 | `copilot` | GitHub Copilot | `copilot --acp` | ACP registry | Not checked |
@@ -183,10 +183,10 @@ The agent CLIs the worker knows:
 | `pi` | pi | `pi-acp`, else `npx --prefix=<prefix> -y pi-acp@0.0.36` when `pi` and `npx` are found | ACP registry | Yes |
 | `poolside` | Poolside | `pool acp` | ACP registry | Not checked, off |
 | `qoder` | Qoder CLI | `qodercli --acp` | ACP registry | Not checked |
-| `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry | Not checked |
+| `qwen` | Qwen Code | `qwen --acp --experimental-skills` | ACP registry | Yes |
 | `sigit` | siGit Code | `sigit --acp` | ACP registry | Not checked, off |
 | `stakpak` | Stakpak | `stakpak acp` | ACP registry | Not checked |
-| `vibe` | Mistral Vibe | `vibe-acp` | ACP registry | Not checked |
+| `vibe` | Mistral Vibe | `vibe-acp` | ACP registry | Yes |
 | `vtcode` | VT Code | `VT_ACP_ENABLED=1 VT_ACP_ZED_ENABLED=1 vtcode acp` | ACP registry | Not checked, off |
 
 The `pi` built-in also needs the `pi` CLI on the agent PATH, and pi by itself runs its tools without asking: see [pi](#pi). A signed-out `omp` still shows as `ready`, and omp asks before only some of what it does: see [omp](#omp). fx from 0.0.14 on starts in the mode the chat needs (see [Permission requests](#permission-requests)). DeepAgents is not in the list: it sends no permission requests and changes files without asking, whatever the chat's mode. An entry of your own can run it (`deepagents-acp`). Muse Code calls its own ACP mode experimental: sign in with `muse login` in a terminal first.
@@ -265,6 +265,10 @@ fx and Kiro follow the chat's mode by the same rules. fx is told by its program,
 - An option `autopilot` that is a switch, or a list of only `on` and `off`, follows the chat like Kiro's, whatever program the entry runs, so Kiro behind a wrapper follows it too. An agent that has Codex's modes follows it with those instead. Behind a wrapper nobody can tell that `mode` is a list of agents, so picking one there does make the chat ask.
 
 **Goose** (`goose acp`) starts in `approve` on Manual and Auto by default. The worker gives it `GOOSE_MODE` for that process and sets the mode again before each message, including after loading a session. If Goose doesn't confirm it, the message stays unsent. Full returns to the session's own mode. The same picks and settings as for fx take precedence. A yes on a card is for once. Tools you put under `always_allow` in Goose's `permission.yaml` still run without a card in `approve`.
+
+**Qwen Code, Mistral Vibe and Cline** follow Manual and Auto with both their own models and gateway models. Qwen Code starts in `default`, Mistral Vibe in `ask`, and Cline in `act` with auto-approval off. The worker sets these options for the process and confirms them in the session before each message, including after a restart. Your terminal defaults stay unchanged. If the agent no longer offers that mode or does not confirm it, the message stays unsent. A conflicting mode pick needs a reset or a change to the asking mode. On Full the worker leaves the mode alone. Gateway models need Permission requests to follow the chat.
+
+Qwen Code 0.31.1 and Mistral Vibe 3.2.8, and the latest releases tested on 2 January 2027, asked before a command and a file write in these modes with a local model. In a fresh folder outside Git, each waited for a card, left the file untouched after a refusal and asked again after a one-time approval. Cline 3.0.77 and the latest release asked too. Cline can stop a session at five identical tool calls. A project's own rules and earlier permissions can affect what the agent asks.
 
 **OpenCode** has no mode that asks: until its settings say otherwise it allows nearly everything, and its modes, such as Build and Plan, are agents. So by default a chat on Manual or Auto starts it with rules that ask:
 
@@ -546,7 +550,8 @@ With `gateway` set, Qwen Code, Kimi Code, Mistral Vibe, Gemini CLI, Cline, OpenC
 - **GitHub Copilot** (`copilot --acp`, Unix) uses offline mode, a separate providers file and the process environment. No GitHub sign-in is needed. GitHub-hosted features stay off. Models need a longest answer. The picker leaves out effort choices for Copilot’s Anthropic Messages models.
 - **omp** (`omp acp`, settings for 19.9.2) gets an explicit list of models, limits and thinking controls. The worker disables automatic chat titles, built-in provider discovery and update checks for that version. Models need a longest answer and IDs made of letters, digits, dots, underscores, slashes and hyphens.
 - **fast-agent** (`fast-agent-acp -x`) binds each gateway model to an agent card. ACP confirms the card by name and offers no effort setting. A model change starts a new session with earlier messages as text where available. Models need a longest answer and a plain ID without model options or a matching provider prefix.
-- **Full only** in the picker means the agent needs a chat on Full with `auto_allow` following the chat. The worker checks again before the prompt. These agents use a separate folder per chat under `data/acp-client/<agent>/<entry>/`. They leave personal sign-ins, MCP servers and global settings behind. Project rules can still apply. Switching gateway models restarts the process. Switching profiles starts a new session with earlier messages as text where available.
+- **Full only** in the picker means the agent needs a chat on Full with `auto_allow` following the chat. The worker checks again before the prompt.
+- Agents marked **Full only**, Qwen Code, Mistral Vibe and Cline use a separate folder per chat under `data/acp-client/<agent>/<entry>/`. They leave personal sign-ins, MCP servers and global settings behind. Project rules can still apply. Switching gateway models restarts the process. Switching profiles starts a new session with earlier messages as text where available.
 - **Kilo** (`kilo acp` or `kilocode acp`, as in 7.11.5) reads the list alongside your own providers in `KILO_CONFIG_CONTENT`. It needs a longest answer for each model. If your inline settings already name a provider `iii-gateway`, yours keeps the name and the worker adds no models.
 - pi isn't offered the models that come through Google's Antigravity (`owned_by: "antigravity"`): that service refused every request of pi 1.10.0 in our tries, and answered OpenCode.
 - **Goose** (`goose acp`) uses a separate profile at `data/acp-client/goose/<agent-id>/` for gateway models. The worker checks each connection in a temporary profile. It shows the models Goose lists and only the efforts both Goose and the gateway offer. A gateway session can change providers and models. Switching to or from your ordinary profile starts a new session and brings the earlier messages as text where available.

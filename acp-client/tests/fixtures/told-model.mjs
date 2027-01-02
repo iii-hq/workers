@@ -97,6 +97,12 @@ const server = createServer((request, response) => {
   request.on('data', (data) => (body += data))
   request.on('end', () => {
     if (request.method === 'POST') return answer(response, JSON.parse(body))
+    if (request.url.startsWith('/v1/models?client_version=') && process.env.TOLD_GATEWAY_KEY &&
+        request.headers.authorization === `Bearer ${process.env.TOLD_GATEWAY_KEY}`) {
+      return response.end(JSON.stringify({ models: [
+        { slug: 'm', visibility: 'list', context_window: 128000, max_tokens: 8192, input_modalities: ['text'] },
+      ] }))
+    }
     response.end(JSON.stringify({ object: 'list', data: [{ id: 'm', object: 'model' }] }))
   })
 })

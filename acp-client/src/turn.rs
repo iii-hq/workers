@@ -2,6 +2,8 @@
 //! session, apply the model, effort and mode, prompt, stream what the agent
 //! says into the transcript, and report the end to the harness.
 
+mod asking;
+
 use std::collections::{BTreeSet, VecDeque};
 use std::future::Future;
 use std::path::Path;
@@ -487,7 +489,7 @@ impl Turn {
         }
         let parked = lock(&conv.live).take();
         *slot = parked.and_then(|parked| parked.take(conv));
-        let asks = self.asks_from_start().await;
+        let asks = self.asks_from_start().await?;
         self.begun = self.begins_in().await;
         if self.fx_gateway() {
             if !self.manager.fx_manual(&self.req.session_id).await
@@ -980,6 +982,14 @@ impl Turn {
             self.save().await;
         }
         let mut args = self.entry.args.clone();
+        if let Some(ask) = self.asking_now() {
+            args.extend(ask.args.iter().map(|s| s.to_string()));
+            if let Some(variable) = ask.variable {
+                env.retain(|key, _| !key.eq_ignore_ascii_case(variable));
+                env.insert(variable.into(), ask.mode.into());
+            }
+            once_only = true;
+        }
         if let Some(fixed) = gateway.as_ref().and_then(|g| g.fixed.as_ref()) {
             args.extend_from_slice(&fixed.args);
         }
@@ -1837,7 +1847,8 @@ impl Turn {
                         ));
                     }
                     if self.profile_model.is_some()
-                        && Profile::of(&self.entry).is_some_and(|p| p.access == Access::Full)
+                        && Profile::of(&self.entry)
+                            .is_some_and(|p| matches!(p.access, Access::Full | Access::Confirm(_)))
                     {
                         return Err(Failure::Other(
                             "The agent did not confirm the gateway model or effort.".into(),
@@ -1974,6 +1985,23 @@ impl Turn {
         }
         if self.profile_model.is_some() {
             ids.retain(|id| id != model_options::PROVIDER);
+        }
+        if let Some(ask) = self.asking_now() {
+            if let Some(id) = &mode {
+                let picked = record.values.get(id).filter(|_| record.picks.contains(id));
+                let chosen = match picked {
+                    Some(OptionValue::Text(value)) => Some(value.as_str()),
+                    _ => self.entry.mode.as_deref(),
+                };
+                if chosen.is_some_and(|choice| choice != ask.mode) {
+                    return Err(Failure::Other(format!(
+                        "{} needs its “{}” mode in a chat on Manual or Auto. Reset the mode or pick “{}”.",
+                        self.entry.name, ask.mode, ask.mode
+                    )));
+                }
+            }
+            // The mode goes last, with a fresh confirmation even on a reused session.
+            ids.retain(|id| Some(id) != mode.as_ref() && ask.disable != Some(id.as_str()));
         }
         ids.retain(|id| !mode_only || Some(id) == mode.as_ref());
         // The mode last: an option set after it could make the agent leave it.
@@ -2216,6 +2244,9 @@ impl Turn {
         }
         if mode_only {
             return Ok(());
+        }
+        if let Some(ask) = self.asking_now() {
+            self.confirm_mode(live, ask).await?;
         }
         // Last: setting another option can have moved it too.
         let own = modes.current(&live.values);
@@ -2514,6 +2545,11 @@ impl Turn {
         {
             return Err(self.asks_nobody("it did not confirm approve before the message"));
         }
+        if let Some(ask) = self.asking_now() {
+            let live = slot.as_mut().expect("the turn's process is up");
+            self.read_queued(live, false).await;
+            self.check_mode(live, ask)?;
+        }
         prompt.extend(said_block(self.req.said.as_deref()));
         let live = slot.as_mut().expect("the turn's process is up");
         if let Some(r) = &earlier {
@@ -2669,6 +2705,8 @@ impl Turn {
                     TurnEvent::Steer(prompt, row, reply) => {
                         let refusal = if !v2 {
                             Some("the agent speaks ACP version 1, which takes no message while it works")
+                        } else if self.asking_now().is_some() {
+                            Some("the agent must confirm its mode before the next message")
                         } else if Habits::of(&self.entry).is_goose() && self.begun.is_some_and(|b| b.by_chat) {
                             Some("Goose must confirm approve before the next message")
                         } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
@@ -3294,8 +3332,12 @@ impl Turn {
         if Habits::of(&self.entry).is_goose() && self.begins_in().await != self.begun {
             return true;
         }
-        if !self.row.asks_from_start && self.asks_from_start().await {
-            return true;
+        if !self.row.asks_from_start || self.asking().is_some() {
+            match self.asks_from_start().await {
+                Err(_) => return true,
+                Ok(true) if !self.row.asks_from_start => return true,
+                _ => {}
+            }
         }
         if self.mode_rule.is_none() && self.own_mode.is_none() {
             return false;
@@ -3383,14 +3425,20 @@ impl Turn {
     }
 
     /// Whether the agent's process is to start with what makes it ask.
-    async fn asks_from_start(&self) -> bool {
+    async fn asks_from_start(&self) -> Result<bool, Failure> {
         let (session_id, key) = (&self.req.session_id, &self.entry.key);
-        match Habits::asks_by(&self.entry) {
-            None => false,
+        Ok(match Habits::asks_by(&self.entry) {
+            None if self.asking().is_none() => false,
             // In a chat on anything but Full, where the settings leave the
             // agent's own rules to the chat.
-            Some(AsksBy::Rules) => {
+            None | Some(AsksBy::Rules) => {
                 let chat = self.manager.deciding_mode(session_id).await;
+                if chat.is_none() && self.profile_model.is_some() && self.asking().is_some() {
+                    return Err(Failure::Other(format!(
+                        "{} needs “Permission requests” of ACP agents to follow the chat and a known chat mode to use a gateway model.",
+                        self.entry.name
+                    )));
+                }
                 let setting = self.manager.auto_allow();
                 options::setting_mode(chat, setting, self.row.asks_from_start)
                     .is_some_and(|chat| chat != ChatMode::Full)
@@ -3400,7 +3448,7 @@ impl Turn {
             Some(AsksBy::Extension) => {
                 self.manager.level_now(session_id, key).await != AutoAllow::All
             }
-        }
+        })
     }
 
     /// Why an agent that should ask did not start.
@@ -3422,7 +3470,7 @@ impl Turn {
             if self.fx_gateway() {
                 return !self.manager.fx_manual(&self.req.session_id).await;
             }
-            if self.asks_from_start().await != self.row.asks_from_start
+            if self.asks_from_start().await.ok() != Some(self.row.asks_from_start)
                 || self.begins_in().await != self.begun
             {
                 return true;

@@ -3,10 +3,16 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::profile::{Env, Kind, program};
+use super::profile::{Access, Asking, Env, Kind, program};
 use super::{Model, Speaks, WORD, files};
 
 pub(super) static PROFILE: Kind = Kind {
+    access: Access::Confirm(Asking {
+        mode: "default",
+        args: &["--approval-mode", "default"],
+        variable: None,
+        disable: None,
+    }),
     acp_id: |model| format!("{}({})", model.id, protocol(model.speaks)),
     ..Kind::isolated(
         "qwen",

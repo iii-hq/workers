@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::{AgentEntry, AutoAllow, HARNESS_PREFIX};
+use crate::gateway::profile;
 use crate::habits::{Habits, Modes};
 use crate::host::{
     Host, NOT_DURABLE, private_get, private_restore, private_restore_once, private_set,
@@ -243,6 +244,7 @@ fn view(
     let options = options_in(modes, cache, model);
     let mode = cache.and_then(AgentCache::mode_id);
     let ruled = cache.and_then(|cache| modes.id(cache));
+    let asking = profile::Kind::asking(entry);
     let mut follows = false;
     let options: Vec<Value> = (options.into_iter())
         .map(|option| {
@@ -255,7 +257,8 @@ fn view(
             let start = start
                 .and_then(|start| modes.value(Some(&option), &start))
                 .or_else(|| option.current.clone());
-            let chat = setting_mode(chat, setting, set_before).filter(|_| theirs);
+            let permission = setting_mode(chat, setting, set_before);
+            let chat = permission.filter(|_| theirs);
             let by_chat = chat.and_then(|chat| modes.given(chat, &option, start.as_ref()));
             // On `full` too, where the session is in the mode it started in.
             let manual = modes.given(ChatMode::Manual, &option, start.as_ref());
@@ -269,7 +272,23 @@ fn view(
             };
             let begins = habits.chat_starts_in(chat.filter(|_| at_start), saved);
             follows |= chat.is_some() && at_start;
-            let by_chat = by_chat.or(begins.map(|mode| OptionValue::Text(mode.into())));
+            let confirmed = asking
+                .filter(|_| permission.is_some())
+                .and_then(|ask| {
+                    if ask.disable == Some(option.id.as_str()) {
+                        Some(OptionValue::Bool(false))
+                    } else if is_mode && theirs {
+                        Some(OptionValue::Text(ask.mode.into()))
+                    } else {
+                        None
+                    }
+                })
+                .filter(|value| option.offers(value));
+            follows |= confirmed.is_some();
+            let by_chat = confirmed
+                .filter(|_| permission != Some(ChatMode::Full))
+                .or(by_chat)
+                .or(begins.map(|mode| OptionValue::Text(mode.into())));
             let default = entry.mode.clone().filter(|_| is_mode);
             // The mode this session started in, where it is or goes back to.
             let own = start.filter(|start| theirs && modes.fit(&option) && option.offers(start));
@@ -369,6 +388,11 @@ pub(crate) fn follows_new_chats(
     let ruled = modes.id(cache);
     if entry.mode.is_some() && ruled == cache.mode_id() {
         return false;
+    }
+    if let Some(ask) = profile::Kind::asking(entry) {
+        return cache
+            .mode()
+            .is_some_and(|mode| mode.values.iter().any(|(value, _)| value == ask.mode));
     }
     let options = cache.chat_options();
     let ruled = options

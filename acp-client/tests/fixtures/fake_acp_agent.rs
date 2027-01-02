@@ -7,6 +7,7 @@
 //! `cwd.jsonl` in the same folder, and appends every frame it receives, as one
 //! JSON line, to `FAKE_ACP_LOG`. Every key of the script is optional:
 //!
+//! - `log_args`: log the command line arguments at startup.
 //! - `pi`: a map of pi RPC commands to replies (or lists, as for `answers`).
 //!   Each reply has optional `data`, `error`, `before` and `after` events.
 //! - `stderr`: lines written to stderr at start.
@@ -256,7 +257,7 @@ fn main() {
         joins: Mutex::new(HashMap::new()),
         held: Mutex::new(Vec::new()),
     });
-    if agent.script["pi"].is_object() {
+    if agent.script["pi"].is_object() || agent.script["log_args"] == true {
         agent.log(&json!({"args":args}));
     }
     for line in std::io::stdin().lock().lines() {

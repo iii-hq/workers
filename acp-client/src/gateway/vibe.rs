@@ -3,15 +3,23 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::profile::{Env, Kind, program};
+use super::profile::{Access, Asking, Env, Kind, program};
 use super::{Model, Speaks, WORD, files};
 
-pub(super) static PROFILE: Kind = Kind::isolated(
-    "vibe",
-    |e| program(e, "vibe-acp") && e.args.is_empty(),
-    prepare,
-    launch,
-);
+pub(super) static PROFILE: Kind = Kind {
+    access: Access::Confirm(Asking {
+        mode: "ask",
+        args: &[],
+        variable: Some("VIBE_DEFAULT_APPROVAL_POLICY"),
+        disable: None,
+    }),
+    ..Kind::isolated(
+        "vibe",
+        |e| program(e, "vibe-acp") && e.args.is_empty(),
+        prepare,
+        launch,
+    )
+};
 
 fn launch(env: &mut Env, root: String, _: &Model, _: &str) {
     env.retain(|key, _| !key.to_ascii_uppercase().starts_with("VIBE_"));

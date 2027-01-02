@@ -4,10 +4,16 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::profile::{Env, Kind, program};
+use super::profile::{Access, Asking, Env, Kind, program};
 use super::{Model, Speaks, WORD, files};
 
 pub(super) static PROFILE: Kind = Kind {
+    access: Access::Confirm(Asking {
+        mode: "act",
+        args: &["--auto-approve", "false"],
+        variable: None,
+        disable: Some("auto_approve"),
+    }),
     provider: Some(provider),
     ..Kind::isolated(
         "cline",

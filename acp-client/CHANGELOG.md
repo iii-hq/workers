@@ -9,12 +9,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 - **Agents are told how to write to another conversation's agent**
   (`harness::tell`, `harness::peers`). Needs a harness that has them.
-- **Qwen Code can use gateway models** in chats on Full.
+- **Qwen Code can use gateway models** on Manual, Auto and Full.
 - **Kimi Code can use gateway models** in chats on Full.
-- **Mistral Vibe can use gateway models** in chats on Full.
+- **Mistral Vibe can use gateway models** on Manual, Auto and Full.
 - **Gemini CLI can use gateway models** in chats on Full.
 - **Deleting a chat removes its gateway folders** after the agent stops. Shared profiles stay in place.
-- **Cline can use gateway models** in chats on Full, in a separate profile.
+- **Cline can use gateway models** on Manual, Auto and Full, in a separate profile.
+- **Qwen Code, Mistral Vibe and Cline follow Manual and Auto** with their own models too. Each must confirm its asking mode before every message.
 - **Goose follows Manual and Auto** with `approve` at the start of the
   process and in the session. A card allows one call. Tools you always
   allowed in Goose keep that permission.

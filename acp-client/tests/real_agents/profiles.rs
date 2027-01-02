@@ -105,6 +105,11 @@ async fn gateway_profile() {
     );
     for mode in ["manual", "auto"] {
         real.on(mode);
+        if asking::follows_chat(&agent) {
+            let done = message(&real, mode, "allowed", "chat", false, false).await;
+            assert_eq!(done["status"], "completed", "{done}");
+            continue;
+        }
         let done = message(&real, mode, "blocked", "chat", false, false).await;
         assert_eq!(done["status"], "failed", "{done}");
         assert!(done["reason"].as_str().unwrap().contains("Full"));

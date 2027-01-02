@@ -324,7 +324,7 @@ pub const BUILTINS: &[Builtin] = &[
     row("auggie", "Auggie CLI", "auggie", &["--acp"]),
     row("autohand", "Autohand Code", "autohand", &["--acp"]),
     looked(Asks::Off, shared("bob", "Bob", "bob", &["acp"])),
-    row("cline", "Cline", "cline", &["--acp"]),
+    looked(Asks::Seen, row("cline", "Cline", "cline", &["--acp"])),
     row("codebuddy", "Codebuddy Code", "codebuddy", &["--acp"]),
     Builtin {
         fallback: Some(Fallback {
@@ -407,18 +407,21 @@ pub const BUILTINS: &[Builtin] = &[
     },
     looked(Asks::Off, shared("poolside", "Poolside", "pool", &["acp"])),
     row("qoder", "Qoder CLI", "qodercli", &["--acp"]),
-    row(
-        "qwen",
-        "Qwen Code",
-        "qwen",
-        &["--acp", "--experimental-skills"],
+    looked(
+        Asks::Seen,
+        row(
+            "qwen",
+            "Qwen Code",
+            "qwen",
+            &["--acp", "--experimental-skills"],
+        ),
     ),
     looked(
         Asks::Off,
         shared("sigit", "siGit Code", "sigit", &["--acp"]),
     ),
     row("stakpak", "Stakpak", "stakpak", &["acp"]),
-    row("vibe", "Mistral Vibe", "vibe-acp", &[]),
+    looked(Asks::Seen, row("vibe", "Mistral Vibe", "vibe-acp", &[])),
     Builtin {
         env: &[("VT_ACP_ENABLED", "1"), ("VT_ACP_ZED_ENABLED", "1")],
         asks: Asks::Off,

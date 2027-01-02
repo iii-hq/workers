@@ -27,8 +27,17 @@ pub(super) type Env = BTreeMap<String, String>;
 type Launch = fn(&mut Env, String, &Model, &str);
 type Prepare = fn(&Path, &Env, &str, &[Model]) -> Result<Vec<Model>, String>;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Asking {
+    pub(crate) mode: &'static str,
+    pub(crate) args: &'static [&'static str],
+    pub(crate) variable: Option<&'static str>,
+    pub(crate) disable: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Access {
+    Confirm(Asking),
     Manual,
     Full,
     Any,
@@ -110,6 +119,13 @@ impl Kind {
 
     pub(crate) fn of(entry: &AgentEntry) -> Option<&'static Self> {
         profiles().find(|kind| (kind.matches)(entry))
+    }
+
+    pub(crate) fn asking(entry: &AgentEntry) -> Option<Asking> {
+        match Self::of(entry)?.access {
+            Access::Confirm(ask) => Some(ask),
+            _ => None,
+        }
     }
 
     fn root(&self, options: &ManagerOptions) -> PathBuf {

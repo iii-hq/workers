@@ -2,6 +2,8 @@
 //! OpenCode 2, Kilo, fx, Goose and pi start with the models of a gateway of the person's, and
 //! nothing else about them changes.
 
+#[path = "gateway/asking.rs"]
+mod asking;
 #[path = "gateway/fx.rs"]
 mod fx;
 #[path = "gateway/goose.rs"]
@@ -534,8 +536,8 @@ async fn a_long_wait_ends_the_turn_with_the_gateways_words_and_time() {
 // Explicit Permission requests settings take precedence even in a Full chat.
 #[tokio::test]
 async fn a_full_only_profile_needs_permission_requests_to_follow_the_chat() {
-    let (dir, mut entry) = as_program("cline");
-    entry["name"] = json!("Cline");
+    let (dir, mut entry) = as_program("gemini");
+    entry["name"] = json!("Gemini CLI");
     entry["args"] = json!(["--acp"]);
     let script = json!({"answers":{
         "initialize":{"result":{"protocolVersion":1,"agentCapabilities":{}}},
@@ -555,7 +557,7 @@ async fn a_full_only_profile_needs_permission_requests_to_follow_the_chat() {
     assert_eq!(done["status"], "failed");
     assert_eq!(
         done["reason"],
-        "Cline uses a gateway model only in a chat on Full, and only while “Permission requests” of ACP agents follows the chat."
+        "Gemini CLI uses a gateway model only in a chat on Full, and only while “Permission requests” of ACP agents follows the chat."
     );
     assert!(!profiles.exists());
     assert!(s.log().is_empty());

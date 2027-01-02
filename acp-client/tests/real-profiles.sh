@@ -58,7 +58,7 @@ export REAL_AGENT="$2" TOLD_GATEWAY_KEY=test-gateway-only ACP_TEST_PATIENCE_S=12
 export COPILOT_OFFLINE=true OTEL_SDK_DISABLED=true
 case "${3:-models}" in
   models) cargo test --locked --all-features --test real_agents gateway::profiles::gateway_profile -- --ignored --exact --nocapture ;;
-  ask)
+  ask|ask-and-models)
     [[ $2 != gemini ]]
     export TOLD_MODEL_PORT=18080
     node tests/fixtures/told-model.mjs &
@@ -72,6 +72,10 @@ case "${3:-models}" in
     }
     trap cleanup_model EXIT
     curl -fsS --retry 6 --retry-connrefused "http://127.0.0.1:$TOLD_MODEL_PORT/v1/models" >/dev/null
-    cargo test --locked --all-features --test real_agents gateway::asking:: -- --ignored --nocapture --test-threads 1 ;;
+    filters=(gateway::asking::)
+    if [[ $3 == ask-and-models ]]; then
+      filters+=(gateway::profiles::gateway_profile)
+    fi
+    cargo test --locked --all-features --test real_agents -- --ignored --nocapture --test-threads 1 "${filters[@]}" ;;
   *) exit 2 ;;
 esac
