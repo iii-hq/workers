@@ -300,7 +300,7 @@ impl<'a> ScenarioRunner<'a> {
         let mut active = self.send(services, prepared).await?;
         self.intervene(services, &mut active).await?;
         self.fault(stack, services, prepared, &mut active).await?;
-        self.r#await(services, &mut active).await?;
+        self.r#await(Some(stack), services, &mut active).await?;
         self.collect(services, prepared, &mut active).await?;
         let evidence = self.build_evidence(services, &active, Some(active.send_response.clone()));
         self.verify_evidence(services, &evidence, active.timed_out)

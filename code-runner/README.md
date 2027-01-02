@@ -233,7 +233,8 @@ person's place either: refused are `approval::*`, its reads and events included,
 `harness::on-needs-you` (question cards), `control-plane::*` (the same cards, of every
 conversation), `kanban::question::{on-ask,on-ask-settled}`, `harness::hook::*`,
 `harness::limits::*` (what a conversation asks them about, and what they always
-allow in it), `harness::projects::*`, `harness::chat-settings::set`,
+allow in it), `harness::usage-limits::*` (what a chat does at its usage limit),
+`harness::projects::*`, `harness::chat-settings::set`,
 `harness::filesystem::{grant,revoke}`, `harness::budget::*`, `harness::retry`,
 `provider::claude-code::install*` (it runs Anthropic's installer on their
 computer) and `voice::talk::*` (a call that is charged by the minute). Of `cockpit`, which

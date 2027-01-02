@@ -226,6 +226,8 @@ rules:
   # that name a branch or a stash. All of them are console plumbing a page calls
   # on the person's behalf.
   - '!shell::scm::*'
+  # The console makes a new chat's worktree; an agent runs `git worktree add`.
+  - '!shell::worktree::*'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
@@ -343,6 +345,9 @@ rules:
   # Re-runs a failed turn on another Claude Code account: the person's
   # call from the limit card (chat-projects phase 4).
   - '!harness::retry'
+  # What a chat does at its usage limit (wait, or not) is the person's call;
+  # the change event is delivered by iii.
+  - '!harness::usage-limits::*'
   - '!harness::compact'
   - '!harness::run'
   - '!harness::turn'
@@ -1252,6 +1257,7 @@ rules:
   - '!mesh::configuration-id'
   - '!*::shell::pty::*'
   - '!*::shell::scm::*'
+  - '!*::shell::worktree::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'

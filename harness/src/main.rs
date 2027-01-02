@@ -172,6 +172,9 @@ async fn main() -> Result<()> {
     // jobs', then recover), so that read never misses the not-yet-registered
     // `harness::state::*`.
     harness::state::claim_private_namespace_at_boot(&iii, cfg.session_timeout_ms).await;
+    // Before a Stop or a status asks for them, and before `harness::turn` is there
+    // to end or start a turn of theirs.
+    harness::limit_wait::recover(&deps).await;
     // The shells' background jobs, in their conversations: their notices, and
     // what they answer at boot and on each engine worker change. Before
     // harness::turn, as the turns it releases may start some.
@@ -288,6 +291,9 @@ async fn main() -> Result<()> {
     // or observes its stop instead of wedging the session. One pass after
     // boot, then one per engine worker change plus known-due follow-ups.
     tokio::spawn(harness::inflight::run(deps.clone()));
+    // Chats that wait for their usage limit carry on when it is back, those
+    // whose time came while the harness was down now.
+    tokio::spawn(harness::limit_wait::run(deps.clone()));
     // Compose observers whose operation finished inside their activation window.
     harness::bindings::compose::observe_terminal_operations(&deps);
     // The engine's worker connect/disconnect/announce events: kick the

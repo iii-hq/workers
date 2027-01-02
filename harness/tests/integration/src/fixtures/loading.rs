@@ -145,6 +145,12 @@ pub const GATE_ACTION: &str = "probe::gate";
 /// scenario does not track (a child), where `after_parked` cannot see the park.
 pub const CALL_WHEN_PARKED_ACTION: &str = "probe::call-when-parked";
 
+/// SIGKILL the harness and start a new process `down_ms` later (its payload):
+/// between two turns, where [`FaultKind::HarnessSigkill`] is inside one.
+///
+/// [`FaultKind::HarnessSigkill`]: crate::types::scenario::FaultKind::HarnessSigkill
+pub const RESTART_HARNESS_ACTION: &str = "probe::restart-harness";
+
 /// A function the PROBE (test infra, not a model turn) invokes at a completion
 /// boundary — the seam that lets a scenario trip a state key after the main
 /// turn is idle instead of mid-turn. [`OBSERVE_ACTION`] creates an observer

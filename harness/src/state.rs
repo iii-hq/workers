@@ -985,7 +985,7 @@ async fn claim_private_namespace(iii: &IIIClient, timeout_ms: u64) -> Result<(),
 }
 
 /// Claim the private namespace once at boot, before the first private read
-/// (`delete_session_tree::recover`). Without it that read targets a
+/// (`limit_wait::recover`). Without it that read targets a
 /// `harness::state::*` accessor the state worker has not registered yet: the
 /// engine logs the miss as a `Function not found` ERROR before
 /// [`with_private_namespace`] claims and retries. Best-effort: on failure the
@@ -1034,7 +1034,7 @@ fn is_unregistered_accessor(error: &HarnessError) -> bool {
 /// Every scope the private namespace claims, and so every scope the
 /// `harness::state::*` accessors serve: one list, so the claim and the
 /// routing ([`is_binding_scope`]) cannot drift apart.
-const PRIVATE_SCOPES: [&str; 20] = [
+const PRIVATE_SCOPES: [&str; 21] = [
     crate::ask_store::SCOPE,
     IDEM_SCOPE,
     BINDING_SCOPE,
@@ -1052,6 +1052,8 @@ const PRIVATE_SCOPES: [&str; 20] = [
     // The turn loop is its only writer and the list is re-told to the model,
     // so an agent's public state call must not reach it.
     crate::todo::SCOPE,
+    // A public state write could start a chat the person stopped.
+    crate::limit_wait::SCOPE,
     // A public write could point a key at another chat.
     crate::chat_key::SCOPE,
     crate::chat_key::FINGERPRINT_SCOPE,
@@ -1203,6 +1205,13 @@ pub struct QueuedMessage {
     /// The person said it aloud, in a side chat: what its send said of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// `options.carry_on` of its send, in iii's own loop; another harness's is
+    /// in `turn_opts`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
+    /// When that was asked (epoch ms). Unlike `queued_at` it stays when the queue is reordered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
     pub queued_at: i64,
 }
 
@@ -1926,6 +1935,8 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
+                carry_on_at: None,
                 queued_at: at,
             }
         }
@@ -1970,6 +1981,7 @@ mod tests {
             crate::autocompact::LOG_SCOPE,
             crate::functions::ext_turn::SCOPE,
             crate::todo::SCOPE,
+            crate::limit_wait::SCOPE,
             crate::chat_key::SCOPE,
             crate::chat_key::FINGERPRINT_SCOPE,
             crate::linked_items::standing::SCOPE,
