@@ -4819,7 +4819,7 @@ export function ChatView({
       stop()
       window.clearTimeout(timer)
     }
-  }, [conversation.id])
+  }, [conversation.id, showFind])
   // The pane's commands are the main chat's: a side chat listens by itself.
   const inSideChat = side !== undefined
   useEffect(() => {
@@ -4838,7 +4838,7 @@ export function ChatView({
     }
     view.addEventListener('keydown', onKeyDown)
     return () => view.removeEventListener('keydown', onKeyDown)
-  }, [inSideChat])
+  }, [inSideChat, showFind])
   const readSelection = useCallback(() => {
     const picked = selectionQuote(
       viewRef.current,
@@ -5093,6 +5093,7 @@ export function ChatView({
     showAside,
     askInSideChat,
     conversation.agentProfile?.name,
+    showFind,
   ])
 
   const conversationBodyRef = useRef<HTMLDivElement>(null)

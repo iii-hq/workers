@@ -40,7 +40,10 @@ import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
-import { ChatFind, useFindInChat } from '../components/chat/find/use-find-in-chat'
+import {
+  ChatFind,
+  useFindInChat,
+} from '../components/chat/find/use-find-in-chat'
 import type { ReturnFromFind } from '../components/chat/find/use-find-marks'
 import { MessageList } from '../components/chat/MessageList'
 import { useLoadReadingPlace } from '../components/chat/use-load-reading-place'
