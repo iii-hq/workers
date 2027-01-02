@@ -1,0 +1,19 @@
+fn some_question(): AskQuestion = { header: "Colour", question: "Which colour? For the door.", options: [AskOption { label: "Red" }, AskOption { label: "Blue" }] }
+fn some_ask(q: AskQuestion): Ask = Ask { session_id: "s", question_id: "q", turn_id: "t", questions: [q], about: AskAbout {}, asked_at: 0, state: Open, on_expiry: "block" }
+fn faulty(q: AskQuestion): String = fault_of(AskRequest { questions: [q] }).or("")
+
+test "a question that breaks a rule is refused with the place" {
+  const q = some_question()
+  expect faulty(q) == "" && faulty({ ..q, header: " " }) == "questions[0].header must not be empty"
+  expect faulty({ ..q, options: [AskOption { label: "x".repeat(81) }, AskOption { label: "b" }] }) == "questions[0].options[0].label must be at most 80 characters (got 81)"
+  expect faulty({ ..q, options: [AskOption { label: "a" }, AskOption { label: " a" }] }).contains("unique") && faulty({ ..q, options: [] }).contains("2 to 4")
+  expect fault_of(AskRequest { questions: [q], expires_in_min: Some(1), on_expiry: Some({ answer: "Red" }), about: Some(AskAbout { class: Routine }) }) == None
+}
+test "an answer is one line for each question" {
+  const a = some_ask({ ..some_question(), multi_select: true })
+  const row = Answer { header: "Colour", choices: Some(["Red", "Blue"]), other: Some("none") }
+  expect misanswered(a, [row]) == None && answer_text(a, [row]) == "Colour: Red, Blue, none"
+  expect answer_text(a, [Answer { header: "Colour", skipped: Some(true) }]) == "Colour: (skipped)"
+  expect misanswered(a, []) != None && misanswered(a, [{ ..row, header: "Size" }]) != None && misanswered(a, [Answer { header: "Colour", choice: Some("Green") }]) != None
+  expect misanswered(some_ask(some_question()), [row]) != None
+}

@@ -249,7 +249,7 @@ enum Settling { Settled { card: Ask, words: String? }, Stays(String) }
 fn settle_card(session_id: String, question_id: String, how: (Ask) => Settling): Ask {
   let done: Ask? = None
   let why = ""
-  const t = change(session_id, t => {
+  change(session_id, t => {
     done = None
     const a = t.cards.find(a => a.question_id == question_id) ?> { Some(a) => a, None => { return None } }
     if !is_open(a) { why = over_already(a); return None }

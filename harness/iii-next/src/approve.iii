@@ -30,8 +30,9 @@ fn is_there(c: Call): Bool {
 }
 fn after_call(c: Call, t: Talk, came: Came): Came {
   if hooks_at("post_call").is_empty() { return came }
-  const r = hear("post_call", t, { call: hooked(c), result: { function_call_id: c.id, function_id: c.function_id, content: came.content, is_error: came.is_error, details: came.details } }).input.get("result").or({})
-  return { content: r.get("content").or(came.content), is_error: r.bool_at("is_error").or(came.is_error), details: r.get("details").or(came.details) }
+  const heard = hear("post_call", t, { call: hooked(c), result: { function_call_id: c.id, function_id: c.function_id, content: came.content, is_error: came.is_error, details: came.details } })
+  const r = heard.input.get("result").or({})
+  return { content: r.get("content").or(came.content), is_error: r.bool_at("is_error").or(came.is_error), details: r.get("details").or(came.details), notes: heard.notes }
 }
 
 // The limits that ask.

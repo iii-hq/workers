@@ -77,5 +77,6 @@ fn closed(how: How): Came = how ?> {
   Stopped => failed("cancelled: stopped by the user; the call may have run", "cancelled")
 }
 fn write_result(t: Talk, c: Call, came: Came) {
-  add_message(t.session_id, result_id(t.turn_id, c.id), { role: "function_result", function_call_id: c.id, function_id: c.function_id, content: came.content, details: came.details, is_error: came.is_error, timestamp: now() }, { turn_id: t.turn_id, step: t.step })
+  const origin: Json = { turn_id: t.turn_id, step: t.step }
+  add_message(t.session_id, result_id(t.turn_id, c.id), { role: "function_result", function_call_id: c.id, function_id: c.function_id, content: came.content, details: came.details, is_error: came.is_error, timestamp: now() }, origin.over(came.notes.or({})))
 }

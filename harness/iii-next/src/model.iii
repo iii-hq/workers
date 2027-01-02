@@ -5,7 +5,7 @@ enum Word { Answered { id: String, came: Came }, Waits { call: Call, hold: Hold,
 fn words_for(turn_id: String): Mailbox<Word> = mailbox("turn ${turn_id}")
 
 type Frame = { "type": String, partial: Json?, delta: String?, message: Json?, error: Json?, .. }
-type Request = { model: String, provider: String?, system_prompt: String, messages: Json[], tools: Json[] }
+type Request = { model: String, provider: String?, system_prompt: String, messages: Json[], tools: Json[], notes: Json? }
 /// How a reply ended. `calls` is what the model wants called.
 type Reply = { calls: Call[], text: String, failure: TurnFailure?, message: Json? }
 
@@ -88,7 +88,8 @@ fn origin_of(t: Talk, r: Request): Json {
   const system: Json = r.system_prompt
   const tools: Json = r.tools
   const messages: Json = r.messages
-  return { turn_id: t.turn_id, step: t.step, build: embed("dist/commit.txt"), req: { system_sha: digest(system), tools_sha: digest(tools), messages_sha: digest(messages), n: r.messages.len() } }
+  const origin: Json = { turn_id: t.turn_id, step: t.step, build: embed("dist/commit.txt"), req: { system_sha: digest(system), tools_sha: digest(tools), messages_sha: digest(messages), n: r.messages.len() } }
+  return origin.over(r.notes.or({}))
 }
 fn digest(j: Json): String = j.canonical().sha256().hex()
 fn write_reply(session_id: String, entry_id: String, what: Json) {
