@@ -17,6 +17,7 @@ use crate::probe::{ProbeTimings, probe};
 
 pub(super) type Env = BTreeMap<String, String>;
 
+type Launch = fn(&mut Env, String, &Model, &str);
 type Prepare = fn(&Path, &Env, &str, &[Model]) -> Result<Vec<Model>, String>;
 
 #[derive(PartialEq, Eq)]
@@ -44,7 +45,8 @@ pub(crate) struct Kind {
     pub(crate) name: &'static str,
     pub(super) matches: fn(&AgentEntry) -> bool,
     pub(super) prepare: Prepare,
-    pub(super) launch: fn(&mut Env, String, &Model, &str),
+    pub(super) launch: Launch,
+    pub(super) acp_id: fn(&Model) -> String,
     /// None when the agent lists all models together.
     pub(super) provider: Option<fn(Speaks) -> &'static str>,
     /// An independent profile can open without a provider in the ordinary one.
@@ -57,9 +59,35 @@ pub(crate) struct Kind {
     pub(super) per_chat: bool,
 }
 
-const PROFILES: &[&Kind] = &[&cline::PROFILE, &fx::PROFILE, &goose::PROFILE];
+const PROFILES: &[&Kind] = &[
+    &super::qwen::PROFILE,
+    &cline::PROFILE,
+    &fx::PROFILE,
+    &goose::PROFILE,
+];
 
 impl Kind {
+    pub(super) const fn isolated(
+        name: &'static str,
+        matches: fn(&AgentEntry) -> bool,
+        prepare: Prepare,
+        launch: Launch,
+    ) -> Self {
+        Self {
+            name,
+            matches,
+            prepare,
+            launch,
+            acp_id: |m| m.id.clone(),
+            provider: None,
+            temporary_probe: true,
+            check_efforts: true,
+            mode_env: None,
+            access: Access::Full,
+            per_chat: true,
+        }
+    }
+
     pub(crate) fn of(entry: &AgentEntry) -> Option<&'static Self> {
         PROFILES.iter().copied().find(|kind| (kind.matches)(entry))
     }
@@ -102,8 +130,9 @@ pub(crate) fn picked(model: &str) -> Option<&str> {
     model.strip_prefix(PROVIDER)?.strip_prefix('/')
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Selection {
+    pub(crate) acp_id: String,
     pub(crate) provider: Option<&'static str>,
     pub(crate) sees: bool,
 }
@@ -166,7 +195,10 @@ impl Offer {
         env.insert(WORD.into(), pass.word.clone());
         (kind.launch)(env, path, model, self.relay.url());
         let mut handed = super::handed(pass, None, &[]);
-        handed.windows = models.iter().map(|m| (m.id.clone(), m.window)).collect();
+        handed.windows = models
+            .iter()
+            .map(|m| ((kind.acp_id)(m), m.window))
+            .collect();
         handed.profile_providers = models
             .iter()
             .filter(|m| !kind.per_chat || m.id == model.id)
@@ -174,6 +206,7 @@ impl Offer {
                 (
                     m.id.clone(),
                     Selection {
+                        acp_id: (kind.acp_id)(m),
                         provider: kind.provider(m.speaks),
                         sees: m.sees,
                     },
@@ -252,7 +285,7 @@ impl Offer {
                 .find(|m| includes(m))
                 .expect("the selected provider has a model");
             if cache.status != ProbeStatus::Ready
-                || !selected(&cache, kind.provider(first.speaks), &first.id)
+                || !selected(&cache, kind.provider(first.speaks), &(kind.acp_id)(first))
             {
                 tracing::warn!(?speaks, "The agent did not take the gateway connection");
                 continue;
@@ -260,12 +293,13 @@ impl Offer {
             let took = cache.model().map(|m| m.values).unwrap_or_default();
             let mut omitted = 0;
             for mut model in models.into_iter().filter(includes) {
-                if took.iter().any(|(id, _)| id == &model.id) {
+                let acp_id = (kind.acp_id)(&model);
+                if took.iter().any(|(id, _)| id == &acp_id) {
                     if kind.per_chat {
                         model.sees &= cache.caps.prompt_image;
                     }
                     if kind.check_efforts {
-                        let levels = cache.in_model(&model.id).effort();
+                        let levels = cache.in_model(&acp_id).effort();
                         model.efforts.retain(|level| {
                             levels
                                 .as_ref()

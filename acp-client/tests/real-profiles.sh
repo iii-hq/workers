@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 export III_URL=ws://127.0.0.1:9 III_ENGINE_WS_URL=ws://127.0.0.1:9 III_ENGINE_URL=ws://127.0.0.1:9
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 case "$2" in
+  qwen) package=@qwen-code/qwen-code version=0.31.1 ;;
   cline) package=cline version=3.0.77 ;;
   *) exit 2 ;;
 esac

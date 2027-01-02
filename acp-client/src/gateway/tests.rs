@@ -40,7 +40,7 @@ fn lists() -> (Value, Value, Value) {
     (models, own, shown)
 }
 
-fn all() -> Vec<Model> {
+pub(super) fn all() -> Vec<Model> {
     let (codex, grok, claude) = lists();
     let rows = |list: &Value, key: &str| list[key].as_array().unwrap().clone();
     read(

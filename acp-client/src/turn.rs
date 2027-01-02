@@ -581,8 +581,8 @@ impl Turn {
             {
                 return Err(Failure::Other(crate::gateway::fx::MANUAL.into()));
             }
-            let provider = Self::profile_selection(live, id)?.provider;
-            if !crate::gateway::profile::selected(&live.values, provider, id) {
+            let picked = Self::profile_selection(live, id)?;
+            if !crate::gateway::profile::selected(&live.values, picked.provider, &picked.acp_id) {
                 return Err(Failure::Other(
                     "The agent did not select the requested gateway model.".into(),
                 ));
@@ -1539,10 +1539,10 @@ impl Turn {
     /// opened is not the agent's own change.
     async fn apply(&mut self, live: &mut Live, started: bool) -> Result<(), Failure> {
         self.read_queued(live, started).await;
-        let model = self
-            .profile_model
-            .clone()
-            .or_else(|| self.req.model.clone());
+        let model = match &self.profile_model {
+            Some(id) => Some(Self::profile_selection(live, id)?.acp_id),
+            None => self.req.model.clone(),
+        };
         let habits = Habits::of(&self.entry);
         if habits.modes.mode_is_other {
             // Before the model: switching the agent sets that agent's own.
@@ -1612,7 +1612,7 @@ impl Turn {
         live.gateway
             .as_ref()
             .and_then(|given| given.profile_providers.get(id))
-            .copied()
+            .cloned()
             .ok_or_else(|| Failure::Other("The agent was not given that gateway model.".into()))
     }
 

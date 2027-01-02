@@ -17,6 +17,7 @@ pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
     matches: |entry| crate::habits::Habits::of(entry).is_goose() && entry.args == ["acp"],
     prepare,
     launch,
+    acp_id: |m| m.id.clone(),
     provider: Some(provider),
     temporary_probe: true,
     check_efforts: true,

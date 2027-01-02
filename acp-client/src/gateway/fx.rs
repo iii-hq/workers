@@ -29,6 +29,7 @@ pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
     matches: crate::habits::Habits::fx_acp,
     prepare,
     launch,
+    acp_id: |m| m.id.clone(),
     provider: Some(provider),
     temporary_probe: false,
     check_efforts: false,

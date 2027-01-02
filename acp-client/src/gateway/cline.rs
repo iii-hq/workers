@@ -4,20 +4,17 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::profile::{Access, Env, Kind, program};
+use super::profile::{Env, Kind, program};
 use super::{Model, Speaks, WORD, files};
 
 pub(super) static PROFILE: Kind = Kind {
-    name: "cline",
-    matches: |entry| program(entry, "cline") && entry.args == ["--acp"],
-    prepare,
-    launch,
     provider: Some(provider),
-    temporary_probe: true,
-    check_efforts: true,
-    mode_env: None,
-    access: Access::Full,
-    per_chat: true,
+    ..Kind::isolated(
+        "cline",
+        |entry| program(entry, "cline") && entry.args == ["--acp"],
+        prepare,
+        launch,
+    )
 };
 
 fn provider(speaks: Speaks) -> &'static str {

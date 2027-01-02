@@ -30,6 +30,7 @@ mod kilo;
 pub(crate) mod opencode;
 pub(crate) mod pi;
 pub(crate) mod profile;
+mod qwen;
 mod relay;
 
 use relay::{Pass, Relay};
