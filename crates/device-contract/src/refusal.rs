@@ -68,15 +68,21 @@ impl FunctionSpec {
             }
             _ => (None, words),
         };
-        if words.is_empty() || words.starts_with(char::is_whitespace) || words.contains("retry_after_ms") {
+        if words.is_empty()
+            || words.starts_with(char::is_whitespace)
+            || words.contains("retry_after_ms")
+        {
             return None;
         }
         let message = words.to_owned();
         Some(match code {
             Refusal::NotAllowedYet => ReadRefusal::Delay(CaptureDelay::NotAllowedYet {
-                message, retry_after_ms,
+                message,
+                retry_after_ms,
             }),
-            Refusal::WaitsForPerson => ReadRefusal::Waiting(CaptureWait::WaitsForPerson { message }),
+            Refusal::WaitsForPerson => {
+                ReadRefusal::Waiting(CaptureWait::WaitsForPerson { message })
+            }
             _ => ReadRefusal::Other { code, message },
         })
     }

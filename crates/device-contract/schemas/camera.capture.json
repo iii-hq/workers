@@ -11,7 +11,10 @@
     "NOT_ALLOWED_YET",
     "WAITS_FOR_PERSON"
   ],
-  "error_schemas": {
+  "function_id": "camera::capture",
+  "observable": false,
+  "private": false,
+  "read_error_schemas": {
     "NOT_ALLOWED_YET": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "description": "A limit the person set for all callers together. Count only pictures that left the device or may have left it, including a lost PUT answer.",
@@ -71,9 +74,6 @@
       "title": "CaptureWait"
     }
   },
-  "function_id": "camera::capture",
-  "observable": false,
-  "private": false,
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
@@ -172,7 +172,7 @@
             "$ref": "#/definitions/Camera"
           }
         ],
-        "description": "Left out, or when `back` has no match, use the first connected camera in the order set on the device. An unmatched `front` has no fallback."
+        "description": "Left out, use the first connected camera in the order set on the device. Never substitute another camera for `front` or `back`. Without a match, try the next choice or give NOT_AVAILABLE."
       },
       "include_location": {
         "default": false,
@@ -350,5 +350,26 @@
     },
     "title": "Capture"
   },
-  "title": "Take a photo"
+  "title": "Take a photo",
+  "wire_error_schema": {
+    "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+    "not": {
+      "required": [
+        "retry_after_ms"
+      ]
+    },
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  }
 }

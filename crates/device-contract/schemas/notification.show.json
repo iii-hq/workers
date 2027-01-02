@@ -73,5 +73,26 @@
     "title": "Shown",
     "type": "object"
   },
-  "title": "Show a notification"
+  "title": "Show a notification",
+  "wire_error_schema": {
+    "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+    "not": {
+      "required": [
+        "retry_after_ms"
+      ]
+    },
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  }
 }
