@@ -4,9 +4,11 @@ use serde_json::{Value, json};
 
 use crate::client::DEFAULT_CALL_TIMEOUT_MS;
 use crate::deadline::Deadline;
+use crate::discovery;
 use crate::probe::latest_terminal_observation;
 use crate::runtime::{RunError, RunPhase};
 use crate::services::RunServices;
+use crate::stack::Stack;
 
 use super::super::runner::ScenarioRunner;
 use super::super::state::ActiveTurn;
@@ -16,6 +18,8 @@ const FINAL_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 impl ScenarioRunner<'_> {
     pub(in crate::scenario) async fn r#await(
         &mut self,
+        // `None` in a playground, whose processes are not the scenario's to kill.
+        mut stack: Option<&mut Stack>,
         services: &RunServices,
         active: &mut ActiveTurn,
     ) -> Result<(), RunError> {
@@ -42,7 +46,7 @@ impl ScenarioRunner<'_> {
         if !self.fixture.probe_actions.is_empty() {
             let mut actions = self.fixture.probe_actions.clone();
             actions.sort_by_key(|a| a.after_turns);
-            for action in actions {
+            for (place, action) in actions.iter().enumerate() {
                 let boundary = match action.after_parked {
                     Some(parked) => {
                         services
@@ -89,7 +93,44 @@ impl ScenarioRunner<'_> {
                         error,
                     ));
                 }
-                self.fire_probe_action(services, &action, deadline).await?;
+                if action.function_id == crate::fixtures::RESTART_HARNESS_ACTION {
+                    let stack = stack.as_deref_mut().ok_or_else(|| {
+                        let error = anyhow::anyhow!("the scenario restarts the harness");
+                        RunError::runner(phase, "a playground keeps its harness", error)
+                    })?;
+                    let down_ms = action.payload["down_ms"].as_u64().unwrap_or_default();
+                    // A turn tells of its end before its step is over: killed in
+                    // between, the step never says in the traces how it ended.
+                    crate::trace_evidence::collect_for_sessions(
+                        services.client(),
+                        services.probe(),
+                        std::slice::from_ref(&self.session_id),
+                        action.after_turns,
+                        action.after_turns + action.after_parked.unwrap_or_default(),
+                        active.trace_generation,
+                        None,
+                        deadline,
+                    )
+                    .await
+                    .map_err(|error| {
+                        RunError::runner(phase, "wait for the end of the last step", error)
+                    })?;
+                    self.restart_harness(stack, services, active, down_ms)
+                        .await?;
+                    // It registers its functions one by one.
+                    let next: Vec<&str> = actions[place + 1..]
+                        .iter()
+                        .map(|action| action.function_id.as_str())
+                        .filter(|id| id.starts_with("harness::"))
+                        .collect();
+                    discovery::wait_for_functions(services.client(), &next, deadline)
+                        .await
+                        .map_err(|error| {
+                            RunError::runner(phase, "wait for the restarted harness", error)
+                        })?;
+                    continue;
+                }
+                self.fire_probe_action(services, action, deadline).await?;
             }
         }
 

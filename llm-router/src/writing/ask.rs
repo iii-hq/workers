@@ -1,4 +1,4 @@
-//! One text from the first model that can write it.
+//! One answer from the first model that can give it.
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -32,22 +32,23 @@ pub struct Ask {
 }
 
 #[derive(Debug)]
-pub struct Written {
-    pub text: String,
+pub struct Written<T> {
+    /// What `read` found in the model's answer.
+    pub answer: T,
     /// The model that wrote it, as `provider::model`.
     pub model: String,
     pub usage: Option<Usage>,
 }
 
-/// Ask the models in order until `read` finds a text in an answer.
-pub async fn write(
+/// Ask the models in order until `read` finds what was asked for in an answer.
+pub async fn write<T>(
     router: &impl Router,
     rules: &Rules,
     small_models: &[String],
     ask: &Ask,
-    read: impl Fn(&str) -> Option<String> + Send + Sync,
+    read: impl Fn(&str) -> Option<T> + Send + Sync,
     now_ms: i64,
-) -> Result<Written, WritingError> {
+) -> Result<Written<T>, WritingError> {
     let deadline = Instant::now() + TOTAL;
     let (providers, models) = lists(router).await;
     let mut failures: Vec<String> = Vec::new();
@@ -67,9 +68,9 @@ pub async fn write(
     {
         let payload = completion(ask, rules.thinking, &candidate, now_ms);
         match ask_one(router, &candidate, payload, deadline, &read, &mut usage).await {
-            Ok(text) => {
+            Ok(answer) => {
                 return Ok(Written {
-                    text,
+                    answer,
                     model: candidate.to_string(),
                     usage: usage.reported(),
                 });
@@ -154,14 +155,14 @@ enum Failed {
     Answer(String),
 }
 
-async fn ask_one(
+async fn ask_one<T>(
     router: &impl Router,
     candidate: &Candidate,
     payload: Value,
     deadline: Instant,
-    read: &(impl Fn(&str) -> Option<String> + Send + Sync),
+    read: &(impl Fn(&str) -> Option<T> + Send + Sync),
     usage: &mut Usage,
-) -> Result<String, Failed> {
+) -> Result<T, Failed> {
     let mut last = String::new();
     for attempt in 1..=MAX_ANSWERS {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -178,8 +179,8 @@ async fn ask_one(
             return Err(Failed::Call(format!("the provider failed ({kind})")));
         }
         let answered = answer_text(message);
-        if let Some(text) = read(&answered) {
-            return Ok(text);
+        if let Some(found) = read(&answered) {
+            return Ok(found);
         }
         if stop == "length" {
             // It would run out again, but another model may not.

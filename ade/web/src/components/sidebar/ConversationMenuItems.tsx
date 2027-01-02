@@ -1,4 +1,4 @@
-import { FolderInput, Pencil, Pin, PinOff, Trash2 } from '@iii-workers/icons'
+import { FolderInput, Pencil, Pin, PinOff, Trash2, X } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
@@ -27,6 +27,7 @@ interface ConversationMenuItemsProps {
   move?: ArrangeActions['move']
   archived?: boolean
   onToggleArchive?: () => void
+  onDiscardDraft?: (keyboard: boolean) => void
   /** Absent: the menu has no Delete. */
   onRemove?: () => void
   /** What only this place adds, after the details. */
@@ -44,6 +45,7 @@ export function ConversationMenuItems({
   move,
   archived,
   onToggleArchive,
+  onDiscardDraft,
   onRemove,
   children,
 }: ConversationMenuItemsProps) {
@@ -95,14 +97,20 @@ export function ConversationMenuItems({
         archived={archived}
         onToggleArchive={onToggleArchive}
       />
+      {onDiscardDraft || onRemove ? (
+        <DropdownMenuSeparator className="my-1.5" />
+      ) : null}
+      {onDiscardDraft ? (
+        <ChatMenuItem onClick={(event) => onDiscardDraft(event.detail === 0)}>
+          <X aria-hidden />
+          Discard draft
+        </ChatMenuItem>
+      ) : null}
       {onRemove ? (
-        <>
-          <DropdownMenuSeparator className="my-1.5" />
-          <ChatMenuItem variant="destructive" onClick={onRemove}>
-            <Trash2 aria-hidden />
-            Delete
-          </ChatMenuItem>
-        </>
+        <ChatMenuItem variant="destructive" onClick={onRemove}>
+          <Trash2 aria-hidden />
+          Delete
+        </ChatMenuItem>
       ) : null}
     </>
   )
