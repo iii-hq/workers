@@ -3283,7 +3283,8 @@ impl Worker {
     /// session sits idle, and so does one the worker did not press Enter for
     /// (`entered`): a screen that opens then is the person's at the terminal.
     /// A message that is no command is followed only then: when the transcript
-    /// does not show it, the person cleared it, and the Chat says it is lost.
+    /// does not show it, the person cleared it, and the Chat says it is lost. So
+    /// it does of a command that still stands in the prompt without its Enter.
     fn watch_slash(self: &Arc<Self>, id: &str, turn_id: &str, entered: bool) {
         let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
@@ -3325,7 +3326,18 @@ impl Worker {
                 // On two looks in a row: one may catch a dialog that just closed.
                 let was_idle = std::mem::replace(&mut idle, pane::idle_screen(&capture));
                 if now_ms() - started > SLASH_GRACE_MS && was_idle && idle {
-                    if !slash {
+                    // A command that nobody sent still stands there, as far as
+                    // anybody can see.
+                    let stands = || {
+                        me.pane(&id).is_some_and(|pane| {
+                            let found = |s: &mut Sess| {
+                                let texts = &s.typed.as_ref()?.texts;
+                                pane.find(texts, s.pasted)
+                            };
+                            pane.draft().is_none() || me.with(&id, found).flatten().is_some()
+                        })
+                    };
+                    if !slash || !entered && stands() {
                         me.notice(&id, crate::cli::steer::LOST).await;
                     }
                     me.end_turn_of(&id, Some(&turn_id), "completed", json!({}), false)

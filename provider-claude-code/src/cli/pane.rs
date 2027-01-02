@@ -33,7 +33,8 @@ const UNDRAWN: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 15 });
 pub enum Entered {
     Pressed,
     /// Not pressed: somebody at the terminal sent the text, or cleared it, and
-    /// their own words stand there.
+    /// their own words stand there. Or the prompt is not drawn again after a
+    /// dialog, and nobody can say what stands there.
     Theirs,
     /// Not even pasted: the person's words stand in the prompt, which the Enter
     /// would send with it ([`Pane::keeps_words`]).
@@ -264,11 +265,12 @@ impl Pane {
         }
         if waited && draft.is_none() {
             // Nobody can say whether it stands there alone, or went already: no
-            // Enter, and no key that erases.
+            // Enter, and no key that erases. The next one is not typed behind it.
             if stopped() {
                 self.leave(text);
                 return Ok(Entered::Stopped);
             }
+            self.kept.store(true, Ordering::SeqCst);
             return Ok(Entered::Theirs);
         }
         if stopped() {

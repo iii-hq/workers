@@ -560,6 +560,7 @@ impl Rig {
             pane.draft().is_some_and(|draft| draft.is_empty())
         })
         .await;
+        crate::cli::worker::tests_support::record_calls(&self.w);
         self.start(message).await;
         self.until("not asked", |_| pane.screen().contains("tab to amend"))
             .await;
@@ -568,11 +569,14 @@ impl Rig {
         self.until("still asked", |_| !pane.screen().contains("tab to amend"))
             .await;
         self.until("not drawn", |_| pane.draft().is_some()).await;
-        sleep_ms(500).await;
+        // The turn ends by itself, and the Chat says that it did not go.
+        self.stopped().await;
         assert_eq!(
             (self.read("box"), self.sent(), self.read("answered")),
             (stands.into(), vec!["first".into()], String::new())
         );
+        let said = crate::cli::worker::tests_support::notices(&self.w);
+        assert_eq!(said, [crate::cli::steer::LOST]);
     }
 
     /// Why each turn that failed did, and whether its message can be sent again.
@@ -1084,20 +1088,42 @@ async fn a_message_in_a_prompt_that_stays_away_gets_no_enter() {
     let mut rig = Rig::new();
     // The text has settled before the dialog goes.
     rig.comes_over("second", "second", 500).await;
-    rig.w.end_turn("c1", "failed", json!({}), false).await;
     rig.start("third").await;
     rig.until("not sent", |rig| rig.sent().len() == 2).await;
     assert_eq!(rig.sent(), ["first", "third"]);
 }
 
+// Prevents: a command that got no Enter, said to be done with nothing said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_in_a_prompt_that_stays_away_is_said_to_be_lost() {
+    let mut rig = Rig::new();
+    rig.comes_over("/review now", "/review now", 500).await;
+}
+
 // Prevents: the same Enter after a dialog that was gone again before the text
-// had settled.
+// had settled; or the next message glued to a long one that nobody can tell
+// from a paste of the person's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nor_in_a_prompt_that_stays_away_after_a_short_dialog() {
     let mut rig = Rig::new();
     let long = long();
     rig.comes_over(&long, "[Pasted text #1 +4 lines]", 200)
         .await;
+    rig.start("third").await;
+    rig.until("says nothing", |rig| !rig.failed().is_empty())
+        .await;
+    let why = crate::cli::turns::THEIR_WORDS;
+    assert_eq!(rig.failed(), [json!([true, why])]);
+    assert_eq!(rig.sent(), ["first"]);
+    // The person clears it.
+    let pane = rig.w.pane("c1").unwrap();
+    pane.write(&[0x7f]).unwrap();
+    rig.until("not cleared", |_| {
+        pane.draft().is_some_and(|d| d.is_empty())
+    })
+    .await;
+    rig.send("fourth").await;
+    assert_eq!(rig.sent(), ["first", "fourth"]);
 }
 
 // Prevents: a message typed where nobody can say what stands there, or the next

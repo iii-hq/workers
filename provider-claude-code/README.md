@@ -369,9 +369,11 @@ What the Chat gets:
   the prompt once the dialog is gone: its turn fails and says why, and so does a
   later one's, or a retry's, while those words stand there. The worker waits up to
   15 seconds for Claude Code to draw the prompt again; if it doesn't, the message
-  is not typed either, and one that stands there already gets no Enter. For one
-  sent into a turn, the Chat says why. With no such message before it, one that
-  waited only in the harness's queue is typed behind a draft of theirs.
+  is not typed either. One that stands there already gets no Enter: the Chat says
+  that it did not reach Claude Code, and the next message goes alone, or is kept
+  back while a long one stands there. For one sent into a turn, the Chat says why.
+  With no such message before it, one that waited only in the harness's queue is
+  typed behind a draft of theirs.
 - **Stop** presses Escape. A message stopped before Claude answered anything
   is put back in the prompt by Claude Code, and so is a `!` command that was not
   over. The Chat keeps it as sent, so the worker erases it there, and the next
