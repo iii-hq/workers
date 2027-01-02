@@ -166,6 +166,9 @@ where
     .description(description)
 }
 
+// The chat's title and the question the person answered stay out of observers' copies.
+const UNOBSERVED: [&str; 2] = [CONFIRM_MOVE_ID, CONFIRMED_MOVE_ID];
+
 /// Register one typed handler under `id`.
 fn register<Req, Resp, F, Fut>(
     iii: &Arc<IIIClient>,
@@ -179,7 +182,8 @@ fn register<Req, Resp, F, Fut>(
     F: Fn(Arc<Deps>, Req) -> Fut + Send + Sync + Clone + 'static,
     Fut: Future<Output = Result<Resp, ApprovalError>> + Send + 'static,
 {
-    iii.register_function(id, registration(deps, description, handler));
+    let function = registration(deps, description, handler).observable(!UNOBSERVED.contains(&id));
+    iii.register_function(id, function);
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
@@ -417,7 +421,31 @@ pub fn event_catalog() -> Vec<FunctionSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_namespace;
+    use std::time::Duration;
+
+    use iii_sdk::{Source, errors::Error};
+
+    use super::{CONFIRM_MOVE_ID, CONFIRMED_MOVE_ID, validate_namespace};
+    use crate::testkit::{BootOpts, with_stack};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn neither_side_of_a_move_confirmation_can_be_observed() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for id in [CONFIRM_MOVE_ID, CONFIRMED_MOVE_ID] {
+                let observer = stack
+                    .iii
+                    .observe(Source::function(id), "recorder::on_created");
+                let result = tokio::time::timeout(Duration::from_secs(10), observer.ready())
+                    .await
+                    .expect("the engine answered the observer");
+                assert!(
+                    matches!(&result, Err(Error::Remote { code, .. }) if code == "NOT_OBSERVABLE"),
+                    "{id}: {result:?}"
+                );
+            }
+        })
+        .await;
+    }
 
     #[test]
     fn a_blank_namespace_is_rejected() {
