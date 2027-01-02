@@ -266,6 +266,8 @@
   when it is in a group of calls. While that row waits for no answer, because it is a message, a
   group's header or an answered call, they are off: click or focus the waiting call first. When you
   used no row yet, they answer the only waiting call.
+- **On a phone, an address opens its page in front.** `#/workers` opened the page beside the chat and
+  left the chat on screen. A page an agent opens beside the chat still leaves the chat on screen.
 - "Next message" and "Previous message" reach every call of a group. They stopped at its first one.
   "Expand or collapse" and "Copy" act on the call in focus, not on the first of its group.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the

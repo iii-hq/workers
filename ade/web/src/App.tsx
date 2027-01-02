@@ -549,7 +549,7 @@ export function App({
     else openSettings()
   }, [view, openSettings, requestCloseSettings])
   // ── Deep links ──
-  // `#/workers` (and `#/chat` / `#/traces-v2`, legacy aliases of traces) are
+  // `#/workers` (and the old `#/chat` and `#/traces-v2`) are
   // one-shot commands, never state: open the screen with the same placement
   // as an agent's ade::workspace::open and a worker's panel-open (reuse
   // the tab showing it, else beside chat, else a fresh tab), then drop the
@@ -564,12 +564,12 @@ export function App({
       const screen = deepLinkScreen(window.location.hash)
       if (screen === null) return
       replaceHash('#/')
-      workspaceRef.current.openScreen(screen)
+      openWorkspaceScreen(screen)
     }
     consume()
     window.addEventListener('hashchange', consume)
     return () => window.removeEventListener('hashchange', consume)
-  }, [layoutSource])
+  }, [layoutSource, openWorkspaceScreen])
 
   const paletteWorkspace = useMemo(
     (): PaletteWorkspace => ({
