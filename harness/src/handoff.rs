@@ -10,7 +10,6 @@ use serde_json::Value;
 use crate::clients::session::LoadedEntry;
 use crate::context_items::{AGENT_CALLS, call_target};
 use crate::deps::Deps;
-use crate::description::SET_DESCRIPTION_ID;
 use crate::error::HarnessError;
 use crate::functions::pending_handover::EarlierCount;
 use crate::types::attachment_names::{FileNames, Reader, listed};
@@ -420,7 +419,7 @@ fn value(text: &str) -> String {
 
 /// An id or a name in a line of its own item.
 fn on_a_line(name: &str) -> String {
-    crate::description::one_line(name, INPUT_CAP)
+    crate::text::one_line(name, INPUT_CAP)
 }
 
 /// The entries before `before_entry_id` (the whole path when it is not on
@@ -617,7 +616,8 @@ fn items(
                     // iii's own agent may call through a wrapper, or by the
                     // name a model's API takes.
                     let (target, arguments) = call_target(function_id, arguments);
-                    if is_function(&target, SET_DESCRIPTION_ID) {
+                    // Older chats still have calls that only set their description.
+                    if is_function(&target, "harness::set-description") {
                         continue;
                     }
                     let (kind, body) = if is_function(&target, ASK_FUNCTION) {

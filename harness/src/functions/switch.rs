@@ -248,7 +248,7 @@ async fn call_release(
             reason: answer["reason"].as_str().unwrap_or("turn").to_string(),
             what: answer["what"]
                 .as_str()
-                .map(|what| crate::description::one_line(what, WHAT_MAX))
+                .map(|what| crate::text::one_line(what, WHAT_MAX))
                 .filter(|what| !what.is_empty()),
         })),
         Ok(Ok(answer)) => Err(format!("it answered {answer}")),

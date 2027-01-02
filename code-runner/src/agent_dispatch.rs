@@ -15,6 +15,18 @@ const SECRETS_READS: &[&str] = &[
     "secrets::detect",
 ];
 
+/// The `secrets::` name in `function_id`, without the machine that stands in
+/// front of one, as the harness reads it.
+fn secrets_name(function_id: &str) -> Option<&str> {
+    let behind = || Some(function_id.find("::secrets::")? + 2);
+    let at = if function_id.starts_with("secrets::") {
+        0
+    } else {
+        behind()?
+    };
+    Some(&function_id[at..])
+}
+
 /// The session-manager's reads. The rest write any conversation by its id: its
 /// messages and call results, the project it is in, whether it exists; and
 /// `session::store::*` goes past the session-manager's own checks.
@@ -77,8 +89,24 @@ const IIICLOUD_PERSONS: &[&str] = &[
     "iii-cloud::native-ui",
 ];
 
-/// What only the person's app or home itself calls in the home worker, beside
-/// all of `home::chat::*` and `home::state::*`.
+/// What a guest may call and observe of `cockpit`, which shows and arranges the
+/// iii app: one that is added there is the person's, or an agent's in its own
+/// name, until it is here.
+const COCKPIT_GUESTS: &[&str] = &[
+    "cockpit::dashboard::get",
+    "cockpit::dashboard::look",
+    "cockpit::dashboard::widgets",
+    "cockpit::dashboard::apply",
+    "cockpit::dashboard::undo",
+    "cockpit::dashboard::show",
+    "cockpit::dashboard::on-changed",
+    "cockpit::dashboard::on-show",
+    "cockpit::context::get",
+    "cockpit::context::on-changed",
+];
+
+/// What only the person's app or the worker itself calls of the Dashboard by its
+/// names of before, beside all of `home::chat::*` and `home::state::*`.
 const HOME_PERSONS: &[&str] = &[
     "home::import",
     "home::here",
@@ -139,6 +167,8 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::child-report",
     "harness::observer::deliver",
     "harness::agent-named",
+    "harness::regenerate-title",
+    "harness::context-widgets",
 ];
 
 /// They use, hand out or replace a stored credential for whoever calls.
@@ -187,11 +217,11 @@ const CALL_FOR_THE_CALLER: &[&str] = &[
     "bridge.invoke_async",
     // An MCP client's request, whose tools call any function.
     "mcp-server::handler",
+    // A call made on opengantry's governed port.
+    "gantry::middleware",
     // Its code has an engine connection of its own.
     "sandbox-code-runner::run",
     "sandbox-code-runner::register_function",
-    "cron::schedules::create",
-    "cron::schedules::update",
 ];
 
 /// They pass what they are given on to a function refused here, with their own
@@ -291,7 +321,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
     if function_id == "state::claim-namespace"
         || function_id == "engine::observers::dispose"
         || function_id == "engine::workers::register"
-        || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
+        || secrets_name(function_id).is_some_and(|name| !SECRETS_READS.contains(&name))
         || (function_id.starts_with("identity::") && !IDENTITY_READS.contains(&function_id))
         || (function_id.starts_with("session::")
             && !SESSION_READS.contains(&function_id)
@@ -302,7 +332,12 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || IIICLOUD_PERSONS.contains(&function_id)
         || HARNESS_PERSONS.contains(&function_id)
         || CREDENTIALS.contains(&function_id)
-        || CALL_FOR_THE_CALLER.contains(&function_id)
+        // Of another machine too: an old mesh writes its name before the id.
+        || CALL_FOR_THE_CALLER.iter().any(|id| {
+            function_id
+                .strip_suffix(id)
+                .is_some_and(|machine| machine.is_empty() || machine.ends_with("::"))
+        })
         || PASS_ON.contains(&function_id)
         || is_provider_credential(function_id)
         // Another harness's turn controls (a message typed into its running
@@ -336,6 +371,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::state::compare-and-set",
             // It returns the account's token.
             "::accounts::credential",
+            // The one of another machine, as `mcp-server::handler`.
+            "::mcp-server::handler",
         ]
             .iter()
             .any(|suffix| function_id.ends_with(suffix))
@@ -347,6 +384,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || function_id.ends_with("::shell::kill-session-jobs")
         || KANBAN_PERSONS.contains(&function_id)
         || HOME_PERSONS.contains(&function_id)
+        || (function_id.starts_with("cockpit::") && !COCKPIT_GUESTS.contains(&function_id))
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
         // What the Chat draws of a file, for the iii app alone: a guest has `getObject`.
@@ -386,19 +424,20 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "harness::side-chat::",
             "harness::delete-session-tree",
             "harness::state::",
+            "harness::chat-key::",
             "harness::handoff::",
             // What a conversation asks the person about, what they always
-            // allow in it, who runs Home's chat and what it may do: a guest
-            // must not say yes in their place.
+            // allow in it, who runs the Dashboard's chat and what it may do: a
+            // guest must not say yes in their place.
             "harness::limits::",
             // Calls made for a conversation outside its turns, and the
             // person's yes to them.
             "harness::outside::",
-            // What the widgets that agents write reach, by their own name, and
-            // the widgets themselves: a guest's call doesn't say whose it is,
-            // so another conversation's would be open to it.
+            // What the widgets that agents write reach, by their own name. The
+            // widgets themselves are refused with the rest of `cockpit`: a
+            // guest's call doesn't say whose it is, so another conversation's
+            // would be open to it.
             "widget::",
-            "widgets::",
             "home::chat::",
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
@@ -418,6 +457,11 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // An import with `continue_in`, and an attach, make the ADE call
             // `<ns>::harness::adopt` one hop later.
             "ade::conversations::",
+            // The person's schedules and what they did: cron answers an agent
+            // with what its conversation may read, and a guest's call names
+            // none.
+            "cron::schedules::",
+            "cron::runs::",
         ]
         .iter()
         .any(|prefix| function_id.starts_with(prefix))

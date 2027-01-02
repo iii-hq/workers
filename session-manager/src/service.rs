@@ -1108,6 +1108,12 @@ impl SessionService {
         archive::refuse_archived_at_write(set.keys().chain(unset.iter()).map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
+        if req
+            .expected_title
+            .is_some_and(|expected| expected != meta.title)
+        {
+            return Ok((PatchMetaResponse { meta }, vec![]));
+        }
 
         let mut next = meta.clone();
         if let Some(title) = req.title {
@@ -2508,6 +2514,8 @@ impl SessionService {
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
                 metadata.remove(PENDING_HANDOVER_KEY);
+                // The harness is writing the source's title, not this one's.
+                metadata.remove("title_writing_at_ms");
                 metadata
             }),
             forked_from: Some(req.session_id.clone()),
@@ -4340,6 +4348,7 @@ mod tests {
                     .cloned(),
                 unset: None,
                 touch: None,
+                expected_title: None,
             })
             .await
             .expect("patch");
@@ -4363,6 +4372,7 @@ mod tests {
                 set: on_branch("fix/till").as_object().cloned(),
                 unset: None,
                 touch: Some(false),
+                expected_title: None,
             })
             .await
             .expect("patch");
@@ -5038,6 +5048,7 @@ mod tests {
                     .cloned(),
                 unset: None,
                 touch: Some(false),
+                expected_title: None,
             })
             .await
             .expect("make a cycle");
@@ -5340,6 +5351,7 @@ mod tests {
             set: set.as_object().cloned(),
             unset,
             touch: None,
+            expected_title: None,
         };
         let is = |meta: &SessionMeta, metadata: serde_json::Value| {
             assert_eq!(serde_json::json!(meta.metadata), metadata);
@@ -5547,6 +5559,7 @@ mod tests {
             set: set.as_object().cloned(),
             unset,
             touch: None,
+            expected_title: None,
         };
         for req in [
             patch(serde_json::json!({ "archived_at": 5 }), None),

@@ -41,6 +41,13 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **The agents know when and how to use a canvas.** The note on iii says that
+  screens are shown on a canvas of the `canvas` worker before they are built,
+  where the guide to pulling what one has and saving to it is
+  (`directory::skills::get id=canvas`, then `id=canvas/craft`), and to give the
+  session id in every `canvas::` call: without it the call counts as the
+  person's, and their notes don't reach the conversation. Codex, Antigravity and
+  every other agent that gets the note have it.
 - **An `iii call` from an agent's shell says whose conversation it is for.** Some
   functions take the caller's own conversation and say so in their metadata
   (`caller_session_field`), such as `kanban`'s writes: the agent no longer has

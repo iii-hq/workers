@@ -378,6 +378,7 @@ pub(super) async fn send(
     deps: &Deps,
     req: SendRequest,
     id: &str,
+    asked_by: Option<&str>,
     written_at: Option<i64>,
 ) -> Result<Met, HarnessError> {
     // Somebody picks or hands over right now: the chat may be another one after
@@ -520,7 +521,8 @@ pub(super) async fn send(
         // What the pick leaves open it takes from the chat's metadata. A stop
         // that comes now finds this message's turn by its time.
         let _held = guard;
-        let sent = crate::stack::boxed(|| super::send::start_here(deps, req, written_at)).await?;
+        let sent = crate::stack::boxed(|| super::send::start_here(deps, req, asked_by, written_at))
+            .await?;
         return Ok(Met::Sent(sent));
     }
     let (route, chat) = resolve_route(deps, None, Some(id)).await?;
@@ -531,7 +533,7 @@ pub(super) async fn send(
         )));
     };
     let person = !super::send::spoken(&req);
-    let sent = ext_turn::send(deps, req, to, chat, person, None, Some(guard));
+    let sent = ext_turn::send(deps, req, to, chat, person, asked_by, None, Some(guard));
     let sent = Box::pin(sent).await?;
     // One that came just now found no turn yet, and noted itself first.
     if deps.cancels.stopped_since(id, written_at).is_some() {

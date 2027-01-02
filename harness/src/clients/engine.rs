@@ -386,21 +386,38 @@ impl EngineClient {
     /// other answer (`forbidden`, a detail) read as `false`. The read is
     /// short: it runs inside a step, and a slow one only lets the call go on.
     pub async fn function_not_found(&self, namespace: &str, function_id: &str) -> bool {
-        self.iii
+        let within = ENGINE_EPOCH_PROBE_TIMEOUT_MS;
+        self.has_function(namespace, function_id, within).await == Some(false)
+    }
+
+    /// Whether the engine has `function_id` in `namespace` now, by its own
+    /// word: the list this harness keeps is read again some time after a
+    /// change. `None`: it did not say.
+    pub async fn has_function(
+        &self,
+        namespace: &str,
+        function_id: &str,
+        timeout_ms: u64,
+    ) -> Option<bool> {
+        let resp = self
+            .iii
             .call(CallRequest {
                 function_id: "engine::functions::info".into(),
                 payload: json!({ "function_ids": [function_id], "namespace": namespace }),
                 action: None,
-                timeout_ms: Some(ENGINE_EPOCH_PROBE_TIMEOUT_MS),
+                timeout_ms: Some(timeout_ms),
             })
             .await
-            .is_ok_and(|resp| {
-                resp["functions"].as_array().is_some_and(|items| {
-                    items.iter().any(|item| {
-                        item["function_id"] == function_id && item["error"] == "not_found"
-                    })
-                })
-            })
+            .ok()?;
+        let items = resp["functions"].as_array()?;
+        let item = items
+            .iter()
+            .find(|item| item["function_id"] == function_id)?;
+        match item["error"].as_str() {
+            None => Some(true),
+            Some("not_found") => Some(false),
+            Some(_) => None,
+        }
     }
 }
 

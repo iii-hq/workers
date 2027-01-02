@@ -670,7 +670,9 @@ async fn an_answer_to_iiis_question_goes_to_iii_and_the_pick_stays() {
     from_console["harness"] = json!("acp-two");
     from_console["options"] = json!({"thinking_level": "high"});
     let answer = message("Fix: Patch", from_console);
-    let met = send(&stack.deps, answer, "s1", Some(1)).await.unwrap();
+    let met = send(&stack.deps, answer, "s1", None, Some(1))
+        .await
+        .unwrap();
     let Met::Goes(req, _) = met else {
         panic!("the answer handed the chat over");
     };
@@ -681,7 +683,7 @@ async fn an_answer_to_iiis_question_goes_to_iii_and_the_pick_stays() {
     assert_eq!(stored_pick(&stack)["harness"], "acp-two");
     // Said aloud it answers nothing, and the question holds the chat back.
     let spoken = message("Patch it", json!({"options": {"voice": {}}}));
-    let refused = send(&stack.deps, spoken, "s1", Some(1)).await;
+    let refused = send(&stack.deps, spoken, "s1", None, Some(1)).await;
     assert_eq!(body(refused.err().unwrap())["reason"], "open_card");
 }
 

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::chat::{Ask, Chat};
+use super::chat::{self, Ask, Chat};
 use super::{Caller, Message, State};
 use crate::ask::{
     AskAbout, AskClass, AskOption, AskQuestion, AskRequest, AskResponse, AskStatus, CardObjects,
@@ -17,6 +17,7 @@ use crate::clients::session::{PERSON_ONLY, is_person_only};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::Marks;
+use crate::private_form::for_the_log;
 use crate::state::{state_delete, state_get, state_set};
 use crate::types::content::ContentBlock;
 use crate::types::event::StopReason;
@@ -402,10 +403,11 @@ async fn allow(deps: &Deps, entry: &Entry, key: &str) -> Result<bool, HarnessErr
                 Other::Gone => continue,
             }
         }
-        match super::deliver(deps, &w.to, &w.message, "person", Some(asked)).await {
+        match super::deliver_after_a_yes(deps, &w.to, &w.message, asked).await {
             Ok(_) => delivered |= asked == entry.question_id,
             Err(error) => {
-                tracing::warn!(to = %w.to, message_id = %w.message.id, %error, "a message the person let through was not delivered");
+                let error = error.to_string();
+                tracing::warn!(to = %w.to, message_id = %w.message.id, error = for_the_log(&error), "a message the person let through was not delivered");
                 let text = "A message you sent to another chat could not be delivered, though the person allowed it. \
                             Send it again if it still matters.";
                 notify(deps, &w.message, text).await?;
@@ -475,15 +477,13 @@ async fn decline(deps: &Deps, entry: &Entry, from: &str, key: &str) -> Result<bo
         // Carried out before a restart, or there was nothing.
         return Ok(pair.declined.iter().any(|no| no.question_id == asked));
     };
-    let title = deps.session().await.summary(&entry.session_id).await;
-    let title = title
-        .ok()
-        .flatten()
-        .map(|summary| Chat::of(&summary).name().to_string());
+    let other = deps.session().await.summary(&entry.session_id).await;
+    let mut other: Vec<Chat> = other.ok().flatten().iter().map(Chat::of).collect();
+    chat::told(deps, from, from, &mut other).await;
     let text = format!(
         "The person declined your message to \"{}\": it was not delivered. Go on without it and do not send it \
          another way.",
-        title.as_deref().unwrap_or("another conversation")
+        other.first().map_or("another conversation", Chat::name)
     );
     let told = notify(deps, &first.message, &text).await?;
     // What came behind it meanwhile shares the answer.
@@ -532,7 +532,12 @@ async fn notify(
     match super::inject_once(deps, to, text, &entry_id, marks).await {
         Ok(sent) => Ok(Some(sent.turn_id)),
         Err(error) => {
-            tracing::warn!(session_id = to, %error, "a chat was not told what became of its message");
+            let said = error.to_string();
+            tracing::warn!(
+                session_id = to,
+                error = for_the_log(&said),
+                "a chat was not told what became of its message"
+            );
             // Nobody waits there: a turn that ran would have it queued before
             // its harness is looked for.
             if matches!(
@@ -651,7 +656,12 @@ async fn forget_closed(deps: &Deps, session_id: &str) -> Result<bool, HarnessErr
             }
             let text = "The chat you wrote to was deleted before the person answered: your message was not delivered.";
             if let Err(error) = notify(deps, &w.message, text).await {
-                tracing::warn!(session_id, %error, "a deleted chat's messages: their sender was not told");
+                let error = error.to_string();
+                tracing::warn!(
+                    session_id,
+                    error = for_the_log(&error),
+                    "a deleted chat's messages: their sender was not told"
+                );
             }
         }
         if !closed {

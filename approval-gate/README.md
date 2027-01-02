@@ -342,6 +342,14 @@ earlier ADE could add such an entry for a rule with `args`, or save the rule
 without them, so after the update check `rules` and the `always_allow` lists of
 existing chats for a function you meant to limit.
 
+A few functions of iii's workers have two names, the one of before and the one
+of now ([`crates/renamed-functions`](https://github.com/iii-hq/workers/blob/main/crates/renamed-functions/src/lib.rs)).
+A `deny`, `never` or `always_ask` written for either holds for both, in its
+place in the list as any other line. An `allow` holds only for the name it says,
+and a `deny` that an earlier `allow` of the same name shadows still refuses
+nothing. Deny `home::*`, and `cockpit::dashboard::apply`, which was
+`home::apply`, is denied too.
+
 Rule patterns may name an engine namespace: prefix `<namespace>/` to match
 one namespace (`laptop/shell::*`); a bare pattern matches every namespace.
 The qualifier must be a plain, non-empty namespace: `*/shell::exec` or

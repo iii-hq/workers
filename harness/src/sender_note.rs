@@ -85,7 +85,7 @@ fn plain(text: &str, max: usize) -> String {
             c => c,
         })
         .collect();
-    crate::description::one_line(&safe, max)
+    crate::text::one_line(&safe, max)
 }
 
 /// Put the line before what a user message says.
