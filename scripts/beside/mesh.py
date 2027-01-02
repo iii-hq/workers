@@ -1,6 +1,6 @@
 """What the side-by-side tests share: an engine with workers on it, and what differs between two answers.
 III_ENGINE_BIN; III_BINS: a folder with the workers that are released, as programs, and `ide`."""
-import http.server, json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile, threading, time
+import traceback, http.server, json, os, re, shutil, socket, sqlite3, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); workers = os.path.abspath(here + "/../.."); bins = os.environ["III_BINS"]; iii = os.environ["III_ENGINE_BIN"]
 # No key of the one who runs this, and no proxy: nothing here asks a real service.
 env = {k: v for k, v in os.environ.items() if k in ("LANG", "TERM", "TMPDIR", "USER", "PYTHON", "III_LIBSSL")} | {"III_TELEMETRY_ENABLED": "false", "PATH": f"{bins}:{os.environ['PATH']}"}
@@ -92,15 +92,21 @@ def differ(a, b, at=""):
     return [] if a == b else [(at, a, b)]
 def both(play):
     """Runs `play(kind, out)` for `original` and `iii` at the same time, and gives what they put into `out`."""
-    outs = {"original": {}, "iii": {}}; ts = [threading.Thread(target=play, args=(k, o)) for k, o in outs.items()]; [t.start() for t in ts]; [t.join() for t in ts]
+    outs = {"original": {}, "iii": {}}
+    def all_of(kind, out):
+        try: play(kind, out)
+        except Exception: out["(broke)"] = traceback.format_exc()
+    ts = [threading.Thread(target=all_of, args=(k, o)) for k, o in outs.items()]; [t.start() for t in ts]; [t.join() for t in ts]
     return outs["original"], outs["iii"]
 def tell(name, cases, a, b, known):
     """Says where they differ, and ends with 1 when they do. LOGS=1 and SHOW=1 say more, KEEP is a file for all answers, and MOST is how many differences of a case."""
     if os.environ.get("LOGS"): print(json.dumps([a.pop("(logs)", None), b.pop("(logs)", None)], indent=1).replace("\\n", "\n"))
     if os.environ.get("KEEP"): json.dump({"original": a, "iii": b}, open(os.environ["KEEP"], "w"))
+    for kind, out in (("original", a), ("iii", b)):
+        if "(broke)" in out: sys.exit(f"{name}: the run of {kind} broke, so nothing is compared\n{out['(broke)']}")
     bad = 0
     for n in cases:
-        d = [x for x in differ(a.get(n), b.get(n)) if not any(x[1:] == (k["original"], k["iii"]) for k in known)]; never = '"never":' in json.dumps(b.get(n)); bad += bool(d or never); print(("DIFFER " if d else "NEVER  " if never else "same   ") + n)
+        d = [x for x in differ(a.get(n), b.get(n)) if not any(x[1:] == (k["original"], k["iii"]) for k in known)]; never = not a.get(n) or not b.get(n) or '"never":' in json.dumps(b.get(n)); bad += bool(d or never); print(("DIFFER " if d else "NEVER  " if never else "same   ") + n)
         for at, x, y in d[:int(os.environ.get("MOST", 4))]: print(f"   {at}\n      original {json.dumps(x)[:400]}\n      iii      {json.dumps(y)[:400]}")
         if os.environ.get("SHOW"): print("   ", json.dumps(b.get(n))[:3000])
     print(f"{name}: {len(cases) - bad} of {len(cases)} the same"); sys.exit(bad > 0)

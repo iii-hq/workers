@@ -83,6 +83,14 @@ fn turn_alone(e: Entry, req: TurnAsked, row: ChatRow): Json? {
     }
   }
   take_back_card(mut t)
+  live ?> {
+    Some(l) => {
+      let now_ = l
+      write_all(mut t, launches_over(mut now_.subs, if stop == STOP_ABORTED { TurnStopped } else if stop == STOP_ERROR { TurnFailed } else { TurnFinished }, req.turn_id, mut t.m))
+      live = Some(now_)
+    }
+    None => {}
+  }
   // From here nobody can send into it.
   for ev in Events.get(event_key(session, req.turn_id)).or([]) { refuse_event(ev); if ev == TurnIsStale { go_stale(mut t) } }
   Events.delete(event_key(session, req.turn_id))
@@ -201,7 +209,7 @@ fn drive(mut t: Turn, mut live: Live?): String throws TurnFailure {
   const why = lifted_for(t, cwd)
   if why != None { l.lifted = true }
   if why != None && !t.req.unheld {
-    stop_live(l)
+    stop_in_turn(mut t, mut l)
     live = None
     t.failure = Some({ code: "limits_not_held", retryable: true })
     throw Fell { f: other("Nothing would hold ${t.e.name} to this conversation's limits, so it didn't get the message. ${why.or("")}") }
@@ -222,6 +230,7 @@ fn with_live(mut t: Turn, mut l: Live): String throws TurnFailure {
   const model = model_of(l.values).then(m => m.current).or("")
   t.w.model = model
   l.writer.model = model
+  set_child_model(mut l.subs, model)
   return prompt(mut t, mut l)
 }
 /// Why the person's own rules in the agent let it past this conversation's limits, if one does.
@@ -283,7 +292,7 @@ fn start_agent(mut t: Turn, cwd: String): Live throws TurnFailure {
     return {
       line, acp: opened.id, session_id: t.req.session_id, limited: is_held(t), lifted: false, values: opened.values, key: t.e.key, fingerprint: fingerprint(t.e), builtin: t.e.builtin, sign_ins: t.sign_ins, cwd,
       placed: t.placed, in_use_due: true, folder, note_in_system: t.row.note_in_system, note_owed: owed, iii_note: t.row.context_owed && iii_ok,
-      between: mapper(before), writer: writer(t.req.session_id, before, harness_id(t.e)), message_id: None, last_word: uptime(), last_heard: uptime(), declined: 0, named: map(), parked: 0,
+      between: mapper(before), writer: writer(t.req.session_id, before, harness_id(t.e)), message_id: None, last_word: uptime(), last_heard: uptime(), declined: 0, named: map(), subs: no_subagents(t.req.session_id, harness_id(t.e)), parked: 0,
     }
   }
 }

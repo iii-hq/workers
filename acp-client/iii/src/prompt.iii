@@ -172,6 +172,7 @@ fn prompted(mut t: Turn, mut l: Live, params: Json, sent_context: Bool): String 
     if !two { answer_now(l.line, own) ?> { Some(r) => { ended = Some(Replied { reply: r }); continue }, None => {} } }
     tick(mut t.w)
     tick(mut l.writer)
+    tick_children(mut l.subs)
     if m != None { continue }
     if two && is_closed(l.line) { ended = Some(OutputOver); continue }
     if kill_at.map(k => uptime() >= k).or(false) { ended = Some(OutOfTime); continue }
@@ -186,8 +187,8 @@ fn prompted(mut t: Turn, mut l: Live, params: Json, sent_context: Bool): String 
   const reply = end ?> {
     Replied { reply } => reply
     WentIdle { reply } => reply
-    Removed { why } => { stop_live(l); throw Fell { f: other(why) } }
-    OutOfTime => { stop_live(l); return STOP_ABORTED }
+    Removed { why } => { stop_in_turn(mut t, mut l); throw Fell { f: other(why) } }
+    OutOfTime => { stop_in_turn(mut t, mut l); return STOP_ABORTED }
     TooQuiet => {
       cancel_agent(l)
       // It gets a moment to hear that, before it is stopped.
@@ -196,7 +197,7 @@ fn prompted(mut t: Turn, mut l: Live, params: Json, sent_context: Bool): String 
       while !over && uptime() < until {
         if two { next_inbound(l.line) ?> { Some(StateOf { session, state }) => { over = state_told(mut track, session, state) != None }, Some(_) => {}, None => sleep(LOOK_MS) } } else { over = answer_now(l.line, own) != None; if !over { sleep(LOOK_MS) } }
       }
-      stop_live(l)
+      stop_in_turn(mut t, mut l)
       // The agent's own error says more than its silence after it.
       failed ?> { Some(Bad { fault }) => { throw Fell { f: failure_of(fault) } }, _ => {} }
       const message = "${t.e.name} said nothing for ${in_seconds(t.idle_ms)} s, so acp-client stopped it."
@@ -205,7 +206,7 @@ fn prompted(mut t: Turn, mut l: Live, params: Json, sent_context: Bool): String 
     OutputOver => Shut
   }
   if reply == Shut {
-    if kill_at != None { stop_live(l); return STOP_ABORTED }
+    if kill_at != None { stop_in_turn(mut t, mut l); return STOP_ABORTED }
     t.cancelling = true
     while true { next_inbound(l.line) ?> { Some(m) => dispatch(mut t, mut l, m), None => break } }
     throw Fell { f: agent_gone(mut t, mut l) }
@@ -252,7 +253,13 @@ fn lost_words(t: Turn, line: String): Fall {
   const last = tail.split("\n").last().or("")
   return { how: "lost", message, reason: cut_chars(if last.trim() == "" { "${t.e.name} exited${how}" } else { "${t.e.name} exited${how}: ${last}" }, MOST_REASON), kind: Some("agent_exited") }
 }
+/// The process ends in a turn: the cards of the sub-agents that are lost are in this turn's transcript.
+fn stop_in_turn(mut t: Turn, mut l: Live) {
+  write_all(mut t, lose_children(mut l.subs, mut t.m))
+  stop_live(l)
+}
 fn agent_gone(mut t: Turn, mut l: Live): Fall {
+  write_all(mut t, lose_children(mut l.subs, mut t.m))
   put(mut l.writer, finished(mut l.between, STOP_END, None))
   flush(mut l.writer)
   const why = lost_words(t, l.line)
@@ -262,9 +269,9 @@ fn agent_gone(mut t: Turn, mut l: Live): Fall {
 
 // ── what the agent says
 
-/// An update of the conversation's own session is this turn's. One of a sub-agent of the agent is dropped.
+/// An update of the conversation's own session is this turn's, and one of a sub-agent goes to the sub-agent's transcript.
 fn dispatch(mut t: Turn, mut l: Live, m: Inbound) {
-  let u: Json = null
+  let given: Json = null
   let session: String? = None
   m ?> {
     Request { id, method, params } => { if method == ELICITATION { question(mut t, l, id, params) } else { permission(mut t, mut l, id, params) }; return }
@@ -276,18 +283,23 @@ fn dispatch(mut t: Turn, mut l: Live, m: Inbound) {
       }
       if method != "session/update" { return }
       session = params.text_at("sessionId")
-      u = params.get("update").or(null)
+      given = params.get("update").or(null)
     }
     _ => { return }
   }
   let named = l.named
-  note_paths(mut named, session, u)
+  note_paths(mut named, session, given)
   l.named = named
-  if session != Some(l.acp) { return }
+  const turn = Some(t.req.turn_id)
+  if session != Some(l.acp) { child_says(mut l.subs, session.or(""), given, turn); return }
+  const read = launched(mut l.subs, given, has_call(l.between, given) || has_call(t.m, given), t.cancelling, turn, mut t.m)
+  write_all(mut t, read.writes)
+  const u = read.update ?> { Some(u) => u, None => { return } }
   u.text_at("sessionUpdate").or("") ?> {
     "usage_update" => { l.values = took_update(l.values, u); usage(mut t, u) }
     "config_option_update" | "current_mode_update" | "available_commands_update" => options_moved(mut l, u, true)
     "session_info_update" => pass_name(t.req.session_id, u)
+    "subagent_update" | "session_message" | "session_message_chunk" => write_all(mut t, on_children(mut l.subs, "", u, turn, mut t.m))
     _ => {
       if has_call(l.between, u) { put(mut l.writer, mapped(mut l.between, u)) } else if has_pictures(u) && !is_settled(t.m, u) {
         with_pictures(mut t, u) ?> { Ok(p) => write_all(mut t, mapped(mut t.m, p, true)), Err(_) => write_all(mut t, mapped(mut t.m, u)) }

@@ -53,6 +53,8 @@ type AgentCall = {
   exited: Bool,
   /// Its result was no text of its own, so a text that comes later takes its place, as in a replay.
   fallback: Bool,
+  /// The card of a sub-agent, which `finished` leaves without a result.
+  detached: Bool,
 }
 type PlanCall = { id: String, text: String }
 type Compaction = { error: String?, written: Bool }
@@ -65,13 +67,15 @@ type Mapper = {
   /// The text of the last message in which the agent wrote text, and the number of that message.
   reply: String,
   reply_n: Int,
+  /// The last text without a break.
+  last_text: String,
   held: Held[],
   notices: Int,
   compactions: Map<String, Compaction>,
   /// The pictures that a message or a result shows.
   shown: String[],
 }
-fn mapper(turn_id: String): Mapper = { turn_id, n: 0, open: None, calls: [], plan: None, reply: "", reply_n: 0, held: [], notices: 0, compactions: map(), shown: [] }
+fn mapper(turn_id: String): Mapper = { turn_id, n: 0, open: None, calls: [], plan: None, reply: "", reply_n: 0, last_text: "", held: [], notices: 0, compactions: map(), shown: [] }
 
 fn text_block(t: String): Json {
   const j: Json = { type: "text", text: t }
@@ -80,7 +84,7 @@ fn text_block(t: String): Json {
 fn has_call(m: Mapper, u: Json): Bool = u.text_at("toolCallId") ?> { Some(id) => m.calls.any(c => c.id == id), None => false }
 /// Whether it is about a call that has its result.
 fn is_settled(m: Mapper, u: Json): Bool = (u.text_at("sessionUpdate") ?> { Some("tool_call") | Some("tool_call_update") => true, _ => false }) && m.calls.any(c => c.done && Some(c.id) == u.text_at("toolCallId"))
-fn has_running(m: Mapper): Bool = m.calls.any(c => !c.done)
+fn has_running(m: Mapper): Bool = m.calls.any(c => !c.done && !c.detached)
 /// How many notices the agent itself caused: only when that grows did it say something.
 fn said(m: Mapper): Int = m.notices + m.compactions.values().filter(c => c.written).len()
 
@@ -131,6 +135,7 @@ fn chunk(mut m: Mapper, t: String, kind: String): Write[] {
   if kind == "text" {
     if m.reply_n != m.n { m.reply_n = m.n; m.reply = "" }
     m.reply = "${m.reply}${t}"
+    m.last_text = if last == None { t } else { "${m.last_text}${t}" }
   }
   return out
 }
@@ -160,10 +165,18 @@ fn close_reply(mut m: Mapper, stop: String): Write[] {
 fn close_open(mut m: Mapper): Write[] = close_reply(mut m, if open_calls(m) { STOP_CALLS } else { STOP_END })
 
 fn add_call(mut m: Mapper, id: String, function_id: String, arguments: Json): Write {
-  m.calls = m.calls.concat([{ id, function_id, done: false, content: None, raw_output: None, terminal: None, exited: false, fallback: false }])
+  m.calls = m.calls.concat([{ id, function_id, done: false, content: None, raw_output: None, terminal: None, exited: false, fallback: false, detached: false }])
   const block: Json = { type: "function_call", id, function_id, arguments }
   return edit(mut m, m.open.map(o => o.blocks).or([]).concat([block]), Some(id))
 }
+/// The card of a sub-agent, which gets its result when the sub-agent ends.
+fn add_card_call(mut m: Mapper, id: String, function_id: String, arguments: Json): Write {
+  const w = add_call(mut m, id, function_id, arguments)
+  m.calls = m.calls.map(c => if c.id == id { AgentCall { ..c, detached: true } } else { c })
+  return w
+}
+/// Its result, or nothing when this mapper has no such call without one.
+fn settled_call(mut m: Mapper, id: String, content: Json[], is_error: Bool): Write[] = add_result(mut m, id, content, null, is_error)
 fn result_id(turn: String, id: String): String = "e_${turn}_${sanitize(id)}"
 /// The ids of the harness: a result has the same id from both.
 fn sanitize(s: String): String = s.replace_match("[^A-Za-z0-9_-]", c => c.text.bytes().hex().upper().replace_match("..", b => "~${b.text}"))
@@ -179,6 +192,8 @@ fn add_result(mut m: Mapper, id: String, content: Json[], details: Json, is_erro
   return out
 }
 fn is_call(b: Json, id: String): Bool = is(b, "type", "function_call") && is(b, "id", id)
+/// Its block is in the open message, or in one that is closed and kept.
+fn holds_call(m: Mapper, id: String): Bool = m.open.map(o => o.calls.contains(id)).or(false) || m.held.any(h => h.message.calls.contains(id))
 /// Puts other fields in the block of a call, where it is: in the open message, or in one that is closed and kept.
 fn rewrite_call(mut m: Mapper, id: String, function_id: String?, arguments: Map<String, Json>): Write[] {
   const at = m.open.then(o => o.blocks.find(b => is_call(b, id)))
@@ -361,7 +376,7 @@ fn finished(mut m: Mapper, stop: String, error: String?): Write[] {
   let out: Write[] = []
   error ?> { Some(t) => out.push(edit(mut m, m.open.map(o => o.blocks).or([]).concat([text_block(t)]), None)), None => {} }
   out = out.concat(close_reply(mut m, if error == None { stop } else { STOP_ERROR }))
-  for c in m.calls.filter(c => !c.done) {
+  for c in m.calls.filter(c => !c.done && !c.detached) {
     const output = c.terminal.map(t => shown(t)).or("").trim_end()
     out = out.concat(add_result(mut m, c.id, [text_block(capped_text(if output == "" { NO_RESULT } else { "${output}\n\n${NO_RESULT}" }))], null, true))
   }

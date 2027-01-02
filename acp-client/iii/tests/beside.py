@@ -17,7 +17,9 @@ def is_over(k, n=1): return {"until": ["harness::state", {"session": k, "turn": 
 def asks(k, n=1, cards=1): return {"until": ["harness::state", {"session": k, "turn": f"{k}-t{n}"}], "has": f"asks {cards}"}
 def answer(k, answers, card=1, **more): return [f"acp-{k}::harness::answer", {"session_id": k, "turn_id": f"{k}-t1", "question_id": f"q_{k}-t1_{card}", "answers": answers, "dismissed": False, **more}]
 def picks(k, choice, header="Permission", **more): return answer(k, [{"header": header, "choice": choice}], **more)
+of_case = {}
 def case(name, k, script, *steps, prepared=True, **entry):
+    of_case[name] = k
     files[f"{k}.json"] = script
     agents[k] = {"name": f"Agent {k}", "command": "BINS/fake-acp-agent", "args": [], "env": {"FAKE_ACP_SCRIPT": f"HERE/home/{k}.json", "FAKE_ACP_LOG": f"HERE/home/{k}.log", "SECRET": "topsecret1"}} | entry
     ready = {"until": [f"acp-{k}::harness::describe", {}], "has": '"state": "ready"'} if prepared else {"sleep": 500}
@@ -52,7 +54,7 @@ case("a session from elsewhere", "u", {"before": {"session/load": REPLAY}, "prom
 case("released", "v", {"prompts": [{"updates": [msg("ok")]}]}, turn("v"), is_over("v"), {"sleep": 300}, ["acp-v::harness::release", {"session_id": "v"}], turn("v", 2), is_over("v", 2))
 case("another folder", "w", {"prompts": [{"updates": [msg("ok")]}]}, turn("w"), is_over("w"), turn("w", 2, cwd="HERE/home/other"), is_over("w", 2), turn("w", 3, cwd="HERE/nowhere"), is_over("w", 3))
 case("not signed in", "x", {"answers": {"session/new": {"error": {"code": -32000, "message": "Authentication required"}}}, "auth_methods": [{"id": "login", "name": "Log in", "description": "With a browser"}]}, ["acp-x::harness::describe", {}], turn("x"), is_over("x"), prepared=False)
-case("a list of agents", "y", {"prompts": [{"updates": [msg("ok")]}]}, {"sleep": 6000}, ["acp-client::agents::list", {}], ["acp-client::agents::check", {"agent": "y"}], ["acp-y::harness::turn", {"session_id": "y"}], ["acp-y::harness::describe", {"a": 1}])
+case("a list of agents", "y", {"prompts": [{"updates": [msg("ok")]}]}, {"sleep": 6000}, {"rows": ["acp-client::agents::list", {}], "key": "y"}, ["acp-client::agents::check", {"agent": "y"}], ["acp-y::harness::turn", {"session_id": "y"}], ["acp-y::harness::describe", {"a": 1}])
 case("pieces in between", "z", {"prompts": [{"updates": [msg("ok")], "later": [msg("and more")], "later_delay_ms": 300}]}, turn("z"), is_over("z"), {"sleep": 1500}, turn("z", 2), is_over("z", 2))
 
 # Pictures: in a message, behind a link, and from a tool. `GIF` is one whose bytes are text, so that a file can hold it.
@@ -74,6 +76,7 @@ def link(url, message="Sign in and enter this code: ABCD-EFGH"): return {"method
 def signs(text, offset=None): return {"until": ["acp-client::sign_in::status", {"id": "LAST", "version": 0} | ({} if offset is None else {"output_offset": offset})], "has": text}
 def sign(f, **more): return [f"acp-client::sign_in::{f}", {"id": "LAST"} | more]
 def signing(name, k, script, *steps, v2=False, has='"state": "sign_in"', **entry):
+    of_case[name] = k
     agents[k] = {"name": f"Agent {k}", "command": "BINS/fake-acp-agent", "args": [], "env": {"FAKE_ACP_SCRIPT": f"HERE/home/{k}.json", "FAKE_ACP_LOG": f"HERE/home/{k}.log", "ACCOUNT": f"HERE/home/{k}.account"}} | (V2 if v2 else {}) | entry
     files[f"{k}.json"] = {"account": f"HERE/home/{k}.account"} | (V2 if v2 else {}) | script
     describe = [f"acp-{k}::harness::describe", {}]
@@ -96,8 +99,8 @@ def terminal(name, k, login, *steps, opens=True, **script):
     signing(name, k, {"auth_methods": [{"id": "tty", "name": "Terminal", "type": "terminal", "args": ["--login"], "env": {"GREETING": "hello"}}]} | script, *([says("terminal"), END] if opens else []), *steps, command="/bin/sh", args=["-c", f"case \" $* \" in *' --login '*) {login} ;; *) exec BINS/fake-acp-agent ;; esac", "sh"])
 terminal("sign in in a terminal", "ta", 'echo "$GREETING $TERM $(stty size)"; read -r x; echo "got $x"; : > "$ACCOUNT"', {"sleep": 300}, sign("status", version=0, output_offset=0), sign("input", secret_data="me\r", owner="w"), says("done"), sign("status", version=0, output_offset=0))
 terminal("a command that fails", "tb", "echo no; exit 4", says("failed"), sign("status", version=0, output_offset=0), sign("input", secret_data="x"), opens=False)
-terminal("a size", "tc", "trap 'stty size' WINCH; echo on; while [ ! -e \"$ACCOUNT\" ]; do sleep .05; done", {"sleep": 400}, sign("input", cols=100, rows=30), {"sleep": 400}, sign("input", cols=100, rows=30), {"sleep": 500}, sign("status", version=0, output_offset=0), sign("cancel"), sign("status", version=0, output_offset=0))
-terminal("a command that stays open", "td", "trap 'echo bye; exit 5' TERM; echo in; : > \"$ACCOUNT\"; while :; do sleep .1; done", says("done"), sign("status", version=0, output_offset=0))
+terminal("a size", "tc", "trap 'stty size' WINCH; echo on; while :; do read -r x; done", {"sleep": 400}, sign("input", cols=100, rows=30), {"sleep": 400}, sign("input", cols=100, rows=30), {"sleep": 500}, sign("status", version=0, output_offset=0), sign("cancel"), END)
+terminal("a command that stays open", "td", "trap 'echo bye; exit 5' TERM; echo in; : > \"$ACCOUNT\"; while :; do read -r x; done", says("done"), sign("status", version=0, output_offset=0))
 terminal("a command that does nothing", "te", "exit 0", says("failed"), END, opens=False)
 
 # The second version of the protocol.
@@ -109,6 +112,42 @@ case2("2: a card", "c2", [{"permission": {"method": "session/request_permission"
 case2("2: a stop", "d2", [{"updates": [msg("partial")], "then": "stall"}], turn("d2"), {"until": ["session::messages", {"session_id": "d2"}], "has": "partial"}, ["acp-d2::harness::cancel", {"session_id": "d2", "turn_id": "d2-t1"}], is_over("d2"))
 case2("2: options", "e2", [{"updates": [msg("ok")]}], turn("e2", options={"model": "fake-fast", "thinking_level": "high"}), is_over("e2"))
 case("2: an agent that speaks only 1", "f2", {"prompts": [{"updates": [msg("ok")]}]}, turn("f2"), is_over("f2"), protocol=2)
+# Sub-agents: the agent announces a child on its parent's session, and the child talks on its own.
+import hashlib
+def on(session, u): return u | {"session": session}
+def told(child, state=None, **more): return {"sessionUpdate": "subagent_update", "sessionId": child, **more} | ({"state": state} if state else {})
+RUNS = {"state": "running"}; WENT = {"state": "idle", "stopReason": "end_turn"}
+def announce(child, title): return told(child, RUNS, title=title, description="Explore the code", capabilities={"cancel": {}})
+def passed(id, text, **more): return {"sessionUpdate": "session_message", "messageId": id, **more} | ({} if text is None else {"content": [{"type": "text", "text": text}]})
+def piece(id, text): return {"sessionUpdate": "session_message_chunk", "messageId": id, "content": {"type": "text", "text": text}}
+def task(child, text): return on(child, passed(f"{child}-task", text, senderSessionId="fake-1", recipientSessionId=child))
+def reply(child, text, to="fake-1"): return passed(f"{child}:reply:{text}", text, senderSessionId=child, recipientSessionId=to)
+def of(k, child): return "s_" + hashlib.sha256(f"{k}\n{child}".encode()).hexdigest()[:32]
+def child_ends(k, child, has='"status": "done"'): return {"until": ["session::get", {"session_id": of(k, child)}], "has": has}
+def reads(k, *children): return [x for c in children for x in (["session::get", {"session_id": of(k, c)}], ["session::messages", {"session_id": of(k, c)}])]
+def parent(name, k, updates, *children, steps=(), entry={}, **more): case(name, k, {"prompts": [{"updates": updates, **more}]}, turn(k), is_over(k), *steps, *reads(k, *children), **entry)
+NOISE = [thought("hm"), called("c1", "ls"), done("c1", "a"), plan(("Read", "completed")), {"sessionUpdate": "notice", "title": "Low", "severity": "info"}, {"sessionUpdate": "compaction_update", "compactionId": "k", "status": "completed"}, {"sessionUpdate": "usage_update", "used": 1, "size": 2}, says_it(**image())]
+parent("a sub-agent", "ua", [msg("Let me look."), announce("x", "Explore"), task("x", "Look around"), *[on("x", u) for u in NOISE], on("x", msg("Found")), msg("It works"), reply("x", "Found it"), told("x", WENT), on("stranger", msg("lost")), msg("All good.")], "x", "stranger")
+parent("how sub-agents end", "ub", [u for i, end in enumerate([{"stopReason": "cancelled"}, {"stopReason": "error", "error": {"message": "boom\nbang"}}, {"stopReason": "error"}, {"stopReason": "max_tokens"}, {}]) for u in (announce(f"x{i}", f"Nr {i}"), on(f"x{i}", called("c", "ls")), told(f"x{i}", {"state": "idle"} | end))] + [announce("y", "Gone"), told("y", {"state": "unknown"}), told("z", RUNS), told("z", WENT)], "x0", "x1", "x2", "x3", "x4", "y", "z")
+parent("a sub-agent that is lost", "uc", [announce("x", "Explore"), on("x", announce("y", "Deeper")), on("y", msg("half"))], "x", "y", then="exit")
+parent("a sub-agent of a sub-agent", "ud", [announce("x", "Explore"), on("x", announce("y", "Deeper")), on("y", msg("deep")), on("x", reply("y", "Found it", "x")), on("x", told("y", WENT)), told("y", title="Not its parent"), told("x", WENT)], "x", "y")
+parent("a sub-agent that works again", "ue", [announce("x", "Explore"), told("x", WENT), reply("x", "First"), told("x", RUNS), on("x", msg("again")), told("x", {"state": "requires_action"}), reply("x", "Second"), told("x", WENT)], "x")
+parent("messages in pieces", "uf", [announce("x", "Explore"), on("x", passed("t1", None, senderSessionId="fake-1", recipientSessionId="x")), on("x", piece("t1", "Find ")), on("x", piece("t1", "the bug")), piece("r1", "In "), passed("r1", None, senderSessionId="x", recipientSessionId="fake-1"), piece("r1", "a.rs"), told("x", WENT)], "x")
+parent("a task seen from both sides", "ug", [announce("x", "Count"), on("x", passed("m1", "Count them", recipientSessionId="x")), on("x", msg("Counting.")), passed("s1", "Count them", senderSessionId="fake-1", recipientSessionId="x", recipientMessageId="m1"), announce("y", "Check"), passed("s2", "Check it", senderSessionId="fake-1", recipientSessionId="y"), on("y", msg("Checking.")), on("y", passed("m2", "Check it", recipientSessionId="y", senderSessionId="fake-1", senderMessageId="s2")), reply("y", "Checking."), told("x", WENT), told("y", WENT)], "x", "y")
+parent("a sub-agent with a new title", "uh", [announce("x", "Explore"), told("x", title="Explore auth")], "x", steps=[child_ends("uh", "x", "Reads")], later_delay_ms=300, later=[told("x", description="Reads the code"), told("x", title=None)])
+ASK = {"toolCall": {"toolCallId": "c9", "title": "Run ls"}, "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "reject", "name": "Reject", "kind": "reject_once"}], "sessionId": "x"}
+parent("a sub-agent after the turn", "ui", [announce("x", "Explore"), task("x", "Look around")], "x", steps=[{"until": ["acp-ui::harness::release", {"session_id": "ui"}], "has": "subagent"}, child_ends("ui", "x"), {"until": ["acp-ui::harness::release", {"session_id": "ui"}], "has": "released"}], later_delay_ms=900, later=[on("x", msg("still working")), {"jsonrpc": "2.0", "id": "bg", "method": "session/request_permission", "params": ASK}, reply("x", "All clear"), told("x", WENT)])
+case("what a sub-agent asks", "uj", {"prompts": [{"updates": [announce("x", "Explore")], "permission": {"method": "session/request_permission", "params": ASK}}]}, turn("uj"), asks("uj"), picks("uj", "Allow"), is_over("uj"), *reads("uj", "x"))
+case("sub-agents that are told again", "uk", {"after": {"session/resume": [told("x", WENT), told("y", {"state": "unknown"})]}, "prompts": [{"updates": [msg("one"), announce("x", "Explore"), told("x", WENT), announce("y", "Check"), told("y", {"state": "idle", "stopReason": "error", "error": {"message": "boom"}})], "exit_after_end": 0}]}, turn("uk"), is_over("uk"), {"sleep": 500}, turn("uk", 2), is_over("uk", 2), *reads("uk", "x", "y"))
+def launch(id, **more): return update(id, status="in_progress", kind="think", title="List it", rawInput={"description": "List it", "prompt": "List every file.", "subagent_type": "explore"}, **more)
+WAITS = called("c1", "task", "think", rawInput={})
+parent("a task call", "ul", [WAITS, launch("c1"), launch("c1", content=[{"type": "content", "content": {"type": "text", "text": "listing"}}]), update("c1", status="completed", rawOutput={"output": "<task id=\"a\">\n<task_result>\na.txt\n</task_result>\n</task>"}), update("c1", status="completed"), called("c2", "task", "think", rawInput={}), {**launch("c2"), "toolCallId": "c2"}, done("c2", "It broke", "failed"), called("c3", "task", "think"), done("c3", "no input"), msg("Done.")], "call:ul-t1:c1", "call:ul-t1:c2")
+case("a task call and a stop", "um", {"prompts": [{"updates": [WAITS, launch("c1"), msg("partial")], "then": "stall"}]}, turn("um"), {"until": ["session::messages", {"session_id": "um"}], "has": "partial"}, ["acp-um::harness::cancel", {"session_id": "um", "turn_id": "um-t1"}], is_over("um"), *reads("um", "call:um-t1:c1"))
+def invoke(id, role): return [called(id, "Run it", "other", rawInput=(r := {"Prompt": "Count.", "Role": role, "TypeName": "self"})) | {"status": "in_progress"}, update(id, status="completed", rawInput=r)]
+MINE = "2218a73e-49e5-47b4-9d92-fe08d64959f0:c"
+parent("a sub-agent that is invoked", "un", [*invoke("i1", "Counter"), called(MINE, "ls | wc -l"), done(MINE, "3"), msg("It counts.")], "call:un-t1:i1")
+parent("two that are invoked", "uo", [*invoke("i1", "A"), *invoke("i2", "B"), called(MINE, "ls | wc -l"), done(MINE, "3")], "call:uo-t1:i1", "call:uo-t1:i2")
+case2("2: a sub-agent", "up", [{"updates": [announce("x", "Explore"), on("x", update("c1", title="ls", kind="execute", status="in_progress")), on("x", update("c1", status="completed")), on("x", msg("Found")), reply("x", "Found"), told("x", WENT), msg("ok")]}], turn("up"), is_over("up"), *reads("up", "x"))
 # Limits hold the built-in Codex alone, whose rules let some commands past them.
 MODES = [select("mode", "agent", ["read-only", "workspace-write", "agent"])]
 CODEX = V2 | {"answers": {"session/new": {"result": {"sessionId": "fake-1", "configOptions": MODES}}, "session/set_config_option": {"result": {"configOptions": [select("mode", "workspace-write", ["read-only", "workspace-write", "agent"])]}}}, "prompts": [{"permission": ASKS}]}
@@ -117,6 +156,6 @@ del agents["codex"]
 files["work2/.codex/rules/team.rules"] = 'prefix_rule(pattern=["bash"])\n'
 files["bin/codex-acp"] = "#!/bin/sh\nFAKE_ACP_SCRIPT=HERE/home/codex.json FAKE_ACP_LOG=HERE/home/codex.log exec BINS/fake-acp-agent\n"
 
-C = {"both": ["state", "session-manager", "test:harness"], "iii": ["ide", "iii:programs"], "ready": ["acp-client::agents::list", {}], "files": files, "env": {"PATH": "HERE/home/bin:/usr/bin:/bin"}, "settings": {"auto_allow": False, "login_shell_path": False, "agents": agents}, "cases": cases, "apart": True,
-     "vary": ["created_at", "updated_at", "checked_at", "last_probe_at", "at", "probed_at", "pid"],
-     "known": [{"original": {}, "iii": "(nothing)"}]}
+C = {"both": ["state", "session-manager", "test:harness"], "iii": ["ide", "iii:programs"], "ready": ["acp-client::agents::list", {}], "files": files, "env": {"PATH": "HERE/home/bin:/usr/bin:/bin"}, # The shell worker runs 64 programs at once, and each agent is started as soon as it is in the settings.
+     "most": 40, "settings": lambda names: {"auto_allow": False, "login_shell_path": False, "agents": {k: a for k, a in agents.items() if k in [of_case[n] for n in names]}}, "cases": cases, "apart": True,
+     "vary": ["created_at", "updated_at", "checked_at", "last_probe_at", "at", "probed_at", "pid"], "known": [{"original": "Not a turn request: missing field `turn_id`", "iii": "`turn_id` is missing"}]}

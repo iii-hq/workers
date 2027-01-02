@@ -1,0 +1,437 @@
+// The agent's own sub-agents. The agent announces a child session on its parent's. Here it becomes a session of iii under the
+// conversation, read-only, with its status and with what the child says and does. The parent's transcript gets one `agent::subagent`
+// call for each child, whose result is the child's reply: the agent does not show its own call.
+
+const SUBAGENT = "agent::subagent"
+const MOST_CHILD_TITLE = 60
+const MOST_CHILD_NAME = 48
+const STATUS_TRIES = 3
+const STATUS_PAUSE_MS = 500
+/// The messages that are kept while their pieces come. The oldest goes first.
+const MOST_MESSAGES = 256
+const CHILD_LOST = "The agent's process ended while this sub-agent worked, so how it ended is not known."
+const CHILD_UNKNOWN = "The agent no longer reports this sub-agent, so how it ended is not known."
+
+/// The `agent::subagent` call in the parent's transcript.
+type ChildCard = {
+  id: String,
+  entry_id: String,
+  /// The assistant message that holds it, read back when no mapper does.
+  message: String?,
+  done: Bool,
+  text: String,
+}
+type Child = {
+  session_id: String,
+  /// The agent's session of its parent, or None for the conversation's.
+  parent: String?,
+  depth: Int,
+  title: String?,
+  description: String?,
+  /// The stored session is this worker's: nothing is written otherwise.
+  owned: Bool,
+  m: Mapper,
+  w: Writer,
+  working: Bool,
+  card: ChildCard?,
+  /// The last message that it sent its parent.
+  reply: String?,
+  /// The ids, in both sessions, of the tasks that are written.
+  tasks: String[],
+}
+type ChildMessage = {
+  sender: String?,
+  recipient: String?,
+  blocks: Json[],
+  /// Its id in the other session, as the sender and the recipient each see it in their own.
+  linked: String?,
+  /// The text that is written: as a child's task, or as a child's reply in its own transcript.
+  written: String?,
+  /// When its text last changed.
+  seq: Int,
+}
+/// A child whose session could not be made, until an update tries again, which may not say its title any more. `made`: the call
+/// that makes it failed, and may have made it.
+type LateChild = { made: Bool, title: String?, description: String? }
+/// The children of one process, by the agent's id of their session.
+type Subagents = {
+  session_id: String,
+  harness: String,
+  model: String,
+  children: Map<String, Child>,
+  /// By the session that they came on ("" for the conversation's) and their id.
+  messages: Map<String, ChildMessage>,
+  seen: Int,
+  late: Map<String, LateChild>,
+  launches: Launches,
+}
+fn no_subagents(session_id: String, harness: String): Subagents = { session_id, harness, model: "", children: map(), messages: map(), seen: 0, late: map(), launches: no_launches() }
+/// The same for a child however often it is told, so a replay or a restart finds its session.
+fn child_session_id(conversation: String, child: String): String = "s_${"${conversation}\n${child}".sha256().hex().slice(0, 32)}"
+fn child_writer(s: Subagents, session_id: String, id: String): Writer = { ..writer(session_id, id, s.harness), model: s.model }
+fn is_working(s: Subagents): Bool = s.children.values().any(c => c.working)
+fn set_child_model(mut s: Subagents, model: String) { s.model = model; s.children = s.children.map_values(c => Child { ..c, w: { ..c.w, model } }) }
+fn tick_children(mut s: Subagents) {
+  for id in s.children.filter((_, c) => is_pending(c.w)).keys() {
+    let c = s.children.get(id) ?> { Some(c) => c, None => continue }
+    tick(mut c.w)
+    s.children.set(id, c)
+  }
+}
+
+// ── what the agent sends. `m` is the mapper of the transcript on which the update came, and the writes are for that transcript.
+
+/// An update of the conversation's own session, before anything else reads it. `update` is None when it was a call that stands for
+/// a child. `written`: the call has an ordinary card already.
+type Launched = { update: Json?, writes: Write[] }
+fn launched(mut s: Subagents, u: Json, written: Bool, cancelled: Bool, turn: String?, mut m: Mapper): Launched {
+  const read = read_launch(mut s.launches, u, written, m.turn_id, cancelled)
+  const first = read ?> { NotOne { update } => { return { update: Some(update), writes: [] } }, Became { updates } => updates, OwnCall { first } => [first].compact() }
+  const writes = children_of(mut s, first, turn, mut m)
+  read ?> { OwnCall { child, update } => child_says(mut s, child, update, turn), _ => {} }
+  return { update: None, writes }
+}
+fn launches_over(mut s: Subagents, end: TurnEnd, turn: String, mut m: Mapper): Write[] {
+  const all = end_launches(mut s.launches, end)
+  return children_of(mut s, all, Some(turn), mut m)
+}
+fn children_of(mut s: Subagents, all: Json[], turn: String?, mut m: Mapper): Write[] {
+  let out: Write[] = []
+  for u in all { out = out.concat(on_children(mut s, "", u, turn, mut m)) }
+  return out
+}
+fn is_of_children(u: Json): Bool = ["subagent_update", "session_message", "session_message_chunk"].contains(u.text_at("sessionUpdate").or(""))
+/// An update about children on the session `on`, or "" for the conversation's.
+fn on_children(mut s: Subagents, on: String, u: Json, turn: String?, mut m: Mapper): Write[] = if is(u, "sessionUpdate", "subagent_update") { child_told(mut s, on, u, turn, mut m) } else { child_message_told(mut s, on, u) }
+/// An update on a child's own session. One on any other session is dropped.
+fn child_says(mut s: Subagents, session: String, u: Json, turn: String?) {
+  const c = s.children.get(session).filter(c => c.owned) ?> { Some(c) => c, None => { return } }
+  let m = c.m
+  const writes = if is_of_children(u) { on_children(mut s, session, u, turn, mut m) } else { mapped(mut m, u) }
+  write_child(mut s, session, m, writes)
+}
+fn write_child(mut s: Subagents, id: String, m: Mapper, writes: Write[]) {
+  let c = s.children.get(id) ?> { Some(c) => c, None => { return } }
+  c.m = m
+  put(mut c.w, writes)
+  s.children.set(id, c)
+}
+/// The process ends, and so do the children that work.
+fn lose_children(mut s: Subagents, mut m: Mapper): Write[] {
+  let out: Write[] = []
+  for e in s.children.filter((_, c) => c.working).entries() {
+    e.value.parent ?> {
+      None => { out = out.concat(end_child(mut s, e.key, LostChild, mut m)) }
+      Some(parent) => {
+        let pm = s.children.get(parent) ?> { Some(p) => p.m, None => continue }
+        const writes = end_child(mut s, e.key, LostChild, mut pm)
+        write_child(mut s, parent, pm, writes)
+        flush_child(mut s, parent)
+      }
+    }
+  }
+  return out
+}
+fn flush_child(mut s: Subagents, id: String) {
+  let c = s.children.get(id) ?> { Some(c) => c, None => { return } }
+  flush(mut c.w)
+  s.children.set(id, c)
+}
+
+// ── how a child ends
+
+/// `EndedChild`: idle with no reason for it, or with one that has no name here.
+enum ChildEnd { DoneChild, StoppedChild, FailedChild { why: String }, EndedChild { reason: String? }, UnknownChild, LostChild }
+fn idle_end(state: Json): ChildEnd = state.text_at("stopReason").or("") ?> {
+  "end_turn" => DoneChild
+  "cancelled" => StoppedChild
+  "error" => {
+    const why = single_line(deep(state, "error/message").string().or(""), MOST_REASON)
+    FailedChild { why: if why == "" { "The sub-agent failed." } else { why } }
+  }
+  _ => EndedChild { reason: state.text_at("stopReason") }
+}
+/// Lost and unknown too: the card must not say that it finished.
+fn is_failure(e: ChildEnd): Bool = e ?> { FailedChild | UnknownChild | LostChild => true, _ => false }
+fn end_reason(e: ChildEnd): String? = e ?> { DoneChild => None, StoppedChild => Some("stopped"), FailedChild { why } => Some(why), EndedChild { reason } => reason, UnknownChild => Some(CHILD_UNKNOWN), LostChild => Some(CHILD_LOST) }
+/// The card's result when the child sent no reply.
+fn ending_words(e: ChildEnd): String = e ?> {
+  DoneChild => "The sub-agent finished."
+  StoppedChild => "The sub-agent was stopped."
+  FailedChild { why } => "The sub-agent failed: ${why}"
+  EndedChild { reason } => reason.map(r => "The sub-agent ended (${r}).").or("The sub-agent ended.")
+  UnknownChild => CHILD_UNKNOWN
+  LostChild => CHILD_LOST
+}
+fn end_writes(mut m: Mapper, e: ChildEnd): Write[] = e ?> {
+  DoneChild => finished(mut m, STOP_END, None)
+  FailedChild { why } => finished(mut m, STOP_ERROR, Some(why))
+  EndedChild { reason } => finished(mut m, stop_of(reason), None)
+  _ => finished(mut m, STOP_ABORTED, None)
+}
+/// Its transcript closes, then its status is set, then its card gets its result, once.
+fn end_child(mut s: Subagents, id: String, e: ChildEnd, mut m: Mapper): Write[] {
+  let c = s.children.get(id).filter(c => c.working) ?> { Some(c) => c, None => { return [] } }
+  // Its task and its replies are written. A reply that comes later comes whole.
+  s.messages = s.messages.filter((key, x) => key.before("\n") != id && x.sender != Some(id) && x.recipient != Some(id))
+  const last = end_writes(mut c.m, e)
+  put(mut c.w, last)
+  flush(mut c.w)
+  set_status(c.session_id, if is_failure(e) { "error" } else { "done" }, end_reason(e))
+  c.working = false
+  let out: Write[] = []
+  c.card.filter(k => !k.done) ?> {
+    Some(k) => {
+      const text = c.reply.or(ending_words(e))
+      c.card = Some({ ..k, done: true, text })
+      out = settled_call(mut m, k.id, [text_block(text)], is_failure(e))
+      // It is in the transcript of an earlier turn, so its result goes alone.
+      if out.is_empty() { out = [AddResult { entry_id: k.entry_id, call_id: k.id, function_id: SUBAGENT, content: [text_block(text)], details: null, is_error: is_failure(e) }] }
+    }
+    None => {}
+  }
+  s.children.set(id, c)
+  return out
+}
+/// Tried a few times: a status that nobody writes again leaves a child working for good.
+fn set_status(session_id: String, status: String, reason: String?) {
+  const input: Json = { session_id, status }
+  for n in 1..STATUS_TRIES + 1 {
+    ask("session::set-status", input.and_some("reason", reason.map(r => text_json(r))), WRITE_LIMIT_MS) ?> {
+      Ok(_) => { return }
+      Err(e) => { if n == STATUS_TRIES { log.warn("acp-client: could not write the status of the sub-agent ${session_id}: ${e.message}") } else { sleep(STATUS_PAUSE_MS) } }
+    }
+  }
+}
+
+// ── a child is announced, changes, works and ends
+
+fn child_told(mut s: Subagents, on: String, u: Json, turn: String?, mut m: Mapper): Write[] {
+  const id = u.text_at("sessionId").or("")
+  if id == "" || id == on { return [] }
+  let out: Write[] = []
+  s.children.get(id) ?> {
+    None => {
+      const again = s.late.has(id)
+      out = announce(mut s, on, id, u, turn, mut m)
+      if !s.children.has(id) { return out }
+      if again { out = out.concat(tell_again(mut s, on, id)) }
+    }
+    Some(c) => {
+      // Only its parent describes a child.
+      if c.parent.or("") != on || !c.owned { return [] }
+      const now_ = told_of(c, u)
+      if now_.title != c.title || now_.description != c.description {
+        s.children.set(id, now_)
+        rename_child(now_)
+        out = retitled(s, on, now_, mut m)
+      }
+    }
+  }
+  const c = s.children.get(id).filter(c => c.owned) ?> { Some(c) => c, None => { return out } }
+  const state = u.get("state").or(null)
+  state.text_at("state").or("") ?> {
+    // To wait for the person is still work. An idle child can get more to do: it is opened again, and its card keeps how the
+    // first run ended.
+    "running" | "requires_action" => {
+      if !c.working {
+        s.children.set(id, { ..c, working: true, card: None, m: { ..c.m, last_text: "" } })
+        set_status(c.session_id, "working", None)
+      }
+    }
+    "idle" => { out = out.concat(end_child(mut s, id, idle_end(state), mut m)) }
+    "unknown" => { out = out.concat(end_child(mut s, id, UnknownChild, mut m)) }
+    _ => {}
+  }
+  return out
+}
+/// `null` clears a field, and one that is left out stays.
+fn told_text(u: Json, key: String, old: String?): String? = u.get(key) ?> { Some(v) => v.string().filter(t => t.trim() != ""), None => old }
+fn told_of(c: Child, u: Json): Child = { ..c, title: told_text(u, "title", c.title), description: told_text(u, "description", c.description) }
+fn child_name(c: Child): String = [c.title, c.description].compact().first().or("Sub-agent")
+fn card_arguments(c: Child): Json {
+  const j: Json = { title: child_name(c), session_id: c.session_id }
+  return j.and("description", c.description.map(d => text_json(d)).or(null))
+}
+/// A new child: its session, its status and its card. One that is over when it is announced, as an agent tells its earlier
+/// children again after a load, and one whose session was there, get no card, unless an earlier try failed.
+fn announce(mut s: Subagents, on: String, id: String, u: Json, turn: String?, mut m: Mapper): Write[] {
+  const earlier = s.late.get(id)
+  s.late.delete(id)
+  const session_id = child_session_id(s.session_id, id)
+  const up = s.children.get(on).filter(c => c.owned)
+  const parent = if on == "" { Some(s.session_id) } else { up.map(c => c.session_id) }
+  let c: Child = told_of({
+    session_id, parent: if on == "" { None } else { Some(on) }, depth: up.map(c => c.depth).or(0) + 1, title: earlier.then(e => e.title), description: earlier.then(e => e.description), owned: false,
+    m: mapper(m.turn_id), w: child_writer(s, session_id, m.turn_id), working: false, card: None, reply: None, tasks: [],
+  }, u)
+  // A child of a session that is not this worker's is not either.
+  const made = parent ?> { Some(p) => child_session(s, c, p, turn), None => NotOurs }
+  const created = made ?> {
+    Ours { created } => created
+    NotOurs => { s.children.set(id, c); return [] }
+    NotMade { maybe } => { s.late.set(id, { made: maybe || earlier.map(e => e.made).or(false), title: c.title, description: c.description }); return [] }
+  }
+  // After a failed read alone, `created` tells a new child from one that is told again.
+  const retried = earlier.map(e => e.made || created).or(false)
+  const state = deep(u, "state/state").string().or("")
+  // One that is told again as idle only gets the status it ended with, and an unknown one keeps the status that it has.
+  const over = !retried && ["idle", "unknown"].contains(state)
+  c.owned = true
+  c.working = retried || state != "unknown"
+  if !over { set_status(c.session_id, "working", None) }
+  let out: Write[] = []
+  if (created || retried) && !over {
+    const card = "subagent_${c.session_id}"
+    const w = add_card_call(mut m, card, SUBAGENT, card_arguments(c))
+    c.card = Some({ id: card, entry_id: result_id(m.turn_id, card), message: m.open.map(o => o.entry_id), done: false, text: "" })
+    out = [w]
+  }
+  s.children.set(id, c)
+  return out
+}
+enum ChildSession { Ours { created: Bool }, NotOurs, NotMade { maybe: Bool } }
+/// The stored metadata says whose it is, and not that the call went well.
+fn child_session(s: Subagents, c: Child, parent: String, turn: String?): ChildSession {
+  const failed = "its next update tries again"
+  // A conversation that was deleted while its agent works gets no new child, which nothing would delete with it.
+  const there = ask("session::get", { session_id: parent }, WRITE_LIMIT_MS) ?> {
+    Ok(v) => v != null
+    Err(e) => { log.warn("acp-client: could not read the parent of the sub-agent ${c.session_id}; ${failed}: ${e.message}"); return NotMade { maybe: false } }
+  }
+  if !there { return NotOurs }
+  const name = child_name(c)
+  // Read-only, as a message typed in it would start a turn of iii, and the agent runs it.
+  const metadata: Json = { agent: s.harness, parent_session_id: parent, depth: c.depth, spawned_by: "agent", subagent_display: { name: single_line(name, MOST_CHILD_NAME), icon: "agent" }, read_only: true }
+  const input: Json = { session_id: c.session_id, title: single_line(name, MOST_CHILD_TITLE), metadata: metadata.and_some("parent_turn_id", turn.map(t => text_json(t))) }
+  const answer = ask("session::ensure", input.and_some("description", c.description.map(d => text_json(d))), WRITE_LIMIT_MS) ?> {
+    Ok(v) => v
+    Err(e) => { log.warn("acp-client: could not make the session of the sub-agent ${c.session_id}; ${failed}: ${e.message}"); return NotMade { maybe: true } }
+  }
+  const stored = deep(answer, "meta/metadata")
+  if is(stored, "agent", s.harness) && is(stored, "parent_session_id", parent) { return Ours { created: answer.get("created") == Some(true) } }
+  log.warn("acp-client: the session ${c.session_id} of a sub-agent belongs to someone else; nothing is written to it")
+  return NotOurs
+}
+fn rename_child(c: Child) {
+  const name = child_name(c)
+  ask("session::patch-meta", { session_id: c.session_id, title: single_line(name, MOST_CHILD_TITLE), description: c.description.or(""), set: { subagent_display: { name: single_line(name, MOST_CHILD_NAME), icon: "agent" } } }, WRITE_LIMIT_MS) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: could not rename the session of the sub-agent ${c.session_id}: ${e.message}") }
+}
+/// The card shows the new title: through `m` when it has the card, else read back from the transcript.
+fn retitled(s: Subagents, on: String, c: Child, mut m: Mapper): Write[] {
+  const card = c.card ?> { Some(k) => k, None => { return [] } }
+  if holds_call(m, card.id) { return rewrite_call(mut m, card.id, None, fields(card_arguments(c))) }
+  const session = if on == "" { s.session_id } else { s.children.get(on).map(p => p.session_id).or("") }
+  const entry_id = card.message ?> { Some(e) => e, None => { return [] } }
+  const answer = ask("session::get-message", { session_id: session, entry_id }, WRITE_LIMIT_MS) ?> { Ok(v) => v, Err(e) => { log.warn("acp-client: could not read the card of a sub-agent to rename it: ${e.message}"); return [] } }
+  const message = deep(answer, "entry/message")
+  const stop = message.text_at("stop_reason") ?> { Some(x) => x, None => { return [] } }
+  const blocks = list_at(message, "content")
+  if !blocks.any(b => is_call(b, card.id)) { return [] }
+  return [Rewritten { entry_id, content: blocks.map(b => if is_call(b, card.id) { b.and("arguments", card_arguments(c)) } else { b }), stop }]
+}
+
+// ── messages between a child and its parent
+
+fn said_in(blocks: Json[]): String = blocks.filter(b => is(b, "type", "text")).map(b => b.text_at("text").or("")).join("")
+/// The tasks that `id` was given and the last reply that it sent while it was not known.
+fn tell_again(mut s: Subagents, on: String, id: String): Write[] {
+  const here = s.messages.entries().filter(e => e.key.before("\n") == on)
+  for e in here.filter(e => e.value.recipient == Some(id) && e.value.written == None).sorted_by(e => e.value.seq) {
+    const _for_the_child = child_message_told(mut s, on, { sessionUpdate: "session_message", messageId: e.key.after("\n") })
+  }
+  const last = here.filter(e => e.value.sender == Some(id) && said_in(e.value.blocks) != "").sorted_by(e => e.value.seq).last() ?> { Some(e) => e, None => { return [] } }
+  // Kept as a task while its sender was not known: written again as its reply.
+  s.messages.get(last.key) ?> { Some(x) => s.messages.set(last.key, { ..x, written: None }), None => {} }
+  return child_message_told(mut s, on, { sessionUpdate: "session_message", messageId: last.key.after("\n") })
+}
+fn with_pieces(x: ChildMessage, u: Json): ChildMessage {
+  let now_ = x
+  if !is(u, "sessionUpdate", "session_message") {
+    present(u, "content") ?> { Some(b) => { now_.blocks = now_.blocks.concat([b]) }, None => {} }
+    return now_
+  }
+  u.get("senderSessionId") ?> { Some(v) => { now_.sender = v.string() }, None => {} }
+  u.get("recipientSessionId") ?> { Some(v) => { now_.recipient = v.string() }, None => {} }
+  u.get("content") ?> { Some(v) => { now_.blocks = v.items() }, None => {} }
+  for k in ["senderMessageId", "recipientMessageId"] { u.text_at(k) ?> { Some(i) => { now_.linked = Some(i) }, None => {} } }
+  return now_
+}
+/// A message, or a piece of one. From a child of `on` it is that child's reply: its card shows it, and its own transcript ends
+/// with it. One to a child is the task that it was given, and a message of the person in its transcript. It may be seen
+/// on both sessions, and is written once.
+fn child_message_told(mut s: Subagents, on: String, u: Json): Write[] {
+  const id = u.text_at("messageId") ?> { Some(i) => i, None => { return [] } }
+  const key = "${on}\n${id}"
+  const old = s.messages.get(key)
+  if old == None && s.messages.len() >= MOST_MESSAGES { s.messages.entries().sorted_by(e => e.value.seq).first() ?> { Some(e) => { const _gone = s.messages.delete(e.key) }, None => {} } }
+  s.seen += 1
+  const before = old.or({ sender: None, recipient: None, blocks: [], linked: None, written: None, seq: s.seen })
+  let x = with_pieces(before, u)
+  const text = said_in(x.blocks)
+  // One that is sent again does not make an older reply the last.
+  if text != "" && text != said_in(before.blocks) && x.written != Some(text) { x.seq = s.seen }
+  s.messages.set(key, x)
+  if text == "" || x.written == Some(text) { return [] }
+  // The id of the message is the same in a replay, so that it is written once.
+  const entry_id = "e_msg_${sanitize(id)}"
+  // First, as the reply of a child's own child is sent to that child, on its own session.
+  const from = x.sender.or("")
+  s.children.get(from).filter(c => c.owned && c.parent.or("") == on) ?> {
+    Some(c) => {
+      // Only a message with content has the whole text: pieces may have only its start.
+      const all = is(u, "sessionUpdate", "session_message") && u.get("content") != None
+      return replied(mut s, key, from, c, { entry_id, text, all })
+    }
+    None => {}
+  }
+  const to = x.recipient.or("")
+  let c = s.children.get(to) ?> { Some(c) => c, None => { return [] } }
+  const own = on != "" && to == on
+  if !c.owned || !own && c.parent.or("") != on { return [] }
+  const ids = [Some(id), x.linked].compact()
+  const known = c.tasks
+  c.tasks = known.concat(ids).unique()
+  const here = x.written == None && ids.any(i => known.contains(i))
+  const w = if x.written == None { AddUser { entry_id, content: [text_block(text)] } } else { NewResult { entry_id, content: [text_block(text)] } }
+  if !here {
+    s.messages.set(key, { ..x, written: Some(text) })
+    if !own { put(mut c.w, [w]) }
+  }
+  s.children.set(to, c)
+  return if own && !here { [w] } else { [] }
+}
+type ChildReply = { entry_id: String, text: String, all: Bool }
+fn replied(mut s: Subagents, key: String, id: String, given: Child, r: ChildReply): Write[] {
+  let c = given
+  c.reply = Some(r.text)
+  // An agent may send a child's answer only as its reply. Codex sends it also as the child's own text, which is not written twice.
+  const last = c.m.last_text.trim()
+  const text = r.text.trim()
+  const repeated = if r.all { last == text } else { last.starts_with(text) }
+  const content = [text_block(r.text)]
+  const close = CloseReply { entry_id: r.entry_id, content, stop: STOP_END }
+  const written = s.messages.get(key).then(x => x.written) != None
+  if written || !repeated {
+    s.messages.get(key) ?> { Some(x) => s.messages.set(key, { ..x, written: Some(r.text) }), None => {} }
+    put(mut c.w, if written { [close] } else { [OpenReply { entry_id: r.entry_id, content }, close] })
+  }
+  // A reply after the end takes the place of the line that said how it ended.
+  let out: Write[] = []
+  c.card.filter(k => k.done && k.text != r.text) ?> {
+    Some(k) => { c.card = Some({ ..k, text: r.text }); out = [NewResult { entry_id: k.entry_id, content }] }
+    None => {}
+  }
+  s.children.set(id, c)
+  return out
+}
+
+test "what is known of a child without its session" {
+  expect child_session_id("s", "a") == child_session_id("s", "a") && child_session_id("s", "a").matches("^s_[0-9a-f]{32}$")
+  const x: ChildMessage = { sender: None, recipient: None, blocks: [], linked: None, written: None, seq: 1 }
+  const whole_ = with_pieces(x, { sessionUpdate: "session_message", messageId: "1", senderSessionId: "a", recipientMessageId: "2", content: [text_block("Fo")] })
+  expect whole_.sender == Some("a") && whole_.linked == Some("2")
+  expect said_in(with_pieces(whole_, { sessionUpdate: "session_message_chunk", messageId: "1", content: text_block("und") }).blocks) == "Found"
+  expect idle_end({ stopReason: "error" }) == (FailedChild { why: "The sub-agent failed." }) && end_reason(StoppedChild) == Some("stopped")
+  expect ending_words(EndedChild { reason: Some("max_tokens") }) == "The sub-agent ended (max_tokens)." && !is_failure(EndedChild { reason: None })
+}

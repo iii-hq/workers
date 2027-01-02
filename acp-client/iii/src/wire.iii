@@ -14,7 +14,7 @@ fn initialize_params(v: Int): Json {
   if v == 2 { return { protocolVersion: 2, info: client, capabilities: { auth: { terminal: {} }, elicitation: { form: {} } } } }
   return {
     protocolVersion: 1,
-    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true }, elicitation: { form: {} }, session: { notices: {}, compaction: {} } },
+    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true }, elicitation: { form: {} }, session: { notices: {}, compaction: {} }, subagents: {} },
     clientInfo: client,
   }
 }

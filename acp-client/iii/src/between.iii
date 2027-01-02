@@ -1,5 +1,6 @@
 // Between turns. The process that a turn leaves stays up for the next one, and its agent may go on talking. What it says is
-// written, what it asks is answered as unseen, and it ends once it was idle for `idle_timeout_s`.
+// written, what it asks is answered as unseen, and it ends once it was idle for `idle_timeout_s` with no
+// sub-agent at work.
 
 const QUIET_MS = 2000
 const PASS_MS = 100
@@ -44,8 +45,11 @@ fn pass_between(session: String, line: String, parked: Int): Bool {
   }
   if l.between.open != None && uptime() - l.last_word >= QUIET_MS { close_between(mut l) }
   tick(mut l.writer)
+  tick_children(mut l.subs)
   if is_closed(line) { stop_live(l); return false }
-  if uptime() - l.last_heard >= settings_now().idle_ms {
+  // A sub-agent that never ends keeps the process only as long as a turn may be silent.
+  const idle = settings_now()
+  if uptime() - l.last_heard >= (if is_working(l.subs) { max(idle.idle_ms, idle.turn_idle_ms) } else { idle.idle_ms }) {
     if l.values.caps.close { const _closed = request(line, "session/close", { sessionId: l.acp }, 5000) }
     stop_live(l)
     return false
@@ -56,21 +60,32 @@ fn pass_between(session: String, line: String, parked: Int): Bool {
 /// One message while no turn reads it: here, and what a turn reads before its prompt. An option change goes to the chat's record
 /// only when it is the agent's own, and not the effect of what a turn sets.
 fn heard_between(mut l: Live, m: Inbound, agents_own: Bool) {
-  let u: Json = null
+  let given: Json = null
   let session: String? = None
   m ?> {
     Request { id, method, params } => { answer_unseen(mut l, id, method, params); return }
-    Notification { method, params } => { if method != "session/update" { return }; session = params.text_at("sessionId"); u = params.get("update").or(null) }
+    Notification { method, params } => { if method != "session/update" { return }; session = params.text_at("sessionId"); given = params.get("update").or(null) }
     _ => { return }
   }
   let named = l.named
-  note_paths(mut named, session, u)
+  note_paths(mut named, session, given)
   l.named = named
-  if session != Some(l.acp) { return }
+  if session != Some(l.acp) { child_says(mut l.subs, session.or(""), given, None); return }
+  let between = l.between
+  const read = launched(mut l.subs, given, has_call(between, given), false, None, mut between)
+  l.between = between
+  put(mut l.writer, read.writes)
+  const u = read.update ?> { Some(u) => u, None => { return } }
   const kind = u.text_at("sessionUpdate").or("")
   if kind == "usage_update" { l.values = took_update(l.values, u); return }
   if ["config_option_update", "current_mode_update", "available_commands_update"].contains(kind) { options_moved(mut l, u, agents_own); return }
   if kind == "session_info_update" { pass_name(l.session_id, u); return }
+  if is_of_children(u) {
+    const writes = on_children(mut l.subs, "", u, None, mut between)
+    l.between = between
+    put(mut l.writer, writes)
+    return
+  }
   if kind == "agent_message_chunk" || kind == "agent_thought_chunk" {
     const id = u.text_at("messageId")
     if id != None && id != l.message_id { put(mut l.writer, close_open(mut l.between)) }

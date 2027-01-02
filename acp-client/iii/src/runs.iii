@@ -91,6 +91,7 @@ type Live = {
   last_heard: Int,
   declined: Int,
   named: Map<String, NamedPaths>,
+  subs: Subagents,
   /// Counts the times that a turn left it, so that an older reader ends.
   parked: Int,
 }
@@ -172,10 +173,13 @@ fn row_for_turn(key: String, session: String, turn_id: String): ChatRow throws T
 
 // ── the end of processes
 
-/// What the agent said between turns closes, and the process ends.
+/// What the agent said between turns closes, its sub-agents that work are lost, and the process ends.
 fn stop_live(live: Live) {
   let l = live
-  put(mut l.writer, finished(mut l.between, STOP_END, None))
+  let between = l.between
+  const lost = lose_children(mut l.subs, mut between)
+  put(mut l.writer, lost)
+  put(mut l.writer, finished(mut between, STOP_END, None))
   flush(mut l.writer)
   stop_line(l.line)
   if Lives.get(l.session_id).map(x => x.line == l.line).or(false) { Lives.delete(l.session_id) }

@@ -133,6 +133,7 @@ fn agent_release(key: String, session_id: String, ..): Json throws Trouble {
   if runs_elsewhere(key, session_id) { throw Trouble { why: MOVED } }
   const rev = options_rev(session_id)
   if Convs.get(session_id).map(c => c.turn_id != None).or(false) { return { status: "busy", reason: "turn" } }
+  if Lives.get(session_id).map(l => is_working(l.subs)).or(false) { return { status: "busy", reason: "subagent" } }
   Convs.delete(session_id)
   stop_idle(session_id)
   const row = load_row(session_id)

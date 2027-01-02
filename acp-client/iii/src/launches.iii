@@ -1,0 +1,165 @@
+// Sub-agents that an agent shows only as a tool call, as OpenCode does with `task`: the input names the sub-agent and its task,
+// and the result is its reply. Such a call becomes the updates that an agent with ACP's sub-agents sends.
+//
+// Antigravity's `invoke_subagent` ends as soon as the sub-agent started, with no result: those end with the turn, and their replies are not
+// told. Some of their own calls come with an id that has the sub-agent's conversation before the call's. Nothing says which
+// launch that conversation is, so such a call goes to a sub-agent only when it can be no other's.
+
+/// `held`: its input has not come, so what it is for is not known yet, and `known` is what was said of it.
+type LaunchCall = { held: Bool, child: String, known: Json, done: Bool }
+type Launches = {
+  calls: Map<String, LaunchCall>,
+  /// The sub-agents that work on after their call ended.
+  background: String[],
+  /// Whose each conversation is, by its id. "" when it could be more than one's. Settled at its first call, for good.
+  conversations: Map<String, String>,
+}
+fn no_launches(): Launches = { calls: map(), background: [], conversations: map() }
+enum LaunchRead {
+  /// No sub-agent's: to be written as any other, as it is here.
+  NotOne { update: Json }
+  /// What stands for it. None: nothing to show yet.
+  Became { updates: Json[] }
+  /// The sub-agent's own call, for its transcript, after `first`.
+  OwnCall { child: String, first: Json?, update: Json }
+}
+enum TurnEnd { TurnFinished, TurnStopped, TurnFailed }
+
+fn child_update(child: String, state: Json): Json {
+  const j: Json = { sessionUpdate: "subagent_update", sessionId: child, state }
+  return j
+}
+fn child_runs(child: String): Json = child_update(child, { state: "running" })
+fn child_idle(child: String, reason: String): Json = child_update(child, { state: "idle", stopReason: reason })
+fn child_message(child: String, what: String, way: String, text: String): Json {
+  const j: Json = { sessionUpdate: "session_message", messageId: "${child}:${what}", content: [text_block(text)] }
+  return j.and(way, child)
+}
+/// `first` with what `u` says anew.
+fn merged(first: Json, u: Json): Json {
+  let all = fields(first)
+  for e in fields(u).entries() { if e.key != "sessionUpdate" && e.value != null { all.set(e.key, e.value) } }
+  const j: Json = all
+  return j
+}
+
+/// `known` is a call that is written as an ordinary one already, and stays one. `scope` keeps apart the ids of an agent that
+/// numbers its calls anew in each turn. In a turn that is `cancelled` calls end as stopped, and not as failed.
+fn read_launch(mut l: Launches, u: Json, known: Bool, scope: String, cancelled: Bool): LaunchRead {
+  const kind = u.text_at("sessionUpdate").or("")
+  const id = u.text_at("toolCallId") ?> { Some(i) => i, None => { return NotOne { update: u } } }
+  if known || !["tool_call", "tool_call_update"].contains(kind) { return NotOne { update: u } }
+  const whose_ = whose(mut l, id)
+  if whose_ != "" {
+    // One that had ended works again.
+    const first = if l.background.contains(whose_) { None } else { Some(child_runs(whose_)) }
+    if first != None { l.background = l.background.concat([whose_]) }
+    return OwnCall { child: whose_, first, update: u }
+  }
+  const before = l.calls.get(id)
+  if before.map(c => c.done).or(false) { return Became { updates: [] } }
+  // The last update may have only its status.
+  const all = before.map(c => merged(c.known, u)).or(u)
+  let out: Json[] = []
+  let child = before.filter(c => !c.held).map(c => c.child).or("")
+  if child == "" {
+    const new = launch_in(all) ?> {
+      Some(n) => n
+      None => {
+        if !waits_for_input(all) { l.calls.delete(id); return NotOne { update: all } }
+        l.calls.set(id, { held: true, child: "", known: all, done: false })
+        return Became { updates: [] }
+      }
+    }
+    child = "call:${scope}:${id}"
+    out.push(child_runs(child).and("title", new.name).and_some("description", new.agent.map(a => text_json(a))))
+    if new.background { l.background = l.background.concat([child]) }
+    out.push(child_message(child, "task", "recipientSessionId", new.task))
+  }
+  const status = all.text_at("status").or("")
+  const done = ["completed", "failed"].contains(status)
+  l.calls.set(id, { held: false, child, known: { content: all.get("content").or(null), rawOutput: all.get("rawOutput").or(null) }, done })
+  if !done { return Became { updates: out } }
+  const text = launch_reply(all)
+  if status == "completed" && text == "" && l.background.contains(child) { return Became { updates: out } }
+  const ended = child
+  l.background = l.background.filter(c => c != ended)
+  if status == "completed" {
+    if text != "" { out.push(child_message(child, "reply", "senderSessionId", text)) }
+    out.push(child_idle(child, "end_turn"))
+  } else if cancelled { out.push(child_idle(child, "cancelled")) } else { out.push(child_update(child, { state: "idle", stopReason: "error", error: { message: text } })) }
+  return Became { updates: out }
+}
+/// The turn is over, and with it the sub-agents in the background, and all of them when it was stopped. A call whose input never
+/// came shows nothing. The next turn may use the ids of ended calls again.
+fn end_launches(mut l: Launches, end: TurnEnd): Json[] {
+  const background = l.background
+  l.background = []
+  const running = l.calls.filter((_, c) => !c.held && !c.done && !background.contains(c.child))
+  l.calls = if end == TurnStopped { map() } else { running }
+  const ended = background.map(c => end ?> { TurnFinished => child_idle(c, "end_turn"), TurnStopped => child_idle(c, "cancelled"), TurnFailed => child_update(c, { state: "unknown" }) })
+  return if end == TurnStopped { ended.concat(running.values().map(c => child_idle(c.child, "cancelled"))) } else { ended }
+}
+/// The sub-agent whose own call this is, when that is certain, else "".
+fn whose(mut l: Launches, id: String): String {
+  if !id.contains(":") { return "" }
+  const conversation = id.before(":")
+  if !conversation.matches("^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$") { return "" }
+  l.conversations.get(conversation) ?> { Some(w) => { return w }, None => {} }
+  const taken = l.conversations.values()
+  const free = l.background.filter(c => !taken.contains(c))
+  const only = if free.len() == 1 { free[0] } else { "" }
+  l.conversations.set(conversation, only)
+  return only
+}
+
+/// `background`: the call ends when the sub-agent starts.
+type TaskLaunch = { name: String, agent: String?, task: String, background: Bool }
+fn trimmed(v: Json, key: String): String? = v.text_at(key).map(t => t.trim()).filter(t => t != "")
+/// The input of `task`, which OpenCode, the agents made from it and Claude Code have, or that of `invoke_subagent`.
+fn launch_in(c: Json): TaskLaunch? {
+  const input = c.get("rawInput")?
+  const kind = trimmed(input, "TypeName")
+  const prompt_ = trimmed(input, "Prompt")
+  // `self`: another of the agent itself.
+  if kind != None && prompt_ != None { return Some({ name: trimmed(input, "Role").or(prompt_.or("")), agent: kind.filter(k => k != "self"), task: prompt_.or(""), background: true }) }
+  const agent = trimmed(input, "subagent_type")?
+  const task = trimmed(input, "prompt")?
+  return Some({ name: [trimmed(input, "description"), trimmed(c, "title")].compact().first().or(agent), agent: Some(agent), task, background: false })
+}
+/// OpenCode announces the call before its input, under the bare name of the tool.
+fn waits_for_input(c: Json): Bool = trimmed(c, "title") == Some("task") && !["completed", "failed"].contains(c.text_at("status").or("")) && (c.get("rawInput").or(null) ?> { Null => true, Object(all) => all.is_empty(), _ => false })
+/// The reply in the call's result, without the tags that OpenCode puts around it for its model.
+fn launch_reply(c: Json): String {
+  const lines = content_lines(c.get("content").or(null))
+  const raw = c.get("rawOutput").or(null)
+  const text = (if lines.is_empty() { raw.get("output").or(raw).string().or("") } else { lines.join("\n") }).trim()
+  for tag in ["task_result", "task_error"] {
+    const end = text.last_index_of("</${tag}>")
+    if !text.starts_with("<task ") || !text.contains("<${tag}>") { continue }
+    const from = text.index_of("<${tag}>").or(0) + tag.len() + 2
+    if end.map(e => e >= from).or(false) { return text.slice(from, end.or(from)).trim() }
+  }
+  return text
+}
+
+test "a task call stands for its sub-agent" {
+  let l = no_launches()
+  const input: Json = { description: "List", prompt: "List all.", subagent_type: "explore" }
+  expect read_launch(mut l, { sessionUpdate: "tool_call", toolCallId: "c", title: "task", rawInput: {} }, false, "t", false) == (Became { updates: [] })
+  expect read_launch(mut l, { sessionUpdate: "tool_call_update", toolCallId: "c", status: "in_progress", rawInput: input }, false, "t", false) ?> { Became { updates } => updates.len() == 2 && is(updates[0], "title", "List") && is(updates[1], "recipientSessionId", "call:t:c"), _ => false }
+  const end: Json = { sessionUpdate: "tool_call_update", toolCallId: "c", status: "completed", rawOutput: { output: "<task id=\"1\"><task_result>\nhi\n</task_result></task>" } }
+  expect read_launch(mut l, end, false, "t", false) == (Became { updates: [child_message("call:t:c", "reply", "senderSessionId", "hi"), child_idle("call:t:c", "end_turn")] })
+  expect read_launch(mut l, end, false, "t", false) == (Became { updates: [] }) && end_launches(mut l, TurnStopped).is_empty()
+}
+test "whose a call of a sub-agent is" {
+  let l = no_launches()
+  const input: Json = { TypeName: "self", Prompt: "Do it", Role: "Tester" }
+  const own = "0a1b2c3d-0000-1111-2222-333344445555:x"
+  const _one = read_launch(mut l, { sessionUpdate: "tool_call", toolCallId: "1", rawInput: input, status: "completed" }, false, "t", false)
+  expect l.background == ["call:t:1"] && whose(mut l, own) == "call:t:1"
+  const _two = read_launch(mut l, { sessionUpdate: "tool_call", toolCallId: "2", rawInput: input }, false, "t", false)
+  const _three = read_launch(mut l, { sessionUpdate: "tool_call", toolCallId: "3", rawInput: input }, false, "t", false)
+  expect whose(mut l, own.replace("0a1b", "ffff")) == "" && whose(mut l, "c:1") == ""
+  expect end_launches(mut l, TurnFinished).len() == 3 && l.calls.is_empty()
+}
