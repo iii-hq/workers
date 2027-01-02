@@ -594,6 +594,25 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
 
+      # atlassian: the program itself with the real secrets of this checkout, up
+      # to Atlassian's door. Without them the suite above skips it.
+      - name: End to end (atlassian)
+        if: matrix.worker == 'atlassian'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          III_E2E_REQUIRE: '1'
+          III_WORKERS_BIN: ${{ runner.temp }}/workers/debug
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          III_ENGINE_BIN=$(command -v iii)
+          export III_ENGINE_BIN
+          iii --version
+          cargo build --locked --manifest-path ../secrets/Cargo.toml --bin secrets --target-dir "$RUNNER_TEMP/workers"
+          cargo test --locked --test end_to_end
+
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
       # integration-vm needs KVM and runs in sandbox-libkrun-vm-linux.

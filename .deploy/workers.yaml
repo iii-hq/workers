@@ -123,6 +123,18 @@ workers:
         outputs:
         - dist
     publish: true
+  atlassian:
+    source:
+      path: atlassian
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: atlassian
+      targets: *id001
+    publish: true
   bridge:
     source:
       path: bridge

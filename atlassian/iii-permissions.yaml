@@ -1,0 +1,18 @@
+# Agent permissions for the atlassian worker.
+version: 1
+
+rules:
+  # Which sites are set up and whether their tokens work. No token, no email address.
+  - atlassian::status
+  # Reading Jira. What comes back is other people's text, which can try to steer an agent. Where issues are confidential,
+  # let the first three ask (README, "Other people's text"). What changes something has no line here, so it asks.
+  - atlassian::jira::issues::search
+  - atlassian::jira::issues::get
+  - atlassian::jira::comments::list
+  - atlassian::jira::users::find
+  - atlassian::jira::projects::list
+  - atlassian::jira::fields::list
+  - atlassian::jira::boards::list
+  - atlassian::jira::sprints::list
+  # The configuration reload sink is engine plumbing.
+  - '!atlassian::on-config-change'

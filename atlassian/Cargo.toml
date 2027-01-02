@@ -1,0 +1,51 @@
+[workspace]
+
+[package]
+name = "atlassian"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+description = "Jira for iii: find, read, write and move issues as the person whose API token it has."
+
+[lib]
+name = "atlassian"
+path = "src/lib.rs"
+
+[[bin]]
+name = "atlassian"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-config-client = { path = "../crates/config-client" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+url = "2"
+async-trait = "0.1"
+futures-util = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Markdown into Jira's own format. The tests also read with it what this worker makes of a hostile text.
+pulldown-cmark = { version = "0.13", default-features = false }
+# Names the setting that cannot be read, never its value.
+serde_path_to_error = "0.1"
+schemars = "0.8"
+sha2 = "0.10"
+base64 = "0.22"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+clap = { version = "4", features = ["derive", "env"] }
+
+[dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "net"] }
+wiremock = "0.6"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

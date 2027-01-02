@@ -455,3 +455,15 @@ def test_a_draft_selects_no_heavy_job(
     assert {key: draft[key] for key in light} == {key: ready[key] for key in light}
     assert ready["rust"] and ready["crates"] and ready["integration_changed"]
     assert not any(value for key, value in draft.items() if key not in light | {"any"})
+
+
+def test_the_worker_atlassian_s_end_to_end_test_starts_runs_atlassian(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["secrets/src/main.rs"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "atlassian" in payload["changed_workers"]
+    assert "atlassian" not in payload["source_changed"]

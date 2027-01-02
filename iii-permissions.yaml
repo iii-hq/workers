@@ -155,6 +155,19 @@ rules:
   # harness, fp and code-runner refuse these whatever a policy says.
   - '!acp-client::*'
   - '!acp-*::harness::*'
+  # atlassian: reading Jira runs. What comes back is other people's text, so
+  # where issues are confidential let the reads ask (atlassian/README.md). What
+  # changes something has no line on purpose: others see it, so it asks.
+  - atlassian::status
+  - atlassian::jira::issues::search
+  - atlassian::jira::issues::get
+  - atlassian::jira::comments::list
+  - atlassian::jira::users::find
+  - atlassian::jira::projects::list
+  - atlassian::jira::fields::list
+  - atlassian::jira::boards::list
+  - atlassian::jira::sprints::list
+  - '!atlassian::on-config-change'
   # provider-claude-code's Chat harness `claude-code` (the Claude Code CLI in
   # background sessions): its harness contract (which the harness also
   # refuses to agents whatever a policy says), its session::on-deleted
