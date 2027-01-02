@@ -3,7 +3,9 @@
  * from the history (rolled forward with the samples) and the newest sample.
  *
  * - CPU at or above 85 % for 5 minutes: a warning (a busy CPU harms nothing).
- * - Memory at or above 90 % for a minute: a warning; 97 %, critical.
+ * - Memory at or above 90 % for a minute: a warning; 97 %, critical. Not on
+ *   a Mac whose kernel calls its memory pressure normal: macOS fills the
+ *   memory on purpose.
  * - A volume at or above 90 % full: a warning; 98 %, critical.
  * - A temperature within 5 °C of its sensor's limit (90 °C without one)
  *   for a minute: a warning; at the limit (100 °C without one), critical.
@@ -30,6 +32,8 @@ export interface Check {
 }
 
 export interface HealthInput {
+  /** The machine runs macOS. */
+  mac: boolean
   step_s: number
   series: Record<string, Points>
   values: Record<string, number>
@@ -62,8 +66,10 @@ export function checkHealth(input: HealthInput): { checks: Check[]; findings: Fi
   checks.push({ key: 'cpu', label: 'CPU', value: `${pct(cpu)}%`, level })
 
   const ram = now('ram')
+  // On a Mac `psi.mem` is the kernel's pressure level, 0 normal.
+  const calmMac = input.mac && now('psi.mem') === 0
   level = 'ok'
-  if (ram !== null && ram >= RULES.ram.limit && held('ram', RULES.ram.limit) >= RULES.ram.for_s) {
+  if (!calmMac && ram !== null && ram >= RULES.ram.limit && held('ram', RULES.ram.limit) >= RULES.ram.for_s) {
     level = ram >= RULES.ram.danger ? 'danger' : 'warning'
     const s = held('ram', RULES.ram.limit)
     findings.push({

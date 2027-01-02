@@ -13,6 +13,7 @@ const tail = (n: number, v: number, rest = 20) => Array.from({ length: N }, (_, 
 
 function input(over: Partial<HealthInput> = {}): HealthInput {
   return {
+    mac: false,
     step_s: 10,
     series: { cpu: tail(0, 0), ram: tail(0, 0, 40) },
     values: { cpu: 20, ram: 40 },
@@ -67,6 +68,18 @@ describe('the health rules', () => {
     expect(crit.findings[0]).toMatchObject({ level: 'danger' })
     expect(crit.checks[1]).toMatchObject({ level: 'danger' })
     expect(checkHealth(input({ series: { ram: tail(3, 95) }, values: { ram: 95 } })).findings).toEqual([])
+  })
+
+  it('a Mac with full memory is well until its kernel reports memory pressure', () => {
+    const at = (mac: boolean, values: Record<string, number>) =>
+      checkHealth(input({ mac, series: { ram: tail(12, 98) }, values: { ram: 98, ...values } })).findings.map(
+        (f) => f.key,
+      )
+    expect(at(true, { 'psi.mem': 0 })).toEqual([])
+    expect(at(true, { 'psi.mem': 50 })).toEqual(['ram'])
+    expect(at(true, {})).toEqual(['ram'])
+    // Linux, where 0 only means that no task stalled just now.
+    expect(at(false, { 'psi.mem': 0 })).toEqual(['ram'])
   })
 
   it('a volume warns from 90 % full and is critical from 98 %', () => {
@@ -126,6 +139,7 @@ describe('the Health widget', () => {
     expect(s.histories[0].series).toEqual([
       'cpu',
       'ram',
+      'psi.mem',
       'temp:cpu',
       'temp:nvme0',
       'temp:gpu:card1',
@@ -144,6 +158,22 @@ describe('the Health widget', () => {
     await resize(s, 'M')
     expect(s.host.findAll({ type: 'StatusDot' }).map((d) => d.props?.tone)).toEqual(['ok', 'ok', 'ok', 'ok'])
     expect(s.host.find('health-cpu').slots?.children.map((c) => c.props?.text)).toEqual([undefined, 'CPU', '10%'])
+  })
+
+  it('knows a Mac by its kernel', async () => {
+    const full = { ...calmHistory, ram: Array.from({ length: 90 }, () => 95) }
+    const headlineOf = async (kernel: string) => {
+      const s = await start('health', {
+        size: 'M',
+        snapshot: { ...calm, host: { ...calm.host, kernel } },
+        history: full,
+      })
+      await s.host.emitObserved('system::on-sample', sample({ ram: 95, 'psi.mem': 0, 'space:/data': 40 }))
+      await s.host.settle()
+      return s.host.prop('health-headline', 'text')
+    }
+    expect(await headlineOf('Darwin 25.1.0')).toBe('All normal')
+    expect(await headlineOf('7.0.0-43-generic')).toBe('1 warning')
   })
 
   it('a CPU busy for minutes: one warning, and the frame says so', async () => {
