@@ -872,7 +872,7 @@ struct Server {
     status: watch::Sender<Status>,
     registry: Registry,
     /// Original definitions for dispatch and for changing discovery on a live connection.
-    listing: tokio::sync::Mutex<WantedSet>,
+    listing: tokio::sync::Mutex<discovery::Listing>,
     info: Mutex<Info>,
     /// Replaced in every error this server stores or a handler returns, and
     /// in every log line of the process.
@@ -1049,7 +1049,19 @@ impl Server {
 
     async fn replace_spec(self: &Arc<Self>, spec: Spec) {
         let changed = self.spec().checked.workers_only != spec.checked.workers_only;
-        *self.spec.write().unwrap() = Arc::new(spec);
+        {
+            // A replacement may still be connecting while the previous entry's
+            // functions are registered. Only their own entry may publish them.
+            let mut listing = self.listing.lock().await;
+            if spec.checked.entry.as_ref().is_some_and(|e| e.disabled)
+                || (changed && !spec.checked.workers_only && listing.origin != spec.origin())
+            {
+                *listing = discovery::Listing::default();
+                self.registry.clear().await;
+                *self.info.lock().unwrap() = Info::default();
+            }
+            *self.spec.write().unwrap() = Arc::new(spec);
+        }
         if changed {
             // This includes any functions retained after a failed or partial listing.
             if !self.reconcile(WantedSet::new(), &|_| true).await {
@@ -1067,15 +1079,6 @@ impl Server {
         self.facts.lock().unwrap().policy.reset();
         if let Some(spec) = spec {
             *self.challenge.lock().unwrap() = None;
-            // A flag-only edit uses replace_spec directly. A different connection
-            // must supply its own listing before it publishes server text.
-            if spec.checked.entry.as_ref().is_some_and(|e| e.disabled)
-                || (self.spec().checked.workers_only && !spec.checked.workers_only)
-            {
-                self.listing.lock().await.clear();
-                self.registry.clear().await;
-                *self.info.lock().unwrap() = Info::default();
-            }
             self.replace_spec(spec).await;
         }
         let (state, stage, error) = first_status(&self.spec().checked);
@@ -1788,7 +1791,16 @@ impl Server {
             prompts: !caps["prompts"].is_null(),
         };
         {
+            // Only retain failed prompt/template listings across reconnects
+            // to the same entry. A new entry starts with its own tools.
+            let mut listing = self.listing.lock().await;
             let mut info = self.info.lock().unwrap();
+            let origin = spec.origin();
+            if listing.origin != origin {
+                listing.origin = origin;
+                listing.functions.clear();
+                *info = Info::default();
+            }
             let server_info = &handshake["serverInfo"];
             info.protocol_version = handshake["protocolVersion"].as_str().map(String::from);
             info.server_info = server_info.is_object().then(|| ServerInfoView {
@@ -2330,12 +2342,13 @@ impl Server {
     ) -> bool {
         // Serialize partial listings with changes to the discovery setting.
         let mut listing = self.listing.lock().await;
-        listing.retain(|id, _| untouched(id));
-        listing.extend(wanted);
+        let functions = &mut listing.functions;
+        functions.retain(|id, _| untouched(id));
+        functions.extend(wanted);
         let published = if self.spec().checked.workers_only {
-            discovery::for_workers(&self.name, &listing)
+            discovery::for_workers(&self.name, functions)
         } else {
-            listing.clone()
+            functions.clone()
         };
         let plan = self
             .registry
@@ -2383,20 +2396,7 @@ impl Server {
                 let Some(server) = server else {
                     return Err(format!("`{name}` MCP server was removed"));
                 };
-                // A re-list can change argument names or result handling without
-                // changing the published definition.
-                let (target, declared) = {
-                    let listing = server.listing.lock().await;
-                    let wanted = listing
-                        .get(&id)
-                        .ok_or_else(|| format!("`{id}` was removed"))?;
-                    let declared = wanted.def.request_format["properties"]
-                        .as_object()
-                        .map(|p| p.keys().cloned().collect())
-                        .unwrap_or_default();
-                    (wanted.target.clone(), declared)
-                };
-                let out = server.call(&target, &declared, payload).await;
+                let out = server.call(&id, payload).await;
                 out.map_err(|e| scrub(&e, &server.secrets.values()))
             })
         })
@@ -2464,22 +2464,32 @@ impl Server {
         CallFailure::Unavailable { state, for_secs }
     }
 
-    /// `declared`: the properties of the function's request schema.
-    async fn call(
-        &self,
-        target: &Target,
-        declared: &BTreeSet<String>,
-        payload: Value,
-    ) -> Result<Value, String> {
-        let state = self.status.borrow().state;
-        if state == State::NeedsLogin {
-            return Err(failure_text(&self.name, &CallFailure::LoginRequired));
-        }
-        let conn = self.peer.read().unwrap().clone();
-        let (State::Ready, Some(conn)) = (state, conn) else {
-            return Err(failure_text(&self.name, &self.unavailable()));
+    async fn call(&self, id: &str, payload: Value) -> Result<Value, String> {
+        // A replacement can be partway through listing its tools and prompts.
+        // Until it is ready, a missing definition does not mean removal.
+        let (conn, target, declared) = {
+            let listing = self.listing.lock().await;
+            let state = self.status.borrow().state;
+            if state == State::NeedsLogin {
+                return Err(failure_text(&self.name, &CallFailure::LoginRequired));
+            }
+            let conn = self.peer.read().unwrap().clone();
+            let (State::Ready, Some(conn)) = (state, conn) else {
+                return Err(failure_text(&self.name, &self.unavailable()));
+            };
+            // A re-list can change arguments or result handling without
+            // changing the published definition.
+            let wanted = listing
+                .functions
+                .get(id)
+                .ok_or_else(|| format!("`{id}` was removed"))?;
+            let declared = wanted.def.request_format["properties"]
+                .as_object()
+                .map(|p| p.keys().cloned().collect())
+                .unwrap_or_default();
+            (conn, wanted.target.clone(), declared)
         };
-        let args = strip_args(payload, declared);
+        let args = strip_args(payload, &declared);
         let ctx = BlockCtx {
             server: &self.name,
             read_registered: self.registry.target(&read_id(&self.name)).await.is_some(),
@@ -2488,7 +2498,7 @@ impl Server {
         };
         let (list, call) = (self.timings.list, self.timings.call);
         // One call sends one request: a list page never follows `next_cursor`.
-        match target {
+        match &target {
             Target::Instructions => {
                 let text = self.info.lock().unwrap().instructions.clone();
                 let block = json!({"type": "text", "text": text});

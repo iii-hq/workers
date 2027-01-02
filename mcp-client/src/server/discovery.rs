@@ -5,16 +5,25 @@ use super::{ErrorCode, ServerView, Spec, Target, Value, Wanted, WantedSet, json,
 use crate::host::FunctionDef;
 use crate::reconcile::tool_response_format;
 
+#[derive(Default)]
+pub(super) struct Listing {
+    pub origin: Value,
+    pub functions: WantedSet,
+}
+
 impl Spec {
+    pub(super) fn origin(&self) -> Value {
+        let mut entry = self.raw.clone();
+        if let Some(fields) = entry.as_object_mut() {
+            fields.remove("workers_only");
+        }
+        entry
+    }
+
     pub(super) fn only_discovery_changed(&self, next: &Self) -> bool {
-        let (Some(mut before), Some(mut after)) =
-            (self.raw.as_object().cloned(), next.raw.as_object().cloned())
-        else {
-            return false;
-        };
-        before.remove("workers_only");
-        after.remove("workers_only");
-        self.checked.entry.is_some() && next.checked.entry.is_some() && before == after
+        self.checked.entry.is_some()
+            && next.checked.entry.is_some()
+            && self.origin() == next.origin()
     }
 }
 

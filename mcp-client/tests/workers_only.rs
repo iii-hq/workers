@@ -272,3 +272,6 @@ async fn a_signed_in_server_keeps_its_connection_in_both_directions() {
     }
     manager.shutdown().await;
 }
+
+#[path = "workers_only/replacement.rs"]
+mod replacement;
