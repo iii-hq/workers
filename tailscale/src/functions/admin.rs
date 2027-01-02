@@ -42,7 +42,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         LOCK_STATUS_ID,
         LOCK_STATUS_DESC,
         EmptyInput,
-        lock_status
+        lock_status,
+        needs_human: false
     );
     register_fn!(
         iii,
@@ -50,7 +51,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         ACCOUNTS_LIST_ID,
         ACCOUNTS_LIST_DESC,
         EmptyInput,
-        accounts_list
+        accounts_list,
+        needs_human: false
     );
     register_fn!(
         iii,
@@ -58,7 +60,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         ACCOUNTS_SWITCH_ID,
         ACCOUNTS_SWITCH_DESC,
         AccountSwitchInput,
-        accounts_switch
+        accounts_switch,
+        needs_human: true
     );
     register_fn!(iii, config, UPDATE_ID, UPDATE_DESC, UpdateInput, update);
     register_fn!(
@@ -69,7 +72,15 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         BugreportInput,
         bugreport
     );
-    register_fn!(iii, config, METRICS_ID, METRICS_DESC, EmptyInput, metrics);
+    register_fn!(
+        iii,
+        config,
+        METRICS_ID,
+        METRICS_DESC,
+        EmptyInput,
+        metrics,
+        needs_human: false
+    );
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

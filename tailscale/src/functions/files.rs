@@ -54,7 +54,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         FILE_SEND_ID,
         FILE_SEND_DESC,
         FileSendInput,
-        file_send
+        file_send,
+        needs_human: true
     );
     register_fn!(
         iii,
@@ -64,14 +65,23 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         FileReceiveInput,
         file_receive
     );
-    register_fn!(iii, config, CERT_ID, CERT_DESC, CertInput, cert);
+    register_fn!(
+        iii,
+        config,
+        CERT_ID,
+        CERT_DESC,
+        CertInput,
+        cert,
+        needs_human: true
+    );
     register_fn!(
         iii,
         config,
         DRIVE_LIST_ID,
         DRIVE_LIST_DESC,
         EmptyInput,
-        drive_list
+        drive_list,
+        needs_human: false
     );
     register_fn!(
         iii,
@@ -79,7 +89,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         DRIVE_SHARE_ID,
         DRIVE_SHARE_DESC,
         DriveShareInput,
-        drive_share
+        drive_share,
+        needs_human: true
     );
     register_fn!(
         iii,

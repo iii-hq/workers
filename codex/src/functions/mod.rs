@@ -64,7 +64,8 @@ pub fn register_all(iii: &IIIClient, cell: ConfigCell) {
                  `messages` array plus a `codex_config` pass-through; delivers raw Codex events on \
                  codex::on-raw-event and AgentEvent frames on codex::on-agent-event, and returns \
                  {session_id, result, usage}.",
-            ),
+            )
+            .metadata(json!({ "needs_human": true })),
         );
     }
 
@@ -118,7 +119,8 @@ pub fn register_all(iii: &IIIClient, cell: ConfigCell) {
                 "Start a Codex turn and return immediately; observe codex::on-agent-event (or \
                  codex::on-raw-event) with args { session_id } for progress and turn_end, or \
                  poll codex::status.",
-            ),
+            )
+            .metadata(json!({ "needs_human": true })),
         );
     }
 

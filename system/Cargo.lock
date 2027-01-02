@@ -727,6 +727,7 @@ version = "0.1.4"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-util",
  "iii-native-ui",
  "iii-sdk",
  "libc",
@@ -739,6 +740,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
 ]

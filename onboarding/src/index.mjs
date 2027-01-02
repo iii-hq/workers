@@ -51,6 +51,7 @@ const integer = { type: 'integer' }
 iii.registerFunction('learn-iii::tours::list', async () => ({ tours: listTours() }), {
   description:
     'List every available tour in curriculum order with its id, title, description, and step count. Call this to find out what learn-iii content exists.',
+  metadata: { needs_human: false },
   request_format: object(),
   response_format: object({ tours: { type: 'array' } }, ['tours']),
 })
@@ -65,6 +66,7 @@ iii.registerFunction(
   {
     description:
       'Fetch one tour by id with every step: id, title, body, and the CSS anchor the console page spotlights for that step.',
+    metadata: { needs_human: false },
     request_format: object({ id: string }, ['id']),
     response_format: object({ tour: object() }, ['tour']),
   },
@@ -381,6 +383,7 @@ iii.registerFunction(
   {
     description:
       'Add an email address to the iii product-update list (iii sends a confirmation email first), and record the signup time (not the address) on the subject\u2019s progress as `subscribed_at`. `outcome` is `subscribed`, `invalid_email` (show it), or `retry_later` (the API could not take it now; ask another time).',
+    metadata: { needs_human: true },
     request_format: object({ email: string, source: string, subject: string }, ['email']),
     response_format: object(
       {

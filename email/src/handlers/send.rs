@@ -122,6 +122,7 @@ pub fn register(iii: &Arc<IIIClient>, cell: &ConfigCell) {
              The SMTP login comes from the account's `smtp.username` / `smtp.password` \
              configuration, else from `auth::get_token` under provider key `email::<account>` \
              (a password, or an OAuth access token sent with XOAUTH2).",
-        ),
+        )
+        .metadata(json!({ "needs_human": true })),
     );
 }

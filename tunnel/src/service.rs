@@ -66,7 +66,7 @@ pub fn register(iii: Arc<IIIClient>, manager: Manager, targets: Vec<String>) -> 
     iii.register_function(ACQUIRE, RegisterFunction::new_async(move |EngineRequest(request): EngineRequest<AcquireRequest>| {
         let manager = acquire.clone();
         async move { manager.acquire(request).await.map_err(|e| Error::Handler(e.to_string())) }
-    }).description("Acquire or extend an expiring durable lease for an operator-authorized local target; returns immediately, possibly starting"));
+    }).description("Acquire or extend an expiring durable lease for an operator-authorized local target; returns immediately, possibly starting").metadata(serde_json::json!({ "needs_human": true })));
     let release = manager.clone();
     iii.register_function(
         RELEASE,
@@ -83,7 +83,8 @@ pub fn register(iii: Arc<IIIClient>, manager: Manager, targets: Vec<String>) -> 
         )
         .description(
             "Release one lease idempotently; the last lease stops and reaps the tunnel child",
-        ),
+        )
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
     let status = manager.clone();
     iii.register_function(

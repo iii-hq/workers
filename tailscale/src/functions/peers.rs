@@ -61,7 +61,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         EXIT_NODE_SUGGEST_ID,
         EXIT_NODE_SUGGEST_DESC,
         EmptyInput,
-        exit_node_suggest
+        exit_node_suggest,
+        needs_human: false
     );
     register_fn!(
         iii,
@@ -69,7 +70,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         EXIT_NODE_SET_ID,
         EXIT_NODE_SET_DESC,
         ExitNodeSetInput,
-        exit_node_set
+        exit_node_set,
+        needs_human: true
     );
     register_fn!(
         iii,
@@ -77,7 +79,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         PREFS_GET_ID,
         PREFS_GET_DESC,
         EmptyInput,
-        prefs_get
+        prefs_get,
+        needs_human: false
     );
     register_fn!(
         iii,
@@ -85,7 +88,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         PREFS_SET_ID,
         PREFS_SET_DESC,
         PrefsSetInput,
-        prefs_set
+        prefs_set,
+        needs_human: true
     );
 }
 

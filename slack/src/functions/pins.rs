@@ -40,21 +40,24 @@ slack_method!(
     "slack::pins::add",
     "pins.add",
     "Pin a message to a channel.",
-    PinReq
+    PinReq,
+    needs_human: true
 );
 slack_method!(
     pins_list,
     "slack::pins::list",
     "pins.list",
     "List a channel's pinned items.",
-    PinsListReq
+    PinsListReq,
+    needs_human: false
 );
 slack_method!(
     bookmarks_add,
     "slack::bookmarks::add",
     "bookmarks.add",
     "Add a bookmark to a channel.",
-    BookmarkAddReq
+    BookmarkAddReq,
+    needs_human: true
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {

@@ -224,7 +224,8 @@ async fn run() -> Result<()> {
                 let st = st.clone();
                 async move { delete_object::handle(&st, req).await.map_err(Error::from) }
             })
-            .description("Delete an object. No-op when the object does not exist."),
+            .description("Delete an object. No-op when the object does not exist.")
+            .metadata(serde_json::json!({ "needs_human": true })),
         );
     }
     {
@@ -235,7 +236,8 @@ async fn run() -> Result<()> {
                 let st = st.clone();
                 async move { list_buckets::handle(&st, req).await.map_err(Error::from) }
             })
-            .description("List the configured buckets with their provider, provider-side bucket, region or endpoint, display, whether they use secrets and allow direct downloads, and the error of any bucket that could not be built."),
+            .description("List the configured buckets with their provider, provider-side bucket, region or endpoint, display, whether they use secrets and allow direct downloads, and the error of any bucket that could not be built.")
+            .metadata(serde_json::json!({ "needs_human": false })),
         );
     }
     {
@@ -273,7 +275,8 @@ async fn run() -> Result<()> {
             .observable(false)
             .description(
                 "Create, update (previous_name = name) or rename (previous_name = old) a bucket in the storage configuration; \"__redacted__\" keeps a stored value, credentials go as secret:// references or in `credentials`, create_bucket creates an s3/r2 bucket that does not exist. Returns after the runtime reloaded, with the bucket's error if any.",
-            ),
+            )
+            .metadata(serde_json::json!({ "needs_human": true })),
         );
     }
     {
@@ -291,7 +294,8 @@ async fn run() -> Result<()> {
             .request_format(schema_of::<buckets::DeleteBucketReq>())
             .description(
                 "Remove a bucket from the storage configuration. Objects, local data and secrets are never deleted; the worker may run with zero buckets.",
-            ),
+            )
+            .metadata(serde_json::json!({ "needs_human": true })),
         );
     }
     {
@@ -518,7 +522,8 @@ async fn run() -> Result<()> {
                 }
             })
             .request_format(schema_of::<multipart::CapabilitiesReq>())
-            .description("Read the configured bucket's multipart wire contract after a successful bucket HEAD; no object bodies or writes."),
+            .description("Read the configured bucket's multipart wire contract after a successful bucket HEAD; no object bodies or writes.")
+            .metadata(serde_json::json!({ "needs_human": false })),
         );
     }
 
@@ -553,7 +558,8 @@ async fn run() -> Result<()> {
             .request_format(schema_of::<delete_objects::DeleteObjectsReq>())
             .description(
                 "Delete up to 1,000 different keys of one bucket in one call. Answers `deleted` (keys now absent) and `errors` (per key: key, code, message).",
-            ),
+            )
+            .metadata(serde_json::json!({ "needs_human": true })),
         );
     }
     {

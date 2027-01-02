@@ -29,21 +29,24 @@ slack_method!(
     "slack::reactions::add",
     "reactions.add",
     "Add an emoji reaction to a message.",
-    ReactionReq
+    ReactionReq,
+    needs_human: true
 );
 slack_method!(
     remove,
     "slack::reactions::remove",
     "reactions.remove",
     "Remove an emoji reaction from a message.",
-    ReactionReq
+    ReactionReq,
+    needs_human: true
 );
 slack_method!(
     get,
     "slack::reactions::get",
     "reactions.get",
     "Get reactions on a message.",
-    GetReq
+    GetReq,
+    needs_human: false
 );
 
 pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {

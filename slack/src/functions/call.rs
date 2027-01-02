@@ -34,6 +34,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::call",
         "Call any Slack Web API method by name with arbitrary params (escape hatch).",
+        None,
         |d, req: CallReq| async move {
             let params = req.params.unwrap_or_else(|| json!({}));
             let route = crate::clients::slack::Route {

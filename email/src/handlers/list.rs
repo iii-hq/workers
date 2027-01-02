@@ -82,6 +82,7 @@ pub fn register(iii: &Arc<IIIClient>, pool: &Arc<crate::provider::imap::ImapPool
              folder?='INBOX', limit?=50, since_uid?=<int> }. Returns { items: [{ uid, \
              message_id, from, subject, snippet, ts, seen, flagged }], next_since_uid }. \
              Pass next_since_uid back as since_uid to page forward without gaps or duplicates.",
-        ),
+        )
+        .metadata(json!({ "needs_human": false })),
     );
 }

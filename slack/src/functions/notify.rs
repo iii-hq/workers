@@ -39,6 +39,8 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::notify",
         "Send a message to the Slack thread bound to a session (out-of-band, e.g. a reminder).",
+        // Whom it reaches depends on the call, so no mark on the function fits.
+        None,
         |d, req: NotifyRequest| async move { handle(&d, req).await },
     );
 }

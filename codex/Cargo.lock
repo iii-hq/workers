@@ -211,6 +211,7 @@ version = "0.2.6"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-util",
  "iii-helpers",
  "iii-sdk",
  "once_cell",
@@ -220,6 +221,7 @@ dependencies = [
  "serde_yaml_ng",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "tracing",
  "tracing-subscriber",

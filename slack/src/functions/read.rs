@@ -277,6 +277,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         "slack::files::read",
         "Read a Slack file by its id: the text of a text file or a PDF, or a small version of a picture. A picture sent with the message itself arrives larger.",
+        None,
         |d, req: ReadReq| async move { read(&d, req).await },
     );
 }

@@ -134,6 +134,11 @@ impl FakeEngine {
         self.state.on_request_registrations.load(Ordering::SeqCst)
     }
 
+    /// The latest `registerfunction` frame per function id.
+    pub fn registrations(&self) -> HashMap<String, Value> {
+        self.state.registrations.lock().unwrap().clone()
+    }
+
     /// The latest `registerfunction` frame for `function_id`.
     pub fn registration(&self, function_id: &str) -> Option<Value> {
         self.state
