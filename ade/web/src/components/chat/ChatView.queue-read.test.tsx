@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
-import type { Message } from '@/types/chat'
+import type { Attachment, Message } from '@/types/chat'
 import type { PageCommand } from '@/types/injectable-ui'
 
 /**
@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   draft: '',
   /** What a page that is loaded now would find in the composer. */
   saved: '',
+  attachments: undefined as Attachment[] | undefined,
   saveDraftNow: vi.fn(),
   connection: 'connected',
 }))
@@ -38,7 +39,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     setDraftText: (_id: string, text: string) => {
       mocks.draft = text
     },
-    getDraftAttachments: () => undefined,
+    getDraftAttachments: () => mocks.attachments,
     setDraftAttachments: () => {},
     saveDraftNow: mocks.saveDraftNow,
     settleUnsentMessage: () => {},
@@ -78,6 +79,7 @@ beforeEach(() => {
   Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   mocks.draft = ''
+  mocks.attachments = undefined
   mocks.saved = ''
   mocks.saveDraftNow
     .mockReset()
@@ -273,6 +275,20 @@ it('a page that goes away in the middle of a Stop has the message', async () => 
   await pass()
   expect(mocks.draft).toBe('And the plums\n\nAnd the pears')
   expect(mocks.saved).toBe(mocks.draft)
+})
+
+it('a Stop saves the files of the draft where they stand in it', async () => {
+  const plan = { id: 'plan', name: 'plan.txt', type: 'text/plain', size: 1 }
+  mocks.attachments = [{ ...plan, offset: 4 }]
+  await open('see  for it')
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  const [, next] = mocks.saveDraftNow.mock.calls[0]
+  expect(next.text).toBe('And the plums\n\nsee  for it')
+  expect(next.attachments).toMatchObject([
+    { id: 'plan', offset: 'And the plums\n\nsee '.length },
+  ])
 })
 
 it('a message that had gone to the agent does not stay in the draft', async () => {

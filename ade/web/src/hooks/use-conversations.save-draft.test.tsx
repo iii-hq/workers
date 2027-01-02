@@ -6,6 +6,7 @@ import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
   listSessions,
+  type SetDraftResponse,
   setSessionDraft,
 } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -88,6 +89,37 @@ it('saves what the draft is about to become at once', async () => {
   )
   // The composer shows it only when the message is out of the queue.
   expect(api.getDraftText('s-1')).toBe('And the pears')
+})
+
+it('saves a file where it is about to stand, and is through when one is gone', async () => {
+  const file = (id: string, offset: number) => ({
+    id,
+    attachmentId: id,
+    name: `${id}.txt`,
+    type: 'text/plain',
+    size: 1,
+    offset,
+  })
+  vi.mocked(setSessionDraft).mockImplementation(async (_id, draft, ids) => {
+    if (ids?.includes('gone'))
+      throw new Error('session/invalid_request: unknown attachment gone; …')
+    const attachments = ids?.map((attachment_id) => ({ attachment_id })) ?? []
+    return { draft, attachments } as SetDraftResponse
+  })
+  await act(async () => {
+    api.setDraftText('s-1', 'And the pears')
+    const next = {
+      text: 'See  first\n\nAnd the pears',
+      attachments: [file('plan', 4), file('gone', 10)],
+    }
+    expect(await api.saveDraftNow('s-1', next)).toBe(true)
+  })
+  expect(setSessionDraft).toHaveBeenLastCalledWith(
+    's-1',
+    'See @attachment(id="plan") first\n\nAnd the pears',
+    ['plan'],
+  )
+  expect(api.getDraftAttachments('s-1')).toBeUndefined()
 })
 
 it('says whether it is saved, and saves again when it was not', async () => {

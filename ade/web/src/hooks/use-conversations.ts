@@ -290,6 +290,8 @@ export interface PendingDraft {
   /** `text` with its files' marks, when it has any. */
   words?: string
   attachmentIds?: string[]
+  /** Its files and their places, where the composer doesn't have them yet. */
+  chips?: Attachment[]
 }
 
 /** What the last successful save for a session carried; `attachmentIds` is
@@ -5314,7 +5316,7 @@ export function useConversations(
     const queued = pendingDraftRef.current
     pendingDraftRef.current = null
     if (!queued) return
-    const chips = placedDraft(queued.id, queued.text)
+    const chips = queued.chips ?? placedDraft(queued.id, queued.text)
     const words = draftWords(queued.text, chips)
     const ids = draftAttachmentIds(chips)
     // A mark is one only beside its file. The list goes along when it is not
@@ -5327,9 +5329,6 @@ export function useConversations(
       words,
       ...(words !== queued.text && isListNew ? { attachmentIds: ids } : {}),
     }
-    const marked = draftAttachmentIds(
-      chips.filter(({ offset }) => offset !== undefined),
-    )
     const chain = draftSaveChainRef.current
     // Only while no save runs: what it leaves there is not what was saved last
     // (sending empties the draft while its words are still on their way).
@@ -5345,10 +5344,11 @@ export function useConversations(
         // a failed save stays eligible for retry on the next flush.
         const saved = lastSavedDraftRef.current.get(pending.id)
         if (draftSaveIsRedundant(saved, pending)) return
-        // With marks, or without them when a file is gone.
+        // With every mark, or with none when a file is gone.
         catchUpRef.current?.noteSaved(pending.id, pending.words)
         catchUpRef.current?.noteSaved(pending.id, pending.text)
-        const kept = await saveDraft(pending.id, { ...pending, marked })
+        const kept = await saveDraft(pending.id, { ...pending, chips })
+        catchUpRef.current?.noteSaved(pending.id, kept.words)
         lastSavedDraftRef.current.set(pending.id, {
           text: pending.text,
           words: kept.words,
@@ -5376,7 +5376,10 @@ export function useConversations(
       case that matters is the post-send clear, where `''` and `[]` arrive
       back to back and must land in ONE `set-draft` that empties both. */
   const queueDraftSave = useCallback(
-    (id: string, patch: { text?: string; attachmentIds?: string[] }) => {
+    (
+      id: string,
+      patch: { text?: string; attachmentIds?: string[]; chips?: Attachment[] },
+    ) => {
       const pending = pendingDraftRef.current
       if (pending && pending.id !== id) flushDraft()
       const carried = pending?.id === id ? pending : undefined
@@ -5391,6 +5394,7 @@ export function useConversations(
         id,
         text,
         ...(attachmentIds !== undefined ? { attachmentIds } : {}),
+        ...(patch.chips ? { chips: patch.chips } : {}),
       }
       if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
       draftTimerRef.current = setTimeout(flushDraft, DRAFT_SAVE_DEBOUNCE_MS)
@@ -5695,16 +5699,19 @@ export function useConversations(
       // This tab's own from here on: a session read would bring `next` back
       // as the draft, before the composer has it.
       draftTextsRef.current.set(id, text)
-      draftAttachmentsRef.current.set(id, attachments)
-      const draft = {
-        text: next ? next.text : text,
-        attachmentIds: draftAttachmentIds(next?.attachments ?? attachments),
-      }
-      queueDraftSave(id, draft)
+      draftPlacingRef.current.set(id, { text, places: placesOf(attachments) })
+      draftAttachmentsRef.current.set(id, attachments.map(withoutPlace))
+      const draft = next ?? { text, attachments }
+      queueDraftSave(id, {
+        text: draft.text,
+        attachmentIds: draftAttachmentIds(draft.attachments),
+        chips: draft.attachments,
+      })
       flushDraft()
       await draftSaveChainRef.current.get(id)
-      const saved = lastSavedDraftRef.current.get(id)
-      return draftSaveIsRedundant(saved, { id, ...draft })
+      // A save that failed leaves nothing there. A file that is gone is none
+      // that another try could save.
+      return lastSavedDraftRef.current.get(id)?.text === draft.text
     },
     [
       serverEnabled,

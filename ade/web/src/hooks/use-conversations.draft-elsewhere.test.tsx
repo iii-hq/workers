@@ -216,6 +216,29 @@ it('follows a file that was only moved in the words, and saves nothing for it', 
   off()
 })
 
+// Prevents: the composer is filled again, and the caret jumps to the end.
+it('files that stand in another order than they were attached are no news', async () => {
+  await boot()
+  const off = onDraftReplaced('s_1', refilled)
+  await open()
+  const words = 'see  and '
+  const places = new Map([
+    ['plan', words.length],
+    ['notes', 4],
+  ])
+  await act(async () => {
+    api.setDraftAttachments('s_1', [chip('plan'), chip('notes')])
+    api.setDraftText('s_1', words, places)
+  })
+  await wait(600)
+  const [, draft, files] = vi.mocked(setSessionDraft).mock.lastCall ?? []
+  expect(files).toEqual(['plan', 'notes'])
+  elsewhere(draft ?? '', 'plan', 'notes')
+  await comeBack()
+  expect(refilled).not.toHaveBeenCalled()
+  off()
+})
+
 it('a file moved here is no news, and one moved there is', async () => {
   const places = () => api.getDraftAttachments('s_1')?.map((a) => a.offset)
   await boot('make @attachment(id="plan") it  red', 'plan')
