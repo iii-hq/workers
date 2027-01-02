@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::auth;
 use crate::config::{Effects, Issue, check_entry};
+use crate::found::{self, FoundServers, Homes};
 use crate::host::{EventKind, Host, ServerEvent};
 use crate::managed;
 use crate::server::{LoginStart, Logs, Manager, ServersList, State};
@@ -28,6 +29,7 @@ pub const SERVERS_APPROVE: &str = "mcp-client::servers::approve";
 pub const SERVERS_RECONNECT: &str = "mcp-client::servers::reconnect";
 pub const PROCESS_LOGS: &str = "mcp-client::process::logs";
 pub const CONFIG_VALIDATE: &str = "mcp-client::config::validate";
+pub const FOUND_LIST: &str = "mcp-client::found::list";
 pub const ON_SERVERS_CHANGED: &str = "mcp-client::on-servers-changed";
 pub const ON_SECRET_CHANGE: &str = "mcp-client::on-secret-change";
 pub const LOGIN_START: &str = "mcp-client::login::start";
@@ -51,7 +53,7 @@ const OPERATOR: Flags = Flags {
 
 /// One row per function `register_all` registers. A function whose payloads
 /// carry a credential is `observable: false`; an event source is `private`.
-const FLAGS: [(&str, Flags); 17] = [
+const FLAGS: [(&str, Flags); 18] = [
     (
         MANAGED_BINDING,
         Flags {
@@ -98,6 +100,13 @@ const FLAGS: [(&str, Flags); 17] = [
         },
     ),
     (CONFIG_VALIDATE, OPERATOR),
+    (
+        FOUND_LIST,
+        Flags {
+            observable: false,
+            ..OPERATOR
+        },
+    ),
     (ON_SECRET_CHANGE, OPERATOR),
     (
         ON_SERVERS_CHANGED,
@@ -549,6 +558,11 @@ pub fn catalog() -> Vec<(&'static str, Value, Value)> {
             schema_value::<ValidateResponse>(),
         ),
         (
+            FOUND_LIST,
+            schema_value::<EmptyRequest>(),
+            schema_value::<FoundServers>(),
+        ),
+        (
             ON_SERVERS_CHANGED,
             schema_value::<ServerEvent>(),
             schema_value::<ServerEvent>(),
@@ -730,6 +744,14 @@ pub fn register_all(iii: &Arc<IIIClient>, manager: &Arc<Manager>) {
         "Check a candidate mcpServers map without changing anything: errors and warnings per server, the fingerprint an approval would cover, and what approving would run or send.",
         RegisterFunction::new_async(move |request: ValidateRequest| async move {
             Ok::<ValidateResponse, Error>(validate_map(&request, stdio_enabled))
+        }),
+    );
+    register(
+        iii,
+        FOUND_LIST,
+        "The MCP servers in Claude Code's and Codex's own config files on this computer, for a person who asked to import them. Reads only; a value that could be a secret is left out and its place named.",
+        RegisterFunction::new_async(|_: EmptyRequest| async {
+            found::look(Homes::from_env()).await.map_err(Error::Handler)
         }),
     );
     register(

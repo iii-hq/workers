@@ -266,7 +266,7 @@ pub struct Checked {
     pub effects: Effects,
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")
 }
 
@@ -433,7 +433,7 @@ fn check_auth(sink: &mut Sink, auth: &Value) {
     }
 }
 
-fn reserved_header(lower: &str) -> bool {
+pub(crate) fn reserved_header(lower: &str) -> bool {
     TRANSPORT_HEADERS.contains(&lower) || lower.starts_with("mcp-")
 }
 

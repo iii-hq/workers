@@ -27,6 +27,8 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { coded } from './AgentAccessView'
 import type { Api } from './api'
 import { effectLine } from './effect-line'
+import { FindServers, FoundNotice } from './FoundServers'
+import type { FoundServers } from './found'
 import {
   crossRowBlockers,
   finalEntry,
@@ -103,12 +105,15 @@ export function ImportDialog({
   const [phase, setPhase] = useState<'edit' | 'importing' | 'done'>('edit')
   const [progress, setProgress] = useState(0)
   const [outcomes, setOutcomes] = useState<RowOutcome[]>([])
+  const [found, setFound] = useState<FoundServers | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
   const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(null)
   const fileInput = useRef<HTMLInputElement | null>(null)
   const editor = useRef<CodeEditorHandle | null>(null)
   const wantsFocus = useRef(false)
   const seq = useRef(0)
+  /** Moves with every load and edit, so a search that ends after one is dropped. */
+  const turn = useRef(0)
   // Read once per opening for the effects list; Import reads both again for each row's save.
   const stored = useRef<Promise<Stored> | null>(null)
   const counts = useRef(new Map<string, Promise<number>>())
@@ -116,13 +121,17 @@ export function ImportDialog({
   const id = useId()
 
   const load = (next: string, file: string | null = null) => {
-    const parsed = next.trim() === '' ? null : parseImport(next, existing)
+    show(next.trim() === '' ? null : parseImport(next, existing), false)
     setText(next)
     setFileName(file)
+    setFound(null)
+  }
+  const show = (parsed: ImportResult | null, skipped: boolean) => {
+    turn.current++
     setFileProblem(null)
     setResult(parsed)
     setRows(parsed?.rows ?? [])
-    setSkip(parsed?.rows.map(() => false) ?? [])
+    setSkip(parsed?.rows.map(() => skipped) ?? [])
     setValues(parsed?.rows.map(startValues) ?? [])
     setCheck(null)
     setFailure(null)
@@ -267,6 +276,7 @@ export function ImportDialog({
 
   const run = async () => {
     if (!clean || phase !== 'edit') return
+    turn.current++
     const plan = targets.map((i) => [effective[i], values[i] ?? {}] as const)
     setPhase('importing')
     setProgress(1)
@@ -293,8 +303,10 @@ export function ImportDialog({
     }
   }
 
-  const editRow = (i: number, change: (row: ImportRow) => ImportRow) =>
+  const editRow = (i: number, change: (row: ImportRow) => ImportRow) => {
+    turn.current++
     setRows((all) => all.map((r, j) => (j === i ? change(r) : r)))
+  }
   const editing = phase === 'edit'
   const label =
     phase === 'done'
@@ -348,7 +360,10 @@ export function ImportDialog({
                     { value: 'skip', label: 'Skip' },
                   ]}
                   disabled={!editing}
-                  onChange={(next) => setSkip((all) => all.map((s, j) => (j === i ? next === 'skip' : s)))}
+                  onChange={(next) => {
+                    turn.current++
+                    setSkip((all) => all.map((s, j) => (j === i ? next === 'skip' : s)))
+                  }}
                 />
               ) : null}
             </div>
@@ -409,9 +424,10 @@ export function ImportDialog({
                         spellCheck={false}
                         value={values[i]?.[need.path] ?? ''}
                         disabled={!editing}
-                        onChange={(next) =>
+                        onChange={(next) => {
+                          turn.current++
                           setValues((all) => all.map((v, k) => (k === i ? { ...v, [need.path]: next } : v)))
-                        }
+                        }}
                       />
                     </div>
                   ))}
@@ -467,7 +483,8 @@ export function ImportDialog({
         <div className="mcp-ui-import-body">
           <DialogTitle className="mcp-ui-import-title">Import MCP servers</DialogTitle>
           <DialogDescription>
-            Paste a config from another client, or choose its file. Nothing runs until you import.
+            Paste a config from another client, choose its file, or find the servers Claude Code and Codex already have.
+            Nothing runs until you import.
           </DialogDescription>
           {phase === 'done' ? (
             <div className="mcp-ui-import-outcomes">
@@ -510,6 +527,18 @@ export function ImportDialog({
                   <FileUp size={16} aria-hidden />
                   Choose file
                 </Button>
+                <FindServers
+                  api={api}
+                  existing={existing}
+                  disabled={!editing}
+                  turn={turn}
+                  onFound={(next, rowsFound) => {
+                    load('', 'Claude Code and Codex')
+                    show(rowsFound, true)
+                    setFound(next)
+                  }}
+                  onProblem={setFileProblem}
+                />
                 {fileName !== null ? (
                   <Button variant="ghost" size="sm" disabled={!editing} onClick={() => load('')}>
                     Paste instead
@@ -529,6 +558,7 @@ export function ImportDialog({
                 />
                 {result ? <Badge className="mcp-ui-import-source">{result.sourceLabel}</Badge> : null}
               </div>
+              {found ? <FoundNotice found={found} /> : null}
               {fileProblem ? <StatusPanel variant="warn" headline={fileProblem} /> : null}
               {result?.error ? <StatusPanel variant="warn" headline={result.error} /> : null}
               {rows.length > 0 ? (

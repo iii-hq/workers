@@ -1,6 +1,7 @@
 import type { ExtensionIii } from '@iii-dev/console-ui'
 import { resolveConfigurationId } from '@iii-dev/console-ui/configuration'
 import { errorCode } from '@iii-dev/console-ui/format'
+import type { FoundServers } from './found'
 import { heldSecret, mergeConsumers } from './importer'
 import type {
   EngineFunction,
@@ -102,6 +103,8 @@ export function createApi(iii: ExtensionIii) {
     approve: (server: string, fingerprint?: string) =>
       iii.call<{ approved: boolean }>(`${WORKER}::servers::approve`, { server, fingerprint }),
     validate: (mcpServers: Json) => iii.call<ValidateResponse>(`${WORKER}::config::validate`, { mcpServers }),
+    /** The servers in the agents' own config files. Only when the person asks: it reads their files. */
+    findServers: () => iii.call<FoundServers>(`${WORKER}::found::list`, {}, { timeoutMs: 25000 }),
     processLogs: (server: string) => iii.call<ProcessLogs>(`${WORKER}::process::logs`, { server }),
     loginStart: (server: string) => iii.call<LoginStart>(`${WORKER}::login::start`, { server }),
     loginComplete: (callbackUrl: string) =>

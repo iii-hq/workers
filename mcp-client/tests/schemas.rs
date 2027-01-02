@@ -75,13 +75,14 @@ fn the_servers_list_schema_names_every_field_the_page_reads() {
 
 #[test]
 fn registration_flags_carry_the_security_rules() {
-    const NOT_OBSERVABLE: [&str; 9] = [
+    const NOT_OBSERVABLE: [&str; 10] = [
         "mcp-client::managed::binding",
         "mcp-client::managed::invoke",
         "mcp-client::managed::put",
         "mcp-client::managed::list",
         "mcp-client::managed::remove",
         "mcp-client::process::logs",
+        "mcp-client::found::list",
         "mcp-client::login::start",
         "mcp-client::login::complete",
         "mcp-client::oauth-callback",
