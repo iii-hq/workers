@@ -25,7 +25,8 @@ use super::clone_dir::{
     seal, stage, tidy, touch,
 };
 use super::disk::on_disk;
-use super::git::{At, PART, Pipe, command, hooks_of};
+use super::git::{At, PART, Pipe, command};
+use super::hooks::hooks_of;
 use super::index_stat::{Index, os_path};
 use super::list::listed;
 use crate::config::ShellConfig;
@@ -74,7 +75,7 @@ struct Target {
     bucket: PathBuf,
     index: PathBuf,
     /// `post-index-change` would run while git writes the index.
-    hook: PathBuf,
+    hook: Option<PathBuf>,
 }
 
 struct Kept {
@@ -146,7 +147,7 @@ impl CheckoutCache {
         let (to, index) = (worktree.dir.to_path_buf(), target.index.clone());
         let staged = blocking("placing a clone", move || place(staged, &to, &index)).await?;
         // The files may have brought the hook, in a tracked hooks folder.
-        if target.hook.exists() {
+        if target.brings_its_hook() {
             return None;
         }
         let Some(changes) = changes else {
@@ -160,7 +161,7 @@ impl CheckoutCache {
         let mut args: Vec<&str> = QUIET.iter().flat_map(|set| ["-c", *set]).collect();
         args.extend(["read-tree", "-m", "-u", &base.tree, &target.tree]);
         git(worktree, &args, None, None).await?;
-        if target.hook.exists() || clash_after(worktree.dir, &changes.added) {
+        if target.brings_its_hook() || clash_after(worktree.dir, &changes.added) {
             return None;
         }
         let files = changes.written.iter().map(|path| os_path(path));
@@ -234,17 +235,14 @@ impl CheckoutCache {
             ..worktree
         };
         let hooks = hooks_of(main).await.ok()?;
+        let hook = hooks.file("post-index-change");
         let refs = [
-            "-c",
-            &hooks,
             "rev-parse",
             "--path-format=absolute",
             "--show-object-format",
             "--git-common-dir",
             "--git-path",
             "index",
-            "--git-path",
-            "hooks/post-index-change",
             "HEAD^{tree}",
         ];
         let settings = ["config", "--null", "--get-regexp", SETTINGS];
@@ -260,12 +258,12 @@ impl CheckoutCache {
         }
         let refs = refs?;
         let lines: Vec<&[u8]> = refs.trim_ascii_end().split(|b| *b == b'\n').collect();
-        let [b"sha1", common, index, hook, tree] = lines[..] else {
+        let [b"sha1", common, index, tree] = lines[..] else {
             return None;
         };
         let tree = String::from_utf8(tree.to_vec()).ok()?;
-        let (common, hook) = (os_path(common), os_path(hook));
-        if !is_hex(&tree, 40) || hook.exists() {
+        let common = os_path(common);
+        if !is_hex(&tree, 40) || hook.as_ref().is_some_and(|hook| hook.exists()) {
             return None;
         }
         let settings = settings?.unwrap_or_default();
@@ -300,6 +298,10 @@ impl CheckoutCache {
 }
 
 impl Target {
+    fn brings_its_hook(&self) -> bool {
+        self.hook.as_ref().is_some_and(|hook| hook.exists())
+    }
+
     /// The kept checkouts with these settings, the last used first.
     fn kept(&self) -> Vec<Kept> {
         kept_in(&self.bucket)

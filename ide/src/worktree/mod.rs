@@ -15,6 +15,7 @@ mod disk;
 mod elsewhere;
 mod fast_checkout;
 mod git;
+mod hooks;
 mod ignored;
 mod index_stat;
 mod kept;
@@ -34,6 +35,7 @@ mod setup;
 mod sweep;
 #[cfg(test)]
 mod testing;
+mod unfinished;
 mod usage;
 
 pub use aside::bring_all_back;

@@ -105,7 +105,12 @@ pub struct At<'a> {
 /// hook or a credential helper sees no more of the worker's environment than
 /// there. The arguments are the caller's to add.
 pub fn command(at: At<'_>) -> Result<tokio::process::Command, FsError> {
-    let mut cmd = build_command(&["git".to_string()], at.cfg, &ExecOverrides::default())
+    started_in(at, &["git".to_string()])
+}
+
+/// Any other program, the same way.
+pub(super) fn started_in(at: At<'_>, argv: &[String]) -> Result<tokio::process::Command, FsError> {
+    let mut cmd = build_command(argv, at.cfg, &ExecOverrides::default())
         .map_err(|e| FsError::new("S216", e))?;
     cmd.current_dir(at.dir)
         .env_remove("GIT_DIR")
@@ -174,12 +179,29 @@ pub async fn git_for(
 }
 
 async fn run(
-    cmd: tokio::process::Command,
+    mut cmd: tokio::process::Command,
     limit: Duration,
     setup: Option<&Setup>,
     makes: Option<&Path>,
 ) -> Result<Output, FsError> {
-    let (mut child, stdout, stderr) = started(cmd)?;
+    let child = cmd.spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => FsError::new("S223", "git is not installed"),
+        _ => FsError::new("S216", format!("git failed to start: {e}")),
+    })?;
+    watch(child, limit, limit, setup, makes).await
+}
+
+/// Waits for what was started, and reads what it prints. After TERM,
+/// the program itself gets `grace` to finish cleaning up.
+pub(super) async fn watch(
+    mut child: tokio::process::Child,
+    limit: Duration,
+    grace: Duration,
+    setup: Option<&Setup>,
+    makes: Option<&Path>,
+) -> Result<Output, FsError> {
+    let stdout = Pipe::read(child.stdout.take(), ANSWER);
+    let stderr = Pipe::read(child.stderr.take(), PART);
     let pid = child.id();
     let ended = {
         let ended = tokio::time::timeout(limit, child.wait());
@@ -207,7 +229,7 @@ async fn run(
     // Killed by somebody else, or for want of memory, git took nothing back either.
     let (code, left) = match code {
         Some(_) => (code, Left::Nothing),
-        None => end(&mut child, pid, limit, makes).await,
+        None => end(&mut child, pid, grace, makes).await,
     };
     if code.is_none() {
         return Ok(Output {
@@ -223,20 +245,6 @@ async fn run(
         stderr: without_progress(&stderr.text().await),
         left,
     })
-}
-
-/// Starts what [`command`] made, and reads what it prints.
-fn started(
-    mut cmd: tokio::process::Command,
-) -> Result<(tokio::process::Child, Pipe, Pipe), FsError> {
-    let failed = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::NotFound => FsError::new("S223", "git is not installed"),
-        _ => FsError::new("S216", format!("git failed to start: {e}")),
-    };
-    let mut child = cmd.spawn().map_err(failed)?;
-    let stdout = Pipe::read(child.stdout.take(), ANSWER);
-    let stderr = Pipe::read(child.stderr.take(), PART);
-    Ok((child, stdout, stderr))
 }
 
 /// Between two looks at how far git is.
@@ -274,28 +282,6 @@ fn without_progress(stderr: &str) -> String {
     });
     let said = lines.filter(|(text, _)| !text.starts_with(WRITING));
     said.flat_map(|(text, end)| [text, end]).collect()
-}
-
-/// The setting that makes git take its hooks from `repo`, the main checkout,
-/// also for what it does in a worktree. `core.hooksPath` is often a folder in
-/// the repository itself: git looks a relative one up in the checkout it works
-/// in, so a new worktree's would come from the branch it starts from.
-///
-/// Set to nothing, it turns hooks off: git has no folder to name then, and
-/// that setting is handed on as it is.
-pub async fn hooks_of(repo: At<'_>) -> Result<String, FsError> {
-    let set = git(repo, &["config", "core.hooksPath"], QUICK).await?;
-    if set.ok() && set.stdout.trim_end_matches(['\r', '\n']).is_empty() {
-        return Ok("core.hooksPath=".into());
-    }
-    let args = ["rev-parse", "--path-format=absolute", "--git-path", "hooks"];
-    let out = git(repo, &args, QUICK).await?;
-    // Only the end of the line goes: a folder's name can end in a space.
-    let folder = out.stdout.trim_end_matches(['\r', '\n']);
-    if !out.ok() || folder.is_empty() {
-        return Err(out.failure());
-    }
-    Ok(format!("core.hooksPath={folder}"))
 }
 
 /// What git printed. A hook can leave a process behind that holds the pipe
@@ -415,8 +401,8 @@ impl Drop for Pipe {
     }
 }
 
-/// For what git started, once git is gone: a hook has nothing to take back here.
-const LAST_CHANCE: Duration = Duration::from_secs(2);
+/// For a hook, whether started by git or by the worker itself.
+pub(super) const LAST_CHANCE: Duration = Duration::from_secs(2);
 
 /// Ends git and all that it started: asked first, and killed if that is not enough.
 /// Asked, git takes its lock files back, and a worktree it is still filling, which
@@ -444,8 +430,9 @@ async fn end(
         _ => Left::Nothing,
     };
     let mut group = Group(pid);
-    if signal_group(pid, ASK) {
-        let ended = tokio::time::timeout(limit, child.wait()).await;
+    if signal_group(pid, ASK)
+        && let Ok(ended) = tokio::time::timeout(limit, child.wait()).await
+    {
         // Before the wait for the others: the path is free for anybody now.
         let left = there();
         let others = async {
@@ -456,9 +443,7 @@ async fn end(
         if tokio::time::timeout(LAST_CHANCE, others).await.is_ok() {
             group.0 = None;
         }
-        if let Ok(ended) = ended {
-            return (ended.ok().and_then(|status| status.code()), left);
-        }
+        return (ended.ok().and_then(|status| status.code()), left);
     }
     drop(group);
     // Where there are no groups, at least git itself.

@@ -13,11 +13,13 @@ use super::beside::repositories_beside;
 use super::create::{CHECKOUT_LIMIT, CreateResponse, add, allowed, folder_for, post_checkout};
 use super::elsewhere;
 use super::fast_checkout::CheckoutCache;
-use super::git::{At, QUICK, git, hold, hooks_of};
+use super::git::{At, QUICK, git, hold};
+use super::hooks::hooks_of;
 use super::kept;
 use super::list::{cannot, gone, holder, real, refuse};
 use super::mark::{self, Mark};
 use super::named::{Named, named};
+use super::unfinished::{begin_filling, end_filling};
 use crate::config::ShellConfig;
 use crate::fs::error::FsError;
 
@@ -310,9 +312,12 @@ const UNMERGED: &str = "A merge was not finished there, and the files with confl
 
 /// Makes the folder again for the entry git still has, with everything that
 /// was staged. On failure the folder goes again. Should the worker die in the
-/// middle, git shows the files that are missing as deleted, and
-/// `git restore .` brings them.
-async fn refill(repo: At<'_>, folder: &Path, admin: &Path) -> Result<Option<String>, FsError> {
+/// middle, the next `create` goes on from there.
+pub(super) async fn refill(
+    repo: At<'_>,
+    folder: &Path,
+    admin: &Path,
+) -> Result<Option<String>, FsError> {
     let failed = |e| FsError::from_io(&folder.to_string_lossy(), e);
     let at = At {
         dir: folder,
@@ -320,7 +325,11 @@ async fn refill(repo: At<'_>, folder: &Path, admin: &Path) -> Result<Option<Stri
     };
     let filling = Filling::begin(folder, admin)
         .map_err(|why| refuse(format!("{} {why}", folder.display())))?;
-    std::fs::create_dir(folder).map_err(failed)?;
+    begin_filling(admin).map_err(failed)?;
+    if let Err(e) = std::fs::create_dir(folder) {
+        end_filling(admin);
+        return Err(failed(e));
+    }
     let link = format!("gitdir: {}\n", admin.display());
     let filled = async {
         std::fs::write(folder.join(".git"), link).map_err(failed)?;
@@ -339,12 +348,14 @@ async fn refill(repo: At<'_>, folder: &Path, admin: &Path) -> Result<Option<Stri
         Err(e) => {
             // Nothing in it is anybody's: this very call made it.
             let _ = std::fs::remove_dir_all(folder);
+            end_filling(admin);
             return Err(e);
         }
     };
+    end_filling(admin);
     drop(filling);
     mark::touch(at).await;
-    let hook = post_checkout(at, &hooks_of(repo).await?, None).await?;
+    let hook = post_checkout(at, &hooks_of(repo).await?, None).await;
     let notes = [unmerged.then(|| UNMERGED.to_string()), hook];
     let notes: Vec<String> = notes.into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| notes.join(" ")))

@@ -139,9 +139,8 @@ async fn missing(repo: At<'_>, tip: &str, elsewhere: &[String]) -> Result<u64, F
     count.ok_or_else(|| out.failure())
 }
 
-/// A commit made while no branch was checked out, and left again: only the
-/// worktree's own log knows it, and that goes too. The log also has every
-/// commit that was amended or rebased since; those do not count.
+/// A commit made on no branch, however HEAD moved away from it. A
+/// branch's own log also knows its old tips after an amend, reset or rebase.
 pub async fn left_behind(
     repo: At<'_>,
     admin: &Path,
@@ -153,27 +152,56 @@ pub async fn left_behind(
         "log",
         "--walk-reflogs",
         "--no-show-signature",
-        "--format=%gs",
+        "--format=%H%x09%gs",
         "HEAD",
         "--",
     ];
     let log = look(repo, &args, LOOK_LIMIT).await?;
-    // From a branch it has the branch's name there.
-    let left = log.all()?.lines().filter_map(|entry| {
-        let from = entry.strip_prefix("checkout: moving from ")?;
-        let (from, _) = from.split_once(' ')?;
-        (is_hex(from, 40) || is_hex(from, 64)).then_some(from)
-    });
-    let left: BTreeSet<&str> = left.collect();
+    let mut left = BTreeSet::new();
+    let mut amended = false;
+    for line in log.all()?.lines() {
+        let Some((id, action)) = line.split_once('\t') else {
+            return Err(FsError::new("S216", "git's log could not be read"));
+        };
+        // The log comes newest first. A rebase writes intermediate versions
+        // on no branch, but the commit just before it can be somebody's work.
+        let step =
+            (action.starts_with("rebase") || action.starts_with("pull ")) && action.contains(" (");
+        if !amended && !step && (is_hex(id, 40) || is_hex(id, 64)) {
+            left.insert(id);
+        }
+        amended = action.starts_with("commit (amend):");
+    }
+    let args = [
+        "log",
+        "--walk-reflogs",
+        "--no-show-signature",
+        "--format=%H",
+        "--branches",
+        "--",
+    ];
+    let branches = look(repo, &args, LOOK_LIMIT).await?;
+    for id in branches.all()?.lines() {
+        left.remove(id);
+    }
     for commit in left {
-        // Git deleted it already, a while after it was left.
         if !look(repo, &["cat-file", "-e", commit], QUICK)
             .await?
             .yes()?
         {
             continue;
         }
-        let args = ["rev-list", "--count", commit, "--not", "--branches", "--"];
+        let args = [
+            git_dir.as_str(),
+            "rev-list",
+            "--count",
+            commit,
+            "--not",
+            "HEAD",
+            "--branches",
+            "--tags",
+            "--",
+        ];
         let out = look(repo, &args, LOOK_LIMIT).await?;
         if out.all()?.trim() != "0" && only_here(repo, commit, remotes).await? > 0 {
             let short = &commit[..10];

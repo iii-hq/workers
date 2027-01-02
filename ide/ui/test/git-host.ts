@@ -80,6 +80,7 @@ export const host = {
         }
         return { path: realpathSync(payload.path) }
       }
+      if (fn === 'shell::worktree::packages') return { ready: false, copied: 0 }
       if (fn === 'shell::worktree::create') return createdWorktree(payload)
       const args = payload.args ?? []
       const out = spawnSync(payload.command ?? '', args, {

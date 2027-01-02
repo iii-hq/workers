@@ -336,6 +336,20 @@ test('the ide configuration entry (ui_form "ide") renders the shell spec', async
   assert.match(entry, /host\.configForms\.register\('shell', configurationForm\('shell'\)\)/)
 })
 
+test('IDE worktrees show both defaults and let a disk limit of zero be saved', async () => {
+  const manifest = await loadManifest()
+  const ide = manifest.workerConfigurationSpecs.get('shell')
+  const [group] = ide.sections.find((section) => section.title === 'Worktrees').fields
+  assert.deepEqual(group.path, ['worktrees'])
+  const [free, fast, packages] = group.fields
+  assert.deepEqual([free.kind, free.path, free.min, free.placeholder], ['number', ['keep_free_mb'], 0, '10240'])
+  assert.deepEqual([fast.kind, fast.path, fast.defaultValue], ['switch', ['fast_checkout'], true])
+  assert.deepEqual([packages.kind, packages.path, packages.defaultValue], ['switch', ['packages'], true])
+  const { setAtPath } = await loadConfigurationValues()
+  const value = { worktrees: { packages: false } }
+  assert.deepEqual(setAtPath(value, [...group.path, ...free.path], 0), { worktrees: { packages: false, keep_free_mb: 0 } })
+})
+
 test('ide declares commit-message controls: a model with its thinking level, and multiline instructions', async () => {
   const manifest = await loadManifest()
   const ide = manifest.workerConfigurationSpecs.get('shell')

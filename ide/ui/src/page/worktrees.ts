@@ -465,6 +465,12 @@ export async function checkRemovable(host: Host, list: WorktreeList, wt: Worktre
     )
   }
   if (now.prunable) return
+  // A new worktree can still be getting its packages, also in git's own
+  // folder. Wait before checking the files, even for a forced removal.
+  // A folder the worker cannot copy into can still be removed with git.
+  await host.iii
+    .call('shell::worktree::packages', { path: wt.path, wait_only: true }, { timeoutMs: CREATE_TIMEOUT_MS })
+    .catch(() => undefined)
   // Nor with force: whoever confirmed it was told nothing of these files. Git
   // answers this itself, as paths can differ through links.
   const here = await run(host, wt.path, ['rev-parse', '--is-inside-work-tree', '--show-prefix'], 'git rev-parse')

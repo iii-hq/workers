@@ -33,12 +33,16 @@
   `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it
   made in a repository and when each was last used, `shell::worktree::usage`
   what removing one would free.
+  In the IDE settings, **Worktrees** has the free space limit and the
+  switches for fast checkout and copying packages. `S227` says where to look.
 - **A worktree that was cleaned up can come back: `shell::worktree::restore`.**
   It makes the worktree again in the same place and on the branch it was on,
   also when that branch went with it: `remove` and `sweep` now leave a ref
   under `refs/iii/worktrees` at its last commit. A folder that was deleted by
   hand is filled again with what was staged. `dry_run` only says whether it
-  can.
+  can. With no base, `create` brings a removed branch back at the same
+  commit too. With another base, it keeps the old tip and names it in `note`.
+  A different branch taking its place names the previous branch and tip.
 - **The worker removes worktrees it made: `shell::worktree::remove` and
   `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
   and only a worktree with this worker's own mark is ever removed, with its
@@ -55,31 +59,45 @@
   except those in the required list `in_use`. `dry_run` only says what would
   happen. Where the system does not tell what runs in a folder (neither Linux
   nor macOS), `remove` needs `nobody_there: true`. A git repository inside a
-  `node_modules` or a tagged cache keeps the worktree too. Looking runs git
+  `node_modules`, a tagged cache or a folder of tracked files keeps the
+  worktree too. Looking runs git
   without the programs the repository's settings name. The checks follow T3
-  Code's (MIT).
+  Code's (MIT). A commit left only in the worktree's log keeps it even
+  after a reset or rebase, except for amended commits and rebase steps.
+  If deletion stops partway through, the error gives the command to
+  restore tracked files.
 - **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
   `shell::worktree::create` clones a checkout the worker keeps for that instead
   of writing every file again; other disks get an ordinary checkout. Up to
   three are kept per repository, and those of a repository unused for 30 days
   go. `worktrees.fast_checkout: false` turns it off. Ported from T3 Code (MIT).
+  The clone and its git index get fresh file times so a shared build
+  folder sees the new sources.
 - **Whoever waits for a worktree can see how far it is.** `shell::worktree::create`
   takes a `setup` id. `shell::worktree::setup::get` and `::on-changed` then tell
   its steps, with the percent of the files git writes, and `::cancel` stops it
-  and takes back what it made.
+  and takes back what it made. A hook the worker starts on Unix gets
+  two seconds to stop, just like one started by git.
 - **The worker makes git worktrees: `shell::worktree::create`.** The IDE page
   used to run the git commands itself, so nothing else could make the same
   worktree. The page now calls the function. A new branch without a start
   point begins at the newest commit the remote has of the default branch,
   fetched first, where it used to begin at the local branch, however old that
   was. A remote that cannot be fetched, local commits the remote does not
-  have, and a failing `post-checkout` hook come back as a note.
+  have, and a failing `post-checkout` hook come back as a note. Hooks are the
+  main checkout's and run once on Unix, also when one of them works in
+  submodules or other repositories. On Windows, `git hook run` passes on
+  the hooks folder only for a relative `core.hooksPath`.
+  A worktree that was never finished, as the worker was
+  stopped, is made again or refused, and never handed out as one that is there.
 - **A new worktree has its packages already.** When its `pnpm-lock.yaml` is
   the one the main checkout's packages were installed from, a worktree gets
   those `node_modules` folders, sharing their disk space until they change
-  (APFS, Btrfs, XFS; other disks get none). No install runs.
+  (APFS, Btrfs, XFS; other disks get none). No install runs; the first
+  `pnpm install` there keeps them and runs the repository's own scripts.
   `shell::worktree::packages` waits for them and says why some are missing.
-  With `worktrees.packages: false`, `create` does not start it.
+  With `worktrees.packages: false`, `create` does not start it. The page
+  waits for a copy to finish before removing a worktree, with `wait_only`.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

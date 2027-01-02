@@ -38,6 +38,26 @@ async fn a_worktree_nothing_gets_lost_with_goes_with_its_branch_and_mark() {
     assert_eq!(made(&r, "feat/a").await, folder);
 }
 
+#[tokio::test]
+async fn a_repository_in_a_tracked_folder_keeps_the_worktree() {
+    let r = repos();
+    fs::create_dir_all(r.remote.join("lib/src")).unwrap();
+    commit(&r.remote, "lib/src/a", "tracked by both");
+    let folder = made(&r, "a").await;
+    for dir in ["lib", "lib/src"] {
+        let inner = folder.join(dir);
+        sh(&inner, &["init", "-q"]);
+        sh(&inner, &["add", "."]);
+        sh(&inner, &["commit", "-qm", "only here"]);
+        let tip = sh(&inner, &["rev-parse", "HEAD"]);
+        assert_eq!(sh(&folder, &["status", "--porcelain"]), "");
+        stays(&folder, &format!("another git repository inside it, {dir}")).await;
+        assert_eq!(sh(&inner, &["rev-parse", "HEAD"]), tip);
+        fs::remove_dir_all(inner.join(".git")).unwrap();
+    }
+    goes(&folder).await;
+}
+
 // Prevents: commits deleted for good that are only in a clone inside `node_modules`.
 #[tokio::test]
 async fn a_clone_in_a_folder_that_can_be_made_again_keeps_it() {

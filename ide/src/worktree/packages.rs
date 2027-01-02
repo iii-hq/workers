@@ -37,7 +37,7 @@ const TOUCHED: [&str; 5] = [
     WORKSPACE_STATE,
 ];
 const WORKSPACE_STATE: &str = "node_modules/.pnpm-workspace-state-v1.json";
-/// A start script has a few lines, the note of the projects a few for each.
+/// A start script has a few lines.
 const LARGEST_SCRIPT: u64 = 8 * 1024 * 1024;
 /// What tools keep in `node_modules` about one checkout's own files.
 const CACHES: [&str; 3] = [".cache", ".vite", ".vite-temp"];
@@ -47,6 +47,9 @@ const CACHES: [&str; 3] = [".cache", ".vite", ".vite-temp"];
 pub struct PackagesRequest {
     /// Any folder inside the worktree.
     pub path: String,
+    /// Wait for a copy already under way without starting one.
+    #[serde(default)]
+    pub wait_only: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
@@ -69,7 +72,9 @@ pub async fn packages(
     cfg: Arc<ShellConfig>,
 ) -> Result<PackagesResponse, FsError> {
     let Named { folder, main, all } = named(&req.path, &cfg).await?;
-    let inside = all.iter().filter(|wt| folder.starts_with(&wt.path));
+    let inside = all
+        .iter()
+        .filter(|wt| folder.starts_with(&wt.path) || wt.path == Path::new(&req.path));
     let Some(worktree) = inside.max_by_key(|wt| wt.path.components().count()) else {
         return Err(cannot(format!("{} is not in a checkout", folder.display())));
     };
@@ -78,6 +83,16 @@ pub async fn packages(
             "{} is the main checkout, where packages are copied from",
             main.display()
         )));
+    }
+    if req.wait_only {
+        allowed(&worktree.path, &cfg)?;
+        let _held = hold(&real(&worktree.path)).await;
+        let ready = is_folder(&worktree.path.join(MODULES));
+        return Ok(PackagesResponse {
+            ready,
+            copied: 0,
+            note: (!ready).then(|| "This worktree has no node_modules folder.".into()),
+        });
     }
     bring(&main, &worktree.path, &cfg, clone_dir::clone).await
 }
@@ -89,11 +104,22 @@ pub(super) async fn bring(
     cfg: &ShellConfig,
     copy: Copy,
 ) -> Result<PackagesResponse, FsError> {
+    let held = hold(&real(worktree)).await;
+    bring_held(main, worktree, cfg, copy, held).await
+}
+
+/// Creation hands its lock straight to the copy. A removal must not
+/// slip in before the background task has had a chance to start.
+pub(super) async fn bring_held(
+    main: &Path,
+    worktree: &Path,
+    cfg: &ShellConfig,
+    copy: Copy,
+    one_at_a_time: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<PackagesResponse, FsError> {
     for folder in [main, worktree] {
         allowed(folder, cfg)?;
     }
-    // As everything holds it that makes, removes or empties a worktree.
-    let one_at_a_time = hold(&real(worktree)).await;
     if worktree.join(MODULES).symlink_metadata().is_ok() {
         let ready = is_folder(&worktree.join(MODULES));
         return Ok(PackagesResponse {
@@ -336,7 +362,11 @@ fn make_own(copied: &Path, inside: &Path, main: &Path, worktree: &Path) -> Resul
                 "{} in the main checkout is neither a file nor a folder.",
                 place.display()
             ));
-        } else if within == Some(OsStr::new(".bin")) || place == Path::new(WORKSPACE_STATE) {
+        } else if place == Path::new(WORKSPACE_STATE) {
+            // With it pnpm 11 takes the packages for installed in this very
+            // checkout, and its next install runs none of the repository's scripts.
+            fs::remove_file(entry.path())?;
+        } else if within == Some(OsStr::new(".bin")) {
             if entry.metadata().map_err(io::Error::from)?.len() > LARGEST_SCRIPT {
                 return leave(format!("{} is too large to look into.", place.display()));
             }

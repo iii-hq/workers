@@ -119,6 +119,37 @@ pub async fn of(repo: At<'_>, folder: &Path) -> Result<Option<Kept>, FsError> {
     }))
 }
 
+/// A base the caller chose, a branch made again by hand or a hook can
+/// leave the branch without its old tip. Keep that tip as restore does.
+pub async fn after_create(
+    repo: At<'_>,
+    worktree: At<'_>,
+    branch: &str,
+) -> Result<Option<String>, FsError> {
+    let Some(last) = of(repo, worktree.dir).await? else {
+        return Ok(None);
+    };
+    let args = ["merge-base", "--is-ancestor", &last.commit, "HEAD"];
+    if last.branch == branch && !git(worktree, &args, QUICK).await?.yes()? {
+        return Ok(Some(format!(
+            "The previous tip of {branch}, {}, is still kept under refs/iii/worktrees.",
+            last.commit
+        )));
+    }
+    // Another branch can have the same folder name, as with a/b and a-b.
+    // Leave any note that changed while git was looking.
+    if let Some(prefix) = prefix(worktree.dir) {
+        let name = format!("{prefix}/{}", part(&last.branch));
+        drop_ref(repo, &name, &last.commit).await?;
+    }
+    Ok((last.branch != branch).then(|| {
+        format!(
+            "This folder replaces the worktree of {}. Its last commit was {}.",
+            last.branch, last.commit
+        )
+    }))
+}
+
 pub async fn forget(repo: At<'_>, folder: &Path) -> Result<(), FsError> {
     for (name, commit) in refs(repo, folder).await? {
         drop_ref(repo, &name, &commit).await?;

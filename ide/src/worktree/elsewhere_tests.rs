@@ -79,6 +79,7 @@ async fn a_commit_that_was_amended_does_not_keep_it() {
     let folder = made(&r, "a").await;
     commit(&folder, "a.txt", "first try");
     sh(&folder, &["commit", "-q", "--amend", "-m", "second try"]);
+    sh(&folder, &["commit", "-q", "--amend", "-m", "third try"]);
     // Looked at another branch meanwhile, and at a commit `main` has.
     sh(&folder, &["switch", "-q", "--detach", "origin/main"]);
     sh(&folder, &["switch", "-q", "a"]);
@@ -204,4 +205,118 @@ async fn a_merge_driver_is_not_started() {
         stays(&folder, "neither on a remote").await;
         assert!(!ran.exists(), "{name}, {at}: {attributes}");
     }
+}
+
+#[tokio::test]
+async fn rebasing_a_branch_does_not_take_the_detached_commit_with_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "one", "one");
+    commit(&folder, "two", "two");
+    commit(&r.repo, "new", "new base");
+    sh(&folder, &["switch", "-q", "--detach", "main"]);
+    let lone = commit(&folder, "mine", "mine");
+    sh(&folder, &["rebase", "main", "a"]);
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    stays(&folder, &lone[..10]).await;
+    // Both old commits of a were rewritten. Neither keeps the worktree.
+    sh(&r.repo, &["branch", "saved", &lone]);
+    goes(&folder).await;
+}
+
+#[tokio::test]
+async fn a_cherry_pick_on_no_branch_left_by_switch_or_reset_keeps_it() {
+    for reset in [true, false] {
+        let r = repos();
+        let folder = made(&r, "a").await;
+        let original = commit(&folder, "one", "one");
+        sh(&folder, &["push", "-q", "origin", "a"]);
+        sh(&folder, &["switch", "-q", "--detach", "main"]);
+        sh(&folder, &["cherry-pick", "-x", &original]);
+        let picked = sh(&folder, &["rev-parse", "HEAD"]);
+        if reset {
+            sh(&folder, &["reset", "-q", "--hard", "main"]);
+        }
+        sh(&folder, &["switch", "-q", "a"]);
+        stays(&folder, &picked[..10]).await;
+        sh(&folder, &["tag", "saved", &picked]);
+        goes(&folder).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_steps_of_a_fixup_do_not_keep_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "one", "one");
+    commit(&folder, "two", "two");
+    commit(&r.repo, "new", "new base");
+    let out = git_in(&folder)
+        .env(
+            "GIT_SEQUENCE_EDITOR",
+            r#"sed '2s/^pick /fixup /' "$1" > "$1.new" && mv "$1.new" "$1" #"#,
+        )
+        .args(["rebase", "-i", "main"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(sh(&folder, &["rev-list", "--count", "main..HEAD"]), "1");
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    goes(&folder).await;
+}
+
+#[tokio::test]
+async fn a_pull_with_rebase_does_not_keep_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "own", "own");
+    commit(&r.remote, "new", "new base");
+    sh(&folder, &["pull", "--rebase", "origin", "main"]);
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    goes(&folder).await;
+}
+
+#[tokio::test]
+async fn a_branch_squashed_with_reset_does_not_keep_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    commit(&folder, "one", "one");
+    commit(&folder, "two", "two");
+    sh(&folder, &["reset", "--soft", "main"]);
+    sh(&folder, &["commit", "-qm", "both"]);
+    sh(&folder, &["push", "-q", "origin", "a"]);
+    goes(&folder).await;
+}
+
+#[tokio::test]
+async fn only_the_new_version_of_an_amend_on_no_branch_keeps_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    sh(&folder, &["switch", "-q", "--detach"]);
+    commit(&folder, "one", "one");
+    sh(&folder, &["commit", "--amend", "-qm", "two"]);
+    let new = sh(&folder, &["rev-parse", "HEAD"]);
+    sh(&folder, &["switch", "-q", "a"]);
+    stays(&folder, &new[..10]).await;
+    sh(&folder, &["branch", "saved", &new]);
+    goes(&folder).await;
+}
+
+#[tokio::test]
+async fn a_deleted_branch_leaves_its_commit_until_git_drops_it() {
+    let r = repos();
+    let folder = made(&r, "a").await;
+    sh(&folder, &["switch", "-qc", "other"]);
+    let tip = commit(&folder, "one", "one");
+    sh(&folder, &["switch", "-q", "a"]);
+    sh(&folder, &["branch", "-D", "other"]);
+    stays(&folder, &tip[..10]).await;
+    let object = r.repo.join(".git/objects").join(&tip[..2]).join(&tip[2..]);
+    fs::remove_file(object).unwrap();
+    goes(&folder).await;
 }

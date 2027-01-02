@@ -85,25 +85,34 @@ pub fn clone(from: &Path, to: &Path) -> io::Result<()> {
     } else {
         return Err(io::Error::other("not a file, folder or symlink"));
     }
-    set_mtime(to, meta.mtime(), meta.mtime_nsec())
+    set_mtime(to, Some((meta.mtime(), meta.mtime_nsec())))
 }
 
 /// Also for a symlink itself, which the standard library cannot do.
-#[cfg(target_os = "linux")]
-fn set_mtime(path: &Path, seconds: i64, nanoseconds: i64) -> io::Result<()> {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn set_mtime(path: &Path, stamp: Option<(i64, i64)>) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: plain numbers, for which zero is a valid value.
     let mut times: [libc::timespec; 2] = unsafe { std::mem::zeroed() };
     times[0].tv_nsec = libc::UTIME_OMIT as _;
-    times[1].tv_sec = seconds as _;
-    times[1].tv_nsec = nanoseconds as _;
+    if let Some((seconds, nanoseconds)) = stamp {
+        times[1].tv_sec = seconds as _;
+        times[1].tv_nsec = nanoseconds as _;
+    } else {
+        times[1].tv_nsec = libc::UTIME_NOW as _;
+    }
     let flags = libc::AT_SYMLINK_NOFOLLOW;
     // SAFETY: a NUL-terminated path and two times that outlive the call.
     match unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), flags) } {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(super) fn set_mtime(_: &Path, _: Option<(i64, i64)>) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
