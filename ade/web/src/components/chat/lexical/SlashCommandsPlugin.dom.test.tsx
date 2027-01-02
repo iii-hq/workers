@@ -108,6 +108,16 @@ async function open(text: string, harness?: string, page?: SlashCommand[]) {
   return { editor, onSubmit }
 }
 
+/** The text becomes `now`, and nothing has been drawn since. */
+function retype(editor: LexicalEditor, now: string) {
+  const type = () => {
+    const words = $createTextNode(now)
+    $getRoot().getFirstDescendant()?.replace(words)
+    words.selectEnd()
+  }
+  editor.update(type, { discrete: true })
+}
+
 type Key = 'Enter' | 'ArrowDown' | 'ArrowUp'
 
 function strike(key: Key) {
@@ -351,12 +361,7 @@ it.each([
       pageCommand({ anywhere: true, run }),
     ])
     await act(async () => {
-      const type = () => {
-        const words = $createTextNode(now)
-        $getRoot().getFirstDescendant()?.replace(words)
-        words.selectEnd()
-      }
-      editor.update(type, { discrete: true })
+      retype(editor, now)
       strike('Enter')
     })
     await settle()
@@ -366,6 +371,24 @@ it.each([
     ).toBe(now.slice(0, now.indexOf('/')))
   },
 )
+
+// Prevents: `/modem`, typed at once, opens the model picker.
+it('picks no row that the word is past by now', async () => {
+  answers = { [SKILLS]: () => skills() }
+  const run = vi.fn()
+  const { editor } = await open('fix it /mod', undefined, [
+    pageCommand({ anywhere: true, run }),
+  ])
+  await act(async () => {
+    retype(editor, 'fix it /modem')
+    strike('Enter')
+  })
+  await settle()
+  expect(run).not.toHaveBeenCalled()
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    'fix it /modem',
+  )
+})
 
 it('shows why a command cannot run, and does not pick it', async () => {
   answers = { [SKILLS]: () => skills('review') }

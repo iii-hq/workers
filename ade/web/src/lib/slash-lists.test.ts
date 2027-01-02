@@ -358,6 +358,20 @@ describe('an agent whose list is empty', () => {
     expect(await find('/review', 'acp-was', [])).toBeNull()
   })
 
+  // Prevents: the same, while it has only said once that it has none.
+  it('leaves a bare name to nobody while it is not sure of none', async () => {
+    const { findListedWorkerCommand: find } = await import('./slash-lists')
+    answer = async () => ({ commands: [{ name: 'review' }] })
+    expect(await find('/review', 'acp-slow', [])).toBeNull()
+    vi.setSystemTime(Date.now() + 31_000)
+    answer = async () => ({ commands: [] })
+    const found = find('/standup', 'acp-slow', [])
+    await vi.advanceTimersByTimeAsync(1_000)
+    answer = () => new Promise(() => {})
+    await vi.advanceTimersByTimeAsync(2_100)
+    expect(await found).toBe('unread')
+  })
+
   it('is unknown when it cannot be read, or has no such function', async () => {
     const { agentHasCommand } = await import('./slash-lists')
     answer = async () => Promise.reject(new Error('down'))

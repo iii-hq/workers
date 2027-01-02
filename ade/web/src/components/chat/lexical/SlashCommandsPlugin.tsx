@@ -227,6 +227,16 @@ export function SlashCommandsPlugin({
     ) => {
       if (option.entry.disabled) return
       const textNodeContainingQuery = $typedWord(known, triggerFn)
+      const typed = textNodeContainingQuery?.getTextContent().slice(1)
+      // Typed on since the menu was drawn, and this row isn't meant any more.
+      if (
+        typed !== undefined &&
+        typed !== query &&
+        !namesIt(typed, option.entry)
+      ) {
+        textNodeContainingQuery?.selectEnd()
+        return
+      }
       if (option.entry.run) {
         textNodeContainingQuery?.remove()
         closeMenu()
@@ -247,7 +257,7 @@ export function SlashCommandsPlugin({
       }
       closeMenu()
     },
-    [triggerFn],
+    [triggerFn, query],
   )
 
   return (

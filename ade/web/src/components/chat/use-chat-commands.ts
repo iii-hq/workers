@@ -231,7 +231,11 @@ export function useChatCommands(host: ChatCommandsHost): {
     )
     return true
   }
-  const ofWorker = async (typed: Typed) => {
+  /** The chat moved to another agent during the look-up: whose command it is
+   *  there has to be looked up there. */
+  const again = async (typed: Typed) =>
+    (await latest.current.run(typed)) ?? false
+  const ofWorker = async (typed: Typed): Promise<boolean> => {
     const stops = host.stopCount()
     const found = await findListedWorkerCommand(
       typed.text,
@@ -239,15 +243,20 @@ export function useChatCommands(host: ChatCommandsHost): {
       commands,
     )
     if (host.stopCount() !== stops) return false
+    if (latest.current.harness !== host.harness) return again(typed)
     if (found === 'unread') return holdBack(typed)
     askedAbout.current = null
     if (found) await askWorker(found, typed)
     return found !== null
   }
-  const unlessTheAgentHas = async (own: OwnCommand, typed: Typed) => {
+  const unlessTheAgentHas = async (
+    own: OwnCommand,
+    typed: Typed,
+  ): Promise<boolean> => {
     const stops = host.stopCount()
     const agents = await agentHasCommand(host.harness, own.entry.command)
     if (host.stopCount() !== stops) return false
+    if (latest.current.harness !== host.harness) return again(typed)
     if (agents === 'unread') return holdBack(typed)
     askedAbout.current = null
     if (agents) return false
@@ -262,5 +271,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     // Null at once for all that can't be one: a message must not wait.
     return enabled && leadingCommand(typed.text) ? ofWorker(typed) : null
   }
+  const latest = useRef({ harness: host.harness, run })
+  latest.current = { harness: host.harness, run }
   return { commands, run }
 }

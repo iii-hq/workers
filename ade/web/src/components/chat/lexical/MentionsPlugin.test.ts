@@ -80,6 +80,11 @@ describe('continueAtTrigger', () => {
     )
   })
 
+  it('goes on through a time in a name', () => {
+    const open = typed('@Standup', '@Standup ', '@Standup 10:3')
+    expect(open?.trigger.matchingString).toBe('Standup 10:3')
+  })
+
   it.each([
     ['text that was there already', ['see @Fix login']],
     ['an email address', ['write to a@b.com', 'write to a@b.com now']],

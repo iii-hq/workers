@@ -147,7 +147,9 @@ async function type(editor: LexicalEditor, text: string) {
   }
 }
 
-async function press(editable: HTMLElement, key: 'Tab' | 'Enter' | 'Escape') {
+type Key = 'Tab' | 'Enter' | 'Escape'
+
+function strike(editable: HTMLElement, key: Key) {
   const event = new KeyboardEvent('keydown', {
     key,
     code: key,
@@ -155,9 +157,12 @@ async function press(editable: HTMLElement, key: 'Tab' | 'Enter' | 'Escape') {
     bubbles: true,
     cancelable: true,
   })
-  await act(async () => {
-    editable.dispatchEvent(event)
-  })
+  editable.dispatchEvent(event)
+  return event
+}
+
+async function press(editable: HTMLElement, key: Key) {
+  const event = await act(async () => strike(editable, key))
   await wait(250)
   return event
 }
@@ -219,6 +224,21 @@ describe('worker mentions in the composer', () => {
     expect(menuText()).toContain('Fix login redirect')
     await press(editable, 'Enter')
     expect(onSubmit).not.toHaveBeenCalled()
+    expect(markdown(editor)).toBe(`see @kanban(id="${TICKET}") `)
+  })
+
+  // Prevents: "see @" stays in front of the item when Enter comes right behind
+  // the last letter, before the menu was told of it.
+  it('replaces all of a name with spaces when Enter comes at once', async () => {
+    const { editor, editable } = await renderComposer('see @fix')
+    await type(editor, ' log')
+    await wait(250)
+    await act(async () => {
+      const more = () => $getSelection()?.insertText('in')
+      editor.update(more, { discrete: true })
+      strike(editable, 'Enter')
+    })
+    await wait(250)
     expect(markdown(editor)).toBe(`see @kanban(id="${TICKET}") `)
   })
 

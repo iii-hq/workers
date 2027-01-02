@@ -40,8 +40,9 @@ export interface AtSnapshot extends AtCaret {
 
 // A space right after the `@` is prose, as in `meet @ 5pm`.
 const BOUNDARY = /^\s|[\n\r\t\uFFFC@]/u
-/** `My File.ts:12` already names a line: no file is left to search for. */
-const LINE_REFERENCE = /[^:]:\d+(?:-\d+)?[^\w/\\]*$/u
+/** `My File.ts:12` already names a line: no file is left to search for.
+ *  `Standup 10:30` is a name with a time in it. */
+const LINE_REFERENCE = /(?:\.[\w-]+|\/[^\s:]*):\d+(?:-\d+)?[^\w/\\]*$/u
 /** What the one-word pattern doesn't take, so it may be prose. */
 const PAST_ONE_WORD = /[\s()]/u
 
@@ -204,6 +205,12 @@ export function useAtTrigger() {
     setTrigger(to)
   }, [])
 
+  /** The open search, when `text` is what stands up to the caret now. */
+  const openIn = useCallback((text: string) => {
+    const last = lastRef.current
+    return last?.text.slice(0, last.caret) === text ? last.trigger : null
+  }, [])
+
   /** The menu was closed: text typed on doesn't open it again. */
   const drop = useCallback(() => {
     lastRef.current = null
@@ -216,6 +223,7 @@ export function useAtTrigger() {
     searchQuery: trigger && atSearchQuery(trigger),
     follow,
     settle,
+    openIn,
     drop,
   }
 }

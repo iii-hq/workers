@@ -35,9 +35,10 @@ export function $typedWord(
   if (start === undefined) return known
   // It took some from before them.
   if (start > lead) return word.splitText(start - lead)[1]
-  if (start < lead) {
-    const missed = start === 0 ? before : before?.splitText(start)[1]
-    missed?.remove()
+  const missed = start === 0 ? before : before?.splitText(start)[1]
+  if (start < lead && missed) {
+    word.setTextContent(missed.getTextContent() + word.getTextContent())
+    missed.remove()
   }
   return word
 }

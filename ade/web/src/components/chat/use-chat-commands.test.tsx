@@ -392,3 +392,39 @@ it('leaves every other message alone', async () => {
   await chat({ enabled: false })
   expect(await run('/side why?')).toBe(false)
 })
+
+// Prevents: words for a worker that go to the agent, because the one the chat
+// had when they were sent has a command of that name.
+it('looks again when the chat has moved to another agent meanwhile', async () => {
+  const answers: ((found: unknown) => void)[] = []
+  listed.mockImplementation(() => new Promise((done) => answers.push(done)))
+  function Probe({ harness }: { harness: string }) {
+    current = useChatCommands({
+      conversationId: 'main',
+      harness,
+      agentHasSideChats: false,
+      enabled: true,
+      loading: false,
+      inSideChat: false,
+      sideChats: true,
+      hasReply: true,
+      modelFixed: null,
+      modelIsTheAgents: false,
+      stopCount: () => stops,
+      ...host,
+    })
+    return null
+  }
+  await act(async () => root.render(<Probe harness="claude-code" />))
+  const handled = run('/review plan')
+  await act(async () => root.render(<Probe harness="codex" />))
+  answers[0](null)
+  await vi.waitFor(() => expect(answers).toHaveLength(2))
+  expect(listed.mock.calls.map(([, harness]) => harness)).toEqual([
+    'claude-code',
+    'codex',
+  ])
+  answers[1]({ choices: ['/a:review', '/b:review'] })
+  expect(await handled).toBe(true)
+  expect(host.giveBack).toHaveBeenCalledTimes(1)
+})

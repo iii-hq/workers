@@ -135,7 +135,7 @@ export function MentionsPlugin({
   mentionContext,
 }: MentionsPluginProps = {}) {
   const at = useAtTrigger()
-  const { searchQuery, follow } = at
+  const { searchQuery, follow, openIn } = at
   const query = at.trigger?.matchingString ?? null
   const [page, setPage] = useState(0)
   const providers = useMentionProviders()
@@ -256,7 +256,10 @@ export function MentionsPlugin({
         setPage((current) => current + 1)
         return
       }
-      const textNodeContainingQuery = $typedWord(known, atTriggerFn)
+      const textNodeContainingQuery = $typedWord(
+        known,
+        (text, editor) => openIn(text) ?? atTriggerFn(text, editor),
+      )
       if (row.kind === 'provider' || row.kind === 'provider-more') {
         if (textNodeContainingQuery) {
           const text = scopedText(
@@ -283,7 +286,7 @@ export function MentionsPlugin({
       }
       closeMenu()
     },
-    [options],
+    [options, openIn],
   )
 
   const providerSearching = [...providerResults.values()].some(
