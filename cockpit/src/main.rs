@@ -6,14 +6,13 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Parser;
-use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 use tracing::Level;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::prelude::*;
 
 use cockpit::settings::{self, Switch};
-use cockpit::{dashboard, widgets};
+use cockpit::{dashboard, identity, widgets};
 use iii_widget_compiler::child;
 
 #[derive(Parser, Debug)]
@@ -34,18 +33,6 @@ struct Cli {
     data_dir: String,
     #[arg(long)]
     manifest: bool,
-}
-
-fn worker_metadata() -> WorkerMetadata {
-    WorkerMetadata {
-        runtime: "rust".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        name: "cockpit".to_string(),
-        os: std::env::consts::OS.to_string(),
-        pid: Some(std::process::id()),
-        telemetry: None,
-        ..WorkerMetadata::default()
-    }
 }
 
 /// Turns off the payloads iii-sdk records on every handler's span
@@ -105,7 +92,7 @@ async fn run(cli: Cli) -> Result<()> {
     let iii = Arc::new(register_worker(
         &cli.url,
         InitOptions {
-            metadata: Some(worker_metadata()),
+            metadata: Some(identity::metadata()),
             ..InitOptions::default()
         },
     ));

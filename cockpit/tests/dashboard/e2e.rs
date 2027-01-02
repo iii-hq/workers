@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::common::live::{Live, call, call_as_agent};
+use crate::common::live::{Live, call, call_as_agent, defaults_of};
 use cockpit::dashboard::bus::{Bus, EngineBus, Event};
 use cockpit::dashboard::model::Board;
 use iii_sdk::errors::Error;
@@ -12,9 +12,9 @@ use iii_sdk::{Capture, IIIClient, ObserverOptions, RegisterFunction, Source};
 use serde_json::{Value, json};
 use serial_test::serial;
 
-type Seen = Arc<Mutex<Vec<Value>>>;
+pub type Seen = Arc<Mutex<Vec<Value>>>;
 
-fn code(answer: Result<Value, Error>) -> String {
+pub fn code(answer: Result<Value, Error>) -> String {
     match answer {
         Err(Error::Remote { code, .. }) => code,
         other => panic!("not refused: {other:?}"),
@@ -37,7 +37,7 @@ fn refused(answer: Result<Value, Error>) -> (String, Option<Value>) {
 }
 
 /// What an observer of `event` is told.
-async fn observe(iii: &IIIClient, event: &str) -> Seen {
+pub async fn observe(iii: &IIIClient, event: &str) -> Seen {
     let seen = Seen::default();
     let into = seen.clone();
     let target = format!("test::{}", event.replace("::", "-"));
@@ -77,7 +77,7 @@ async fn get(iii: &IIIClient) -> Board {
     )
 }
 
-fn mac() -> Value {
+pub fn mac() -> Value {
     json!({ "id": "mac", "name": "Ana's Mac", "form": "computer" })
 }
 
@@ -666,6 +666,132 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
     assert_eq!(undone["change"]["ops"][0]["id"], "tmux");
 }
 
+/// The harness of an agent's shell fills in the conversation for each function
+/// that says its field is the caller's. What was answered without it still is.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_conversation_that_is_filled_in_refuses_nothing() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let brought = call(&phone, "cockpit::dashboard::import", today(&["chat"])).await;
+    brought.unwrap();
+    let here = json!({ "device": mac(), "view": null, "visible": true });
+    call(&phone, "cockpit::dashboard::here", here)
+        .await
+        .unwrap();
+    let defaults = defaults_of(&phone, "s-2").await;
+    // A client gave its conversation an id that is none here.
+    let odd = defaults_of(&phone, "the shop of Ana").await;
+    let shown = observe(&phone, "cockpit::dashboard::on-show").await;
+    let show = json!({ "view": "Today" });
+    // The harness finds what an agent can find, and the id of before is not that.
+    for (id, given) in [
+        ("cockpit::dashboard::show", json!({ "session_id": "s-2" })),
+        ("home::show", Value::Null),
+    ] {
+        assert_eq!(defaults["default"][id], given);
+        live.cli(true, id, &show).unwrap();
+        live.cli_with(Some(&defaults), true, id, &show).unwrap();
+        live.cli_with(Some(&odd), true, id, &show).unwrap();
+    }
+    live.until("each is told", async || shown.lock().unwrap().len() == 6)
+        .await;
+    let shown = shown.lock().unwrap();
+    let says: Vec<_> = shown.iter().map(|told| &told["by"]["session_id"]).collect();
+    let (none, mine) = (&Value::Null, &json!("s-2"));
+    assert_eq!(says, [none, mine, none, none, none, none]);
+}
+
+/// The harness of an agent's shell fills in the conversation for each function
+/// that says its field is the caller's, and "undo that" finds the change by it.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_change_is_its_conversations_when_its_shell_says_so() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let brought = call(&phone, "cockpit::dashboard::import", today(&["chat"])).await;
+    brought.unwrap();
+    let here = json!({ "device": mac(), "view": null, "visible": true });
+    call(&phone, "cockpit::dashboard::here", here)
+        .await
+        .unwrap();
+    let defaults = defaults_of(&phone, "s-2").await;
+    for name in ["apply", "undo", "show"] {
+        let now = &defaults["default"][format!("cockpit::dashboard::{name}")];
+        assert_eq!(now, &json!({ "session_id": "s-2" }));
+        let before = &defaults["default"][format!("home::{name}")];
+        assert!(before.is_null(), "{before}");
+    }
+    let changes = observe(&phone, "cockpit::dashboard::on-changed").await;
+    let shown = observe(&phone, "cockpit::dashboard::on-show").await;
+    let without = |id: &str, payload: &Value| live.cli(true, id, payload);
+    let with = |id: &str, payload: &Value| live.cli_with(Some(&defaults), true, id, payload);
+
+    // The same change again, by an agent that started again in between.
+    let (apply, undo) = ("cockpit::dashboard::apply", "cockpit::dashboard::undo");
+    let first = without(apply, &add("tmux", "tmux")).unwrap();
+    let again = with(apply, &add("tmux", "tmux")).unwrap();
+    assert_eq!(again["change"]["id"], first["change"]["id"]);
+    with(apply, &add("engine", "engine")).unwrap();
+    // By its id of before the agent writes it.
+    let mut storage = add("storage", "storage");
+    storage["session_id"] = json!("s-2");
+    with("home::apply", &storage).unwrap();
+    // One that it names, of before, and then its own last, which needs no name.
+    let named = json!({ "change_id": "tmux" });
+    let took = with(undo, &named).unwrap();
+    assert_eq!(took["change"]["ops"][0]["id"], "tmux");
+    let own = with(undo, &json!({})).unwrap();
+    assert_eq!(own["change"]["ops"][0]["id"], "storage");
+    let show = json!({ "view": "Today" });
+    for shows in [&without, &with] as [&dyn Fn(&str, &Value) -> Result<Value, Value>; 2] {
+        let shown = shows("cockpit::dashboard::show", &show).unwrap();
+        assert_eq!(shown["device"]["id"], "mac");
+    }
+
+    live.until("each is told", async || {
+        changes.lock().unwrap().len() == 5 && shown.lock().unwrap().len() == 2
+    })
+    .await;
+    let says = |seen: &Seen| -> Vec<Value> {
+        let seen = seen.lock().unwrap();
+        seen.iter()
+            .map(|told| told["by"]["session_id"].clone())
+            .collect()
+    };
+    let (none, mine) = (Value::Null, json!("s-2"));
+    let all = [
+        none.clone(),
+        mine.clone(),
+        mine.clone(),
+        mine.clone(),
+        mine.clone(),
+    ];
+    assert_eq!(says(&changes), all);
+    assert_eq!(says(&shown), [none, mine]);
+
+    // A client gave its conversation an id that is none here.
+    let odd = defaults_of(&phone, "the shop of Ana").await;
+    for (id, payload) in [
+        (apply, add("folders", "folders")),
+        (undo, json!({ "change_id": "folders" })),
+        ("cockpit::dashboard::show", show),
+    ] {
+        live.cli_with(Some(&odd), true, id, &payload).unwrap();
+    }
+
+    // Two conversations give the same change the same id. Without a name for
+    // either the second was told that it is done, and nothing was.
+    let (one, other) = (add("folders", "tidy"), defaults_of(&phone, "s-3").await);
+    with(apply, &one).unwrap();
+    let refused = live.cli_with(Some(&other), true, apply, &one).unwrap_err();
+    assert_eq!(refused["code"], "COCKPIT_BAD_OP", "{refused}");
+}
+
 /// A page that an agent made, on the Dashboard: the person puts it there, and
 /// the worker that has the page takes it off when it is gone.
 #[tokio::test(flavor = "multi_thread")]
@@ -745,7 +871,7 @@ async fn a_page_is_kept_by_the_person_and_taken_off_by_a_worker() {
     assert_eq!(view.extra["saw"]["calls"], json!(["shop::sales"]));
 }
 
-fn phone(id: &str) -> Value {
+pub fn phone(id: &str) -> Value {
     json!({ "id": id, "name": format!("Ana's {id}"), "form": "phone" })
 }
 

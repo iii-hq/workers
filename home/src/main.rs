@@ -5,8 +5,14 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
+use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{IIIClient, InitOptions, register_worker};
+use iii_sdk::{IIIClient, InitOptions, RegisterFunction, register_worker};
+use serde_json::{Value, json};
+
+/// Nobody calls it. `cockpit` finds it among the engine's functions, and knows
+/// by it that no older `home`, which had the Dashboard, is coming back.
+const MOVED_FN: &str = "home::moved";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -51,6 +57,15 @@ async fn main() -> Result<()> {
             metadata: Some(worker_metadata()),
             ..InitOptions::default()
         },
+    );
+    iii.register_function(
+        MOVED_FN,
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "to": "cockpit" })))
+            .description(
+                "Internal: says that the cockpit worker serves the other home::* functions.",
+            )
+            .metadata(json!({ "internal": true }))
+            .private(),
     );
     tracing::info!("home ready: the cockpit worker serves home::*");
 
