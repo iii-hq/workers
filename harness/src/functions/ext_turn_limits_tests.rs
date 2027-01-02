@@ -298,7 +298,7 @@ async fn a_harness_that_stops_holding_them_gets_nothing_more_until_the_person_kn
     end(&stack).await;
     assert_eq!(
         texts(&stack),
-        ["hello", "queued", "[notification] it fired", "go on"]
+        ["hello", "queued", "go on", "[notification] it fired"]
     );
 }
 

@@ -287,6 +287,83 @@ async fn a_notification_is_queued_not_steered() {
     assert!(stack.calls(STEER).is_empty());
 }
 
+async fn tells(stack: &Stack, entry_id: &str, origin: Value) {
+    let marks = Marks {
+        origin: Some(&origin),
+        ..Marks::default()
+    };
+    let text = AgentMessage::user_text("something happened");
+    let outcome = inject(&stack.deps, "s1", text, Some(entry_id), marks).await;
+    assert!(outcome.unwrap().queued);
+    // The queue is in the order of its milliseconds.
+    tokio::time::sleep(Duration::from_millis(2)).await;
+}
+
+async fn news(stack: &Stack, entry_id: &str) {
+    let origin = json!({ "notification": true, "binding": "sub_1" });
+    tells(stack, entry_id, origin).await;
+}
+
+async fn sub_agent_ends(stack: &Stack, entry_id: &str) {
+    let origin = json!({ "notification": true, "binding": "sub_2", "child_report": {} });
+    tells(stack, entry_id, origin).await;
+}
+
+// Prevents: a message kept from the running turn because an observer told something
+// during it; or one that overtakes what a sub-agent reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_news_that_waits_lets_a_send_into_the_turn() {
+    let stack = steering_harness().await;
+    send_text(&stack, "read the files", "k1").await;
+    news(&stack, "e_news").await;
+
+    let steered = send_text(&stack, "end with BANANA", "k2").await;
+    assert_eq!(steered.merged, Some(true));
+    assert_eq!(stack.calls(STEER).len(), 1);
+
+    sub_agent_ends(&stack, "e_report").await;
+    let behind = send_text(&stack, "and then?", "k3").await;
+    assert_eq!(behind.queued, Some(true));
+    assert_eq!(stack.calls(STEER).len(), 1);
+}
+
+// Prevents: a person's message that waits until the agent has had a turn for each thing
+// an observer told before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_starts_before_the_news_that_piled_up() {
+    let stack = steering_harness().await;
+    stack.data.lock().unwrap().steer = json!({ "accepted": false });
+    send_text(&stack, "read the files", "k1").await;
+    news(&stack, "e_news_1").await;
+    sub_agent_ends(&stack, "e_report").await;
+    news(&stack, "e_news_2").await;
+    send_text(&stack, "first", "k2").await;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    send_text(&stack, "second", "k3").await;
+
+    let order = ["e_report", "e_idem_k2", "e_idem_k3", "e_news_1", "e_news_2"];
+    let ask = json!({ "session_id": "s1", "verbose": true });
+    let status =
+        crate::functions::status::handle(&stack.deps, serde_json::from_value(ask).unwrap());
+    let listed = status.await.unwrap().unwrap().queued.unwrap();
+    let listed: Vec<&str> = listed.iter().map(|row| row.entry_id.as_str()).collect();
+    assert_eq!(listed, order);
+
+    for _ in order {
+        let turn_id = stack.record("s1").await.turn_id;
+        let end = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+        report(&stack.deps, serde_json::from_value(end).unwrap())
+            .await
+            .unwrap();
+    }
+    let turns = stack.calls(TURN);
+    let started: Vec<&str> = turns[1..]
+        .iter()
+        .map(|turn| turn["user_entry_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(started, order);
+}
+
 // Prevents: the worker's own send (a prompt typed in its terminal, a turn it
 // opens for output its agent started by itself) handed back to it as a
 // message to type.

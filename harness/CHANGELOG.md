@@ -290,6 +290,11 @@
 - **`--engine` with this engine's own address is this engine.** Such an `iii call`, or one with
   `III_URL=` in front, is read like a plain one, in every rule that reads the agent's commands.
   With another address it is a call elsewhere, as before.
+- **Your message no longer waits behind piled-up news** in a conversation that another harness
+  runs (Claude Code, Codex and the others). What an observer told during a turn, an update of a
+  pull request say, got a turn of its own for each piece before your message had one, and a single
+  one that waited kept your message out of the running turn. News starts after everything else that
+  waits now, and `harness::status` lists it there; a sub-agent's report keeps its place.
 - **No agent calls `mcp-server::handler`.** It is where MCP clients from outside call in. fp
   refuses it as a step too.
 - **No agent calls `gantry::middleware` or `harness::retry`, whatever its policy says.** The first

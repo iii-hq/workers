@@ -2189,22 +2189,26 @@ async fn news_behind_a_send_leaves_the_persons_wait_theirs() {
 }
 
 // Prevents: a schedule's message that nobody carries on once the setting is off, because
-// news stood before it in the queue.
+// a sub-agent's report stood before it in the queue.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_send_behind_news_in_the_queue_outlasts_the_setting() {
+async fn a_send_behind_a_report_in_the_queue_outlasts_the_setting() {
     let stack = news_into_a_wait_by_setting(true).await;
     came(&stack, "s1", 0).await;
     round(&stack).await;
     let tried = stack.record("s1").await;
     assert_eq!(tried.status, TurnStatus::Running);
-    assert!(news_to(&stack, "s1", "e_second").await.queued);
+    let report = json!({ "notification": true, "binding": "sub_1", "child_report": {} });
+    let text = AgentMessage::user_text("[notification] the sub-agent is done");
+    let told =
+        crate::functions::send::inject(&stack.deps, "s1", text, Some("e_second"), Some(&report));
+    assert!(told.await.unwrap().queued);
     let sent = json!({ "session_id": "s1", "message": "every morning", "provider": "p",
         "model": "m", "options": { "carry_on": true } });
     let sent = crate::functions::send::handle(&stack.deps, request(sent)).await;
     assert_eq!(sent.unwrap().queued, Some(true));
     let resets = AgentMessage::now_ms() + HOUR;
     end(&stack, "s1", &tried.turn_id, at_limit(resets)).await;
-    // The news is held at the limit that is known, and the message behind it.
+    // The report is held at the limit that is known, and the message behind it.
     assert_eq!(stack.calls(TURN).len(), 2);
     let held = stack.record("s1").await;
     assert_eq!(held.undelivered_entry_id.as_deref(), Some("e_second"));
