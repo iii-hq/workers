@@ -69,6 +69,9 @@ function drag() {
     dropEffect: 'none',
     setData: (type: string, value: string) => data.set(type, value),
     getData: (type: string) => data.get(type) ?? '',
+    get types() {
+      return [...data.keys()]
+    },
   }
   const fire = (type: string, on: HTMLElement) =>
     act(async () => {

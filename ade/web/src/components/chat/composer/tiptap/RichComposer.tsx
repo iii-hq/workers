@@ -76,7 +76,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
-  const state = useDraftState(host, editorRef)
+  const state = useDraftState(host, editorRef, shellRef)
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)

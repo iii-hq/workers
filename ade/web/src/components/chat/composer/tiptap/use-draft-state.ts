@@ -31,6 +31,7 @@ import {
   writePromptClipboard,
 } from '@/lib/attachments/prompt-clipboard'
 import {
+  claimHeldFiles,
   onComposerAttach,
   onComposerFocusRequest,
   onComposerInsert,
@@ -66,6 +67,7 @@ interface HeldSend {
 export function useDraftState(
   host: ComposerHost,
   editorRef: RefObject<DraftEditorHandle | null>,
+  shellRef: RefObject<HTMLElement | null>,
 ) {
   const { chat, draft, send } = host
   // Handlers outlive the render that made them; they read the host here.
@@ -622,6 +624,17 @@ export function useDraftState(
 
   // The insert bus: IDE, browser, voice, question cards and worker pages.
   const { composerId, externalInput, sessionId } = chat
+  // Mounted, but in a tab behind another: `inert` keeps it out of reach.
+  const isHidden = useCallback(
+    () => Boolean(shellRef.current?.closest('[inert]')),
+    [shellRef],
+  )
+  // Files dropped on the chat's row in the list, before the chat was open. Not
+  // for one nobody sees: the chat is opening somewhere else for them.
+  useEffect(() => {
+    if (externalInput && sessionId && !isHidden())
+      void attachFiles(claimHeldFiles(sessionId))
+  }, [attachFiles, externalInput, sessionId, isHidden])
   useEffect(() => {
     if (!externalInput) return
     // A page hands a longer text over line by line. Written as one, its blank
@@ -636,7 +649,7 @@ export function useDraftState(
       stay = true
     }
     const off = [
-      registerComposer(composerId, sessionId),
+      registerComposer(composerId, sessionId, isHidden),
       onComposerAttach((picked) => void attachFiles(picked), composerId),
       onComposerFocusRequest(() => editorRef.current?.focus(), composerId),
       onComposerInsert(({ text, inline, submit: sends, focus }) => {
@@ -681,7 +694,15 @@ export function useDraftState(
       write()
       for (const stop of off) stop()
     }
-  }, [attachFiles, composerId, editorRef, externalInput, sessionId, setWaiting])
+  }, [
+    attachFiles,
+    composerId,
+    editorRef,
+    externalInput,
+    isHidden,
+    sessionId,
+    setWaiting,
+  ])
 
   const mention = useCallback(
     (token: string) => editorRef.current?.mention(token),
