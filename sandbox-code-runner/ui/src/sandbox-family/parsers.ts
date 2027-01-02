@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import * as z from 'zod'
 import { unwrapEnvelope } from '../lib/payload'
 
 /* Zod schemas mirroring the sandbox::* request/response shapes from

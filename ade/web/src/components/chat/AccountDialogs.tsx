@@ -451,6 +451,7 @@ export function RemoveAccountDialog({
         <Button
           size="lg"
           variant="destructive"
+          data-agent-confirm={`${removeTitle(account.name)} ${removeDescription(deleteFiles)}`}
           disabled={busy}
           onClick={() => {
             setBusy(true)

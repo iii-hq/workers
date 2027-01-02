@@ -12,7 +12,7 @@
  *
  * Schemas are non-strict so additive wire fields don't break the UI.
  */
-import { z } from 'zod'
+import * as z from 'zod'
 import { decodeBrowserResult } from '../../lib/browser'
 
 export const unwrapEnvelope = decodeBrowserResult

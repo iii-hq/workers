@@ -11,7 +11,7 @@
  */
 
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { z } from 'zod'
+import * as z from 'zod'
 import type { Annotation, AnnotationSet } from './annotations'
 
 export const ANNOTATION_SETS_SCOPE = 'annotations'

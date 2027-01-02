@@ -12,7 +12,7 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { z } from 'zod'
+import * as z from 'zod'
 
 export const WORKTREE_LIST_FUNCTION_ID = 'worktree::list'
 

@@ -90,7 +90,7 @@ installed from a registry.
    devDependencies — the workspace `catalog:` in `pnpm-workspace.yaml` pins
    every toolchain version once.
 3. `ui/tsconfig.json` is `{ "extends": "@iii-dev/console-ui/tsconfig.worker-ui.json", "include": ["page.tsx", "src"] }`.
-4. `ui/build.mjs` is the whole driver call: `import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'`, then `await buildWorkerUi({ scope: 'mywork' })`.
+4. `ui/build.mjs` is the whole driver call: `import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'`, then `await buildWorkerUi({ scope: 'mywork', lint: { strict: 'all' } })`: a new page has nothing old to excuse, so every rule fails its build (Lint, below).
 5. A Rust worker adds `iii-console-ui = { path = "../crates/console-ui" }` to `<worker>/Cargo.toml`.
 
 `@iii-dev/console-ui`'s root is types-only at build time; the console serves
@@ -284,7 +284,13 @@ Three subpaths **bundle** (React-free code):
   from `ade/design-system` › Numbers or your `below`; synchronous first
   measure, resizes observed, zero widths ignored), `usePaneState(key,
   initial)` (`localStorage`-mirrored, best effort), `useCopyFlash(text, ms?)`,
-  `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
+  `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId, remember?, onEvent? })`
+  reads after observed calls, one read at a time (`refresh()` always at once);
+  `onEvent(data, event)` puts a changed row in without a read;
+  `remember: ['orders::list', { shop }]` (the read and everything its answer
+  depends on) shows the last answer at once on the next visit, `fresh: false`
+  until this visit's arrives; disable what acts on the data until `fresh`, and
+  never pass it for secrets or sign-ins.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
 - `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
@@ -300,8 +306,8 @@ SelectProps<T extends string = string>: { value: T | undefined; options?: Select
 Select: <T extends string = string>(props: SelectProps<T>) => React.ReactNode
 CheckboxProps: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'children' | 'className' | 'type'> & { className?: string; label?: React.ReactNode; indeterminate?: boolean }
 Checkbox: React.ComponentType<CheckboxProps & React.RefAttributes<HTMLInputElement>>
-WorkerLiveOptions<T>: { iii: ExtensionIii; sources: readonly (string | ObserveSource)[]; fetch: () => Promise<T>; pollMs?: number /* deprecated, ignored */; handlerId: string }
-WorkerLive<T>: { data: T | null; loading: boolean; error: string | null; live: boolean; refresh: () => void }
+WorkerLiveOptions<T>: { iii: ExtensionIii; sources: readonly (string | ObserveSource)[]; fetch: () => Promise<T>; pollMs?: number /* deprecated, ignored */; handlerId: string; remember?: readonly JsonValue[]; onEvent?: (data: T, event: unknown) => T | undefined }
+WorkerLive<T>: { data: T | null; loading: boolean; error: string | null; live: boolean; refresh: () => void; fresh: boolean; readAt: number | null }
 useWorkerLive: <T>(options: WorkerLiveOptions<T>) => WorkerLive<T>
 ```
 
@@ -422,7 +428,8 @@ the same checks; dropping the `react` external there bundles a second React
 `lintWorkerUi({ root, scope, strict, disable, allow })` scans `styles.css`,
 `page.tsx` and `src/**` (never `dist/` or tests); errors fail the build,
 warnings print. `strict: true` promotes warnings (`browser`, `iii-directory`,
-`ide`; every migrated worker turns it on); `disable: ['rule']` drops a rule;
+`ide`; every migrated worker turns it on), `strict: 'all'` the `new` rules too
+(every page that starts now); `disable: ['rule']` drops a rule;
 `allow: { rule: ['substring', /re/] }` ignores matching excerpts; a
 `lint-allow <rule>` comment on the finding's line or the one above does the
 same in place — always with a reason.
@@ -430,6 +437,7 @@ same in place — always with a reason.
 | Rule | Level | Flags |
 |---|---|---|
 | `no-window-dialogs` | error | `window.confirm/alert/prompt(` — use `useConfirm()`/`ConfirmDialog` |
+| `console-root` | error | a script that sets a style, a class or the theme on `document.documentElement` or `body`: they are the console's and every other page's |
 | `icon-size` | error | Lucide `size`, `<svg width/height>` or `size-3`/`w-3 h-3` classes below the icon baseline |
 | `accent-selection` | error | `var(--color-accent…)` in a selected/active/current rule (focus excepted) |
 | `no-inline-svg` | warning | `<svg` in a `.tsx` outside `icons.tsx`/`icons/` — import from `lucide-react` |
@@ -444,11 +452,25 @@ same in place — always with a reason.
 | `keyframes-shared` | warning | `@keyframes …spin/pulse/shimmer/fade` — use `uiClasses.spin`/`uiClasses.pulse` |
 | `viewport-media` | warning | `@media (max-width|min-width …)` — use `@container` |
 | `tailwind-in-worker` | warning | `className` strings with several Tailwind utilities |
+| `zod-import` | warning | `import { z } from 'zod'` or `import z from 'zod'` bundles zod's error texts in every language (200 kB) — use `import * as z from 'zod'` |
+| `plain-control` | new | a `<button>`, `<input>`, `<textarea>` or `<select>` — use the shared part, or `Pressable` for one with a look of its own, read from `host.components.Pressable` with a `<button>` to fall back to: older consoles lack it, and a page that imports a missing name doesn't load. Hidden fields and file fields are fine |
+| `control-name` | new | a button or a field with no words, `aria-label`, `id` or label around it. People who hear the page and agents find a control by its name |
+| `risky-control` | new | a button that starts with "Delete", "Remove", "Revoke", "Uninstall", "Sign out", "Log out", "Publish", "Deploy", "Pay" or "Send" and has no `risky` |
+| `drawn-color` | new | a colour written out: `white`, `oklch(…)`, or any in a script or a `style`. A theme only changes tokens. A value for when a token is missing is fine, and so are logos |
 
 The baseline, floor and radius the rules check are the values in
 `ade/design-system` › Numbers. CLI: `node
-packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict] [--json]`;
+packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict | --strict=all] [--json]`;
 `--all` from the repo root prints one row per worker.
+
+A `new` rule came when pages had many findings already, so it fails no build
+but one with `strict: 'all'`. Run `node packages/console-ui/lint-new.mjs` before you
+hand a page over: it shows what your branch adds to these rules. CI warns about
+the same, and fails when the page itself is new. It doesn't read `build.mjs`:
+what may stay needs a comment, not `allow` or `disable`. Where a whole file is
+the exception (it draws a picture, say), one comment at its top is enough:
+`lint-allow-file <rule>: <reason>`. It covers that rule only, and counts only
+with a reason.
 
 ## 4. Registration (the worker side)
 

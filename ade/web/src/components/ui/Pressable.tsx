@@ -1,4 +1,5 @@
 import type { ComponentProps } from 'react'
+import { type Risky, riskAttribute } from '@/lib/risky'
 import { cn } from '@/lib/utils'
 
 /**
@@ -8,6 +9,7 @@ import { cn } from '@/lib/utils'
  * button, the focus ring, the disabled state); the caller paints the rest,
  * preferably with a recipe from `uiClasses`. Anything that looks like a
  * button is `Button` / `IconButton` with a variant and a size instead.
+ * Worker pages get it through `@iii-dev/console-ui`.
  *
  * Hand it to a Base UI trigger through `render`, e.g.
  * `<PopoverTrigger render={<Pressable className="…" />}>`.
@@ -15,12 +17,14 @@ import { cn } from '@/lib/utils'
 export function Pressable({
   className,
   type = 'button',
+  risky,
   ...props
-}: ComponentProps<'button'>) {
+}: ComponentProps<'button'> & { risky?: Risky }) {
   return (
     <button
       type={type}
       data-slot="pressable"
+      {...riskAttribute(risky)}
       className={cn(
         'outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50',
         className,
