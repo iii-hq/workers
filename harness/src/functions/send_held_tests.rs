@@ -625,9 +625,9 @@ async fn a_child_a_held_session_uses_again_is_held_with_it() {
             .calls
             .iter()
             .rev()
-            .find(|(id, p)| id == "session::set-meta" && p["session_id"] == "child")
+            .find(|(id, p)| id == "session::patch-meta" && p["session_id"] == "child")
             .unwrap();
-        assert_eq!(saved["metadata"]["fs_scope"]["root"], "/repo/packages");
+        assert_eq!(saved["set"]["fs_scope"]["root"], "/repo/packages");
     }
     let scope = json!({ "root": "/repo/packages", "boundary": "workspace" });
     for _ in 0..2 {

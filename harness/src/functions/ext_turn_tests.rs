@@ -632,6 +632,7 @@ pub(crate) fn foreign_session(stack: &Stack) {
 async fn a_foreign_send_appends_records_and_calls_the_worker() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
+    stack.data.lock().unwrap().patch_meta = true;
 
     let response = crate::functions::send::handle_call(
         &stack.deps,
@@ -713,9 +714,13 @@ async fn only_the_persons_own_message_picks_another_folder() {
     assert_eq!(said.unwrap().stays_in, None);
     done().await;
     // The chat keeps that folder, so what names none goes there too.
-    let kept = stack.calls("session::patch-meta").pop().unwrap();
+    let kept = stack.calls("session::patch-meta");
+    let kept = kept
+        .iter()
+        .rev()
+        .find_map(|call| call["set"].get("fs_scope"));
     let scope = json!({ "root": "/elsewhere", "moved_from": "/work" });
-    assert_eq!(kept["set"]["fs_scope"], scope);
+    assert_eq!(kept, Some(&scope));
     let plain = request(json!({ "session_id": "s1", "message": "and now?" }));
     handle(&stack.deps, plain).await.unwrap();
     assert_eq!(went(), "/elsewhere");
@@ -734,6 +739,7 @@ async fn only_the_persons_own_message_picks_another_folder() {
 async fn a_chat_without_a_folder_begins_where_its_first_message_says() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
+    stack.data.lock().unwrap().patch_meta = true;
     stack.data.lock().unwrap().metadata = json!({});
     let first = json!({ "session_id": "s1", "message": "hello",
         "options": { "metadata": { "fs_scope": { "root": "/picked" } } } });

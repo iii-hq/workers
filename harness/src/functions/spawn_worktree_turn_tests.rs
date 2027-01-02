@@ -177,11 +177,11 @@ async fn a_re_tasked_child_keeps_its_worktree() {
         let held = json!({ "root": folder, "boundary": "workspace" });
         assert_eq!(scope(&stack, "child").await, held, "{ran_in:?}");
         assert!(calls(&stack, CREATE_FN).is_empty());
-        let moved = |call: &Value| call["metadata"]["fs_scope"]["root"] == "/repo";
-        let named = calls(&stack, "session::set-meta");
+        let moved = |call: &Value| call["set"]["fs_scope"]["root"] == "/repo";
+        let named = calls(&stack, "session::patch-meta");
         assert!(!named.iter().any(moved));
         // The chat shows the folder it works in, whatever its session said.
-        let own = |call: &Value| call["metadata"]["fs_scope"]["root"] == folder;
+        let own = |call: &Value| call["set"]["fs_scope"]["root"] == folder;
         assert!(named.iter().any(own), "{ran_in:?}: {named:?}");
     }
 }
@@ -207,23 +207,9 @@ async fn a_re_tasked_child_stays_where_it_went_inside_its_worktree() {
     let child = spawn(&stack, &parent, Some("child")).await;
     assert!(child.reused);
     assert_eq!(scope(&stack, "child").await, held);
-    read_back_child_metadata(&stack);
     let session = stack.deps.session().await;
     let saved = session.metadata_of("child").await.unwrap().unwrap();
     assert_eq!(saved["fs_scope"]["root"], inside);
-}
-
-// The delivery fake records whole metadata writes. Give its next read the
-// last one for the child, just as session-manager would.
-fn read_back_child_metadata(stack: &Stack) {
-    let written = calls(stack, "session::set-meta")
-        .into_iter()
-        .rev()
-        .find(|call| call["session_id"] == "child")
-        .unwrap();
-    let metadata = written["metadata"].as_object().unwrap().clone();
-    let mut data = stack.data.lock().unwrap();
-    data.patched.insert("child".into(), metadata);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -241,7 +227,6 @@ async fn retry_of_a_second_task_stays_in_the_worktree_the_child_made() {
     put(&stack, &first).await;
     let session = stack.deps.session().await;
     turn_loop::mirror_moved_root(&session, &first, &from).await;
-    read_back_child_metadata(&stack);
 
     let task = json!({ "task": "check it", "model": "m", "session_id": "child" });
     let child = crate::subagent::spawn_from_turn(&stack.deps, &parent, "call-2", &task, false)
@@ -256,7 +241,6 @@ async fn retry_of_a_second_task_stays_in_the_worktree_the_child_made() {
     assert_eq!(second.options.filesystem_root(), Some(FOLDER));
     second.status = TurnStatus::Failed;
     put(&stack, &second).await;
-    read_back_child_metadata(&stack);
 
     let retry = crate::accounts::RetryRequest {
         session_id: "child".into(),
