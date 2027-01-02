@@ -48,9 +48,9 @@ fn reached(c: Call, session_id: String, p: FunctionPolicy?): Json {
   const stamp: Json = { __harness_session: session_id }
   const own = c.function_id.starts_with("harness::")
   return (if own { None } else { p.then(p => p.allowed_effects) }) ?> {
-  None => call(c.function_id, c.arguments) with { namespace: c.namespace.or("default"), timeout: config.function_timeout_ms, metadata: stamp }
-  // The engine holds the call to the limits, with every call that comes from it.
-  Some(sets) => call("engine::fx::call", { function_id: c.function_id, namespace: c.namespace, payload: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms, metadata: stamp }
+    None => call(c.function_id, c.arguments) with { namespace: c.namespace.or("default"), timeout: config.function_timeout_ms, metadata: stamp }
+    // The engine holds the call to the limits, with every call that comes from it.
+    Some(sets) => call("engine::fx::call", { function_id: c.function_id, namespace: c.namespace, payload: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms, metadata: stamp }
   }
 }
 fn went_wrong(c: Call, t: Talk, code: String, message: String): Came {

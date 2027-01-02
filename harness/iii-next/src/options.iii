@@ -58,7 +58,8 @@ fn over(new: SendOptions?, old: Options?, route: Route, began: Agent?): Options 
     metadata: merged(o.metadata, n.metadata),
     max_output_tokens: n.max_output_tokens ?> { Some(x) => Some(x), None => o.max_output_tokens },
     max_turns: n.max_turns ?> { Some(x) => Some(x), None => o.max_turns },
-    provider_options: effort.provider_options,
+    // The ADE sends an empty one when a model has no options.
+    provider_options: effort.provider_options.filter(j => j.entries().len() > 0),
     thinking_level: effort.thinking_level,
   }
 }

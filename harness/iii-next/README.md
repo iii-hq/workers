@@ -42,6 +42,8 @@ How it holds together:
   only under limits that ask does the harness keep agents from writing there.
 - A sub-agent is a conversation of its own (`src/spawn.iii`), held to the limits of all that lead to it: what its parent is asked about,
   the person is asked about there too. It ends with a report that wakes its parent.
+  One that names no profile goes on as its parent's, with those that joined it. Its name, look and effort come from the spawn first and
+  then from its profile. Its prompt has the contracts of the functions that its task names.
 - `harness::observe` begins an engine observer that belongs to a conversation (`src/observe.iii`). It is in the record of that conversation,
   so what it brings (`src/fire.iii`) is counted and put in line in one write, and a harness that starts again observes again.
 - A long conversation goes on from a summary of its older part. `src/window.iii` reads from the latest summary on and nothing before it.

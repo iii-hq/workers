@@ -19,9 +19,15 @@ fn in_own_word(options: Json?, provider: String?, effort: String): Json? {
   const all: Json = options.or({})
   return provider ?> { Some(p) => Some(all.and(p, all.get(p).filter(s => s.is_object()).or({}).and("reasoning_effort", effort))), None => options }
 }
+fn effort_of(a: Agent): String? = a.reasoning_effort.map(e => e.trim()).filter(e => e != "" && e != "default")
+fn without_effort(options: Json?): Json? = options.map(all => {
+  let out: Json = {}
+  for e in fields(all).entries() { out = out.and(e.key, if e.value.is_object() { EFFORT_KEYS.fold(e.value, (j, k) => j.without(k)) } else { e.value }) }
+  return out
+})
 /// The profile's effort, for a first send that names none.
 fn with_effort(o: SendOptions, a: Agent, provider: String?): SendOptions {
-  const effort = a.reasoning_effort.map(e => e.trim()).filter(e => e != "" && e != "default") ?> { Some(e) => e, None => { return o } }
+  const effort = effort_of(a) ?> { Some(e) => e, None => { return o } }
   if o.reasoning != None || names_effort(o, provider) { return o }
   return { ..o, thinking_level: level(effort), provider_options: in_own_word(o.provider_options, provider, effort) }
 }
