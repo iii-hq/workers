@@ -202,7 +202,7 @@ export interface BandProps extends CommonProps {
   justify?: Prop<MainArrange>
   /** Catalogue 12. worker: as above. black: #0A0A0A with #FAFAFA for its ink, in both themes, for words over a picture or a FileFace: what it is called, the buttons it has. Everything else is as in any Band (message.band, with this ground and this ink); one inside it is a shade lighter. With alignSelf start it is as wide as its words. */
   ground?: Prop<BandGround>
-  /** Catalogue 13: #RRGGBB, a colour of the script's own in place of the ground, the same in both themes: the answers of a question, each in its colour. Its ink is #0A0A0A or #FAFAFA, the one that is read better on it (layer.ink); the rest is as in any Band (message.band, with this ground and this ink), one inside it a shade deeper where the ink is dark and lighter where it is light. null, and anything that isn't # and six hexadecimal digits: as ground says. */
+  /** Catalogue 13: #RRGGBB, a colour of the script's own in place of the ground, the same in both themes: the answers of a question, each in its colour. Its ink is #0A0A0A or #FAFAFA, the one that is read better on it (layer.ink); the rest is as in any Band (message.band, with this ground and this ink), one inside it a shade deeper where the ink is dark and lighter where it is light. A TextField with a role has no box, so in any Band it is in the ink as a Text is: its words, its caret and, with the focus, its line in the ink, its placeholder muted, the line at rest faint. null, and anything that isn't # and six hexadecimal digits: as ground says. */
   fill?: Prop<string>
   onPress?: (item?: any) => void
   children?: JSX.Element
