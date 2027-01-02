@@ -22,6 +22,11 @@ export interface ApprovalSettings {
   mode: PermissionMode
   always_allow: AlwaysAllowEntry[]
   approved_always: AlwaysAllowEntry[]
+  /** What `get-settings` says the record is: `defaults` while it is still the
+      deployment's default for new chats, `stored` once a pick or an allowlist
+      edit has written it. Absent on the mutation replies, which carry no
+      source. */
+  source?: 'defaults' | 'stored'
   mode_set_at: number
 }
 
@@ -95,7 +100,18 @@ export async function getApprovalSettings(
     },
     LIMIT,
   )
-  return coerceSettings(raw)
+  const settings = coerceSettings(raw)
+  // A missing timestamp also coerces to zero, so the coerced value cannot say a
+  // record is still untouched: seed only when the gate's reply itself names the
+  // record the default and carries a zero timestamp.
+  const reply = raw as {
+    source?: unknown
+    settings?: { mode_set_at?: unknown }
+  } | null
+  if (reply?.source === 'stored') settings.source = 'stored'
+  else if (reply?.source === 'defaults' && reply.settings?.mode_set_at === 0)
+    settings.source = 'defaults'
+  return settings
 }
 
 export async function setApprovalMode(

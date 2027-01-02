@@ -61,6 +61,9 @@ interface Chat {
   /** The last pick the gate did not take. */
   failed: { pick: number; err: unknown } | null
   readError: unknown
+  /** The defaults for new chats have been written to this chat's record, so
+      the page does not write them again while it still holds the chat. */
+  defaultsWritten: boolean
   viewers: Set<() => void>
 }
 
@@ -84,6 +87,7 @@ function chatOf(sessionId: string): Chat {
       picksSeen: 0,
       failed: null,
       readError: null,
+      defaultsWritten: false,
       viewers: new Set(),
     }
     chats.set(sessionId, chat)
@@ -134,18 +138,34 @@ function enqueue(
   return run
 }
 
-/** What the gate has for the chat. A new one gets the mode and the allowlist
-    that the settings name for new chats. */
-async function readSettings(sessionId: string): Promise<ApprovalSettings> {
-  let next = await getApprovalSettings(sessionId)
-  // Only a chat nothing was ever stored for: later edits of the defaults
-  // don't touch chats that are under way.
-  if (next.mode_set_at !== 0) return next
+/** A stored chat can have a zero timestamp too — after an allowlist-only edit,
+    for one — so the timestamp alone cannot say the gate has nothing stored for
+    it. The defaults for new chats are only for a chat the gate still names its
+    default. */
+export function canSeedApprovalDefaults(settings: ApprovalSettings): boolean {
+  return settings.source === 'defaults' && settings.mode_set_at === 0
+}
+
+/** What the gate has for the chat. A chat the gate has nothing stored for gets
+    the mode and the allowlist that the settings name for new chats. */
+async function readSettings(
+  sessionId: string,
+  chat: Chat,
+): Promise<ApprovalSettings> {
+  const read = await getApprovalSettings(sessionId)
+  if (chat.defaultsWritten || !canSeedApprovalDefaults(read)) return read
+  let next = read
   try {
     const deployment = await inTime(
       loadApprovalGateDefaults(),
       GATE_GIVES_UP_MS,
     )
+    // Read once more right before the first write: the record may have been
+    // written since, and a write whose answer was lost is not sent again.
+    const checked = await getApprovalSettings(sessionId)
+    next = checked
+    if (!canSeedApprovalDefaults(checked)) return next
+    chat.defaultsWritten = true
     if (deployment.defaultMode !== 'manual')
       next = await setApprovalMode(sessionId, deployment.defaultMode)
     for (const functionId of deployment.allowlist)
@@ -153,7 +173,7 @@ async function readSettings(sessionId: string): Promise<ApprovalSettings> {
   } catch (err) {
     console.error('[approval-mode] defaults for new chats not applied', err)
     // Which of them the gate has taken, only the gate can say.
-    next = await getApprovalSettings(sessionId)
+    if (chat.defaultsWritten) next = await getApprovalSettings(sessionId)
   }
   return next
 }
@@ -182,9 +202,11 @@ export async function readApprovalMode(
   try {
     let mode: PermissionMode | undefined
     await enqueue(sessionId, async () => {
-      const settings = await readSettings(sessionId).catch(async (err) => {
-        throw await whyNotRead(err)
-      })
+      const settings = await readSettings(sessionId, chat).catch(
+        async (err) => {
+          throw await whyNotRead(err)
+        },
+      )
       mode = settings.mode
       return settings
     })

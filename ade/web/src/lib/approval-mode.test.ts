@@ -408,17 +408,66 @@ describe('why a pick was not taken', () => {
 })
 
 describe('what holds in the end', () => {
+  it('gives a stored chat without a time nothing', async () => {
+    record = { ...record, mode: 'auto', mode_set_at: 0, source: 'stored' }
+    expect(await readApprovalMode('s')).toBe('auto')
+    expect(calls).toEqual(['get'])
+  })
+
+  it('goes by the mode of the gate when the defaults cannot be read', async () => {
+    record = { ...record, mode: 'auto', mode_set_at: 0, source: 'defaults' }
+    vi.mocked(loadApprovalGateDefaults).mockRejectedValueOnce(new Error('away'))
+    expect(await readApprovalMode('s')).toBe('auto')
+    expect(calls).toEqual(['get'])
+  })
+
+  it('keeps a mode picked between the two questions', async () => {
+    record = { ...record, mode_set_at: 0, source: 'defaults' }
+    let go = () => {}
+    hold = (answer) => {
+      if (calls.length === 1) answer()
+      else go = answer
+    }
+    watchApprovalState('s', () => {})
+    await answers()
+    expect(calls).toEqual(['get', 'get'])
+    void pickApprovalMode('s', 'manual')
+    hold = null
+    go()
+    expect(await outcome(approvalModeSettled('s'))).toBe('goes')
+    expect([record.mode, shown()]).toEqual(['manual', 'manual'])
+  })
+
+  it('does not seed a chat the gate wrote between the two reads', async () => {
+    record = { ...record, mode_set_at: 0, source: 'defaults' }
+    let go = () => {}
+    hold = (answer) => {
+      if (calls.length === 1) answer()
+      else go = answer
+    }
+    watchApprovalState('s', () => {})
+    await answers()
+    expect(calls).toEqual(['get', 'get'])
+    // A pick landed on the gate between the two reads.
+    record = { ...record, mode: 'auto', mode_set_at: 1, source: 'stored' }
+    hold = null
+    go()
+    expect(await outcome(approvalModeSettled('s'))).toBe('goes')
+    expect(calls).toEqual(['get', 'get'])
+    expect(shown()).toBe('auto')
+  })
+
   it('gives a new chat the defaults, once', async () => {
-    record = { ...record, mode_set_at: 0 }
+    record = { ...record, mode_set_at: 0, source: 'defaults' }
     watchApprovalState('s', () => {})
     watchApprovalState('s', () => {})
     await answers()
-    expect(calls).toEqual(['get', 'set full', 'allow shell::ls'])
+    expect(calls).toEqual(['get', 'get', 'set full', 'allow shell::ls'])
     expect(shown()).toBe('full')
   })
 
   it('keeps a mode picked after a read that took too long, whatever that still sets', async () => {
-    record = { ...record, mode_set_at: 0 }
+    record = { ...record, mode_set_at: 0, source: 'defaults' }
     const held: (() => void)[] = []
     hold = (go) => held.push(go)
     watchApprovalState('s', () => {})
@@ -431,7 +480,13 @@ describe('what holds in the end', () => {
     hold = null
     held.shift()?.()
     expect(await outcome(approvalModeSettled('s'))).toBe('goes')
-    expect(calls).toEqual(['get', 'set full', 'allow shell::ls', 'set manual'])
+    expect(calls).toEqual([
+      'get',
+      'get',
+      'set full',
+      'allow shell::ls',
+      'set manual',
+    ])
     expect([record.mode, shown()]).toEqual(['manual', 'manual'])
   })
 
@@ -466,7 +521,7 @@ describe('what holds in the end', () => {
   })
 
   it('says what it read to whoever starts a chat without a view', async () => {
-    record = { ...record, mode_set_at: 0 }
+    record = { ...record, mode_set_at: 0, source: 'defaults' }
     expect(await readApprovalMode('s')).toBe('full')
   })
 })
