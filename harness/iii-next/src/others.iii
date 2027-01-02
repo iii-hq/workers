@@ -7,8 +7,14 @@ type Runner = {
   harness: String, name: String, worker: String,
   /// What it could do when the turn began.
   can: HarnessCan, family: String?,
+  /// Why it holds its agent to no limits now.
+  limits_detail: String?,
+  /// What a client told the agent of this conversation.
+  instructions: String?,
   /// The message of this turn, in the form in which the worker gets it.
   entry_id: String?, message: Json?,
+  /// A person wrote that message.
+  person: Bool = false,
   /// The worker was asked to run it, and said yes.
   handed: Bool = false, accepted: Bool = false,
   /// The worker said how it ended. It writes its own words of a failure.
@@ -24,8 +30,8 @@ const STOP_WITHIN = 15000
 const LOOK_AFTER = 10000
 const GONE_FOR = 30000
 
-fn runner_from(d: HarnessCard): Runner = { harness: d.id, name: d.name, worker: d.worker, can: d.capabilities, family: d.account_family }
-fn runner_again(r: Runner): Runner = { ..r, entry_id: None, message: None, handed: false, accepted: false, reported: false, over: false, unheard: false, give_up_at: None, gone_since: None }
+fn runner_from(d: HarnessCard): Runner = { harness: d.id, name: d.name, worker: d.worker, can: d.capabilities, family: d.account_family, limits_detail: d.limits_detail }
+fn runner_again(r: Runner): Runner = { ..r, entry_id: None, message: None, person: false, handed: false, accepted: false, reported: false, over: false, unheard: false, give_up_at: None, gone_since: None }
 
 /// The harness that a message goes to. None for the one of iii. What can't be done is said before anything is written.
 fn runner_for(session_id: String, requested: String?, text: String): Runner? throws Refusal {
@@ -49,10 +55,13 @@ fn registered(id: String): Bool = ask("engine::functions::info", { function_ids:
 fn steered(t: Talk, a: Arrival): Bool {
   const r = t.runner ?> { Some(r) => r, None => { return false } }
   if !r.can.steer || !is_running(t) || !r.accepted || t.stopped || r.over || !t.inbox.is_empty() || from_worker(r) { return false }
-  const taken = call("${r.harness}::harness::steer", { session_id: t.session_id, turn_id: t.turn_id, harness: r.harness, message: a.message, user_entry_id: a.entry_id }) with { timeout: 3000 } ?> {
+  const aloud = aloud_with(t.session_id, Some(a.message))
+  const plain: Json = { session_id: t.session_id, turn_id: t.turn_id, harness: r.harness, message: with_aloud(Some(a.message), r, aloud).or(a.message), user_entry_id: a.entry_id }
+  const taken = call("${r.harness}::harness::steer", plain.also("said", aloud.filter(_ => r.can.said)).also("person", a.by_person.filter(p => p && asks(t.options.functions)))) with { timeout: 3000 } ?> {
     Ok(a) => a.bool_at("accepted") == Some(true)
     Err(_) => false
   }
+  if taken { aloud_told(t.session_id, aloud) }
   if taken { add_message(t.session_id, a.entry_id, a.message, {}) }
   return taken
 }
@@ -65,11 +74,23 @@ fn give_turn(t: Talk): Talk throws Lost {
   const r = n.runner ?> { Some(r) if !n.stopped => r, _ => { return n } }
   const plain: Json = { session_id: n.session_id, turn_id: n.turn_id, harness: r.harness }
   const o = n.options
-  const ask_ = (r.message ?> { Some(message) => plain.and("message", message).also("user_entry_id", r.entry_id), None => plain.and("retry", true) })
+  // What its worker says now counts, and not what it said when the message came.
+  const held = if asks(o.functions) { harness_card(r.harness).then(d => not_held(o.functions, runner_from(d), n.parent != None).map(_ => nobody_holds(runner_from(d)))) } else { None }
+  held ?> {
+    Some(message) => { return now_as(n, n => on_runner(n, r => { ..r, unheard: true }).map(n => { ..n, failure: Some({ code: "limits_not_held", message, retryable: true }) })) }
+    None => {}
+  }
+  const limited = Some(true).filter(_ => asks(o.functions))
+  const aloud = aloud_with(n.session_id, r.message)
+  const ask_ = (with_aloud(r.message, r, aloud) ?> { Some(message) => plain.and("message", message).also("user_entry_id", r.entry_id), None => plain.and("retry", true) })
     .also("model", Some(o.model).filter(m => m != "")).also("provider", o.provider).also("thinking_level", o.thinking_level.filter(_ => r.can.effort)).also("cwd", folder_of(o))
+    .also("instructions", r.instructions).also("said", aloud.filter(_ => r.can.said)).also("limited", limited).also("unheld", limited.filter(_ => o.functions.map(p => p.unheld).or(false))).also("person", limited.filter(_ => r.person))
     .also("account", n.account).also("skip_permissions", if r.harness == CLAUDE { Some(skips_permissions(n.session_id)) } else { None })
   const why = call("${r.harness}::harness::turn", ask_) with { timeout: 10000 } ?> {
-    Ok(a) if a.bool_at("accepted") == Some(true) => { return now_as(n, n => on_runner(n, r => { ..r, accepted: true })) }
+    Ok(a) if a.bool_at("accepted") == Some(true) => {
+      aloud_told(n.session_id, aloud)
+      return now_as(n, n => on_runner(n, r => { ..r, accepted: true }))
+    }
     Ok(_) => "it did not take it"
     Err(e) => e.message
   }
@@ -104,13 +125,14 @@ fn stop_elsewhere(t: Talk) {
 }
 
 /// The options of the next turn: each message brings its own.
-fn options_next(t: Talk): Options = t.inbox.first().then(a => a.turn_opts).or(t.options)
+/// The limits are those of the conversation, for what waited too.
+fn options_next(t: Talk): Options = t.inbox.first().then(a => a.turn_opts).map(o => if asks(t.options.functions) { { ..o, functions: t.options.functions } } else { o }).or(t.options)
 /// What came later waits until the message that the agent never got is tried again.
 fn keeps_waiting(t: Talk): Bool = t.status == Failed && t.runner.map(r => r.can.retry && r.unheard && t.failure.map(f => f.code != "harness_start_failed").or(false)).or(false)
 /// The last turn once more. The worker goes on by itself, or gets the message that it never got.
 fn retried_elsewhere(t: Talk): Talk {
   const keeps = t.runner.filter(r => r.unheard)
-  return { ..fresh(t, t.options, t.inbox), runner: t.runner.map(r => { ..runner_again(r), entry_id: Some(r.entry_id.or("")), message: keeps.then(r => r.message) }) }
+  return { ..fresh(t, t.options, t.inbox), runner: t.runner.map(r => { ..runner_again(r), entry_id: Some(r.entry_id.or("")), person: r.person, message: keeps.then(r => r.message) }) }
 }
 
 export type Reported = { ok: Bool, stale: Bool?, live_turn_id: String? }

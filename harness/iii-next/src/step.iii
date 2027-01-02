@@ -100,7 +100,7 @@ fn take(t: Talk): Talk throws Lost {
   // The language is that of the first words of a person that tell it.
   const words = marked.inbox.filter(a => a.written_at != None && a.origin == None).map(a => words_of(a.message.get("content").or([])))
   const prompt = marked.prompt.map(p => { ..p, language: p.language ?> { Some(l) => Some(l), None => words.map(w => language_of(w).map(l => l.name)).compact().first() } })
-  return now_as(t, n => Some({ ..n, prompt, inbox: n.inbox.filter(a => a.written_at == None), answered: false, settled: false, result: None, asked: None, runner: n.runner.map(r => { ..r, entry_id: marked.inbox.first().map(a => a.entry_id), message: marked.inbox.first().map(a => a.message) }) }))
+  return now_as(t, n => Some({ ..n, prompt, inbox: n.inbox.filter(a => a.written_at == None), answered: false, settled: false, result: None, asked: None, runner: n.runner.map(r => { ..r, entry_id: marked.inbox.first().map(a => a.entry_id), message: marked.inbox.first().map(a => a.message), person: marked.inbox.first().then(a => a.by_person).or(false) }) }))
 }
 fn think(t: Talk): Talk throws Lost {
   const ready = with_setting(source_told(told(t)?)?)?

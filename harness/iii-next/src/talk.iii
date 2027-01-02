@@ -29,7 +29,7 @@ type Hold = { by: String?, ran: Bool = false }
 type Came = { content: Json, is_error: Bool, details: Json, notes: Json?, moved: String? }
 
 /// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
-type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, origin: Json?, turn_opts: Options?, .. }
+type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, origin: Json?, turn_opts: Options?, by_person: Bool?, .. }
 
 /// `class` is there when the provider of the model failed.
 type TurnFailure = { code: String, message: String, retryable: Bool = false, class: String?, details: Json? }

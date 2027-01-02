@@ -86,17 +86,20 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
 fn preview_of(content: Json): String = words_of(content).take(200)
 
 type Parentage = { link: ParentLink?, depth: Int, leaf: Bool }
-/// `person`: a person wrote it, so it answers an open question.
 fn entry_of_key(key: String): String = "e_idem_${key.url_encode()}"
-fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool, child: Parentage?, harness: String?): Sent throws SendError | Refusal {
-  const runner = runner_for(id, harness, preview)?
+/// `person`: a person wrote it, so it answers an open question.
+fn arrive(id: String, came: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool, child: Parentage?, harness: String?): Sent throws SendError | Refusal {
   const before = load(id)
+  const runner = runner_for(id, harness, preview)? ?> { Some(r) => Some(instructed(r, options.or(SendOptions {}), before.then(t => t.runner))?), None => None }
+  const a = if runner == None { came } else { { ..came, by_person: Some(person && options.then(o => o.voice) == None) } }
   before.filter(t => t.side != None) ?> { Some(t) => locked_to(t, model, provider, options, if a.entry_id.starts_with("e_idem_") { Some(a.entry_id) } else { None })?, None => {} }
   const old = before.map(t => t.options)
   const consults = before.filter(t => t.turn_count == 0).then(t => consults_of(t))
   const wants = consults ?> { Some(x) => with_instructions(options.or(SendOptions {}), x), None => options.or(SendOptions {}) }
   beyond_hold(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   unfit(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  const limits = policy_after(old.then(o => o.functions), wants.functions)
+  runner.then(r => not_held(limits, r, child != None)) ?> { Some(no) => throw no, None => {} }
   const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => None }
   const agent = profile.map(p => p.agent)
   // Another harness has a model of its own when nobody names one.
@@ -109,7 +112,11 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const first = with_picks(over(own, old, route, agent), about)
   const prompt = if runner == None && (before.then(t => t.prompt) == None || names_prompt(wants)) { Some(new_prompt(id, first, wants, profile, language)) } else { None }
   options.then(o => o.metadata).then(m => m.text_at("fs_scope.root")) ?> { Some(root) => join_project(id, root), None => {} }
-  if before.map(t => steered(t, a)).or(false) { return { session_id: id, turn_id: before.map(t => t.turn_id).or(""), merged: true } }
+  // The first limits wait for a turn that has them.
+  if before.filter(t => asks(t.options.functions) || !asks(limits)).map(t => steered({ ..t, options: { ..t.options, functions: limits } }, a)).or(false) {
+    if asks(wants.functions) { change(id, t => Some({ ..t, options: { ..t.options, functions: policy_after(t.options.functions, wants.functions) } })) }
+    return { session_id: id, turn_id: before.map(t => t.turn_id).or(""), merged: true }
+  }
   before.filter(t => t.side != None && t.turn_count == 0) ?> { Some(t) => name_side_chat(t, preview), None => {} }
   let waits = false
   const t = change_or_new(id, now_there => {
@@ -118,13 +125,13 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
     const late = { ..a, after_stop: waits && now_there.map(t => t.stopped).or(false), turn_opts: runner.map(_ => o) }
     if now_there.map(t => !waits && keeps_waiting(t)).or(false) && !runner.map(r => from_worker(r)).or(false) {
       waits = true
-      const again = now_there.map(t => retried_elsewhere({ ..t, inbox: t.inbox.concat([late]) }))
+      const again = now_there.map(t => retried_elsewhere({ ..t, options: { ..t.options, functions: o.functions }, inbox: t.inbox.concat([late]) }))
       again ?> { Some(t) => go_on(t, None), None => {} }
       return again
     }
     const t = now_there ?> {
       Some(t) => {
-        const told = if waits { t } else { { ..t, runner, prompt: either(prompt, t.prompt) } }
+        const told = if waits { { ..t, runner: t.runner.map(r => { ..r, instructions: runner.then(n => n.instructions) }) } } else { { ..t, runner, prompt: either(prompt, t.prompt) } }
         // New limits hold for the turn that runs, too.
         const held = if asks(wants.functions) { { ..told, options: { ..told.options, functions: o.functions } } } else { told }
         const heard = if person { answered_by(held, text_of(a.message.items_at("content")), a.queued_at) } else { held }
