@@ -364,6 +364,10 @@ async fn route(
     to: &Chat,
     message: Message,
 ) -> Result<(State, Option<String>), HarnessError> {
+    // Before the person is asked: their yes would not change it.
+    if to.harness != III {
+        send::held_by_iii_only(from.at_most, "another harness")?;
+    }
     let pair = held::pair(deps, &from.chat.session_id, &to.session_id).await?;
     if pair.allowed {
         return Ok((
