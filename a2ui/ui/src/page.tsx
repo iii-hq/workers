@@ -22,27 +22,29 @@ import {
   StatusPanel,
   useConfirm,
 } from '@iii-dev/console-ui'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { strToU8, zipSync } from 'fflate'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   exportCode,
   exportSurface,
   getSurface,
-  listSurfaces,
-  listTemplates,
   mutateSurface,
 } from './data'
-import { useSurfaceEvents } from './live'
-import { Surface } from './surface'
+import { type Library, readLibrary, updateLibrary } from './library'
+import { Surface, useSurfaceDrafts } from './surface'
 import type {
   SurfaceExport,
   SurfaceRecord,
   SurfaceSummary,
-  SurfaceTemplate,
 } from './types'
 import { type WorkspaceExport, writeCodeBundle } from './workspace'
 
-export function A2uiPage({
+export function A2uiPage(props: PageRenderProps & { host: Host }) {
+  return <ConversationPage key={props.conversationId} {...props} />
+}
+
+function ConversationPage({
   host,
   panelSide,
   tabId,
@@ -52,13 +54,31 @@ export function A2uiPage({
   commands,
   panelContext,
 }: PageRenderProps & { host: Host }) {
-  const [surfaces, setSurfaces] = useState<SurfaceSummary[]>([])
+  const id = useId().replace(/[^a-z0-9]/gi, '')
+  const library = useWorkerLive<Library>({
+    iii: host.iii,
+    handlerId: `iii::a2ui-ui::library-${id}`,
+    sources: conversationId ? [{
+      function_id: 'state::on-changed',
+      filters: { 'input.scope': { $eq: 'a2ui' }, 'input.key': { $eq: conversationId } },
+    }] : [],
+    remember: conversationId ? ['a2ui::surface::list', 'a2ui::template::list', conversationId] : undefined,
+    fetch: () => conversationId ? readLibrary(host, conversationId) : Promise.resolve({ surfaces: [], templates: [] }),
+    onEvent: (current, event) => conversationId ? updateLibrary(current, event, conversationId) : undefined,
+  })
+  const { refresh, fresh, loading } = library
+  const { surfaces, templates } = library.data ?? { surfaces: [], templates: [] }
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [selected, setSelected] = useState<SurfaceRecord | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [detail, setDetail] = useState<{ row: SurfaceSummary; surface: SurfaceRecord } | null>(null)
   const [exporting, setExporting] = useState(false)
-  const [templates, setTemplates] = useState<SurfaceTemplate[]>([])
-  const [error, setError] = useState<string | null>(null)
+  const [actionError, setError] = useState<string | null>(null)
+  const drafts = useSurfaceDrafts()
+  const [detailError, setDetailError] = useState<string | null>(null)
+  const [detailAttempt, setDetailAttempt] = useState(0)
+  const error = library.error ?? detailError ?? actionError
+  const row = surfaces.find((surface) => surface.surface_id === selectedId)
+  const selected = row && detail?.surface.surface_id === row.surface_id ? detail.surface : null
+  const writable = fresh && !!selected && detail?.row === row
   const { confirm, dialog } = useConfirm()
   const [workspaceExport, setWorkspaceExport] =
     useState<WorkspaceExport | null>(null)
@@ -66,64 +86,47 @@ export function A2uiPage({
   // A palette row (or any panels.open caller) names a surface to show.
   const appliedContextRef = useRef(0)
   useEffect(() => {
-    if (!panelContext || panelContext.id === appliedContextRef.current) return
+    if (!fresh || !panelContext || panelContext.id === appliedContextRef.current) return
     appliedContextRef.current = panelContext.id
     const context = panelContext.context
     const surfaceId =
       context && typeof context === 'object' && !Array.isArray(context)
         ? (context as Record<string, unknown>).surfaceId
         : null
-    if (typeof surfaceId === 'string' && surfaceId) setSelectedId(surfaceId)
-  }, [panelContext])
-
-  const refresh = useCallback(async () => {
-    if (!conversationId) {
-      setSurfaces([])
-      setSelectedId(null)
-      setSelected(null)
-      return
+    if (typeof surfaceId === 'string' && surfaces.some((surface) => surface.surface_id === surfaceId)) {
+      setSelectedId(surfaceId)
     }
-    setLoading(true)
-    try {
-      const response = await listSurfaces(host, conversationId)
-      setSurfaces(response.surfaces)
-      setTemplates((await listTemplates(host, conversationId)).templates)
-      setSelectedId((current) =>
-        response.surfaces.some((surface) => surface.surface_id === current)
-          ? current
-          : (response.surfaces[0]?.surface_id ?? null),
-      )
-      setError(null)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setLoading(false)
-    }
-  }, [host, conversationId])
-
-  useEffect(() => void refresh(), [refresh])
-  useSurfaceEvents(host, conversationId, () => void refresh())
+  }, [panelContext, fresh, surfaces])
 
   useEffect(() => {
-    if (!conversationId || !selectedId) {
-      setSelected(null)
-      return
-    }
+    if (!fresh) return
+    setSelectedId((current) => surfaces.some((surface) => surface.surface_id === current)
+      ? current : surfaces[0]?.surface_id ?? null)
+  }, [fresh, surfaces])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry reads the same row again
+  useEffect(() => {
+    setDetailError(null)
+    if (!row) setDetail(null)
+    if (!fresh || !conversationId || !row) return
     let alive = true
-    void getSurface(host, conversationId, selectedId)
-      .then((surface) => alive && setSelected(surface))
-      .catch(
-        (cause) =>
-          alive &&
-          setError(cause instanceof Error ? cause.message : String(cause)),
-      )
+    void getSurface(host, conversationId, row.surface_id)
+      .then((surface) => {
+        if (!alive) return
+        setDetail({ row, surface })
+      })
+      .catch((cause) => {
+        if (!alive) return
+        setDetail(null)
+        setDetailError(cause instanceof Error ? cause.message : String(cause))
+      })
     return () => {
       alive = false
     }
-  }, [host, conversationId, selectedId, surfaces])
+  }, [host, conversationId, row, fresh, detailAttempt])
 
   const downloadSelected = useCallback(async () => {
-    if (!conversationId || !selected) return
+    if (!writable || !conversationId || !selected) return
     setExporting(true)
     try {
       const portable = await exportSurface(
@@ -142,10 +145,10 @@ export function A2uiPage({
     } finally {
       setExporting(false)
     }
-  }, [host, conversationId, selected])
+  }, [host, conversationId, selected, writable])
 
   const writeReactApp = useCallback(async () => {
-    if (!conversationId || !selected) return
+    if (!writable || !conversationId || !selected) return
     if (!workingDir) {
       setError(
         'Choose a working directory in Harness before writing the React app.',
@@ -169,15 +172,19 @@ export function A2uiPage({
     } finally {
       setExporting(false)
     }
-  }, [host, conversationId, selected, workingDir])
+  }, [host, conversationId, selected, workingDir, writable])
 
   const run = useCallback(
     async (functionId: string, payload: Record<string, unknown>) => {
       if (!conversationId) return
+      if (functionId !== 'a2ui::surface::import') {
+        const usesTemplate = functionId === 'a2ui::template::apply' || functionId === 'a2ui::template::delete'
+        if (usesTemplate ? !fresh : !writable) return
+      }
       setExporting(true)
       try {
         await mutateSurface(host, functionId, conversationId, payload)
-        await refresh()
+        refresh()
         setError(null)
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause))
@@ -185,12 +192,12 @@ export function A2uiPage({
         setExporting(false)
       }
     },
-    [host, conversationId, refresh],
+    [host, conversationId, refresh, fresh, writable],
   )
 
   const downloadCode = useCallback(
     async (target: 'react' | 'worker') => {
-      if (!conversationId || !selected) return
+      if (!writable || !conversationId || !selected) return
       setExporting(true)
       try {
         const bundle = await exportCode(
@@ -216,7 +223,7 @@ export function A2uiPage({
         setExporting(false)
       }
     },
-    [host, conversationId, selected],
+    [host, conversationId, selected, writable],
   )
 
   const importFile = useCallback(
@@ -247,7 +254,7 @@ export function A2uiPage({
           title: 'New from template',
           detail: 'Create a surface from the first saved template',
           keywords: ['create', 'template'],
-          enabled: () => templates.length > 0,
+          enabled: () => fresh && templates.length > 0,
           run: () => {
             const template = templates[0]
             if (!template) return
@@ -261,7 +268,7 @@ export function A2uiPage({
           id: 'undo',
           title: 'Undo latest change',
           detail: 'Restore the previous saved revision',
-          enabled: () => selected !== null && selected.history.length > 0,
+          enabled: () => writable && selected !== null && selected.history.length > 0,
           run: () => {
             if (selected)
               void run('a2ui::surface::undo', {
@@ -273,7 +280,7 @@ export function A2uiPage({
           id: 'pin',
           title: 'Pin/unpin interface',
           detail: 'Keep this surface at the top of the library',
-          enabled: () => selected !== null,
+          enabled: () => writable && selected !== null,
           run: () => {
             if (selected)
               void run('a2ui::surface::pin', {
@@ -286,11 +293,11 @@ export function A2uiPage({
           id: 'export-react',
           title: 'Write React app to workspace',
           detail: 'Create a complete editable React app as workspace files',
-          enabled: () => selected !== null && !!workingDir,
+          enabled: () => writable && selected !== null && !!workingDir,
           run: () => void writeReactApp(),
         },
       ]),
-    [commands, templates, selected, run, writeReactApp, workingDir],
+    [commands, templates, selected, run, writeReactApp, workingDir, fresh, writable],
   )
 
   return (
@@ -314,6 +321,7 @@ export function A2uiPage({
             <div className="a2ui-sidebar-head">
               <span>Interfaces</span>
               <span>{surfaces.length}</span>
+              {conversationId && !fresh && library.data ? <small>{loading ? 'Updating…' : 'Update failed'}</small> : null}
             </div>
           }
           defaultWidth={272}
@@ -337,7 +345,7 @@ export function A2uiPage({
               {surfaces.map((surface, index) => (
                 <ListItem
                   key={surface.surface_id}
-                  data-autofocus={index === 0 ? '' : undefined}
+                  data-autofocus={fresh && index === 0 ? '' : undefined}
                   selected={selectedId === surface.surface_id}
                   label={
                     <span className="a2ui-list-title">{surface.title}</span>
@@ -369,12 +377,12 @@ export function A2uiPage({
               />
             </label>
           ) : null}
-          <div className="a2ui-library-bar">
+          <div className="a2ui-library-bar" data-unmount-when-left={exporting ? '' : undefined}>
             <Button
               variant="ghost"
               size="sm"
               disabled={!conversationId}
-              data-autofocus={surfaces.length === 0 ? '' : undefined}
+              data-autofocus={fresh && surfaces.length === 0 ? '' : undefined}
               onClick={() => importInput.current?.click()}
             >
               Import JSON
@@ -396,6 +404,7 @@ export function A2uiPage({
                 <Button
                   variant="ghost"
                   size="sm"
+                  disabled={!fresh || exporting}
                   title="Create a new surface from this saved template"
                   onClick={() =>
                     void run('a2ui::template::apply', {
@@ -410,6 +419,7 @@ export function A2uiPage({
                   variant="ghost"
                   size="sm"
                   aria-label={`delete template ${template.title}`}
+                  disabled={!fresh || exporting}
                   title="Delete this saved template"
                   onClick={async () => {
                     if (
@@ -437,8 +447,12 @@ export function A2uiPage({
                 headline="A2UI page error"
                 detail={error}
               />
-              <Button variant="ghost" size="sm" onClick={() => setError(null)}>
-                Dismiss
+              <Button variant="ghost" size="sm" onClick={() => {
+                if (library.error) refresh()
+                else if (detailError) setDetailAttempt((n) => n + 1)
+                else setError(null)
+              }}>
+                {library.error || detailError ? 'Retry' : 'Dismiss'}
               </Button>
             </div>
           ) : null}
@@ -489,7 +503,7 @@ export function A2uiPage({
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={exporting}
+                        disabled={!writable || exporting}
                         aria-label="surface actions"
                       >
                         {exporting ? 'Working…' : 'Actions'}
@@ -499,6 +513,7 @@ export function A2uiPage({
                       <DropdownMenuGroup>
                         <DropdownMenuLabel>Interface</DropdownMenuLabel>
                         <DropdownMenuItem
+                          disabled={!writable}
                           title="Keep this surface at the top of the conversation library"
                           onSelect={() =>
                             void run('a2ui::surface::pin', {
@@ -511,7 +526,7 @@ export function A2uiPage({
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           title="Restore the previous saved revision"
-                          disabled={selected.history.length === 0}
+                          disabled={!writable || selected.history.length === 0}
                           onSelect={() =>
                             void run('a2ui::surface::undo', {
                               surface_id: selected.surface_id,
@@ -521,6 +536,7 @@ export function A2uiPage({
                           Undo latest change
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          disabled={!writable}
                           title="Create an independent copy in this conversation"
                           onSelect={() =>
                             void run('a2ui::surface::duplicate', {
@@ -532,6 +548,7 @@ export function A2uiPage({
                           Duplicate interface
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          disabled={!writable}
                           title="Reuse this surface as a starting point later"
                           onSelect={() =>
                             void run('a2ui::template::save', {
@@ -548,7 +565,7 @@ export function A2uiPage({
                       <DropdownMenuGroup>
                         <DropdownMenuLabel>Workspace</DropdownMenuLabel>
                         <DropdownMenuItem
-                          disabled={!workingDir}
+                          disabled={!writable || !workingDir}
                           title={
                             workingDir
                               ? 'Create a complete editable React app as workspace files'
@@ -563,18 +580,21 @@ export function A2uiPage({
                       <DropdownMenuGroup>
                         <DropdownMenuLabel>Export</DropdownMenuLabel>
                         <DropdownMenuItem
+                          disabled={!writable}
                           title="Portable A2UI data for re-import"
                           onSelect={() => void downloadSelected()}
                         >
                           Download JSON package
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          disabled={!writable}
                           title="ZIP with a complete runnable React app"
                           onSelect={() => void downloadCode('react')}
                         >
                           Download React app ZIP
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          disabled={!writable}
                           title="ZIP with an iii worker template that serves this surface as data"
                           onSelect={() => void downloadCode('worker')}
                         >
@@ -583,6 +603,7 @@ export function A2uiPage({
                       </DropdownMenuGroup>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
+                        disabled={!writable}
                         title="Permanently remove this surface"
                         onSelect={async () => {
                           if (
@@ -604,8 +625,8 @@ export function A2uiPage({
                   </DropdownMenu>
                 </div>
               </div>
-              <div className="a2ui-stage">
-                <Surface host={host} surface={selected} />
+              <div className="a2ui-stage" data-unmount-when-left={selected.bindings?.length ? '' : undefined}>
+                <Surface key={selected.surface_id} host={host} surface={selected} drafts={drafts} disabled={!writable} />
               </div>
             </>
           ) : (

@@ -21,8 +21,6 @@ import { BoardColumnView, BoardSkeleton, COLUMNS } from './board/board-column'
 import { TicketCard } from './board/ticket-card'
 import { useBoardScroll } from './board/use-board-scroll'
 import {
-  applyRead,
-  applyWrite,
   buildSwimlanes,
   coerceGroup,
   dropRefusal,
@@ -34,10 +32,6 @@ import {
   laneIdOf,
   type Swimlane,
   subtaskStats,
-  type Tombstones,
-  upsertSummary,
-  type Write,
-  type WriteKind,
 } from './board-state'
 import { FilterBar, LayoutToggle, SaveViewDialog, ViewTabs } from './filter-bar'
 import {
@@ -58,7 +52,9 @@ import {
 } from './filters'
 import { coerceView, HubTabs, type HubView, ProjectSwitcher } from './hub'
 import { TicketList } from './list'
+import { BoardFresh, useBoardEdits, useLiveBoard } from './live-board'
 import { CreateTicketDialog } from './overlays'
+import { noteOwnWrite, OWN_WRITES, subscribeChanges, useOwnWritesVersion } from './page-state'
 import { resolveEntity } from './plan-rules'
 import { ConvertDialog, NewProjectDialog, ProjectsOverview } from './projects'
 import {
@@ -66,20 +62,14 @@ import {
   api,
   BOARD_PAGE_ID,
   type BoardColumn,
-  type BoardData,
   CONFIG_EVENT,
-  noteOwnWrite,
-  OWN_WRITES,
-  PLAN_CHANGED_EVENT,
   PROJECTS_PAGE_ID,
   RELEASES_PAGE_ID,
   statusLabel,
-  subscribeChanges,
   summarizeTicket,
   TICKET_PAGE_ID,
   type Ticket,
   type TicketSummary,
-  useOwnWritesVersion,
 } from './shared'
 import { cellKey, DragLine, type DropTarget, SwimlaneGrid, SwimlaneSections } from './swimlanes'
 import { BoardSwitcher, TeamBoardBar, useBoards, withBoards } from './team/boards'
@@ -165,13 +155,9 @@ export const BoardPage = withBoards(function BoardPage({
   entry = 'board',
 }: PageRenderProps & { host: Host; entry?: 'board' | 'projects' }) {
   const boards = useBoards()
-  const [data, setData] = useState<BoardData | null>(null)
-  // The latest board, readable between renders: every write is applied to it, not to a stale closure.
-  const dataRef = useRef<BoardData | null>(null)
-  const tombstones = useRef<Tombstones>(new Map())
+  const { data: board, loading, error: loadError, refresh: load, fresh } = useLiveBoard(host)
+  const { data, setMoves, setWrites } = useBoardEdits(board)
   const [agents, setAgents] = useState<AgentProfile[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
   // The banner above the board: nothing saved by default; a move can be saved in part.
   const [notice, setNotice] = useState<{ headline: string; detail: string } | null>(null)
   const setActionError = useCallback(
@@ -237,7 +223,7 @@ export const BoardPage = withBoards(function BoardPage({
 
   // The previous visit is read once per pane, when the board arrives; the new one is written when the
   // pane goes away, so every pane opened in a session compares against the same previous visit.
-  const visitKey = data ? `kanban:last-visit:${data.id_prefix}` : null
+  const visitKey = fresh && data ? `kanban:last-visit:${data.id_prefix}` : null
   useEffect(() => {
     if (!visitKey) return
     if (!visitRead.current) {
@@ -399,6 +385,7 @@ export const BoardPage = withBoards(function BoardPage({
       const next = readViews()
       if (next) setStoredViews(next)
     }
+    sync()
     const onStorage = (event: StorageEvent) => {
       if (event.key === VIEWS_KEY || event.key === null) sync()
     }
@@ -410,93 +397,11 @@ export const BoardPage = withBoards(function BoardPage({
     }
   }, [setStoredViews])
 
-  const publish = useCallback((next: BoardData) => {
-    dataRef.current = next
-    setData(next)
-  }, [])
-
-  // While a board read or a move is in flight, the tickets that arrive are also kept here, in order, so a
-  // read that started before them can have them replayed over it. Cleared when nothing is in flight.
-  const journal = useRef<Write[]>([])
-  const pending = useRef(0)
-  const begin = useCallback(() => {
-    pending.current += 1
-    return journal.current.length
-  }, [])
-  const end = useCallback(() => {
-    pending.current -= 1
-    if (pending.current === 0) journal.current = []
-  }, [])
-
-  // A card dropped into another swimlane is written in two calls (its release, project or parent, then its place).
-  // Until the second lands, what the first one reports still carries the old status: keep the card where it was dropped.
-  const held = useRef(new Map<string, { status: string; order: number }>())
-
-  /** A ticket as the worker has it (event, reply, bulk result): applied unless the board is already past it. */
-  const write = useCallback(
-    (reported: TicketSummary, kind: WriteKind = {}) => {
-      const hold = held.current.get(reported.id)
-      const summary = hold && !kind.moved ? { ...reported, ...hold } : reported
-      if (pending.current > 0) journal.current.push({ summary, kind })
-      const current = dataRef.current
-      if (!current) return
-      const next = applyWrite(current, summary, tombstones.current, kind)
-      if (next !== current) publish(next)
-    },
-    [publish],
-  )
-
-  const loadSeq = useRef(0)
-  /** Read the board. Only the newest read is applied; `quiet` reads show no spinner or error. */
-  const load = useCallback(
-    async (quiet = false): Promise<'applied' | 'superseded' | 'failed'> => {
-      const token = ++loadSeq.current
-      const from = begin()
-      if (!quiet) {
-        setLoading(true)
-        setLoadError(null)
-      }
-      try {
-        const board = await api.board(host.iii)
-        if (token !== loadSeq.current) return 'superseded'
-        publish(applyRead(board, journal.current.slice(from), tombstones.current))
-        setLoadError(null)
-        return 'applied'
-      } catch (error) {
-        if (token !== loadSeq.current) return 'superseded'
-        if (!quiet) setLoadError(errorMessage(error))
-        return 'failed'
-      } finally {
-        end()
-        if (token === loadSeq.current) setLoading(false)
-      }
-    },
-    [host, begin, end, publish],
-  )
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  // Project and release edits fire no ticket event: read the board again when the pane comes back into view,
-  // and when a Releases or Projects page of this tab announces a write.
-  useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') void load(true)
-    }
-    const onPlan = () => void load(true)
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener(PLAN_CHANGED_EVENT, onPlan)
-    return () => {
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener(PLAN_CHANGED_EVENT, onPlan)
-    }
-  }, [load])
-
   // Other screens open the hub with a context. The Releases page and older links: `{ group, release | project,
   // layout }` (`project: ''` is "No project", a filter). The Projects page, palette and chat: `{ id }` (a project
   // to show) and `{ action: 'new' | 'convert' }`. The host hands the last context to every mount: act once.
   useEffect(() => {
+    if (!fresh) return
     const context = panelContext?.context as
       | { group?: unknown; release?: unknown; project?: unknown; layout?: unknown; id?: unknown; action?: unknown }
       | undefined
@@ -539,17 +444,18 @@ export const BoardPage = withBoards(function BoardPage({
         projects: project === '' ? [''] : [],
       })
     }
-  }, [panelContext, setActiveViewId, setFilters, setFolded, setGroup, setLayout, setScope, setView])
+  }, [fresh, panelContext, setActiveViewId, setFilters, setFolded, setGroup, setLayout, setScope, setView])
 
   // What is on screen is remembered by id: a project reached by name survives a rename.
   // Only while the stored value is still the one resolved: a link applied in the same commit wins.
   useEffect(() => {
-    if (scope && scope.id !== storedScope) setScope((current) => (current === storedScope ? scope.id : current))
-  }, [scope, storedScope, setScope])
+    if (fresh && scope && scope.id !== storedScope) setScope((current) => (current === storedScope ? scope.id : current))
+  }, [fresh, scope, storedScope, setScope])
 
   const agentsSeq = useRef(0)
   const loadAgents = useCallback(() => {
     const token = ++agentsSeq.current
+    setAgents([])
     void api
       .agents(host.iii)
       .then((result) => {
@@ -564,36 +470,9 @@ export const BoardPage = withBoards(function BoardPage({
     }
   }, [loadAgents])
 
-  // A ticket that names a project or release this board has not heard of (created a moment ago, elsewhere):
-  // read the board once more, after the burst of events that usually comes with it.
-  const refetch = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(refetch.current), [])
-
-  useEffect(() => {
-    return subscribeChanges(host.iii, (event) => {
-      // Columns or statuses changed outside this pane: the board read carries them. So do people coming and going.
-      if (event?.event === CONFIG_EVENT) {
-        void load(true)
-        loadAgents()
-        return
-      }
-      if (!event?.ticket) return
-      write(summarizeTicket(event.ticket), {
-        moved: event.event === 'ticket.moved',
-        restored: event.event === 'ticket.restored',
-      })
-      const board = dataRef.current
-      const { project_id: project, release_id: release } = event.ticket
-      if (
-        board &&
-        ((project && !board.projects.some((p) => p.id === project)) ||
-          (release && !board.releases.some((r) => r.id === release)))
-      ) {
-        window.clearTimeout(refetch.current)
-        refetch.current = window.setTimeout(() => void load(true), 400)
-      }
-    })
-  }, [host, write, load, loadAgents])
+  useEffect(() => subscribeChanges(host.iii, (event) => {
+    if (event?.event === CONFIG_EVENT) loadAgents()
+  }), [host, loadAgents])
 
   useEffect(
     () =>
@@ -601,7 +480,7 @@ export const BoardPage = withBoards(function BoardPage({
         {
           id: 'new-ticket',
           title: 'New ticket',
-          enabled: () => dialogTicket === null,
+          enabled: () => fresh && dialogTicket === null,
           run: () => setCreating({ status: newStatus }),
         },
         { id: 'refresh', title: 'Refresh board', run: () => void load() },
@@ -612,20 +491,25 @@ export const BoardPage = withBoards(function BoardPage({
           run: () => setFilters(EMPTY_FILTERS),
         },
       ]),
-    [commands, newStatus, filters, dialogTicket, load, setFilters],
+    [commands, fresh, newStatus, filters, dialogTicket, load, setFilters],
   )
 
+  const stopDrag = useRef<(() => void) | null>(null)
   const clearDrag = useCallback(() => {
+    stopDrag.current?.()
+    stopDrag.current = null
     dragSeq.current += 1
     dragRef.current = null
     setDrag(null)
     setDropTarget(null)
   }, [])
 
+  useEffect(() => clearDrag, [clearDrag])
+
   // The ticket being dragged was deleted meanwhile: there is nothing left to drop.
   useEffect(() => {
-    if (drag && !tickets.some((ticket) => ticket.id === drag.id)) clearDrag()
-  }, [drag, tickets, clearDrag])
+    if (drag && (!fresh || !tickets.some((ticket) => ticket.id === drag.id))) clearDrag()
+  }, [drag, tickets, fresh, clearDrag])
 
   /** A ticket over the board: the dialog. The board underneath is never unmounted, so its scroll stays put. */
   const openDialog = useCallback((key: string) => setDialogTicket(key), [])
@@ -643,23 +527,20 @@ export const BoardPage = withBoards(function BoardPage({
    * Put a card in a status at a position; `facet` also moves it to another release, project or parent (`value`
    * null = none, `name` the swimlane): that is its own write, then the move, so the history says what happened.
    */
-  const applyMove = useCallback(
+  const applyMove = useLatest(
     (
       id: string,
       status: string,
       index: number,
       facet?: { key: 'release' | 'project' | 'parent'; value: string | null; name: string },
     ) => {
-      const before = dataRef.current
+      if (!fresh) return
+      const before = data
       const moving = before?.columns.flatMap((column) => column.tickets).find((ticket) => ticket.id === id)
       if (!before || !moving) return
       // Optimistic: the worker renumbers the target lane (and compacts the one the card left); so do we.
-      const placed = { ...moving, status, order: index + 1, ...(facet ? { [`${facet.key}_id`]: facet.value } : {}) }
-      publish({ ...before, columns: upsertSummary(before.columns, placed, true) })
-      const from = begin()
-      // A hold left by an earlier drop of this card (still being written) stays up until this one is done as well.
-      const hold = { status, order: index + 1 }
-      if (facet || held.current.has(id)) held.current.set(id, hold)
+      const placed = { id, status, order: index + 1, ...(facet ? { [`${facet.key}_id`]: facet.value } : {}) }
+      setMoves((previous) => [...previous, placed])
       // The card as the worker has it once its swimlane is saved: if the move then fails, that is what stays.
       let relocated: Ticket | null = null
       const move = () => api.move(host.iii, { id, status, index, actor: 'user' })
@@ -677,11 +558,7 @@ export const BoardPage = withBoards(function BoardPage({
           .then((ticket) => {
             setActionError(null)
             noteOwnWrite(ticket)
-            write(summarizeTicket(ticket), { moved: true })
-            // Another ticket changed while this move was pending (its place was drawn against our guess), or the
-            // worker found nothing to change: read the board once more. Otherwise the drawn lane is the real one.
-            const crowded = journal.current.slice(from).some((entry) => entry.summary.id !== id)
-            if (crowded || Date.parse(ticket.updated_at) <= Date.parse(moving.updated_at)) void load(true)
+            setWrites((rows) => [...rows, { summary: summarizeTicket(ticket), kind: { moved: true } }])
           })
           .catch((error) => {
             const saved = relocated
@@ -693,17 +570,11 @@ export const BoardPage = withBoards(function BoardPage({
             } else {
               setActionError(errorMessage(error))
             }
-            // If the board cannot be read either, show it as it was before the move rather than a move that never
-            // happened (keeping the swimlane the worker did save).
-            void load().then((result) => {
-              if (result === 'failed') {
-                publish(saved ? { ...before, columns: upsertSummary(before.columns, summarizeTicket(saved)) } : before)
-              }
-            })
+            if (saved) setWrites((rows) => [...rows, { summary: summarizeTicket(saved), kind: {} }])
           })
           .finally(() => {
-            if (held.current.get(id) === hold) held.current.delete(id)
-            end()
+            setMoves((previous) => previous.filter((move) => move !== placed))
+            load()
           })
       // After the writes of the card's earlier drops, so the last drop is the last write. `save` never rejects.
       const job = (moveTails.get(id) ?? Promise.resolve()).then(save)
@@ -712,7 +583,6 @@ export const BoardPage = withBoards(function BoardPage({
         if (moveTails.get(id) === job) moveTails.delete(id)
       })
     },
-    [host, load, publish, begin, end, write, setActionError],
   )
 
   const handleDragStart = useCallback(
@@ -725,19 +595,18 @@ export const BoardPage = withBoards(function BoardPage({
       const token = ++dragSeq.current
       // The browser sends dragend to the node the drag started on, even when React has replaced it since (the
       // card was moved to another lane by someone else): listen there, not through React or window.
-      source.addEventListener(
-        'dragend',
-        () => {
-          if (dragSeq.current === token) clearDrag()
-        },
-        { once: true },
-      )
-      window.setTimeout(() => {
+      stopDrag.current?.()
+      source.addEventListener('dragend', clearDrag, { once: true })
+      const timer = window.setTimeout(() => {
         if (dragSeq.current !== token) return
         const state = { id: ticket.id, from: ticket.status, height }
         dragRef.current = state
         setDrag(state)
       }, 0)
+      stopDrag.current = () => {
+        source.removeEventListener('dragend', clearDrag)
+        window.clearTimeout(timer)
+      }
     },
     [clearDrag],
   )
@@ -881,13 +750,12 @@ export const BoardPage = withBoards(function BoardPage({
     [handleDrop],
   )
   /** The card's status picker: the ticket goes to the end of that lane. */
-  const changeStatus = useCallback(
+  const changeStatus = useLatest(
     (ticket: TicketSummary, status: string) => {
       if (status === ticket.status) return
-      const lane = dataRef.current?.columns.find((column) => column.id === status)
+      const lane = data?.columns.find((column) => column.id === status)
       applyMove(ticket.id, status, lane?.tickets.length ?? 0)
     },
-    [applyMove],
   )
 
   const swimStatusLabel = useCallback((status: string) => statusLabel(columns, status), [columns])
@@ -1018,9 +886,6 @@ export const BoardPage = withBoards(function BoardPage({
       : []),
   ]
 
-  const reloadQuiet = async (quiet = false) => {
-    await load(quiet)
-  }
   /** The header's project switcher and the Overview's rows: the view on screen stays, for the other project. */
   const pickScope = (id: string | null) => setScope(id)
   const openBoardOf = (project: string, list?: 'list') => {
@@ -1038,38 +903,39 @@ export const BoardPage = withBoards(function BoardPage({
     setView('board')
   }
   const newTicketButton = narrow ? (
-    <IconAction label={newLabel} onClick={() => setCreating({ status: newStatus })} variant="default">
+    <IconAction disabled={!fresh} label={newLabel} onClick={() => setCreating({ status: newStatus })} variant="default">
       <Plus size={16} />
     </IconAction>
   ) : (
-    <ShadcnButton onClick={() => setCreating({ status: newStatus })} size="sm" type="button">
+    <ShadcnButton disabled={!fresh} onClick={() => setCreating({ status: newStatus })} size="sm" type="button">
       <Plus size={16} />
       New ticket
     </ShadcnButton>
   )
   const projectActions = narrow ? (
-    <IconAction label="New project" onClick={() => setCreatingProject(true)} variant="default">
+    <IconAction disabled={!fresh} label="New project" onClick={() => setCreatingProject(true)} variant="default">
       <Plus size={16} />
     </IconAction>
   ) : (
     <>
-      <ShadcnButton disabled={!data} onClick={() => setConverting(true)} size="sm" type="button" variant="ghost">
+      <ShadcnButton disabled={!fresh} onClick={() => setConverting(true)} size="sm" type="button" variant="ghost">
         <Tag size={16} />
         Create from a label
       </ShadcnButton>
-      <ShadcnButton onClick={() => setCreatingProject(true)} size="sm" type="button">
+      <ShadcnButton disabled={!fresh} onClick={() => setCreatingProject(true)} size="sm" type="button">
         <Plus size={16} />
         New project
       </ShadcnButton>
     </>
   )
 
-  return (
+  const page = (
     <PageShell className="kb kb-shell kb-hub" data-narrow={narrow ? 'true' : undefined} ref={narrowRef}>
       <PageHeader
+        description={data && !fresh ? (loadError ?? 'Updating…') : undefined}
         actions={
           <>
-            <InboxBell agents={agents} host={host} onOpen={openDialog} />
+            <InboxBell fresh={fresh} boards={boards} agents={agents} host={host} onOpen={openDialog} />
             {view === 'overview' && !scope ? projectActions : newTicketButton}
           </>
         }
@@ -1116,7 +982,7 @@ export const BoardPage = withBoards(function BoardPage({
               onOpenTicket={openDialog}
               onSelect={pickScope}
               project={scope}
-              reload={reloadQuiet}
+              reload={load}
             />
           </div>
         ) : null}
@@ -1175,7 +1041,7 @@ export const BoardPage = withBoards(function BoardPage({
             {data && columns.length === 0 ? (
               <Empty
                 action={
-                  <ShadcnButton onClick={() => setCreating({ status: data.default_status })} size="sm" type="button">
+                  <ShadcnButton disabled={!fresh} onClick={() => setCreating({ status: data.default_status })} size="sm" type="button">
                     <Plus size={16} />
                     New ticket
                   </ShadcnButton>
@@ -1206,6 +1072,7 @@ export const BoardPage = withBoards(function BoardPage({
 
             {data && columns.length > 0 && layout === 'list' ? (
               <TicketList
+                allTickets={allTickets}
                 agents={agents}
                 columns={columns}
                 ctx={ctx}
@@ -1223,10 +1090,9 @@ export const BoardPage = withBoards(function BoardPage({
                 subtasks={subtasks}
                 onUpdated={(updated: Ticket[]) => {
                   setActionError(null)
-                  for (const ticket of updated) {
-                    noteOwnWrite(ticket)
-                    write(summarizeTicket(ticket))
-                  }
+                  for (const ticket of updated) noteOwnWrite(ticket)
+                  setWrites((rows) => [...rows, ...updated.map((ticket) => ({ summary: summarizeTicket(ticket), kind: {} }))])
+                  load()
                 }}
                 priorities={priorities}
                 tickets={shown}
@@ -1290,6 +1156,7 @@ export const BoardPage = withBoards(function BoardPage({
       <SaveViewDialog onOpenChange={setSavingView} onSave={saveView} open={savingView} />
       {confirmDialog}
       <CreateTicketDialog
+        fresh={fresh}
         agents={agents}
         columns={columns}
         defaultStatus={creating?.status ?? data?.default_status ?? 'backlog'}
@@ -1306,7 +1173,8 @@ export const BoardPage = withBoards(function BoardPage({
         onCreated={(ticket, options) => {
           setActionError(null)
           noteOwnWrite(ticket)
-          write(summarizeTicket(ticket))
+          setWrites((rows) => [...rows, { summary: summarizeTicket(ticket), kind: {} }])
+          load()
           if (options?.keepOpen) return
           setCreating(null)
           openDialog(ticket.key)
@@ -1364,4 +1232,5 @@ export const BoardPage = withBoards(function BoardPage({
       <LiveRegion announcement={announcement} />
     </PageShell>
   )
+  return <BoardFresh value={fresh}>{page}</BoardFresh>
 })

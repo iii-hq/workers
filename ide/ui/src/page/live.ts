@@ -12,7 +12,7 @@
 
 import { useEffect, useRef } from 'react'
 import type { Host } from '@iii-dev/console-ui'
-import { publishWorktree } from './git-watch'
+import { usePageServices } from './page-services'
 
 const EVENTS_FN = 'iii::shell-ui::changed'
 
@@ -39,6 +39,7 @@ export function useWorkspaceChanges(
   /** The pane's function-id segment (`paneScopeToken`). */
   scope: string,
 ) {
+  const { publishWorktree } = usePageServices()
   const handlerRef = useRef(onEvent)
   handlerRef.current = onEvent
   useEffect(() => {
@@ -76,5 +77,5 @@ export function useWorkspaceChanges(
       offHandler()
       chips.off()
     }
-  }, [host, root, scope])
+  }, [host, root, scope, publishWorktree])
 }

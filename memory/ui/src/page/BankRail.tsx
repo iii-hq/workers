@@ -86,7 +86,7 @@ export function BankRail({
           e.preventDefault()
           if (!valid || creating) return
           void onCreate(draft).then((ok) => {
-            if (ok) setDraft('')
+            if (ok) setDraft((now) => (now === draft ? '' : now))
           })
         }}
       >

@@ -72,6 +72,18 @@ const LIVE = ['stories::on-changed'] as const
 
 const isChanged = (kind: ChangeKind | undefined) => kind !== undefined && kind !== 'unchanged'
 
+// Compiler diagnostics can quote source text. The tree only needs the error marker.
+function treeRows(node: FsNode): FsNode {
+  return {
+    ...node,
+    children: node.children?.map(treeRows),
+    components: node.components?.map(({ error, ...component }) => ({
+      ...component,
+      error: error ? 'error' : undefined,
+    })),
+  }
+}
+
 /** Drop everything without a change below it. */
 function impacted(node: FsNode): FsNode | null {
   if (node.kind === 'file') {
@@ -92,7 +104,7 @@ function LinePicker({
 }: {
   value: string
   onChange: (next: string) => void
-  workspace: Workspace | null
+  workspace: Pick<Workspace, 'branch' | 'head' | 'lines'> | null
   label: string
   allowPrev: boolean
 }) {
@@ -172,11 +184,23 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
     iii,
     sources: LIVE,
     handlerId: 'iii::stories-ui::workspaces',
-    fetch: () => api.workspaces(iii).then((result) => result.workspaces),
+    remember: ['stories::workspaces'],
+    fetch: async () => {
+      const { workspaces } = await api.workspaces(iii)
+      // The response also contains each project's Vite options.
+      return workspaces.map(({ name, branch, head, dirty, lines }) => ({ name, branch, head, dirty, lines }))
+    },
   })
   const workspaces = workspacesLive.data
-  const workspace = workspaces?.find((w) => w.name === workspaceName) ?? workspaces?.[0] ?? null
+  const [first, setFirst] = useState<string>()
+  useEffect(() => {
+    if (workspacesLive.fresh) setFirst(workspaces?.[0]?.name)
+  }, [workspacesLive.fresh, workspaces])
+  const workspace = workspaces?.find((w) => w.name === workspaceName) ??
+    (workspacesLive.fresh ? workspaces?.[0] : workspaces?.find((w) => w.name === first)) ?? null
   const ws = workspace?.name
+  // Build events follow the selected workspace.
+  if (building && building.workspace !== ws) setBuilding(null)
   const lineB = mode === 'compare' ? compareB : 'worktree'
   const lineA = mode === 'compare' ? compareA : base
 
@@ -185,11 +209,16 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
     iii,
     sources: LIVE,
     handlerId: 'iii::stories-ui::listing',
+    remember: mode === 'explorer'
+      ? ['stories::tree::fs', { workspace: ws ?? null, base }]
+      : ['stories::compare', { workspace: ws ?? null, a: compareA || 'HEAD', b: compareB || 'worktree' }],
     fetch: async () => {
       if (!ws) return null
-      return mode === 'explorer'
-        ? { tree: await api.tree(iii, { workspace: ws, base }) }
-        : { compare: await api.compare(iii, { workspace: ws, a: compareA || 'HEAD', b: compareB || 'worktree' }) }
+      if (mode === 'compare') {
+        return { compare: await api.compare(iii, { workspace: ws, a: compareA || 'HEAD', b: compareB || 'worktree' }) }
+      }
+      const { workspace, line, summary, base_pending, root } = await api.tree(iii, { workspace: ws, base })
+      return { tree: { workspace, line, summary, base_pending, root: treeRows(root) } }
     },
   })
   const tree = listing.data?.tree ?? null
@@ -201,8 +230,8 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
     refreshListing()
   }, [workspacesLive.refresh, refreshListing])
 
-  // The listing's inputs are re-run tokens for its fetch.
-  useEffect(() => refreshListing(), [refreshListing, ws, mode, base, compareA, compareB])
+  const updating = !workspacesLive.fresh || (!!ws && !listing.fresh)
+  const canBuild = !!ws && workspacesLive.fresh && (listing.fresh || (!listing.data && !!listing.error))
 
   // The props tab only exists while the inspector has no column of its own.
   useEffect(() => {
@@ -212,13 +241,16 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
   // `stories::on-build` carries the banner's payload, so it has its own
   // observer; only ref-line builds need its refresh (`stories::on-changed`
   // covers the tree).
-  const wsRef = useRef(ws)
-  wsRef.current = ws
+  const latestBuild = useRef<BuildEvent | null>(null)
   useEffect(() => {
     const id = 'iii::stories-ui::build'
     const offs = [
       iii.on<BuildEvent>(id, (event) => {
-        if (wsRef.current && event.workspace !== wsRef.current) return
+        if (event.workspace !== ws) return
+        const last = latestBuild.current
+        if (last && last.workspace === ws && (last.at > event.at ||
+          (last.build_id === event.build_id && (last.status === 'done' || last.status === 'failed')))) return
+        latestBuild.current = event
         setBuilding(event.status === 'done' ? null : event)
         if (event.status === 'done') refresh()
       }),
@@ -227,22 +259,32 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
     return () => {
       for (const off of offs) off()
     }
-  }, [iii, refresh])
+  }, [iii, ws, refresh])
 
-  useEffect(() => {
+  const key = JSON.stringify([ws, mode, selection?.project, selection?.id, lineA, lineB])
+  const [opened, setOpened] = useState(key)
+  if (opened !== key) {
+    setOpened(key)
     setOverrides({})
     setDiffPath(null)
     setDiff(null)
     setDetail(null)
     setDetailA(null)
     setDetailError(null)
-    if (!ws || !selection) return
+  }
+  const id = selection?.id
+  const project = selection?.project
+  useEffect(() => {
+    if (!ws || !id || project === undefined || updating) return
     let cancelled = false
-    const payload = { workspace: ws, id: selection.id, project: selection.project }
+    const payload = { workspace: ws, id, project }
     void api
       .get(iii, { ...payload, line: lineB, base: lineA })
       .then((result) => {
-        if (!cancelled) setDetail(result)
+        if (!cancelled) {
+          setDetail(result)
+          setDetailError(null)
+        }
       })
       .catch((error) => {
         if (!cancelled) setDetailError(errorMessage(error))
@@ -260,10 +302,10 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
     return () => {
       cancelled = true
     }
-  }, [iii, ws, selection?.id, selection?.project, lineA, lineB, mode])
+  }, [iii, ws, id, project, lineA, lineB, mode, updating])
 
   useEffect(() => {
-    if (!ws || !diffPath) return
+    if (!ws || !diffPath || updating) return
     let cancelled = false
     setDiffLoading(true)
     void api
@@ -280,10 +322,10 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
     return () => {
       cancelled = true
     }
-  }, [iii, ws, diffPath, lineA, lineB])
+  }, [iii, ws, diffPath, lineA, lineB, updating])
 
   const rebuild = (line: string) => {
-    if (!ws) return
+    if (!ws || !canBuild) return
     setActionError(null)
     void api.build(iii, { workspace: ws, line, wait: false }).catch((error) => setActionError(errorMessage(error)))
   }
@@ -426,6 +468,7 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
             <>
               {retry}
               <Button
+                disabled={!canBuild}
                 onClick={() => {
                   rebuild(lineA)
                   rebuild(lineB)
@@ -608,8 +651,8 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
 
   const main = (
     <PageMain>
-      {building ? (
-        <div className="stories-banner">
+      {building && building.workspace === ws ? (
+        <div className="stories-banner" data-unmount-when-left={building.status === 'failed' ? undefined : ''}>
           <StatusPanel
             detail={building.message ?? `${building.line} · ${building.status}`}
             headline={building.status === 'failed' ? 'Build failed' : 'Building'}
@@ -808,10 +851,13 @@ export function StoriesPage({ host, onRequestClose, paneId, tabId, panelSide }: 
       <PageHeader
         actions={
           <>
+            {updating && workspaces ? (
+              <small>{workspacesLive.loading || listing.loading ? 'Updating…' : 'Could not refresh.'}</small>
+            ) : null}
             <IconButton label="Refresh" onClick={refresh} variant="ghost">
               <RefreshCw aria-hidden size={16} />
             </IconButton>
-            <IconButton label="Rebuild working tree" onClick={() => rebuild('worktree')} variant="ghost">
+            <IconButton disabled={!canBuild} label="Rebuild working tree" onClick={() => rebuild('worktree')} variant="ghost">
               <Hammer aria-hidden size={16} />
             </IconButton>
           </>

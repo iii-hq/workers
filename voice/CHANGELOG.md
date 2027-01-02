@@ -162,6 +162,9 @@
 - **Models are not downloaded or removed by a step** of `fp::pipe` or
   `fp::batch`: call `voice::models::download` and `voice::models::remove` by
   themselves.
+- Voice keeps the model list in the tab while it checks what is installed.
+  Switching workspaces keeps the section and draft text where possible.
+  Recordings and keys stay out of the saved list.
 
 ### Fixed
 

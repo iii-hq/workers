@@ -99,7 +99,7 @@ export function AgentAccessView({
         />
         <p className="mcp-ui-quiet-line">Install the approval-gate worker to hold writes for a person.</p>
         {readOnlyEndpoint(server.target) ? (
-          <Button variant="secondary" size="sm" onClick={onUseReadOnly}>
+          <Button variant="secondary" size="sm" disabled={busy} onClick={onUseReadOnly}>
             Use the read-only endpoint
           </Button>
         ) : null}

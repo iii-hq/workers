@@ -44,6 +44,7 @@ export function Stage({
   host,
   api,
   device,
+  fresh,
   commands,
   onBack,
   onDeleted,
@@ -51,6 +52,7 @@ export function Stage({
   host: Host
   api: SimApi
   device: Device
+  fresh: boolean
   commands?: PageRenderProps['commands']
   onBack?: () => void
   onDeleted: () => void
@@ -60,11 +62,11 @@ export function Stage({
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [announcement, setAnnouncement] = useState<Announcement | null>(null)
-  const [recordingSince, setRecordingSince] = useState<number | null>(device.recording ? Date.now() : null)
+  const [recordingSince, setRecordingSince] = useState<number | null>(fresh && device.recording ? Date.now() : null)
   const [now, setNow] = useState(Date.now())
   const { confirm, dialog } = useConfirm()
-  const watching = booted && tab === 'live'
-  const { screen, error: screenError, fps } = useLiveScreen(host, api, device.udid, watching)
+  const watching = fresh && booted && tab === 'live'
+  const { screen, error: screenError, fps } = useLiveScreen(host, api, watching ? device.udid : null, watching)
   // This window already shows the phone: the live preview leaves it alone.
   useEffect(
     () => (watching ? claimOnPage(`${api.tenant}/${device.udid}`) : undefined),
@@ -80,9 +82,9 @@ export function Stage({
 
   // Recording state can change elsewhere (an agent, another tab).
   useEffect(() => {
-    if (!device.recording) setRecordingSince(null)
+    if (!fresh || !device.recording) setRecordingSince(null)
     else setRecordingSince((since) => since ?? Date.now())
-  }, [device.recording])
+  }, [device.recording, fresh])
   useEffect(() => {
     if (recordingSince === null) return
     const t = window.setInterval(() => setNow(Date.now()), 1000)
@@ -111,10 +113,12 @@ export function Stage({
       tone: 'danger',
       confirmLabel: 'Delete',
     })
-    if (ok) await act('Delete', () => api.remove(device.udid), `${device.name} deleted`).then(onDeleted)
+    if (ok && live.current.fresh) {
+      await act('Delete', () => api.remove(device.udid), `${device.name} deleted`).then(onDeleted)
+    }
   }
 
-  const recording = recordingSince !== null
+  const recording = fresh && recordingSince !== null
   const screenshot = () => void act('Screenshot', () => api.screenshot(device.udid), 'Screenshot saved')
   const toggleRecording = () =>
     recording
@@ -124,10 +128,11 @@ export function Stage({
       : void act('Record', () => api.recordStart(device.udid), 'Recording').then(() => setRecordingSince(Date.now()))
 
   // Latest handlers for the palette rows, registered once per device.
-  const live = useRef({ booted, busy, recording, screenshot, toggleRecording, press })
-  live.current = { booted, busy, recording, screenshot, toggleRecording, press }
+  const live = useRef({ fresh, booted, busy, recording, screenshot, toggleRecording, press })
+  live.current = { fresh, booted, busy, recording, screenshot, toggleRecording, press }
   useEffect(() => {
-    const ready = () => live.current.booted && live.current.busy === null
+    if (!fresh) return
+    const ready = () => live.current.fresh && live.current.booted && live.current.busy === null
     return commands?.register([
       { id: 'screenshot', title: 'Take screenshot', enabled: ready, run: () => live.current.screenshot() },
       {
@@ -137,16 +142,21 @@ export function Stage({
         enabled: ready,
         run: () => live.current.toggleRecording(),
       },
-      { id: 'home', title: 'Press Home', enabled: () => live.current.booted, run: () => live.current.press('home') },
+      {
+        id: 'home',
+        title: 'Press Home',
+        enabled: () => live.current.fresh && live.current.booted,
+        run: () => live.current.press('home'),
+      },
     ])
-  }, [commands])
+  }, [commands, fresh])
 
   return (
-    <div className="ios-ui-stage">
+    <div className="ios-ui-stage" data-unmount-when-left={watching || busy ? '' : undefined}>
       <Toolbar
         aria-label="Simulator controls"
         className="ios-ui-toolbar"
-        end={
+        end={fresh ? (
           <>
             {booted ? (
               <>
@@ -198,7 +208,7 @@ export function Stage({
               </DropdownMenuContent>
             </DropdownMenu>
           </>
-        }
+        ) : null}
       >
         {onBack ? (
           <IconButton label="Back to simulators" onClick={onBack}>
@@ -235,7 +245,7 @@ export function Stage({
           </TabsTrigger>
         </TabsList>
         <TabsContent value="live" className="ios-ui-tab">
-          {booted ? (
+          {!fresh ? null : booted ? (
             <Phone
               screen={screen}
               placeholder={screenError ? `Live view unavailable: ${screenError}` : 'Connecting…'}
@@ -261,21 +271,21 @@ export function Stage({
           )}
         </TabsContent>
         <TabsContent value="media" className="ios-ui-tab">
-          <MediaPanel host={host} api={api} udid={device.udid} onError={setProblem} />
+          <MediaPanel deviceFresh={fresh} host={host} api={api} udid={device.udid} onError={setProblem} />
         </TabsContent>
       </Tabs>
 
       <StatusBar
         as="footer"
         className="ios-ui-status"
-        end={booted ? <span>Option-drag pinches · Shift+Esc leaves the screen</span> : null}
+        end={watching ? <span>Option-drag pinches · Shift+Esc leaves the screen</span> : null}
       >
         {screen ? (
           <span className="ios-ui-fact">
             {screen.deviceWidth}×{screen.deviceHeight}
           </span>
         ) : null}
-        {booted && tab === 'live' ? <span className="ios-ui-fact">{fps} fps</span> : null}
+        {watching ? <span className="ios-ui-fact">{fps} fps</span> : null}
         {recording ? (
           <span className="ios-ui-fact" data-tone="alert">
             REC {formatDuration(Math.max(0, now - (recordingSince ?? now)))}

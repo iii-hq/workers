@@ -77,6 +77,7 @@ export function ImportDialog({
   api,
   deps,
   existing,
+  fresh,
   initialText,
   open,
   onClose,
@@ -85,6 +86,7 @@ export function ImportDialog({
   api: Api
   deps: SaveDeps
   existing: string[]
+  fresh: boolean
   initialText?: string
   open: boolean
   /** `finished` once an import ran, whatever each row's outcome. */
@@ -266,7 +268,7 @@ export function ImportDialog({
   }
 
   const run = async () => {
-    if (!clean || phase !== 'edit') return
+    if (!fresh || !clean || phase !== 'edit') return
     const plan = targets.map((i) => [effective[i], values[i] ?? {}] as const)
     setPhase('importing')
     setProgress(1)
@@ -588,7 +590,7 @@ export function ImportDialog({
           <Button
             variant="primary"
             size="sm"
-            disabled={phase === 'importing' || (phase === 'edit' && !clean)}
+            disabled={phase === 'importing' || (phase === 'edit' && (!fresh || !clean))}
             onClick={phase === 'done' ? close : () => void run()}
           >
             {label}

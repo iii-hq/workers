@@ -578,6 +578,11 @@ export async function registerControlPlane(iii: IIIClient, uiDirs: string[] = []
   if (uiDir) {
     const assets = {
       'control-plane/page.js': { file: 'page.js', kind: 'script', content_type: 'text/javascript' },
+      'control-plane/page-body.js': {
+        file: 'page-body.js',
+        kind: 'module',
+        content_type: 'text/javascript',
+      },
       'control-plane/styles.css': { file: 'styles.css', kind: 'style', content_type: 'text/css' },
     }
     iii.registerFunction(

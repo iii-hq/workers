@@ -39,6 +39,7 @@ export function GitCompareFiles({
                 {' '}
                 · {files.length} {files.length === 1 ? 'file' : 'files'}
                 {truncated ? ', and more' : ''}
+                {state.status ? ` · ${state.status}` : null}
               </span>
             ) : null}
           </p>
@@ -52,14 +53,19 @@ export function GitCompareFiles({
             <X aria-hidden />
           </button>
         </div>
-        {error !== null ? (
-          <p className="shui-git-note-line warn">{error}</p>
-        ) : files === null ? (
+        {error !== null ? <p className="shui-git-note-line warn">{error}</p> : null}
+        {files === null && error !== null ? null : files === null ? (
           [0, 1, 2].map((row) => <Skeleton key={row} className="shui-git-skeleton" />)
         ) : files.length === 0 ? (
-          <EmptyState compact title="No differences" description={`The working tree matches ${label}.`} />
+          !state.status && <EmptyState compact title="No differences" description={`The working tree matches ${label}.`} />
         ) : (
-          <GitFileList files={files} prefix={prefix} top={top} narrow={narrow} onOpen={onOpen} />
+          <GitFileList
+            files={files}
+            prefix={prefix}
+            top={top}
+            narrow={narrow}
+            onOpen={(file) => state.open(file, onOpen)}
+          />
         )}
       </section>
     </div>

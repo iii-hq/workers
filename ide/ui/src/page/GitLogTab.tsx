@@ -61,7 +61,7 @@ import {
 } from './git-log-window'
 import type { PushTarget } from './push'
 import { useCommitDetails, useGitLog, useWorkingDiff } from './use-git-log'
-import { useWorktreeEpoch, type WorktreeOps } from './use-worktree-ops'
+import type { WorktreeOps } from './use-worktree-ops'
 import { BranchNameForm, type MergeDraft, MergeForm, NewWorktreeForm } from './WorktreeForms'
 import { pushTarget, type Worktree, worktreeAt } from './worktrees'
 import { writeBranchForCommit, writeBranchForItsCommits } from './written-texts'
@@ -213,7 +213,7 @@ export function GitLogTab({
   /** The file as commit `sha` left it, read-only. */
   onOpenRevision(file: CommitFile, sha: string): void
 }) {
-  const epoch = useWorktreeEpoch()
+  const { epoch } = ops
   const [filter, setFilter] = useState<LogFilter>({})
   const [treeSel, setTreeSel] = useState<string | null>(null)
   const [commitSel, setCommitSel] = useState<string | null>(null)

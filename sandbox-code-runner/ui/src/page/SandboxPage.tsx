@@ -89,23 +89,24 @@ export function SandboxPage({
   }, [panelContext])
 
   useEffect(() => {
-    if (pending && state.sandboxes.some((s) => s.sandbox_id === pending)) {
+    if (state.fresh && pending && state.sandboxes.some((s) => s.sandbox_id === pending)) {
       setSelected(pending)
       setPending(null)
       setTab('overview')
     }
-  }, [pending, state.sandboxes])
+  }, [pending, state.fresh, state.sandboxes])
 
   // Keep a useful default selection: adopt the first sandbox when nothing
   // is selected, and drop a selection whose sandbox left the fleet.
   useEffect(() => {
+    if (!state.fresh) return
     if (selected && !state.sandboxes.some((s) => s.sandbox_id === selected)) {
       setSelected(null)
     }
     if (!selected && !pending && state.sandboxes.length > 0) {
       setSelected(state.sandboxes[0].sandbox_id)
     }
-  }, [selected, pending, state.sandboxes])
+  }, [selected, pending, state.fresh, state.sandboxes])
 
   const sandbox = selected
     ? (state.sandboxes.find((s) => s.sandbox_id === selected) ?? null)
@@ -129,7 +130,7 @@ export function SandboxPage({
           title: 'New sandbox',
           detail: 'Create a sandbox from a catalog image',
           keywords: ['create', 'microvm'],
-          enabled: () => !state.daemonAbsent,
+          enabled: () => state.fresh && !state.daemonAbsent,
           run: () => setCreateOpen(true),
         },
         {
@@ -137,6 +138,7 @@ export function SandboxPage({
           title: 'Run code',
           detail: 'Run a snippet against a sandbox',
           keywords: ['exec', 'code'],
+          enabled: () => state.fresh,
           run: () => setRunOpen(true),
         },
         {
@@ -147,7 +149,7 @@ export function SandboxPage({
           run: refresh,
         },
       ]),
-    [commands, state.daemonAbsent, refresh],
+    [commands, state.daemonAbsent, state.fresh, refresh],
   )
 
   function renderMain(): ReactNode {
@@ -177,7 +179,7 @@ export function SandboxPage({
       )
     }
     if (sandbox === null) {
-      if (state.sandboxes.length === 0 && !state.loading) {
+      if (state.fresh && state.sandboxes.length === 0 && !state.loading) {
         return (
           <EmptyState
             icon={Box}
@@ -206,11 +208,12 @@ export function SandboxPage({
       >
         <TabsList className="cr-page-tabs-list">
           <TabsTrigger value="overview">Overview</TabsTrigger>
-          <TabsTrigger value="console">Console</TabsTrigger>
+          <TabsTrigger value="console" disabled={!state.fresh}>Console</TabsTrigger>
           <TabsTrigger value="files">Files</TabsTrigger>
         </TabsList>
         <TabsContent value="overview" className="cr-page-tab-body">
           <OverviewTab
+            fresh={state.fresh}
             key={sandbox.sandbox_id}
             host={host}
             sandbox={sandbox}
@@ -231,7 +234,7 @@ export function SandboxPage({
           />
         </TabsContent>
         <TabsContent value="files" className="cr-page-tab-body">
-          <FilesTab key={sandbox.sandbox_id} host={host} sandbox={sandbox} />
+          <FilesTab fresh={state.fresh} key={sandbox.sandbox_id} host={host} sandbox={sandbox} />
         </TabsContent>
       </Tabs>
     )
@@ -245,6 +248,9 @@ export function SandboxPage({
         description="MicroVM fleet · exec console · files"
         actions={
           <>
+            {!state.fresh && state.lastUpdatedAt !== null ? (
+              <span>{state.error ? 'Not updated' : 'Updating…'}</span>
+            ) : null}
             <LiveBadge
               live={live}
               label={live ? undefined : 'Static'}
@@ -267,14 +273,14 @@ export function SandboxPage({
               />{' '}
               refresh
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => setRunOpen(true)}>
+            <Button variant="ghost" size="sm" disabled={!state.fresh} onClick={() => setRunOpen(true)}>
               <Play size={16} aria-hidden /> run code
             </Button>
             <Button
               variant="primary"
               size="sm"
               onClick={() => setCreateOpen(true)}
-              disabled={state.daemonAbsent}
+              disabled={!state.fresh || state.daemonAbsent}
               data-autofocus=""
             >
               <Plus size={16} aria-hidden /> new sandbox
@@ -304,6 +310,7 @@ export function SandboxPage({
           className="cr-page-sidebar"
         >
           <FleetRail
+            fresh={state.fresh}
             host={host}
             sandboxes={state.sandboxes}
             runtimes={state.runtimes}

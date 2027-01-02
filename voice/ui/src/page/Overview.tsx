@@ -18,7 +18,7 @@ import {
   StatusDot,
 } from '@iii-dev/console-ui'
 import { Mic, Settings2 } from '@iii-workers/icons'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { modelsDownload } from '../lib/client'
 import { NONE, patchConfig, readConfig, setPath, stringAt } from '../lib/config'
 import { ModelDownload } from '../lib/ModelDownload'
@@ -29,7 +29,7 @@ import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import type { DictationListEntry, DoctorResponse, ModelInfo, ModelsListResponse } from '../lib/types'
 import { OptionSelect } from '../ui/option-select'
 import { StatusBadge } from '../ui/status'
-import { Fact, Facts, formatDuration, PanelEmpty, SectionCard, useBusyAction } from './shared'
+import { Fact, Facts, formatDuration, PanelEmpty, SectionCard, useBusyAction, useVoiceFresh } from './shared'
 
 export type Notice = { kind: 'error' | 'success'; text: string } | null
 const REMOTE_MODEL = '__remote_model__'
@@ -64,6 +64,7 @@ export function Overview({
 }) {
   const { stt, tts } = report
   const computeDevice = stt.whisper_device ?? stt.final_device
+  const fresh = useVoiceFresh()
   const [busy, run] = useBusyAction(onNotice, onChanged)
   const live: ModelInfo | undefined = models?.models.find((m) => m.id === stt.live_model)
   const streaming = (models?.models ?? []).filter((m) => m.kind === 'streaming_transducer')
@@ -76,16 +77,17 @@ export function Overview({
   const routerStt = useRouterSpeechModels(host.iii, 'stt', stt.backend === 'router')
   const routerTts = useRouterSpeechModels(host.iii, 'tts', tts.backend === 'router')
   const [routerTtsModel, setRouterTtsModel] = useState('')
+  const configRead = useRef(0)
   useEffect(() => {
     if (tts.backend !== 'router') return
-    let cancelled = false
+    const request = ++configRead.current
     readConfig(host.iii)
       .then((value) => {
-        if (!cancelled) setRouterTtsModel(stringAt(value, ['tts', 'router', 'model']))
+        if (request === configRead.current) setRouterTtsModel(stringAt(value, ['tts', 'router', 'model']))
       })
       .catch(() => undefined)
     return () => {
-      cancelled = true
+      configRead.current++
     }
   }, [host.iii, tts.backend])
 
@@ -124,7 +126,7 @@ export function Overview({
         <OptionSelect
           aria-label="live speech model"
           value={stt.live_model}
-          disabled={busy !== null || models === null}
+          disabled={!fresh || busy !== null || models === null}
           onChange={(next) => choose(['stt', 'model'], next, `Live words use ${next}.`)}
           options={modelOptions(streaming, stt.live_model)}
         />
@@ -133,7 +135,7 @@ export function Overview({
             model={live}
             progress={progress[live.id]}
             busy={busy === live.id}
-            disabled={busy !== null}
+            disabled={!fresh || busy !== null}
             onDownload={() => download(live.id)}
           />
         ) : models ? (
@@ -169,7 +171,7 @@ export function Overview({
               <OptionSelect
                 aria-label="Transcription model"
                 value={selected}
-                disabled={busy !== null || models === null}
+                disabled={!fresh || busy !== null || models === null}
                 onChange={chooseTranscriptionModel}
                 options={transcriptionOptions}
               />
@@ -178,7 +180,7 @@ export function Overview({
                   model={selectedModel}
                   progress={progress[selectedModel.id]}
                   busy={busy === selectedModel.id || stt.final_state === 'downloading'}
-                  disabled={busy !== null}
+                  disabled={!fresh || busy !== null}
                   onDownload={() => download(selectedModel.id)}
                 />
               ) : models && selected !== NONE && selected !== REMOTE_MODEL ? (
@@ -214,7 +216,7 @@ export function Overview({
                 <OptionSelect
                   aria-label="router speech to text model"
                   value={report.stt.model === 'router picks' ? '' : report.stt.model}
-                  disabled={busy !== null || routerStt.models === null}
+                  disabled={!fresh || busy !== null || routerStt.models === null}
                   onChange={(next) =>
                     choose(
                       ['stt', 'router', 'model'],
@@ -251,7 +253,7 @@ export function Overview({
               <OptionSelect
                 aria-label="read aloud engine"
                 value={tts.backend}
-                disabled={busy !== null}
+                disabled={!fresh || busy !== null}
                 onChange={(next) =>
                   choose(['tts', 'backend'], next, `Read aloud uses ${next === 'off' ? 'nothing' : next}.`)
                 }
@@ -293,7 +295,7 @@ export function Overview({
               <PiperVoicePicker
                 models={models?.models ?? null}
                 selected={tts.model ?? ''}
-                disabled={busy !== null}
+                disabled={!fresh || busy !== null}
                 progress={progress}
                 busyId={busy}
                 onSelect={(next) => choose(['tts', 'piper', 'model'], next, 'Neural voice selected.')}
@@ -308,19 +310,19 @@ export function Overview({
                 <OptionSelect
                   aria-label="router text to speech model"
                   value={routerTtsModel}
-                  disabled={busy !== null || routerTts.models === null}
+                  disabled={!fresh || busy !== null || routerTts.models === null}
                   onChange={(next) => {
-                    const providerChanged = providerOf(next) !== providerOf(routerTtsModel)
+                    configRead.current++
                     setRouterTtsModel(next)
                     run(
                       'config',
                       patchConfig(host.iii, (current) => {
+                        const previous = stringAt(current, ['tts', 'router', 'model'])
+                        const providerChanged = providerOf(next) !== providerOf(previous)
                         const withModel = setPath(current, ['tts', 'router', 'model'], next)
                         return providerChanged ? setPath(withModel, ['tts', 'router', 'voice'], '') : withModel
                       }),
-                      next
-                        ? `Read aloud uses ${next}.${providerChanged ? " Voice reset to that provider's default." : ''}`
-                        : 'The router picks the voice model.',
+                      next ? `Read aloud uses ${next}.` : 'The router picks the voice model.',
                     )
                   }}
                   options={routerModelOptions(routerTts.models, routerTtsModel)}
@@ -347,7 +349,7 @@ export function Overview({
             title="No dictation running"
             description="Hold the mic in the chat composer to talk, or start a session to watch the recognizer work."
             action={
-              <ShadcnButton variant="secondary" size="sm" onClick={onDictate}>
+              <ShadcnButton variant="secondary" size="sm" disabled={!fresh} onClick={onDictate}>
                 <Mic />
                 Start dictation
               </ShadcnButton>

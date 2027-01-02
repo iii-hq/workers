@@ -47,7 +47,7 @@ export function createVoiceConfigForm(host: Host) {
       void modelsList(host.iii).then((res) => setModels(res.models))
         .catch((err) => setDownloadError(errorMessage(err)))
     }, [])
-    const progress = useModelProgress(host, refreshModels)
+    const progress = useModelProgress(host, refreshModels, models ?? undefined)
     const downloadModel = (id: string) => {
       setDownloading(id)
       setDownloadError(null)

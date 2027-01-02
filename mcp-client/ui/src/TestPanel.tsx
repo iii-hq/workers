@@ -159,6 +159,7 @@ export function TestPanel({
   schema,
   access,
   commands,
+  fresh,
   runLabel,
   input,
 }: {
@@ -169,6 +170,7 @@ export function TestPanel({
   schema: unknown
   access: FunctionAccess
   commands: PageRenderProps['commands']
+  fresh: boolean
   runLabel?: string
   input?: (payload: Payload, setPayload: (next: Payload) => void) => ReactNode
 }) {
@@ -212,7 +214,7 @@ export function TestPanel({
   }
 
   const run = async () => {
-    if (running || confirming.current || stuck) return
+    if (!fresh || running || confirming.current || stuck) return
     trigger.current = document.activeElement
     const missing = missingRequired(schema, payload)
     if (missing.length > 0) {
@@ -247,8 +249,10 @@ export function TestPanel({
   }
 
   useEffect(() => {
+    if (running) return
     const el = trigger.current
-    if (!running && el instanceof HTMLElement && el.isConnected && document.activeElement === document.body) el.focus()
+    trigger.current = null
+    if (el instanceof HTMLElement && el.isConnected && document.activeElement === document.body) el.focus()
   }, [running])
 
   // The command reads the latest `run`, so it is registered again only when its title or state changes.
@@ -264,11 +268,11 @@ export function TestPanel({
           title: label,
           shortcut: 'Mod+Enter',
           firesWhileTyping: true,
-          enabled: () => !running,
+          enabled: () => fresh && !running,
           run: () => void latestRun.current(),
         },
       ]),
-    [commands, label, running],
+    [commands, fresh, label, running],
   )
 
   const { required, optional } = fieldsFromSchema(schema)
@@ -287,7 +291,7 @@ export function TestPanel({
   const command = asCliCommand(functionId, payload)
 
   return (
-    <div className="mcp-ui-test">
+    <div className="mcp-ui-test" data-unmount-when-left={running ? '' : undefined}>
       <div className="mcp-ui-test-halves">
         <section className="mcp-ui-card" aria-label="Input">
           <div className="mcp-ui-card-head">
@@ -344,7 +348,7 @@ export function TestPanel({
             </fieldset>
           )}
           <div className="mcp-ui-run">
-            <Button onClick={() => void run()} disabled={running || stuck}>
+            <Button onClick={() => void run()} disabled={!fresh || running || stuck}>
               {label}
             </Button>
             <KeyCombo binding="Mod+Enter" />

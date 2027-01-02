@@ -90,7 +90,7 @@ installed from a registry.
    devDependencies — the workspace `catalog:` in `pnpm-workspace.yaml` pins
    every toolchain version once.
 3. `ui/tsconfig.json` is `{ "extends": "@iii-dev/console-ui/tsconfig.worker-ui.json", "include": ["page.tsx", "src"] }`.
-4. `ui/build.mjs` is the whole driver call: `import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'`, then `await buildWorkerUi({ scope: 'mywork' })`.
+4. `ui/build.mjs` is the whole driver call: `import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'`, then `await buildWorkerUi({ scope: 'mywork', lint: { strict: 'all' } })`: a new page has nothing old to excuse, so every rule fails its build (Lint, below).
 5. A Rust worker adds `iii-console-ui = { path = "../crates/console-ui" }` to `<worker>/Cargo.toml`.
 
 `@iii-dev/console-ui`'s root is types-only at build time; the console serves
@@ -183,7 +183,7 @@ consoles: feature-detect them.
 
 | Surface | What it is |
 |---|---|
-| `host.pages` | `register({ id, title, configurationId?, render })` registers a page the workspace opens through `host.panels.open` or `ade::workspace::open { screen: "ext:<id>" }`, plus a nav entry. `host.panels.openScreen({ screen, relativeTo?, direction?, sizes? })` places any workspace screen, built-in ones like `traces` included, in this browser's tab without a bus round trip (optional on older consoles: feature-detect, fall back to `ade::workspace::open`); `#/worker/<scope>[/<id>]` renders it alone (Testing below). `render` receives `PageRenderProps` (below). Set `configurationId` when the worker has a configuration entry; the host places the one settings action in `PageHeader`. Never mount `WorkerConfigurationDialog` yourself. |
+| `host.pages` | `register({ id, title, configurationId?, resumable?, render })` registers a page the workspace opens through `host.panels.open` or `ade::workspace::open { screen: "ext:<id>" }`, plus a nav entry. `host.panels.openScreen({ screen, relativeTo?, direction?, sizes? })` places any workspace screen, built-in ones like `traces` included, in this browser's tab without a bus round trip (optional on older consoles: feature-detect, fall back to `ade::workspace::open`); `#/worker/<scope>[/<id>]` renders it alone (Testing below). `render` receives `PageRenderProps` (below). Set `configurationId` when the worker has a configuration entry; the host places the one settings action in `PageHeader`. Never mount `WorkerConfigurationDialog` yourself. |
 | `host.functionCalls` | Chat/trace renderers. Match only the worker's function ids; return `null` to fall through. `message.description` is the harness's short activity label. `metadata: { display: true }` keeps a successful rich artifact visible while raw details stay collapsed. If raw data can contain secrets, implement a pure, total, cycle-safe `redactRaw`; the raw tab and copy action otherwise expose the original input/output. `rowSummary` returns plain text for the collapsed row's title and the line under it, for calls whose function id says little (acp-client's `agent::execute` names the command and its exit code), and `failed: true` gives a settled call the error status when its output is no `{ error }` envelope (a command that exited nonzero); the agent's description, a pending approval and a gate denial still win. |
 | `host.observerRenderers?` | Layered observer presentation; see below. |
 | `host.configForms` | The deliberate form for one configuration entry in global Settings. There is no schema-generated fallback: every configurable worker registers one. The host owns dirty tracking, validation, save, reset and the SaveBar; honor `focusField`. `{ layout: 'full' }` only for a workbench that owns its scrolling. Form anatomy and primitives: `ade/design-console-ui` › Configuration forms. |
@@ -203,7 +203,10 @@ navigation on the outer edge); `tabId` and `paneId?` (key persisted UI state
 and per-instance resources on `paneId` — the same page can be open in two
 columns of one tab — falling back to `tabId` on older consoles);
 `visible?` (dismiss portals when `false`, including behind another pane tab
-or in a hidden mobile column, and handle browser visibility separately);
+or in a hidden mobile column, and handle browser visibility separately;
+another workspace on screen is not told here: the page starts over, or, with
+`resumable: true`, its effects are cleaned up and run again later with its
+state kept. What that asks of a page is in `packages/console-ui/README.md`);
 `onRequestClose?` (wire to `PageHeader.onClose`); `workingDir?` (the active
 conversation's live directory, for filesystem-shaped pages only);
 `panelContext?` and `conversationId?`; `setDirty?` (report unsaved work) and
@@ -277,16 +280,24 @@ class recipes (`list*`, `tree*`, `card*`, `panel*`, `chip`, `table*`,
 `statusbar`, `spin`, `pulse`) and `tokens` the CSS variable inventory. When
 to use each: `ade/design-system` › Shared components.
 
-Three subpaths **bundle** (React-free code):
+Four subpaths **bundle** (React-free code):
 
 - `@iii-dev/console-ui/hooks` — `useContainerNarrow({ below? })` (attach
   `ref` to the pane root; `narrow` while the pane is below the shared default
   from `ade/design-system` › Numbers or your `below`; synchronous first
   measure, resizes observed, zero widths ignored), `usePaneState(key,
   initial)` (`localStorage`-mirrored, best effort), `useCopyFlash(text, ms?)`,
-  `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
+  `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId, remember?, onEvent? })`
+  reads after observed calls, one read at a time (`refresh()` always at once);
+  `onEvent(data, event)` puts a changed row in without a read;
+  `remember: ['orders::list', { shop }]` (the read and everything its answer
+  depends on) shows the last answer at once on the next visit, `fresh: false`
+  until this visit's arrives; disable what acts on the data until `fresh`, and
+  never pass it for secrets or sign-ins.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
+- `@iii-dev/console-ui/page-from-module` — `pageFromModule` (Pages that load
+  when opened, below).
 - `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
   shows that chat, waits for it to open and hands the text over to be sent;
   `false` when it did not open.
@@ -300,8 +311,8 @@ SelectProps<T extends string = string>: { value: T | undefined; options?: Select
 Select: <T extends string = string>(props: SelectProps<T>) => React.ReactNode
 CheckboxProps: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'children' | 'className' | 'type'> & { className?: string; label?: React.ReactNode; indeterminate?: boolean }
 Checkbox: React.ComponentType<CheckboxProps & React.RefAttributes<HTMLInputElement>>
-WorkerLiveOptions<T>: { iii: ExtensionIii; sources: readonly (string | ObserveSource)[]; fetch: () => Promise<T>; pollMs?: number /* deprecated, ignored */; handlerId: string }
-WorkerLive<T>: { data: T | null; loading: boolean; error: string | null; live: boolean; refresh: () => void }
+WorkerLiveOptions<T>: { iii: ExtensionIii; sources: readonly (string | ObserveSource)[]; fetch: () => Promise<T>; pollMs?: number /* deprecated, ignored */; handlerId: string; remember?: readonly JsonValue[]; onEvent?: (data: T, event: unknown) => T | undefined }
+WorkerLive<T>: { data: T | null; loading: boolean; error: string | null; live: boolean; refresh: () => void; fresh: boolean; readAt: number | null }
 useWorkerLive: <T>(options: WorkerLiveOptions<T>) => WorkerLive<T>
 ```
 
@@ -341,6 +352,64 @@ worker serves a module only once its registration lands: register modules before
 the scripts that import them (`ConsoleUi` does), and retry a rejected import
 with backoff, since the registration may still be landing (the ide terminal
 does).
+
+### Pages that load when opened
+
+Every tab downloads and runs every worker's `page.js` at startup, opened or
+not. When the page is most of that script, ship its body as a `module` asset
+and keep only the registrations in `page.js`: commands, palette rows, chat
+cards, overlays and settings forms must exist before anybody opens the page.
+`database` does this. A worker without a page, or whose page is small beside
+the rest, gains nothing.
+
+```tsx
+// ui/page-body.tsx
+export { MyworkPage as default } from './src/page'
+
+// ui/page.tsx, in setup(host)
+host.pages.register({
+  id: 'mywork-manager',
+  title: 'Mywork',
+  configurationId: 'mywork',
+  render: pageFromModule<typeof import('./page-body')>(host, 'mywork/page-body.js', {
+    title: 'Mywork',
+    icon: <Boxes />,
+    className: 'mywork-ui-shell',
+  }),
+})
+```
+
+`pageFromModule` (`@iii-dev/console-ui/page-from-module`, bundled) loads the
+body when the page first opens, once for all its panes, and passes it `host`
+and the live `PageRenderProps`. Until then it shows the page's header with a
+working ✕. Give it the title, icon and class names the page's own `PageShell`
+and `PageHeader` use, so nothing moves when the body arrives. A failed load
+says so and offers to try again. Browsers answer a failed import from memory,
+so on an ADE that does not ask under a new address only a reload helps: after a
+second failure the page offers that too.
+
+1. Name the body in `buildWorkerUi({ scope, pageModules: { 'page-body.tsx': [] } })`
+   and add it to `include` in `ui/tsconfig.json`.
+2. Embed `dist/page-body.js`, list it in `build.rs` and register it with
+   `.module(path, …)`. The stylesheet stays one `style` asset.
+3. Import the body in `page.tsx` only as a type.
+
+**The script and the body are two bundles: a module both import exists twice.**
+A store, a cache, a React context or a counter at module level is then two, and
+the halves stop seeing each other. The build fails on every module in both
+bundles that `pageModules` does not list, which also catches a page that slid
+back into the script. List a module (`'src/lib/rpc.ts'`, or `'zod'` for a
+package) only after checking that it keeps no state. Create shared state in
+`setup` and hand it over:
+
+```tsx
+const Page = pageFromModule<typeof import('./page-body')>(host, 'mywork/page-body.js', { title: 'Mywork' })
+host.pages.register({ id, title, render: (props) => <Page {...props} controller={controller} /> })
+```
+
+The build also writes the body's hash into `page.js`, so a changed body reloads
+the script, and open pages with it. `host.importModule` exists since ADE 1.9.49,
+before `ade::ui::asset` (1.10.0): an ADE that serves the page can load its body.
 
 ## 2. The style asset (`ui/styles.css`)
 
@@ -392,6 +461,7 @@ attribute** — the console mounts each render inside
 |---|---|---|
 | `scope` | required | The `data-iii-ui` value — first asset path segment, normally the worker name |
 | `entryPoints` | `['page.tsx', 'styles.css']` | Extra scripts each need their own `script` asset observer and a default `setup`; a lazy module needs a `module` asset observer and no `setup` |
+| `pageModules` | `{}` | Page bodies that load when opened, each with the modules it may share with the script |
 | `outdir`, `root` | `'dist'`, `process.cwd()` | Pass `root: import.meta.dirname` when invoked from elsewhere |
 | `keyframePrefixes` | `[scope, "<scope>-ui"]` | Allowed `@keyframes` name prefixes |
 | `allowUnscopedSelectors` | `[]` | Selector prefixes that are global on purpose (a portal root, vendor CSS such as `.xterm`) |
@@ -422,7 +492,8 @@ the same checks; dropping the `react` external there bundles a second React
 `lintWorkerUi({ root, scope, strict, disable, allow })` scans `styles.css`,
 `page.tsx` and `src/**` (never `dist/` or tests); errors fail the build,
 warnings print. `strict: true` promotes warnings (`browser`, `iii-directory`,
-`ide`; every migrated worker turns it on); `disable: ['rule']` drops a rule;
+`ide`; every migrated worker turns it on), `strict: 'all'` the `new` rules too
+(every page that starts now); `disable: ['rule']` drops a rule;
 `allow: { rule: ['substring', /re/] }` ignores matching excerpts; a
 `lint-allow <rule>` comment on the finding's line or the one above does the
 same in place — always with a reason.
@@ -430,6 +501,7 @@ same in place — always with a reason.
 | Rule | Level | Flags |
 |---|---|---|
 | `no-window-dialogs` | error | `window.confirm/alert/prompt(` — use `useConfirm()`/`ConfirmDialog` |
+| `console-root` | error | a script that sets a style, a class or the theme on `document.documentElement` or `body`: they are the console's and every other page's |
 | `icon-size` | error | Lucide `size`, `<svg width/height>` or `size-3`/`w-3 h-3` classes below the icon baseline |
 | `accent-selection` | error | `var(--color-accent…)` in a selected/active/current rule (focus excepted) |
 | `no-inline-svg` | warning | `<svg` in a `.tsx` outside `icons.tsx`/`icons/` — import from `lucide-react` |
@@ -444,11 +516,25 @@ same in place — always with a reason.
 | `keyframes-shared` | warning | `@keyframes …spin/pulse/shimmer/fade` — use `uiClasses.spin`/`uiClasses.pulse` |
 | `viewport-media` | warning | `@media (max-width|min-width …)` — use `@container` |
 | `tailwind-in-worker` | warning | `className` strings with several Tailwind utilities |
+| `zod-import` | warning | `import { z } from 'zod'` or `import z from 'zod'` bundles zod's error texts in every language (200 kB) — use `import * as z from 'zod'` |
+| `plain-control` | new | a `<button>`, `<input>`, `<textarea>` or `<select>` — use the shared part, or `Pressable` for one with a look of its own, read from `host.components.Pressable` with a `<button>` to fall back to: older consoles lack it, and a page that imports a missing name doesn't load. Hidden fields and file fields are fine |
+| `control-name` | new | a button or a field with no words, `aria-label`, `id` or label around it. People who hear the page and agents find a control by its name |
+| `risky-control` | new | a button that starts with "Delete", "Remove", "Revoke", "Uninstall", "Sign out", "Log out", "Publish", "Deploy", "Pay" or "Send" and has no `risky` |
+| `drawn-color` | new | a colour written out: `white`, `oklch(…)`, or any in a script or a `style`. A theme only changes tokens. A value for when a token is missing is fine, and so are logos |
 
 The baseline, floor and radius the rules check are the values in
 `ade/design-system` › Numbers. CLI: `node
-packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict] [--json]`;
+packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict | --strict=all] [--json]`;
 `--all` from the repo root prints one row per worker.
+
+A `new` rule came when pages had many findings already, so it fails no build
+but one with `strict: 'all'`. Run `node packages/console-ui/lint-new.mjs` before you
+hand a page over: it shows what your branch adds to these rules. CI warns about
+the same, and fails when the page itself is new. It doesn't read `build.mjs`:
+what may stay needs a comment, not `allow` or `disable`. Where a whole file is
+the exception (it draws a picture, say), one comment at its top is enough:
+`lint-allow-file <rule>: <reason>`. It covers that rule only, and counts only
+with a reason.
 
 ## 4. Registration (the worker side)
 
@@ -531,6 +617,7 @@ end.
 | "Invalid hook call" in the tab | a second React in the bundle — a custom build dropped an external |
 | `import()` fails on a bare specifier | a dependency imports a react-family subpath outside the six shared specifiers |
 | `host.importModule` rejects | nothing is served at `/ui/<path>`: a typo, the module is not registered, or its worker's UI is disabled |
+| Build exits 1 on `both contain` | a page's body slid back into `page.js`, or the two share a new module: import it only in the body, or list it under `pageModules` if it keeps no state |
 | Styles apply on the page but not in a custom portal | a custom `document.body` portal must carry `data-iii-ui="<worker>"` on its root |
 | Whole console restyled | unscoped rules reached the console — check `warnings` in the manifest |
 | Registered but absent | inspect `workers[].enabled` and `injectableUi.disabledWorkers` in the manifest |

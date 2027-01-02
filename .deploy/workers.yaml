@@ -2783,6 +2783,7 @@ workers:
       - dist/bundle/index.mjs
       - dist/bundle/result.schema.json
       - dist/bundle/page.js
+      - dist/bundle/page-body.js
       - dist/bundle/styles.css
       - dist/SKILL.md
       - iii.worker.yaml

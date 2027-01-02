@@ -34,28 +34,39 @@ import {
   stopBrowserSession,
 } from '../lib/browser'
 import { cn } from '../lib/cn'
-import { useWaitingHandoffs } from '../lib/handoffs'
+import type { useWaitingHandoffs } from '../lib/handoffs'
 import { useOnScreen } from '../lib/on-screen'
-import { browserPageShows } from '../overlay/overlay-store'
-import { OtherTabBar } from './HandoffBar'
+import type { browserPageShows } from '../overlay/overlay-store'
+import type { HandoffBar, OtherTabBar } from './HandoffBar'
 import { SavedSetsDialog } from './SavedSetsDialog'
 import { type SessionActions, SessionView } from './SessionView'
 import { TabStrip, tabLabel } from './TabStrip'
-import { useBrowserSessionsLive } from './useBrowserSessionsLive'
+import type { useBrowserSessionsLive } from './useBrowserSessionsLive'
 
 /** Container width (px) below which controls grow to touch size. */
 const NARROW_BELOW = 720
 
+interface Shared {
+  browserPageShows: typeof browserPageShows
+  useWaitingHandoffs: typeof useWaitingHandoffs
+  useBrowserSessionsLive: typeof useBrowserSessionsLive
+  HandoffBar: typeof HandoffBar
+  OtherTabBar: typeof OtherTabBar
+}
+
 export function BrowserPage({
+  shared: { browserPageShows, useWaitingHandoffs, useBrowserSessionsLive, HandoffBar, OtherTabBar },
   host,
   tabId = '',
   onRequestClose,
   panelContext,
   commands,
   visible,
-}: { host: Host } & Partial<PageRenderProps>) {
+}: { host: Host; shared: Shared } & Partial<PageRenderProps>) {
   const {
     sessions: tabs,
+    details,
+    fresh,
     loading,
     error,
     refresh,
@@ -88,7 +99,7 @@ export function BrowserPage({
   // Fall back to the first tab when nothing (or a closed tab) is selected. A
   // tab that waits for a person may be selected before the list has it.
   useEffect(() => {
-    if (loading) return
+    if (!fresh || loading) return
     setSelectedId((current) => {
       if (current && tabs.some((t) => t.session_id === current)) {
         pendingIdRef.current = null
@@ -98,18 +109,19 @@ export function BrowserPage({
       pendingIdRef.current = null
       return tabs[0]?.session_id ?? null
     })
-  }, [loading, tabs, waitingIds, setSelectedId])
+  }, [fresh, loading, tabs, waitingIds, setSelectedId])
 
-  const selected = useMemo(
-    () => tabs.find((t) => t.session_id === selectedId) ?? null,
-    [tabs, selectedId],
-  )
+  // Keep an open viewport running through a background refresh. A remembered
+  // tab alone must never start a stream or reopen a sleeping page.
+  const [viewId, setViewId] = useState<string | null>(null)
+  if (viewId !== selectedId && (fresh || viewId)) setViewId(fresh ? selectedId : null)
+  const selected = details.find((t) => t.session_id === viewId) ?? null
 
   // One live view at a time: no preview floats while this page is on screen.
   const shownId = selected?.session_id ?? null
   useEffect(
     () => (onScreen ? browserPageShows(shownId) : undefined),
-    [onScreen, shownId],
+    [onScreen, shownId, browserPageShows],
   )
 
   const elsewhere = waiting.find((h) => h.session_id !== selectedId)
@@ -149,15 +161,16 @@ export function BrowserPage({
   // Once only, so closing the last tab leaves the empty state, not a loop.
   const autoOpenedRef = useRef(false)
   useEffect(() => {
-    if (loading || error || tabs.length > 0 || autoOpenedRef.current) return
+    if (!fresh || loading || error || tabs.length > 0 || autoOpenedRef.current) return
     autoOpenedRef.current = true
     void handleNewTab(false)
-  }, [loading, error, tabs.length, handleNewTab])
+  }, [fresh, loading, error, tabs.length, handleNewTab])
 
   // Closing the selected tab lands on its right-hand neighbour, else the
   // left one — the way every browser does it.
   const closeTab = useCallback(
     (sessionId: string) => {
+      if (!fresh) return
       const index = tabs.findIndex((t) => t.session_id === sessionId)
       const neighbour = tabs[index + 1] ?? tabs[index - 1] ?? null
       if (sessionId === selectedId) {
@@ -167,7 +180,7 @@ export function BrowserPage({
         .then(() => refresh())
         .catch((err: unknown) => setStartError(errorMessage(err)))
     },
-    [host, tabs, selectedId, refresh, setSelectedId],
+    [fresh, host, tabs, selectedId, refresh, setSelectedId],
   )
 
   // Per-tab verbs (annotate, find, zoom, devtools…) live inside SessionView;
@@ -227,7 +240,7 @@ export function BrowserPage({
           title: 'Close tab',
           detail: 'Close the selected tab',
           keywords: ['stop', 'end', 'session'],
-          enabled: () => selected !== null,
+          enabled: () => fresh && selected !== null,
           run: () => {
             if (selectedId) closeTab(selectedId)
           },
@@ -423,10 +436,11 @@ export function BrowserPage({
           run: () => sessionActionsRef.current?.focusUrl(),
         },
       ]),
-    [commands, handleNewTab, closeTab, selected, selectedId, openSavedSets, host],
+    [commands, handleNewTab, closeTab, selected, selectedId, openSavedSets, host, fresh],
   )
 
   const banner = error ?? startError
+  const tabStatus = !fresh && tabs.length ? (error ? 'Tabs may be out of date' : 'Updating…') : undefined
 
   // Tabs with a load this pane started in flight: the strip's spinners.
   const [loadingIds, setLoadingIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -445,6 +459,7 @@ export function BrowserPage({
       <PageHeader
         icon={<Globe />}
         title="Browser"
+        description={selected ? tabStatus : undefined}
         onClose={onRequestClose}
       />
 
@@ -476,7 +491,7 @@ export function BrowserPage({
           loadingIds={loadingIds}
           waitingIds={waitingIds}
           onSelect={setSelectedId}
-          onClose={closeTab}
+          onClose={fresh ? closeTab : undefined}
           onNew={() => void handleNewTab(false)}
         />
 
@@ -498,10 +513,12 @@ export function BrowserPage({
             host={host}
             onOpenSavedSets={openSavedSets}
             session={selected}
+            HandoffBar={HandoffBar}
+            updating={!fresh}
             waiting={waiting}
             enabled
             tabId={tabId}
-            actionsRef={sessionActionsRef}
+            actionsRef={fresh ? sessionActionsRef : undefined}
             onSessionsRefresh={refresh}
             onNewTab={(incognito) => void handleNewTab(incognito)}
             onLoadingChange={onLoadingChange}
@@ -511,7 +528,7 @@ export function BrowserPage({
             <div className="br-ui-hero">
               <Globe size={28} aria-hidden className="br-ui-hero-icon" />
               <h2 className="br-ui-hero-title">
-                {loading ? 'Loading tabs…' : 'No open tabs'}
+                {tabStatus ?? (loading ? 'Loading tabs…' : 'No open tabs')}
               </h2>
               {loading ? null : (
                 <>

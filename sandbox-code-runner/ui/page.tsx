@@ -40,6 +40,7 @@ export default function setup(host: Host) {
     host.functionCalls.register(createSandboxFamilyRenderer(host)),
     host.pages.register({
       id: 'sandbox',
+      resumable: true,
       title: 'sandbox',
       configurationId: 'sandbox-code-runner',
       render: (props) => <SandboxPage host={host} {...props} />,

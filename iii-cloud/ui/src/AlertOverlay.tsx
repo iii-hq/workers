@@ -7,8 +7,8 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, DropdownMenuItem, IconButton, Kbd } from '@iii-dev/console-ui'
 import { Bot, X } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { Dot, Spinner, useNow } from './cardParts'
 import { ago, PAGE_ID } from './model'
-import { Dot, Spinner, useNow } from './parts'
 import type { Route } from './route'
 import type { Alerts, CloudAlert, Status } from './types'
 
@@ -65,21 +65,19 @@ const onPhone = () => typeof window.matchMedia === 'function' && window.matchMed
 
 /**
  * The book, as the worker holds it: the first read, then every push (a push wins over a read that came later).
- * `as` names another listener, for a second reader of the same book (the header's bell).
  */
-export function useAlerts(host: Host, as = ''): CloudAlert[] {
+function useAlerts(host: Host): CloudAlert[] {
   const [alerts, setAlerts] = useState<CloudAlert[]>([])
-  const handler = as ? `${HANDLER}::${as}` : HANDLER
   useEffect(() => {
     let pushed = false
-    const off = host.iii.on<{ record?: Alerts }>(handler, (ev) => {
+    const off = host.iii.on<{ record?: Alerts }>(HANDLER, (ev) => {
       if (!ev?.record || !Array.isArray(ev.record.alerts)) return
       pushed = true
       setAlerts(ev.record.alerts)
     })
     const unobserve = host.iii.observe(
       { function_id: 'iii-cloud::on-change', filters: { 'input.kind': { $eq: 'alerts' } } },
-      `${handler}::${host.iii.browserId}`,
+      `${HANDLER}::${host.iii.browserId}`,
     )
     host.iii
       .call<Alerts>('iii-cloud::alerts', {})
@@ -91,7 +89,7 @@ export function useAlerts(host: Host, as = ''): CloudAlert[] {
       unobserve()
       off()
     }
-  }, [host, handler])
+  }, [host])
   return alerts
 }
 
@@ -133,12 +131,17 @@ export function useAlertActions(host: Host) {
 }
 
 /** The alerts as menu rows, the most important first: what the header's bell lists. Choosing one opens its place. */
-export function AlertRows({ host, alerts }: { host: Host; alerts: CloudAlert[] }) {
+export function AlertRows({ host, alerts, disabled }: { host: Host; alerts: CloudAlert[]; disabled: boolean }) {
   const { open, busy } = useAlertActions(host)
   return [...alerts]
     .sort((x, y) => rank(x) - rank(y))
     .map((a) => (
-      <DropdownMenuItem key={a.id} className="cl-bell-row" disabled={busy.has(a.id)} onSelect={() => void open(a)}>
+      <DropdownMenuItem
+        key={a.id}
+        className="cl-bell-row"
+        disabled={disabled || busy.has(a.id)}
+        onSelect={() => void open(a)}
+      >
         <Dot tone={tone(a)} />
         <span className="cl-bell-text">
           <strong>{a.title}</strong>

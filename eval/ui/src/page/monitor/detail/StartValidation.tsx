@@ -29,6 +29,7 @@ import {
   parseCriterion,
 } from './review-model'
 import { DialogFrame, FieldLine, FormActions, FormField } from './review-parts'
+import { useCanChangeAnalysis } from './shared'
 import {
   checkFor,
   classifyStartFailure,
@@ -268,7 +269,7 @@ function StartForm({
     if (inputs) ask(inputs)
   }
 
-  const ready = chosen !== '' && parsed.ok && !runsError && startAllowed(check, key)
+  const ready = useCanChangeAnalysis() && chosen !== '' && parsed.ok && !runsError && startAllowed(check, key)
   const size = narrow ? 'lg' : 'sm'
 
   const estimate: Estimate | undefined =

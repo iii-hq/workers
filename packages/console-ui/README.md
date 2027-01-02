@@ -187,6 +187,28 @@ or when a column starts closing. Older consoles omit it, so check
 separately with `document.visibilityState`. A modal or a change of focus
 leaves the page's layout visibility unchanged.
 
+The console also keeps the workspaces used last mounted while another one is on
+screen. What a worker mounted starts over then, unless it is a page registered
+with `resumable: true`. A resumable page keeps its state and its DOM. It isn't told
+through `visible`: React runs the cleanup of every effect, as on unmount,
+renders nothing while the page is out of sight, and runs the effects again when
+the person comes back. Before you set it:
+
+- Start timers, observers and requests in effects and stop them in the cleanup.
+  What was started elsewhere goes on out of sight.
+- Set again in the effect what its cleanup unset: `mounted.current = false`
+  without the `= true` leaves the page dead when it comes back.
+- Don't reset state for a new selection in an effect: it runs on return too, and
+  wipes what was typed. Give the component a `key`, or compare with the last
+  selection while rendering.
+- Don't put unsaved work aside for the next mount in a cleanup. It is still in
+  the page, and what was put aside goes stale.
+- Put `data-unmount-when-left` on an element while the page can't wait, because
+  its state shows work that its cleanup ends. Leaving then unmounts the
+  workspace, as it does when a page holds an `<iframe>` that runs scripts or
+  has a dialog open (an element with that role and `data-open`, as the console's
+  own dialogs have).
+
 Any workspace screen, a built-in one like `traces` included, opens the same
 local way, placed beside a screen of your choice in the tab the operator is
 looking at, with no bus round trip:
@@ -213,14 +235,17 @@ Two subpaths DO bundle (React-free helpers and hooks the Console itself
 uses): `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
 `formatBytes`, `errorMessage`/`errorCode`, `copyText`, `unwrapEnvelope` —
 and `@iii-dev/console-ui/hooks` — `useContainerNarrow`, `usePaneState`,
-`useCopyFlash`, `useWorkerLive` (fetch, then re-fetch on every call of the
-observed sources; re-read on tab focus while the observers are missing; no
-polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
+`useCopyFlash`, `useWorkerLive` (fetch, then re-fetch after calls of the
+observed sources, one read at a time; re-read on tab focus while the observers
+are missing; no polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
 `role="separator"`). A third, `@iii-dev/console-ui/agent-symbol`, bundles
 the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
-same face in the composer, the chat, the sidebar and the Directory.
+same face in the composer, the chat, the sidebar and the Directory. A fourth,
+`@iii-dev/console-ui/page-from-module`, bundles `pageFromModule`: a page's
+`render` whose body is a `module` asset that loads when the page first opens
+(`ade/injectable-ui` › Pages that load when opened).
 
 For absolute timestamps, subscribe once in the component that renders them.
 The snapshot changes when someone edits General → Appearance on this engine.
@@ -285,8 +310,7 @@ const dispose = host.iii.observe(
 ```
 
 `useWorkerLive` from `@iii-dev/console-ui/hooks` wraps that pattern: one
-handler, an observer per source, a fetch on mount and on every observed
-call.
+handler, an observer per source, a fetch on mount and after observed calls.
 
 ```tsx
 const live = useWorkerLive({
@@ -296,6 +320,65 @@ const live = useWorkerLive({
   fetch: () => host.iii.call('state::list', { scope: 'orders' }),
 })
 ```
+
+How often it reads:
+
+- Calls during a read are remembered, and one read follows. What a read answers
+  is shown even when calls keep coming; it is never older than what was shown.
+- After two seconds a read no longer holds back the next one. There are never
+  more than two at a time.
+- In a background tab, calls wait until the person is back, then it reads once.
+  Until that read has answered, `fresh` is false.
+- After a lost connection it reads once.
+- When a call has to be read and the read reaches nobody, it is tried again
+  after 1, 2, 4, 8 and 16 seconds. Then the next call asks, at most every 32
+  seconds. The data stays, with its `readAt`.
+- `refresh()` reads at once, always. Call it after the page changed something.
+
+When an event carries the changed row, `onEvent` puts it into the data and
+nothing is read. It is asked again about the answer of a read that was on its
+way, which may be from before the event:
+
+```tsx
+onEvent: (orders, event) => {
+  const { order } = event as { order?: Order }
+  const shown = orders.find((o) => o.id === order?.id)
+  // Not on this page of the list, or an older worker: read again.
+  if (!order || !shown) return undefined
+  if (order.updated_at < shown.updated_at) return orders
+  return orders.map((o) => (o === shown ? order : o))
+}
+```
+
+Every visit starts empty unless the read has a key. `remember` names the read
+and everything its answer depends on; the last answer then stays in the tab's
+memory (never on disk, at most 200 per page script, gone an hour after its
+last page closed) and the next visit shows it at once while it reads again:
+
+```tsx
+const live = useWorkerLive({
+  iii: host.iii,
+  handlerId: 'iii::orders-ui::events',
+  sources: ['orders::on-changed'],
+  fetch: () => host.iii.call('orders::list', { shop, status }),
+  remember: ['orders::list', { shop, status }],
+})
+```
+
+- `fresh` is false while `data` comes from the tab's memory, and `readAt` says
+  when it was read. Say so on the page, and disable what acts on the data
+  until `fresh`.
+- A changed key reads again by itself and never shows another key's data.
+- A read that reached nobody (a timeout, a worker that is away) changes
+  nothing: old data stays old, and what the page has read itself stays
+  `fresh` beside the `error`. Any other failure clears the data, for this
+  visit and the next; without `remember` the data stays on screen, no longer
+  `fresh`. A `fetch` that wraps a failure in an error of its own
+  must carry the `code` over, or it counts as a refusal.
+- A page hears only its own reads. One that is open in another pane keeps what
+  it shows, also after a refusal there, until its own next read.
+- Leave `remember` out for secrets, sign-in links and codes, and the state of
+  a running sign-in: nothing is kept then.
 
 Full authoring guide: `workers/docs/sops/injectable-console-ui.md`.
 
@@ -313,13 +396,15 @@ await buildWorkerUi({ scope: 'state' })
 segment of the asset path, normally the worker name. The driver bundles
 `page.tsx` + `styles.css` into `dist/` (`--watch` rebuilds on change,
 unminified), keeps the six import-map specifiers external (only the exact
-`@iii-dev/console-ui` root — `/format` and `/hooks` bundle), and after each
+`@iii-dev/console-ui` root — `/format`, `/hooks` and `/page-from-module`
+bundle), and after each
 build fails on an unscoped selector, an unprefixed `@keyframes`, `@font-face`,
 an asset over 8 MiB or a `var(--color-…)` token the console does not define,
 then lints the source against the design rules below.
 
 Options: `entryPoints` (default `['page.tsx', 'styles.css']`), `outdir`
-(`'dist'`), `root` (`process.cwd()`; pass `import.meta.dirname` when invoked
+(`'dist'`), `pageModules` (page bodies that load when they are opened, each
+with the modules it may share with the script), `root` (`process.cwd()`; pass `import.meta.dirname` when invoked
 from elsewhere), `keyframePrefixes` (`[scope, `${scope}-ui`]`),
 `allowUnscopedSelectors` (selector prefixes that are global on purpose, e.g. a
 portal root), `strictTokens` (default `true`; `false` warns instead), `lint`
@@ -333,13 +418,14 @@ and `checkTokens` from the same module. `tsconfig.json` extends
 
 `@iii-dev/console-ui/lint-worker-ui` — `lintWorkerUi({ root, scope, strict,
 disable, allow })` — scans `styles.css`, `page.tsx` and `src/**` (never
-`dist/` or tests) and returns `{ errors, warnings }` of `{ rule, file, line,
-excerpt, hint }`. The driver prints the findings grouped by rule after every
+`dist/` or tests) and returns `{ errors, warnings, noted }` of `{ rule, file,
+line, excerpt, hint }`. The driver prints the findings grouped by rule after every
 non-watch build and fails on errors; `strict: true` promotes every warning,
+`strict: 'all'` the `new` rules too (for a page that starts now),
 `disable: ['rule']` drops a rule, `allow: { rule: ['substring', /re/] }`
 ignores matching excerpts, and a `lint-allow <rule>` comment on the line
 above a finding does the same in place. CLI: `node
-packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict] [--json]`, or
+packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict | --strict=all] [--json]`, or
 `--all` from the repo root for one row per worker. `node
 packages/console-ui/dead-classes.mjs <worker>/ui [prefix]` lists prefixed
 class tokens the code uses without a selector and selectors nothing uses —
@@ -348,6 +434,7 @@ a regex heuristic (ids and `data-*` values show up), so grep before deleting.
 | Rule | Level | Checks |
 | --- | --- | --- |
 | `no-window-dialogs` | error | `window.confirm/alert/prompt(` — use `useConfirm()`/`ConfirmDialog` |
+| `console-root` | error | a script that sets a style, a class or the theme on `document.documentElement` or `body`: they are the console's and every other page's |
 | `icon-size` | error | Lucide `size`, `<svg width/height>` or `size-3`/`w-3 h-3` classes below 16 px |
 | `accent-selection` | error | `var(--color-accent…)` in a rule whose selector is a selected/active/current state (focus rules excepted) |
 | `no-inline-svg` | warning | `<svg` in a `.tsx` outside `icons.tsx`/`icons/` — import from `lucide-react` |
@@ -362,6 +449,18 @@ a regex heuristic (ids and `data-*` values show up), so grep before deleting.
 | `keyframes-shared` | warning | `@keyframes …spin/pulse/shimmer/fade` — use `uiClasses.spin`/`uiClasses.pulse` |
 | `viewport-media` | warning | `@media (max-width|min-width …)` — use `@container` |
 | `tailwind-in-worker` | warning | `className` strings with 3+ Tailwind utilities |
+| `zod-import` | warning | `import { z } from 'zod'` or `import z from 'zod'` bundles zod's error texts in every language (200 kB) — use `import * as z from 'zod'` |
+| `plain-control` | new | a `<button>`, `<input>`, `<textarea>` or `<select>` — use the shared part, or `Pressable` for one with a look of its own, read from `host.components.Pressable` with a `<button>` to fall back to: older consoles lack it, and a page that imports a missing name doesn't load. Hidden fields and file fields are fine |
+| `control-name` | new | a button or a field with no words, `aria-label`, `id` or label around it. People who hear the page and agents find a control by its name |
+| `risky-control` | new | a button that starts with "Delete", "Remove", "Revoke", "Uninstall", "Sign out", "Log out", "Publish", "Deploy", "Pay" or "Send" and has no `risky` |
+| `drawn-color` | new | a colour written out: `white`, `oklch(…)`, or any in a script or a `style`. A theme only changes tokens. A value for when a token is missing is fine, and so are logos |
+
+A `new` rule came when pages had many findings already. The build prints their
+number, and `packages/console-ui/lint-new.mjs` shows what your branch adds; CI
+warns about that, and fails for a page that is new. It doesn't read the page's
+`build.mjs`: what may stay needs a comment, not `allow` or `disable`. For a file
+that draws a picture, say, one is enough: `lint-allow-file <rule>: <reason>` covers
+the whole file for that rule, and counts only with a reason.
 
 ## Transcript annotation renderers
 

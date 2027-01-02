@@ -27,7 +27,7 @@ import { transcribe } from '../lib/client'
 import { formatSeconds } from '../lib/format'
 import type { TranscribeResponse } from '../lib/types'
 import { StatusBadge } from '../ui/status'
-import { formatDuration, PanelBody, SectionCard } from './shared'
+import { formatDuration, PanelBody, SectionCard, useVoiceFresh } from './shared'
 
 const MAX_BYTES = 10 * 1024 * 1024
 
@@ -37,9 +37,9 @@ type Result =
   | { phase: 'ready'; data: TranscribeResponse; source: string }
   | { phase: 'error'; message: string }
 
-function readFileAsBase64(file: File): Promise<string> {
+function readFileAsBase64(reader: FileReader, file: File): Promise<string> {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader()
+    reader.onabort = () => reject(new Error('Reading cancelled'))
     reader.onload = () => {
       const result = reader.result as string
       const comma = result.indexOf(',')
@@ -51,6 +51,7 @@ function readFileAsBase64(file: File): Promise<string> {
 }
 
 export function TranscribeSection({ host, focusSignal }: { host: Host; focusSignal: number }) {
+  const fresh = useVoiceFresh()
   const [path, setPath] = useState('')
   const [file, setFile] = useState<{ name: string; size: number; base64: string } | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
@@ -60,16 +61,24 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const dropRef = useRef<HTMLButtonElement | null>(null)
   const readGenerationRef = useRef(0)
+  const reader = useRef<FileReader | null>(null)
+  useEffect(() => () => {
+    readGenerationRef.current++
+    reader.current?.abort()
+  }, [])
   const { state: copyState, copy } = useCopyFlash(result.phase === 'ready' ? result.data.text : '', 2000)
 
+  const focused = useRef(0)
   useEffect(() => {
-    if (focusSignal > 0) dropRef.current?.focus()
+    if (focusSignal > 0 && focused.current !== focusSignal) dropRef.current?.focus()
+    focused.current = focusSignal
   }, [focusSignal])
 
   const acceptFile = (candidate: File | undefined) => {
     if (!candidate) return
     readGenerationRef.current += 1
     const generation = readGenerationRef.current
+    reader.current?.abort()
     if (candidate.size > MAX_BYTES) {
       setFileError(
         `${candidate.name} is ${formatBytes(candidate.size)}; the inline limit is 10 MiB. Pass a path instead.`,
@@ -81,14 +90,17 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
     setFileError(null)
     setFile(null)
     setReading(true)
-    readFileAsBase64(candidate)
+    reader.current = new FileReader()
+    readFileAsBase64(reader.current, candidate)
       .then((base64) => {
         if (generation !== readGenerationRef.current) return
+        reader.current = null
         setFile({ name: candidate.name, size: candidate.size, base64 })
         setReading(false)
       })
       .catch((err: unknown) => {
         if (generation !== readGenerationRef.current) return
+        reader.current = null
         setFileError(errorMessage(err))
         setReading(false)
       })
@@ -106,7 +118,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
   }
 
   const run = () => {
-    if (reading) return
+    if (!fresh || reading) return
     if (!file && !path.trim()) {
       setFileError('Choose a WAV file or enter a path.')
       return
@@ -128,6 +140,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
       <SectionCard title="Audio" description="A WAV recording, from this browser or a path on the worker's machine.">
         <PanelBody>
           <input
+            data-unmount-when-left={reading || file || result.phase === 'loading' ? '' : undefined}
             ref={fileInputRef}
             type="file"
             accept=".wav,audio/wav"
@@ -190,7 +203,7 @@ export function TranscribeSection({ host, focusSignal }: { host: Host; focusSign
                 placeholder="/recordings/meeting.wav"
                 aria-label="audio file path"
               />
-              <ShadcnButton onClick={run} disabled={result.phase === 'loading' || reading}>
+              <ShadcnButton onClick={run} disabled={!fresh || result.phase === 'loading' || reading}>
                 {result.phase === 'loading' ? 'Transcribing…' : reading ? 'Reading file…' : 'Transcribe'}
               </ShadcnButton>
             </span>

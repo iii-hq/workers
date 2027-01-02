@@ -2,8 +2,8 @@ import type { FunctionCallMessage, FunctionCallRenderer, Host } from '@iii-dev/c
 import { Button, Card, MetaRow } from '@iii-dev/console-ui'
 import { KeyRound, Rocket, ShieldCheck, ShieldQuestion } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import { failureTitle } from './FailureCard'
-import { useRecord, useStatusSnapshot } from './hub'
+import { Dot, StatePill } from './cardParts'
+import { createHub, type Hub, useRecord, useStatusSnapshot } from './hub'
 import {
   CALL_IDS,
   CONNECTION_LABEL,
@@ -12,6 +12,7 @@ import {
   deviceLabel,
   duration,
   envSlug,
+  failureTitle,
   isFailedDeploy,
   locksDeploy,
   needsAction,
@@ -27,7 +28,6 @@ import {
 } from './model'
 import { openDeploy } from './openDeploy'
 import { PROPOSE_ID, ProposeCard, ProposeRefused, proposeError } from './ProposeCard'
-import { Dot, StatePill } from './parts'
 import type { Route } from './route'
 import type { Check, Connection, Deploy, Proposal, SecretRequest } from './types'
 
@@ -236,7 +236,17 @@ function deployView(d: Deploy, fn: string, env: string): CardView {
 
 const isRec = (v: Record<string, unknown>, ...keys: string[]) => keys.every((k) => typeof v[k] === 'string')
 
-function CallCard({ host, fid, initial }: { host: Host; fid: string; initial: Record<string, unknown> }) {
+function CallCard({
+  host,
+  hub,
+  fid,
+  initial,
+}: {
+  host: Host
+  hub: Hub
+  fid: string
+  initial: Record<string, unknown>
+}) {
   const kind =
     fid === 'iii-cloud::connect'
       ? 'connection'
@@ -246,9 +256,9 @@ function CallCard({ host, fid, initial }: { host: Host; fid: string; initial: Re
           ? 'secret'
           : 'deploy'
   const id = kind === 'connection' ? 'current' : String(initial.id)
-  const record = useRecord<Record<string, unknown>>(host, kind, id, initial)
+  const record = useRecord<Record<string, unknown>>(hub, kind, id, initial)
   const env = envSlug(
-    useStatusSnapshot(host),
+    useStatusSnapshot(hub),
     typeof record.environment_id === 'string' ? record.environment_id : undefined,
   )
   const view =
@@ -272,7 +282,7 @@ function renderPropose(host: Host, m: FunctionCallMessage): ReactNode | null {
   return why ? <ProposeRefused message={why} /> : null
 }
 
-function render(host: Host, m: FunctionCallMessage): ReactNode | null {
+function render(host: Host, hub: Hub, m: FunctionCallMessage): ReactNode | null {
   if (m.functionId === PROPOSE_ID) return renderPropose(host, m)
   const d = unwrapDetails(m.output)
   if (!d) return null
@@ -284,15 +294,15 @@ function render(host: Host, m: FunctionCallMessage): ReactNode | null {
         : m.functionId === 'iii-cloud::secret'
           ? isRec(d, 'id', 'name', 'state')
           : isRec(d, 'id', 'created_at') && Array.isArray(d.stages)
-  return ok ? <CallCard host={host} fid={m.functionId} initial={d} /> : null
+  return ok ? <CallCard host={host} hub={hub} fid={m.functionId} initial={d} /> : null
 }
 
-export function createCloudRenderer(host: Host): FunctionCallRenderer {
+export function createCloudRenderer(host: Host, hub = createHub(host)): FunctionCallRenderer {
   return {
     id: 'iii-cloud/page.js#renderer',
     isMatch: (fid) => CALL_IDS.includes(fid),
-    tryRender: (m) => render(host, m),
-    tryRenderDisplay: (m) => render(host, m),
+    tryRender: (m) => render(host, hub, m),
+    tryRenderDisplay: (m) => render(host, hub, m),
     metadata: { display: true },
   }
 }

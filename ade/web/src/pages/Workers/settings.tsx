@@ -516,6 +516,7 @@ function SettingsForm({
   useEffect(
     () => () => {
       if (copyTimer.current) clearTimeout(copyTimer.current)
+      setCopied(false)
     },
     [],
   )

@@ -412,13 +412,16 @@ export function useTmuxTerminal({
         stopWaiting = () => observer.disconnect()
       })
 
+    let connectFrame = 0
     const connect = async () => {
       const where = targetRef.current
       if (!where || !container) return
       setStatus('connecting')
       setDetail(null)
       terminal.reset()
-      await new Promise((resolve) => window.requestAnimationFrame(resolve))
+      await new Promise<void>((resolve) => {
+        connectFrame = window.requestAnimationFrame(() => resolve())
+      })
       if (disposed) return
       await whenMeasurable(container)
       if (disposed) return
@@ -484,6 +487,7 @@ export function useTmuxTerminal({
 
     return () => {
       disposed = true
+      window.cancelAnimationFrame(connectFrame)
       stopWaiting?.()
       window.clearInterval(heartbeat)
       window.removeEventListener('pagehide', onPageHide)

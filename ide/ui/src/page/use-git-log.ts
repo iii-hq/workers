@@ -12,7 +12,8 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { emptyGraphState, type GraphRow, type GraphState, layoutPage } from './commit-graph'
 import {
   type CommitDetails,
@@ -31,7 +32,8 @@ import {
   readWorkingDiff,
   showsGraph,
 } from './git-log-window'
-import { watchGit } from './git-watch'
+import { usePageServices } from './page-services'
+import { paneScopeToken } from './pane-scope'
 
 const PAGE = 1000
 const DETAILS_DEBOUNCE_MS = 150
@@ -76,6 +78,7 @@ export function useGitLog(
   filter: LogFilter,
   tipRef: string | null,
 ): GitLogState {
+  const { watchGit } = usePageServices()
   const [snapshot, setSnapshot] = useState<RefsSnapshot | null>(null)
   const [notRepo, setNotRepo] = useState(false)
   const [commits, setCommits] = useState<LogCommit[]>([])
@@ -273,7 +276,7 @@ export function useGitLog(
     return watchGit(host, root, (event) => {
       if (event.changes.some((change) => change !== 'index')) readRefsNow()
     })
-  }, [host, root, active, readRefsNow])
+  }, [host, root, active, readRefsNow, watchGit])
 
   const loadMore = useCallback(() => {
     const state = live.current
@@ -469,6 +472,8 @@ export function useCommitDetails(
 }
 
 export interface WorkingDiffState {
+  open(file: CommitFile, show: (current: CommitFile) => void): void
+  status: string | null
   files: CommitFile[] | null
   truncated: boolean
   error: string | null
@@ -483,28 +488,46 @@ export function useWorkingDiff(
   ref: string | null,
   refreshKey: unknown,
 ): WorkingDiffState {
-  const [state, setState] = useState<WorkingDiffState & { for: string | null }>({
-    for: null,
-    files: null,
-    truncated: false,
-    error: null,
+  const enabled = root !== null && prefix !== null && ref !== null
+  const id = useId()
+  const { data, fresh, loading, error, refresh } = useWorkerLive({
+    iii: host.iii,
+    handlerId: `iii::shell-ui::working-diff::${paneScopeToken(id)}`,
+    // The page already watches the folder and passes changes through refreshKey.
+    sources: [],
+    remember: enabled ? ['git diff --name-status', { root, prefix, ref }] : undefined,
+    fetch: async () => (enabled ? readWorkingDiff(host, root, prefix, ref) : null),
   })
-  const key = root === null || prefix === null || ref === null ? null : `${root}\0${prefix}\0${ref}`
-  // The key names root, prefix and ref; refreshKey re-reads.
+  const key = enabled ? `${root}\0${prefix}\0${ref}` : null
+  const pending = useRef<{ path: string; show: (current: CommitFile) => void } | null>(null)
+  const last = useRef({ key, refreshKey })
   useEffect(() => {
-    if (key === null || root === null || prefix === null || ref === null) return
-    let live = true
-    readWorkingDiff(host, root, prefix, ref).then(
-      (read) => {
-        if (live) setState({ for: key, ...read, error: null })
-      },
-      (err: unknown) => {
-        if (live) setState({ for: key, files: [], truncated: false, error: errorMessage(err) })
-      },
-    )
-    return () => {
-      live = false
-    }
-  }, [host, key, refreshKey])
-  return state.for === key ? state : { files: null, truncated: false, error: null }
+    const before = last.current
+    last.current = { key, refreshKey }
+    if (before.key !== key) pending.current = null
+    // A new comparison already reads once under its own key.
+    if (key !== null && key === before.key && refreshKey !== before.refreshKey) refresh()
+  }, [key, refreshKey, refresh])
+
+  // The destination is what was selected. Git supplies its current rename source.
+  const confirmed = fresh && !loading && error === null
+  useEffect(() => {
+    const request = pending.current
+    if (!request || loading) return
+    pending.current = null
+    const file = confirmed && data?.files.find((row) => row.path === request.path)
+    if (file) request.show(file)
+  }, [confirmed, data, loading])
+
+  return {
+    open(file, show) {
+      if (confirmed) return show(file)
+      pending.current = { path: file.path, show }
+      if (!loading) refresh()
+    },
+    files: data?.files ?? null,
+    truncated: data?.truncated ?? false,
+    status: data && !confirmed ? (loading ? 'Updating…' : 'Not updated') : null,
+    error,
+  }
 }

@@ -163,7 +163,7 @@ export function ControlPlaneConfigForm({ host, value, onChange, errors }: Config
         error={errors?.get('/summary/guidance')}
         renderControl={(props) => (
           <ShadcnTextarea
-            data-field={props['data-field' as keyof typeof props] as string | undefined}
+            {...props}
             rows={4}
             maxLength={4000}
             placeholder="Highlight blocked cards and failing PRs. Keep the brief to two sentences."

@@ -183,6 +183,29 @@ export function draftFromConfig(config: MonitorConfig | null): Draft {
   }
 }
 
+/** Keep local edits and follow saved changes to the other fields. */
+export function mergeDraft(base: Draft, draft: Draft, saved: Draft) {
+  const conflicts: string[] = []
+  const keep = (label: string, ...fields: (keyof Draft)[]) => {
+    const differs = (a: Draft, b: Draft) => fields.some((key) => a[key] !== b[key])
+    if (!differs(base, draft)) return false
+    if (differs(base, saved) && differs(saved, draft)) conflicts.push(label)
+    return true
+  }
+  // The thinking level belongs to the selected model.
+  const model = keep('Analyst model', 'modelKey', 'thinking') ? draft : saved
+  return {
+    draft: {
+      modelKey: model.modelKey,
+      thinking: model.thinking,
+      enabled: keep('Observation', 'enabled') ? draft.enabled : saved.enabled,
+      codeDirectory: keep('Codebase directory', 'codeDirectory') ? draft.codeDirectory : saved.codeDirectory,
+      costCap: keep('Daily cost cap', 'costCap') ? draft.costCap : saved.costCap,
+    },
+    conflicts,
+  }
+}
+
 export const COST_CAP_ERROR = 'Enter an amount above 0, for example 5.00. Leave it empty for no cap.'
 
 /** The typed cap: empty is no cap, a positive amount is the cap, anything else is refused. */

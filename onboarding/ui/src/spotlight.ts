@@ -254,7 +254,7 @@ const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce
  * Frame the first selector that matches, named by `caption` (`2 · Workspaces`);
  * an empty list clears the box.
  */
-export function showSpotlight(selectors: readonly string[] | null | undefined, caption?: string): void {
+export function showSpotlight(selectors: readonly string[] | null | undefined, caption?: string, scroll = true): void {
   hideSpotlight()
   if (!selectors || selectors.length === 0) return
   ensureBox()
@@ -262,11 +262,13 @@ export function showSpotlight(selectors: readonly string[] | null | undefined, c
     label.textContent = caption ?? ''
     label.hidden = !caption
   }
-  firstMatch(selectors)?.scrollIntoView({
-    block: 'center',
-    inline: 'nearest',
-    behavior: reducedMotion() ? 'auto' : 'smooth',
-  })
+  if (scroll) {
+    firstMatch(selectors)?.scrollIntoView({
+      block: 'center',
+      inline: 'nearest',
+      behavior: reducedMotion() ? 'auto' : 'smooth',
+    })
+  }
   track(selectors)
 }
 

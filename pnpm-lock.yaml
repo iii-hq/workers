@@ -71,6 +71,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -578,6 +581,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -587,6 +593,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   context-manager/ui:
     dependencies:
@@ -718,6 +727,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -1090,6 +1102,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -1099,6 +1114,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   judge-clef/ui:
     dependencies:
@@ -1360,6 +1378,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       postcss:
         specifier: ^8.5.0
         version: 8.5.32
@@ -1375,6 +1396,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   llm-router/ui:
     dependencies:
@@ -1549,6 +1573,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   packages/agent-terminal-ui:
     dependencies:
@@ -1876,6 +1903,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   pi/ui:
     dependencies:
@@ -2025,6 +2055,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -2056,6 +2089,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -2065,6 +2101,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   sentinel/native-ui:
     dependencies:
@@ -2103,6 +2142,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -2112,6 +2154,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   state/native-ui:
     dependencies:
@@ -2150,6 +2195,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -2159,6 +2207,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   storage/native-ui:
     dependencies:
@@ -2197,6 +2248,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -2237,6 +2291,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   system/native-ui:
     dependencies:
@@ -2275,6 +2332,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -2284,6 +2344,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   tmux/ui:
     dependencies:
@@ -2315,6 +2378,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -2346,6 +2412,9 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.25.12
+      jsdom:
+        specifier: ^30.0.1
+        version: 30.0.1
       react:
         specifier: 'catalog:'
         version: 19.2.8
@@ -2386,6 +2455,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.10(@opentelemetry/api@1.9.1)(@types/node@25.9.5)(@vitest/coverage-v8@4.1.10)(jsdom@30.0.1)(vite@8.1.5(@types/node@25.9.5)(esbuild@0.25.12)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0))
 
   web/ui:
     dependencies:

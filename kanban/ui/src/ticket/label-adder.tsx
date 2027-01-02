@@ -39,6 +39,7 @@ export function LabelAdder({
   const canCreate = typed.length > 0 && !exact
 
   const pick = (label: string) => {
+    if (disabled) return
     onAdd(label)
     setOpen(false)
     setQuery('')
@@ -93,6 +94,7 @@ export function LabelAdder({
           {rows.map((label) => (
             <button
               aria-selected={false}
+              disabled={disabled}
               className="kb-picker__row"
               key={label}
               onClick={() => pick(label)}
@@ -106,6 +108,7 @@ export function LabelAdder({
           {canCreate ? (
             <button
               aria-selected={false}
+              disabled={disabled}
               className="kb-picker__row"
               onClick={() => pick(typed)}
               role="option"

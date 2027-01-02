@@ -190,7 +190,11 @@ describe('ProviderSignIn without the Claude Code CLI', () => {
       log: ['first', 'bash: curl: command not found'],
     })
     await render([MISSING])
+    const cantWait = () => container.querySelector('[data-unmount-when-left]')
+    expect(cantWait()).toBeNull()
     await click('Install Claude Code')
+    // Coming back to a kept workspace must not download it again.
+    expect(cantWait()).not.toBeNull()
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
       'Installing Claude Code needs curl or wget.',
     )

@@ -12,7 +12,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { FileQuestion } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import { isActive, statusPresentation } from '../../../model'
 import type { AnalysisResult, EntryRef, MonitorLimits } from '../../../types'
@@ -28,12 +28,13 @@ import { Signals } from './Signals'
 import { StateNotice } from './StateNotice'
 import { Suggestions } from './Suggestions'
 import { scrollToElement } from './scroll'
-import type { DetailActions, JumpTarget } from './shared'
+import { CanChangeAnalysis, type DetailActions, type JumpTarget } from './shared'
 import { Triage } from './Triage'
 
 const POLL_MS = 2000
 
 export interface AnalysisDetailProps {
+  canChange: boolean
   host: Host
   api: EvalApi
   evaluationId: string
@@ -48,7 +49,7 @@ export interface AnalysisDetailProps {
   onBack?: () => void
   onSelect: (evaluationId: string) => void
   onChanged: () => void
-  onDeleted: () => void
+  onDeleted: (evaluationId: string) => void
 }
 
 /** One skeleton block of a given size. */
@@ -142,6 +143,7 @@ function sameRecord(a: AnalysisResult, b: AnalysisResult): boolean {
 }
 
 function DetailBody({
+  canChange,
   host,
   api,
   evaluationId,
@@ -165,7 +167,17 @@ function DetailBody({
   const { confirm, dialog } = useConfirm()
   const root = useRef<HTMLDivElement>(null)
   // Only the newest read may land: a slow answer must not paint over a newer one.
+  const compareFrame = useRef<number | undefined>(undefined)
   const request = useRef(0)
+  const [readHere, setReadHere] = useState(false)
+  const writable = canChange && readHere
+  useLayoutEffect(() => {
+    setReadHere(false)
+    return () => {
+      if (compareFrame.current !== undefined) window.cancelAnimationFrame(compareFrame.current)
+      request.current++
+    }
+  }, [])
   // A read that is still out: a poll waits for it, or it would never land.
   const inFlight = useRef(false)
   const jumps = useRef(0)
@@ -180,6 +192,7 @@ function DetailBody({
       try {
         const next = await api.result(evaluationId)
         if (seq !== request.current) return
+        setReadHere(true)
         setLoadError(null)
         // A poll that found nothing new keeps the objects, so nothing re-renders.
         setResult((previous) => (quiet && previous && next && sameRecord(previous, next) ? previous : next))
@@ -277,7 +290,7 @@ function DetailBody({
 
   const actions: DetailActions = useMemo(
     () => ({
-      busy,
+      busy: writable ? busy : 'updating',
       cancel: () =>
         void run('cancel', async () => {
           // It may have finished first (`cancelled: false`): the state read next, and
@@ -306,8 +319,7 @@ function DetailBody({
           })
           if (!accepted) return
           await api.delete(evaluationId)
-          onChanged()
-          onDeleted()
+          onDeleted(evaluationId)
         }),
       openSession: canOpen && sessionId ? () => show(sessionId) : undefined,
       openInvestigation: canOpen && investigationSession ? () => show(investigationSession) : undefined,
@@ -329,6 +341,7 @@ function DetailBody({
       sessionId,
       show,
       spend,
+      writable,
     ],
   )
 
@@ -391,7 +404,7 @@ function DetailBody({
         setComparing(closing ? null : evaluationId)
         // The panel sits in the main column: under the rail on a narrow pane.
         if (!closing) {
-          window.requestAnimationFrame(() =>
+          compareFrame.current = window.requestAnimationFrame(() =>
             scrollToElement(root.current?.querySelector<HTMLElement>('[data-section="comparison"]')),
           )
         }
@@ -416,20 +429,22 @@ function DetailBody({
           onClose={() => setComparing(null)}
         />
       ) : null}
-      <Suggestions
-        api={api}
-        evaluationId={evaluationId}
-        record={record}
-        assets={assets}
-        reviews={result.reviews}
-        narrow={narrow}
-        terminal={terminal}
-        onJump={onJump}
-        onOpenE2e={host.panels?.openScreen ? openE2e : undefined}
-        onAttached={reviewed}
-        onReviewed={reviewed}
-        onDraft={host.chat?.openDraft ? (draft) => host.chat?.openDraft?.(draft) : undefined}
-      />
+      <CanChangeAnalysis.Provider value={writable}>
+        <Suggestions
+          api={api}
+          evaluationId={evaluationId}
+          record={record}
+          assets={assets}
+          reviews={result.reviews}
+          narrow={narrow}
+          terminal={terminal}
+          onJump={onJump}
+          onOpenE2e={host.panels?.openScreen ? openE2e : undefined}
+          onAttached={reviewed}
+          onReviewed={reviewed}
+          onDraft={host.chat?.openDraft ? (draft) => host.chat?.openDraft?.(draft) : undefined}
+        />
+      </CanChangeAnalysis.Provider>
       {snapshot ? (
         <Signals
           snapshot={snapshot}
@@ -447,6 +462,7 @@ function DetailBody({
   return (
     <div ref={root} className="eval-ui-ad" data-narrow={narrow || undefined}>
       <div className="eval-ui-ad-inner">
+        {canChange && !readHere && !loadError ? <span className="eval-ui-status-note">Updating…</span> : null}
         <Masthead
           record={record}
           snapshot={snapshot}

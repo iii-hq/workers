@@ -20,7 +20,7 @@ import { isApplePlatform } from '../lib/mic'
 import { IosMicPromptHint } from '../lib/mic-help'
 import { StatusBadge } from '../ui/status'
 import { OptionSelect } from '../ui/option-select'
-import { Fact, Facts, PanelBody, PanelEmpty, SectionCard } from './shared'
+import { Fact, Facts, PanelBody, PanelEmpty, SectionCard, useVoiceFresh } from './shared'
 
 const COPIED_MS = 2000
 
@@ -50,6 +50,7 @@ export function DictateSection({
   autoStartSignal: number
 }) {
   const { state, start, stop, cancel } = useDictation(controller)
+  const fresh = useVoiceFresh()
   const [draft, setDraft] = useState<string[]>([])
   const [cleared, setCleared] = useState(false)
   const [said, setSaid] = useState<Said | null>(null)
@@ -58,14 +59,14 @@ export function DictateSection({
   const mac = isApplePlatform()
 
   useEffect(() => {
-    if (autoStartSignal > appliedSignalRef.current) {
+    if (fresh && autoStartSignal > appliedSignalRef.current) {
       appliedSignalRef.current = autoStartSignal
       setDraft([])
       setCleared(false)
       setDictationStartedByTouch(false)
       start()
     }
-  }, [autoStartSignal, start])
+  }, [fresh, autoStartSignal, start])
 
   const listening = state.status === 'listening' || state.status === 'starting'
   const entries = (() => {
@@ -142,7 +143,7 @@ export function DictateSection({
               Stop and keep text
             </ShadcnButton>
           ) : (
-            <ShadcnButton size="lg" onClick={onStart} disabled={state.status === 'stopping'}>
+            <ShadcnButton size="lg" onClick={onStart} disabled={!fresh || state.status === 'stopping'}>
               <Mic />
               Start dictation
             </ShadcnButton>

@@ -67,6 +67,7 @@ export interface TerminalViewProps {
   windowLabel: string | null
   /** `tmux::on-changed` overviews are arriving. */
   live: boolean
+  fresh: boolean
   /** tmux is missing or the server has no sessions. */
   empty: { title: string; description: string; action?: { label: string; onClick(): void } } | null
   onReconnect(): void
@@ -78,6 +79,7 @@ export function TerminalView({
   sessionName,
   windowLabel,
   live,
+  fresh,
   empty,
   onReconnect,
   toolbarEnd,
@@ -122,7 +124,7 @@ export function TerminalView({
               headline="The console terminal detached"
               detail={detail ?? 'The tmux client is no longer attached.'}
               action={
-                <Button size="sm" variant="ghost" onClick={onReconnect}>
+                <Button size="sm" variant="ghost" disabled={!fresh} onClick={onReconnect}>
                   <RotateCcw aria-hidden />
                   Reconnect
                 </Button>
@@ -136,7 +138,7 @@ export function TerminalView({
               headline="Could not attach to tmux"
               detail={detail ?? 'The worker refused the terminal.'}
               action={
-                <Button size="sm" variant="ghost" onClick={onReconnect}>
+                <Button size="sm" variant="ghost" disabled={!fresh} onClick={onReconnect}>
                   <RotateCcw aria-hidden />
                   Retry
                 </Button>

@@ -2,24 +2,16 @@ import type { Host } from '@iii-dev/console-ui'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  MEMORIES_PAGE_SIZE,
   listBanks,
   listMemories,
   listRules,
   listTags,
+  MEMORIES_PAGE_SIZE,
   type MemoryBank,
   type MemoryItem,
   type MemoryRule,
+  parseMemory,
 } from './memory-data'
-
-/**
- * Live state for the memory page: banks + the selected bank's memories and
- * rules, re-read on every call of the memory worker's two change functions
- * (`memory::on-item-changed`, `memory::on-bank-changed`) through the shared
- * `useWorkerLive` (tab-scoped observers, re-read on tab focus while they are
- * unavailable). The selection/page/filter live here so a change re-runs the
- * fetch; the function ids are verbatim from the console.
- */
 
 /** Per-tab handler id (the host namespaces it `::<browserId>`). */
 const EVENTS_FN = 'iii::memory-ui::events'
@@ -29,7 +21,7 @@ const MEMORY_CHANGE_FUNCTIONS = [
 ] as const
 
 interface MemorySnapshot {
-  banks: MemoryBank[]
+  query: string
   memories: MemoryItem[]
   total: number
   rules: MemoryRule[]
@@ -37,14 +29,16 @@ interface MemorySnapshot {
 }
 
 const EMPTY: MemorySnapshot = {
-  banks: [],
+  query: '',
   memories: [],
   total: 0,
   rules: [],
   tags: [],
 }
 
-export interface MemoryLive extends MemorySnapshot {
+export interface MemoryLive extends Omit<MemorySnapshot, 'query'> {
+  banks: MemoryBank[]
+  fresh: boolean
   selected: string | null
   setSelected: (bank: string) => void
   offset: number
@@ -62,44 +56,75 @@ export interface MemoryLive extends MemorySnapshot {
   refresh: () => void
 }
 
-export function useMemoryLive(host: Host): MemoryLive {
+// Only an edit to a known live row in the complete list can leave all counts intact.
+export function applyEdit(data: MemorySnapshot, event: unknown, bank: string | null) {
+  const change = event as { event_type?: string; bank?: string; memory?: unknown } | null
+  if (change?.event_type !== 'updated' || change.bank !== bank || data.total !== data.memories.length) return
+  const row = change.memory as Partial<MemoryItem> | null
+  if (typeof row?.pinned !== 'boolean' || !Array.isArray(row.tags)) return
+  const next = parseMemory(row)
+  if (!next || next.invalid_at != null || !next.revision) return
+  const old = data.memories.find((item) => item.id === next.id)
+  if (!old || old.invalid_at != null) return
+  if (next.revision <= old.revision) return data
+  if (next.pinned !== old.pinned || JSON.stringify(next.tags) !== JSON.stringify(old.tags)) return
+  const memories = data.memories.map((item) => (item === old ? next : item))
+  memories.sort((a, b) => b.updated_at - a.updated_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return { ...data, memories }
+}
+
+export function useMemoryLive(host: Host, panel: string): MemoryLive {
   const [selected, setSelected] = useState<string | null>(null)
   const [offset, setOffset] = useState(0)
   const [includeSuperseded, setIncludeSuperseded] = useState(false)
   const [tag, setTag] = useState<string | null>(null)
 
-  const { data, loading, error, live, refresh } = useWorkerLive<MemorySnapshot>({
+  const overview = useWorkerLive({
     iii: host.iii,
     sources: MEMORY_CHANGE_FUNCTIONS,
     handlerId: EVENTS_FN,
+    remember: ['memory::bank::list', 'counts'],
+    fetch: async () =>
+      (await listBanks(host)).map(({ name, memories, pinned, rules }) => ({ name, memories, pinned, rules, description: '' })),
+  })
+  const banks = overview.data
+  useEffect(() => {
+    if (!overview.fresh || !banks || banks.some((bank) => bank.name === selected)) return
+    setSelected(banks.find((b) => b.name === 'main')?.name ?? banks[0]?.name ?? null)
+  }, [banks, overview.fresh, selected])
+
+  const query = JSON.stringify([selected, panel, offset, MEMORIES_PAGE_SIZE, includeSuperseded, tag])
+  const detail = useWorkerLive<MemorySnapshot>({
+    iii: host.iii,
+    sources: selected
+      ? MEMORY_CHANGE_FUNCTIONS.map((function_id) => ({ function_id, filters: { 'input.bank': { $eq: selected } } }))
+      : [],
+    handlerId: 'iii::memory-ui::bank',
     fetch: async () => {
-      const banks = await listBanks(host)
-      // Keep the selection stable across refreshes; adopt a sensible
-      // default on first load (prefer `main`, else the first bank).
-      let bank = selected
-      if (!bank || !banks.some((b) => b.name === bank)) {
-        bank =
-          banks.find((b) => b.name === 'main')?.name ?? banks[0]?.name ?? null
-        setSelected(bank)
-      }
-      if (!bank) return { ...EMPTY, banks }
-      const [page, rules, tags] = await Promise.all([
-        listMemories(host, bank, includeSuperseded, offset, MEMORIES_PAGE_SIZE, tag),
-        listRules(host, bank),
-        listTags(host, bank),
+      if (!selected) return { ...EMPTY, query }
+      if (panel === 'rules') return { ...EMPTY, query, rules: await listRules(host, selected) }
+      const [page, tags] = await Promise.all([
+        listMemories(host, selected, includeSuperseded, offset, MEMORIES_PAGE_SIZE, tag),
+        listTags(host, selected),
       ])
-      return { banks, memories: page.memories, total: page.total, rules, tags }
+      return { ...EMPTY, query, ...page, tags }
+    },
+    onEvent: (data, event) => {
+      if (data.query !== query || offset || tag || includeSuperseded) return
+      return applyEdit(data, event, selected)
     },
   })
-
-  // A selection/page/filter change re-runs the fetch (the mount fetch is
-  // the hook's own).
-  const mounted = useRef(false)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the deps are the fetch inputs, not read here
+  const last = useRef(query)
+  const reload = detail.refresh
   useEffect(() => {
-    if (mounted.current) refresh()
-    mounted.current = true
-  }, [selected, includeSuperseded, offset, tag, refresh])
+    if (last.current !== query) reload()
+    last.current = query
+  }, [query, reload])
+  const data = detail.data?.query === query ? detail.data : null
+  const refresh = useCallback(() => {
+    overview.refresh()
+    reload()
+  }, [overview.refresh, reload])
 
   const selectBank = useCallback((bank: string) => {
     setOffset(0)
@@ -117,6 +142,7 @@ export function useMemoryLive(host: Host): MemoryLive {
 
   return {
     ...(data ?? EMPTY),
+    banks: banks ?? [],
     selected,
     setSelected: selectBank,
     offset,
@@ -126,9 +152,10 @@ export function useMemoryLive(host: Host): MemoryLive {
     setIncludeSuperseded: setIncludeSupersededReset,
     tag,
     setTag: setTagReset,
-    loading,
-    error,
-    live,
+    fresh: overview.fresh && !overview.error && (!selected || (detail.fresh && !!data && !detail.error)),
+    loading: overview.loading || detail.loading,
+    error: overview.error ?? detail.error,
+    live: overview.live && (!selected || detail.live),
     refresh,
   }
 }

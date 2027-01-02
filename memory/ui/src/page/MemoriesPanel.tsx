@@ -9,6 +9,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import {
   ChevronLeft,
   ChevronRight,
@@ -71,6 +72,11 @@ interface MemoriesPanelProps {
   reportDirty: (delta: number) => void
 }
 
+interface Edit {
+  original: MemoryItem
+  text: string
+}
+
 function FactRow({
   memory,
   onPin,
@@ -79,7 +85,8 @@ function FactRow({
   onOpenChat,
   busy,
   score,
-  reportDirty,
+  edit,
+  setEdit,
 }: {
   memory: MemoryItem
   onPin: (memory: MemoryItem) => void
@@ -88,46 +95,42 @@ function FactRow({
   onOpenChat: (sessionId: string) => void
   busy: boolean
   score?: number
-  reportDirty: (delta: number) => void
+  edit?: Edit
+  setEdit: (edit: Edit | null, saved?: Edit) => void
 }) {
-  const [editing, setEditing] = useState(false)
-  const [editText, setEditText] = useState(memory.text)
   const superseded = memory.invalid_at != null
-  // An open edit with changed text guards navigation; the row is keyed by
-  // memory id, so the draft itself survives live refreshes.
-  useDirtyDelta(editing && editText !== memory.text, reportDirty)
 
   return (
     <li
       className={`mem-ui-fact${memory.pinned ? ' pinned' : ''}${superseded ? ' superseded' : ''}`}
     >
-      {editing ? (
+      {edit ? (
         <form
           className="mem-ui-row"
           onSubmit={(e) => {
             e.preventDefault()
-            const text = editText.trim()
-            if (text.length < 3) return
-            void onEdit(memory, text).then((ok) => {
-              if (ok) setEditing(false)
+            const text = edit.text.trim()
+            if (busy || superseded || text.length < 3) return
+            void onEdit(edit.original, text).then((ok) => {
+              if (ok) setEdit(null, edit)
             })
           }}
         >
           <Input
-            value={editText}
-            onChange={setEditText}
+            value={edit.text}
+            onChange={(text) => setEdit({ ...edit, text })}
             preserveCase
             aria-label="edit memory"
             className="mem-ui-flex1"
           />
-          <Button type="submit" variant="primary" size="sm">
+          <Button type="submit" variant="primary" size="sm" disabled={busy || superseded}>
             save
           </Button>
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => setEditing(false)}
+            onClick={() => setEdit(null)}
           >
             cancel
           </Button>
@@ -180,11 +183,8 @@ function FactRow({
         <Button
           variant="icon"
           size="icon"
-          onClick={() => {
-            setEditText(memory.text)
-            setEditing(true)
-          }}
-          disabled={busy || superseded}
+          onClick={() => setEdit({ original: memory, text: memory.text })}
+          disabled={busy || superseded || !!edit}
           aria-label="edit memory"
         >
           <Pencil size={16} aria-hidden />
@@ -227,29 +227,34 @@ export function MemoriesPanel({
 }: MemoriesPanelProps) {
   const [draft, setDraft] = useState('')
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState<
-    { memory: MemoryItem; score: number }[] | null
-  >(null)
-  const [searching, setSearching] = useState(false)
-  // A typed-but-unsaved new memory is worth a confirm before navigating.
+  // The panel is keyed by bank. Rows can leave the current page or search.
+  const [edits, setEdits] = useState(() => new Map<string, Edit>())
+  const editFor = (id: string) => (edit: Edit | null, saved?: Edit) => {
+    setEdits((current) => {
+      if (saved && current.get(id) !== saved) return current
+      const next = new Map(current)
+      if (edit) next.set(id, edit)
+      else next.delete(id)
+      return next
+    })
+  }
+  useDirtyDelta([...edits.values()].some((edit) => edit.text !== edit.original.text), reportDirty)
   useDirtyDelta(draft.trim().length > 0, reportDirty)
 
-  const searchMode = results !== null
-
-  const runSearch = async () => {
-    const q = query.trim()
-    if (!q) {
-      setResults(null)
-      return
-    }
-    setSearching(true)
-    try {
-      const res = await recall(host, bank, q, 50)
-      setResults(res.memories)
-    } finally {
-      setSearching(false)
-    }
-  }
+  const [submitted, setSubmitted] = useState<{ query: string } | null>(null)
+  const search = useWorkerLive({
+    iii: host.iii,
+    handlerId: 'iii::memory-ui::search',
+    sources: submitted ? [{ function_id: 'memory::on-item-changed', filters: { 'input.bank': { $eq: bank } } }] : [],
+    fetch: async () => {
+      if (!submitted) return null
+      const { memories } = await recall(host, bank, submitted.query, 50)
+      return { submitted, memories }
+    },
+  })
+  const searchMode = submitted !== null
+  const results = search.data && search.data.submitted === submitted ? search.data.memories : []
+  const searching = searchMode && search.loading
 
   const page = Math.floor(offset / pageSize) + 1
   const pages = Math.max(1, Math.ceil(total / pageSize))
@@ -312,7 +317,7 @@ export function MemoriesPanel({
           const text = draft.trim()
           if (text.length < 3 || busy) return
           void onSave(text).then((ok) => {
-            if (ok) setDraft('')
+            if (ok) setDraft((now) => (now === draft ? '' : now))
           })
         }}
       >
@@ -338,14 +343,16 @@ export function MemoriesPanel({
         className="mem-ui-row"
         onSubmit={(e) => {
           e.preventDefault()
-          void runSearch()
+          if (!query.trim()) return
+          setSubmitted({ query: query.trim() })
+          search.refresh()
         }}
       >
         <Input
           value={query}
           onChange={(next) => {
             setQuery(next)
-            if (!next.trim()) setResults(null)
+            if (!next.trim()) setSubmitted(null)
           }}
           preserveCase
           placeholder={`search ${total} memories (ranked recall)...`}
@@ -368,7 +375,7 @@ export function MemoriesPanel({
             size="sm"
             onClick={() => {
               setQuery('')
-              setResults(null)
+              setSubmitted(null)
             }}
           >
             <X size={16} aria-hidden />
@@ -376,6 +383,15 @@ export function MemoriesPanel({
           </Button>
         ) : null}
       </form>
+
+      {searchMode && search.error ? (
+        <p role="alert">
+          {search.error}
+          <Button size="sm" variant="ghost" onClick={search.refresh}>retry</Button>
+        </p>
+      ) : searching ? (
+        <small>Updating…</small>
+      ) : null}
 
       {tags.length > 0 ? (
         <div className="mem-ui-row wrap">
@@ -436,7 +452,7 @@ export function MemoriesPanel({
       </div>
 
       {searchMode ? (
-        results.length === 0 ? (
+        results.length === 0 && (searching || search.error) ? null : results.length === 0 ? (
           <EmptyState
             title="nothing matched"
             description="recall matches on words and entity handles. try different terms or clear the search."
@@ -452,8 +468,9 @@ export function MemoriesPanel({
                 onEdit={onEdit}
                 onDelete={onDelete}
                 onOpenChat={onOpenChat}
-                busy={busy}
-                reportDirty={reportDirty}
+                busy={busy || !search.fresh || searching || !!search.error}
+                edit={edits.get(memory.id)}
+                setEdit={editFor(memory.id)}
               />
             ))}
           </ul>
@@ -474,7 +491,8 @@ export function MemoriesPanel({
               onDelete={onDelete}
               onOpenChat={onOpenChat}
               busy={busy}
-              reportDirty={reportDirty}
+              edit={edits.get(memory.id)}
+              setEdit={editFor(memory.id)}
             />
           ))}
         </ul>

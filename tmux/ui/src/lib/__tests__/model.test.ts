@@ -332,6 +332,7 @@ describe('newerSnapshot', () => {
     const newer = snapshot([], 20)
     const older = snapshot([session()], 10)
     expect(newerSnapshot(newer, older)).toBe(newer)
+    expect(newerSnapshot(newer, { ...newer })).toBe(newer)
     expect(newerSnapshot(older, newer)).toBe(newer)
     expect(newerSnapshot(null, older)).toBe(older)
   })

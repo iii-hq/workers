@@ -5,6 +5,10 @@ import { createDirectoryCallRenderer } from './index'
 import { KitApplyPreview, KitApplyView, KitPlanView, openKits } from './KitsViews'
 import { isDirectoryFunction } from './parsers'
 
+vi.mock('../page/agent-fields', () => {
+  throw new Error('Kit chat cards must load independently of the agent editor')
+})
+
 vi.mock('@iii-dev/console-ui', () => {
   const Null = () => null
   return {

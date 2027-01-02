@@ -135,7 +135,7 @@ export function McpServersPage({
   // The approval gate's entry, re-read when that entry changes. The first read finds its id; until then (and on a
   // stack with no gate) nothing is observed and a return to the tab re-reads it.
   const [gateId, setGateId] = useState<string | null>(null)
-  const { data: gate, refresh: refreshGate } = useWorkerLive<GateRead>({
+  const { data: gate, fresh: gateFresh, loading: gateLoading, refresh: refreshGate } = useWorkerLive<GateRead>({
     iii: host.iii,
     handlerId: GATE_FN,
     fetch: () => readGate(host.iii),
@@ -162,6 +162,9 @@ export function McpServersPage({
     void probeVerdicts(host.iii, probeIds.split(',')).then((out) => {
       if (mine === probeSeq.current) setVerdicts((all) => ({ ...all, [probed]: out }))
     })
+    return () => {
+      probeSeq.current += 1
+    }
   }, [host, probed, probeIds, gateKey])
   const statuses = useMemo(
     () =>
@@ -194,7 +197,9 @@ export function McpServersPage({
   const formDirty = draft !== null && (adding || selection.server !== null) && draftDirty(draft, base)
   const dirty = viewDirty || formDirty || importDirty
   // One save, approve, share, turn on or remove at a time, so two confirms never run at once.
-  const working = busy || saving
+  const fresh = data.fresh && gateFresh
+  const working = busy || saving || !fresh
+  const updating = data.loading || gateLoading ? 'Updating…' : 'Could not refresh.'
   // Where the person is now: a save that resolves after they moved on leaves the form alone.
   const here = useRef({ server: selection.server, adding })
   here.current = { server: selection.server, adding }
@@ -251,7 +256,7 @@ export function McpServersPage({
   const opened = useRef<number | null>(null)
   useEffect(() => {
     if (!panelContext || panelContext.pageId !== 'mcp-client-servers' || opened.current === panelContext.id) return
-    if (data.loading && !data.list) return
+    if (!fresh) return
     opened.current = panelContext.id
     if (dirty || working || adding || importing || jsonOpen || startSignal || data.stale || !data.list || !data.config)
       return
@@ -264,7 +269,7 @@ export function McpServersPage({
     setDraft(draftFromEntry(name, entry))
     setSelection({ server: name, item: { kind: 'connection' } })
     setLevel('detail')
-  }, [panelContext, data, dirty, working, adding, importing, jsonOpen, startSignal])
+  }, [panelContext, data, fresh, dirty, working, adding, importing, jsonOpen, startSignal])
 
   const onAdd = useCallback(async () => {
     if (!(await leave.current())) return
@@ -384,11 +389,11 @@ export function McpServersPage({
   // config, so the content is compared: an unchanged refresh keeps the draft and its rows not yet filled in.
   // A missing entry is not loaded: a server just added is not in the config until the refresh lands.
   useEffect(() => {
-    if (adding || dirty || selection.server === null || stored === null || sameJson(loaded, [selection.server, stored]))
+    if (!fresh || adding || dirty || selection.server === null || stored === null || sameJson(loaded, [selection.server, stored]))
       return
     setLoaded([selection.server, stored])
     setDraft(draftFromEntry(selection.server, stored))
-  }, [adding, dirty, selection.server, stored, loaded])
+  }, [fresh, adding, dirty, selection.server, stored, loaded])
   const pickItem = (next: Selection) => {
     setSelection(next)
     setLevel('detail')
@@ -449,8 +454,8 @@ export function McpServersPage({
 
   // A function the server no longer lists leaves its server on Connection.
   useEffect(() => {
-    if (fnGone) setSelection((s) => ({ server: s.server, item: { kind: 'connection' } }))
-  }, [fnGone])
+    if (fresh && fnGone) setSelection((s) => ({ server: s.server, item: { kind: 'connection' } }))
+  }, [fresh, fnGone])
 
   // Each server that became ready since the last read is said once.
   const previousList = useRef<ServersList | null>(null)
@@ -478,15 +483,17 @@ export function McpServersPage({
         {
           id: 'import-config',
           title: 'Import MCP config',
-          enabled: () => onImport !== undefined,
-          run: () => onImport?.(),
+          enabled: () => fresh,
+          run: () => {
+            if (fresh) onImport()
+          },
         },
         {
           id: 'reconnect',
           title: 'Reconnect server',
-          enabled: () => selection.server !== null && server?.manual !== false,
+          enabled: () => fresh && selection.server !== null && server?.manual !== false,
           run: () => {
-            if (selection.server !== null && server?.manual !== false) reconnect(selection.server)
+            if (fresh && selection.server !== null && server?.manual !== false) reconnect(selection.server)
           },
         },
         {
@@ -505,7 +512,7 @@ export function McpServersPage({
           },
         },
       ]),
-    [commands, selection, server, reconnect, copyFlash.copy, onAdd, onImport, canReview],
+    [commands, fresh, selection, server, reconnect, copyFlash.copy, onAdd, onImport, canReview],
   )
   const retry = (
     <Button variant="secondary" size="sm" onClick={data.refresh}>
@@ -533,6 +540,7 @@ export function McpServersPage({
   return (
     <div
       className="mcp-ui-root"
+      data-unmount-when-left={data.list?.servers.some((s) => s.login) || importing ? '' : undefined}
       ref={setRoot}
       data-narrow={narrow}
       data-level={shown}
@@ -546,7 +554,7 @@ export function McpServersPage({
           description="Tools from MCP servers, registered as iii functions"
           actions={
             <>
-              <Button variant="secondary" size="sm" onClick={onImport}>
+              <Button variant="secondary" size="sm" disabled={!fresh} onClick={onImport}>
                 <Download size={16} aria-hidden />
                 Import
               </Button>
@@ -614,12 +622,12 @@ export function McpServersPage({
                 narrow={narrow}
               >
                 <ServerList
-                  data={data}
+                  data={{ ...data, fresh }}
                   selection={selection}
                   onSelect={pickServer}
                   onAction={onAction}
                   onAdd={onAdd}
-                  onImport={onImport}
+                  onImport={fresh ? onImport : undefined}
                   draft={adding && draft ? draft : null}
                   reviewAccess={reviewAccess}
                   orphans={orphans}
@@ -633,8 +641,8 @@ export function McpServersPage({
                     mcpServers={jsonOpen}
                     onClose={closeJson}
                     setDirty={onDirty}
-                    blocked={data.workerDown ? WORKER_DOWN : data.configDown ? CONFIG_DOWN : null}
-                    onMoveSecrets={openImport}
+                    blocked={data.workerDown ? WORKER_DOWN : data.configDown ? CONFIG_DOWN : fresh ? null : updating}
+                    onMoveSecrets={fresh ? openImport : undefined}
                   />
                 ) : state === 'worker_down' && !adding ? (
                   <div className="mcp-ui-whole">
@@ -652,7 +660,7 @@ export function McpServersPage({
                       title="No MCP servers yet"
                       description="Add a server to register its tools as iii functions."
                       action={{ label: 'Add server', onClick: onAdd }}
-                      actions={[{ label: 'Import', onClick: onImport }]}
+                      actions={fresh ? [{ label: 'Import', onClick: onImport }] : undefined}
                     />
                   </div>
                 ) : (
@@ -702,7 +710,7 @@ export function McpServersPage({
                               onSelect={pickItem}
                               accessRow={accessRow}
                               accessAlert={status ? reviewAccessPanel(status, server.name) : null}
-                              onRetryLists={() => reconnect(server.name)}
+                              onRetryLists={fresh ? () => reconnect(server.name) : undefined}
                             />
                           ) : null}
                         </>
@@ -730,9 +738,9 @@ export function McpServersPage({
                               stored={base}
                               onSave={() => void onSave()}
                               onDiscard={onDiscard}
-                              onRemove={server && !adding ? () => void remove(server) : null}
+                              onRemove={fresh && server && !adding ? () => void remove(server) : null}
                               saving={saving}
-                              blocked={data.workerDown ? WORKER_DOWN : null}
+                              blocked={data.workerDown ? WORKER_DOWN : fresh ? null : updating}
                               action={
                                 server && !adding ? (
                                   <>
@@ -746,7 +754,7 @@ export function McpServersPage({
                                         Turn on
                                       </Button>
                                     ) : null}
-                                    <SignIn api={api} server={server} startSignal={startSignal} quiet={bar} />
+                                    <SignIn api={api} server={server} startSignal={startSignal} quiet={bar} fresh={fresh} />
                                   </>
                                 ) : null
                               }
@@ -789,7 +797,7 @@ export function McpServersPage({
                             </ConnectionView>
                           ) : null}
                           {server && item?.kind === 'process' ? (
-                            <ProcessView key={server.name} api={api} server={server} cwd={cwdOf(server.name)} />
+                            <ProcessView fresh={fresh} key={server.name} api={api} server={server} cwd={cwdOf(server.name)} />
                           ) : null}
                           {server && server.manual !== false && item?.kind === 'access' && gate ? (
                             <AgentAccessView
@@ -805,7 +813,7 @@ export function McpServersPage({
                             />
                           ) : null}
                           {server && fnRow ? (
-                            <FunctionDetail api={api} server={server} row={fnRow} host={host} commands={commands} />
+                            <FunctionDetail fresh={fresh} api={api} server={server} row={fnRow} host={host} commands={commands} />
                           ) : null}
                         </>
                       )}
@@ -816,12 +824,12 @@ export function McpServersPage({
             </>
           )}
         </PageBody>
-        {data.list ? (
+        {data.list || (!fresh && data.overview) ? (
           <StatusBar
             className="mcp-ui-status"
             end={narrow ? undefined : 'Arrow keys move between columns · Mod+Enter runs the test'}
           >
-            {statusBarText(data.list)}
+            {fresh && data.list ? statusBarText(data.list) : updating}
           </StatusBar>
         ) : null}
       </PageShell>
@@ -830,6 +838,7 @@ export function McpServersPage({
         api={api}
         deps={deps}
         existing={configured}
+        fresh={fresh}
         initialText={importing?.text}
         open={importing !== null}
         setDirty={setImportDirty}

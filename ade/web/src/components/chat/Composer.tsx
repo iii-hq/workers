@@ -35,6 +35,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
@@ -804,8 +805,13 @@ export function Composer({
   }, [])
 
   // The places were for this mount only: the text can change from here on.
+  // Not again when a kept workspace comes back: the draft may hold files by
+  // then that this box never had.
+  const placesDropped = useRef(false)
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only, like the initializer above.
   useEffect(() => {
+    if (placesDropped.current) return
+    placesDropped.current = true
     if (!initialAttachments?.some((a) => a.offset !== undefined)) return
     onAttachmentsChange?.(attachmentsRef.current, { reason: 'hydrate' })
   }, [])
@@ -902,8 +908,11 @@ export function Composer({
       if (pendingSubmitRef.current?.own && browseIdRef.current === null) {
         onHeldDroppedRef.current?.('replaced')
       }
+      // Going to another workspace ends this too, and the box comes back: the
+      // draft may be sent or changed there, and nobody would see this one go.
+      setPending(null)
     },
-    [],
+    [setPending],
   )
 
   // Apply the pure ↑/↓ decision (see queue-history): load the chosen message
@@ -1703,6 +1712,8 @@ export function Composer({
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
       data-composer-welcome={showSuggestions || undefined}
+      // Leaving gives a queued message that is being edited back to the host.
+      {...(browseId === null ? null : UNMOUNT_WHEN_LEFT)}
     >
       {/* The tray above the card: where the message runs — the folder and
  a worker's project controls (the branch). */}

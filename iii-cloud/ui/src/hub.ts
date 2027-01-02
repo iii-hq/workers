@@ -2,6 +2,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { EVENTS_FN, handoffPr, signInRequired, workerError } from './model'
+import { dialogKeys, hubs, memory } from './pageState'
 import type {
   AgentRun,
   ChangeEvent,
@@ -57,32 +58,6 @@ export type Hub = {
   markStopped(envId: string, on: boolean): void
 }
 
-// Small things the person did, kept past this hub (and a reload) in localStorage; the memory copy only serves a
-// browser without storage.
-const memory = new Map<string, string>()
-const readKey = (key: string): string | null => {
-  try {
-    const v = localStorage.getItem(key)
-    if (v !== null) return v
-  } catch {
-    // no storage: the memory copy below
-  }
-  return memory.get(key) ?? null
-}
-const writeKey = (key: string, value: string | null) => {
-  if (value === null) memory.delete(key)
-  else memory.set(key, value)
-  try {
-    if (value === null) localStorage.removeItem(key)
-    else localStorage.setItem(key, value)
-  } catch {
-    // storage is best effort: the in-memory copy keeps this tab right
-  }
-}
-const STOPPED = (envId: string) => `iii-cloud:stopped:${envId}`
-const PICKED = (envId: string) => `iii-cloud:picked:${envId}`
-const readStopped = (envId: string) => readKey(STOPPED(envId)) === '1'
-const writeStopped = (envId: string, on: boolean) => writeKey(STOPPED(envId), on ? '1' : null)
 /** Forget every remembered stop and pick: storage and memory (tests). */
 export function clearHubStore() {
   const ours = (k: string) => /^iii-cloud:(stopped|picked):/.test(k)
@@ -98,7 +73,6 @@ export function forgetHubMemory() {
   memory.clear()
 }
 
-const hubs = new WeakMap<Host, Hub>()
 const bySort = (a: Deploy, b: Deploy) => Date.parse(b.created_at) - Date.parse(a.created_at)
 
 /** Whether something is left out of a deployment's lines, or of what quotes them. */
@@ -179,9 +153,41 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
 }
 
 /** One hub per tab: one `on` handler and one observer, shared by every mounted page and card. */
-export function hubOf(host: Host): Hub {
+export function hubOf(host: Host & { cloudHub?: Hub }): Hub {
+  if (host.cloudHub) return host.cloudHub
   const known = hubs.get(host)
   if (known) return known
+  const hub = createHub(host, memory)
+  hubs.set(host, hub)
+  return hub
+}
+
+export function createHub(host: Host, memory = new Map<string, string>()): Hub {
+  // Small things the person did, kept past this hub (and a reload) in localStorage; the memory copy only serves a
+  // browser without storage.
+  const readKey = (key: string): string | null => {
+    try {
+      const v = localStorage.getItem(key)
+      if (v !== null) return v
+    } catch {
+      // no storage: the memory copy below
+    }
+    return memory.get(key) ?? null
+  }
+  const writeKey = (key: string, value: string | null) => {
+    if (value === null) memory.delete(key)
+    else memory.set(key, value)
+    try {
+      if (value === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, value)
+    } catch {
+      // storage is best effort: the in-memory copy keeps this tab right
+    }
+  }
+  const STOPPED = (envId: string) => `iii-cloud:stopped:${envId}`
+  const PICKED = (envId: string) => `iii-cloud:picked:${envId}`
+  const readStopped = (envId: string) => readKey(STOPPED(envId)) === '1'
+  const writeStopped = (envId: string, on: boolean) => writeKey(STOPPED(envId), on ? '1' : null)
   let state: HubState = { status: null, error: null, loaded: false, checking: {}, refreshing: false }
   let version = 0
   let seq = 0
@@ -380,7 +386,6 @@ export function hubOf(host: Host): Hub {
       }
     },
   }
-  hubs.set(host, hub)
   return hub
 }
 
@@ -416,8 +421,7 @@ export function useStatus(host: Host, { refresh }: { refresh: boolean }) {
 }
 
 /** A card's record: the first one it was handed, then the same record by id as the hub sees it. */
-export function useRecord<T>(host: Host, kind: string, id: string, initial: T): T {
-  const hub = hubOf(host)
+export function useRecord<T>(hub: Hub, kind: string, id: string, initial: T): T {
   useSyncExternalStore(hub.subscribe, hub.recordVersion)
   return (hub.record(kind, id) as T | undefined) ?? initial
 }
@@ -437,8 +441,7 @@ export function useCheckError(host: Host, envId: string): WorkerError | null {
   return useSyncExternalStore(hub.subscribe, () => hub.checkError(envId))
 }
 
-export function useStatusSnapshot(host: Host): Status | null {
-  const hub = hubOf(host)
+export function useStatusSnapshot(hub: Hub): Status | null {
   return useSyncExternalStore(hub.subscribe, () => hub.get()).status
 }
 
@@ -471,7 +474,6 @@ const CHECK_WAIT = 305_000
 /** A timeout or a lost connection: the worker may have done it already, so it is not a refusal. */
 export { isTransportError } from './model'
 
-const dialogKeys = new Map<string, string>()
 /** The idempotency key of a write on one deployment ('retry', 'rollback'), kept outside the dialog so a reopened one after a timeout repeats the same write. */
 export const dialogWriteKey = (action: string, deploymentId: string) => {
   const k = `${action}:${deploymentId}`

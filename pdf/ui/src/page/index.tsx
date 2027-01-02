@@ -28,7 +28,7 @@ import {
   type Host,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import {
   documentTypeLabel,
@@ -51,15 +51,20 @@ export function PdfPage({
 }: { host: Host } & Partial<PageRenderProps>) {
   const [state, setState] = useState<State>({ status: 'idle' })
   const [dragging, setDragging] = useState(false)
+  useLayoutEffect(() => setDragging(false), [])
   const input = useRef<HTMLInputElement>(null)
+  const latest = useRef(0)
 
   const run = useCallback(
     async (file: File) => {
+      const request = ++latest.current
       setState({ status: 'reading', name: file.name })
       try {
         const result = await inspect(host.iii, file)
+        if (request !== latest.current) return
         setState({ status: 'done', name: file.name, result })
       } catch (error) {
+        if (request !== latest.current) return
         setState({
           status: 'failed',
           name: file.name,

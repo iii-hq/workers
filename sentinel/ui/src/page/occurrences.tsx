@@ -47,7 +47,6 @@ export function OccurrencesTable({
 
   // A new group starts empty; a new occurrence of the same group re-reads
   // in place, rows and scroll untouched.
-  useEffect(() => setRows(null), [groupId])
   useEffect(() => {
     let live = true
     setError(null)

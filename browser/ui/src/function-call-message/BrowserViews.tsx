@@ -12,7 +12,7 @@ import {
   TableViewport,
 } from '@iii-dev/console-ui'
 import { ArrowRight, DollarSign, Dot, Target, TriangleAlert } from '@iii-workers/icons'
-import { z } from 'zod'
+import * as z from 'zod'
 import {
   type BrowserConsoleEntry,
   type BrowserNetworkEntry,

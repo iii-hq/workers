@@ -6,6 +6,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { EmptyState, IconButton, Skeleton } from '@iii-dev/console-ui'
+import { errorMessage } from '@iii-dev/console-ui/format'
 import { ChevronsDownUp, ChevronsUpDown, RefreshCw, X } from '@iii-workers/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { ChangesTree } from './ChangesTree'
@@ -33,17 +34,28 @@ const SWAPPED: Partial<Record<CommitFile['status'], CommitFile['status']>> = { a
 /** The IDE's folder below the repository's top, the top, and the branch. */
 function useWhere(host: Host, root: string, refreshKey: unknown) {
   const [where, setWhere] = useState<{ prefix: string; top: string; branch: string | null } | null>(null)
+  const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     let live = true
-    void git(host, root, ['rev-parse', '--show-prefix', '--show-toplevel', '--abbrev-ref', 'HEAD']).then((out) => {
-      const [prefix = '', top = '', branch = 'HEAD'] = out.stdout.split('\n')
-      if (live && out.exit_code === 0) setWhere({ prefix, top, branch: branch === 'HEAD' ? null : branch })
-    })
+    void git(host, root, ['rev-parse', '--show-prefix', '--show-toplevel', '--abbrev-ref', 'HEAD'])
+      .then((out) => {
+        if (!live) return
+        if (out.timed_out) throw new Error('git rev-parse timed out')
+        if (out.exit_code !== 0) throw new Error(out.stderr.trim() || `git rev-parse exited ${out.exit_code}`)
+        const [prefix = '', top = '', branch = 'HEAD'] = out.stdout.split('\n')
+        setWhere({ prefix, top, branch: branch === 'HEAD' ? null : branch })
+        setError(null)
+      })
+      .catch((err: unknown) => {
+        if (!live) return
+        setWhere(null)
+        setError(errorMessage(err))
+      })
     return () => {
       live = false
     }
   }, [host, root, refreshKey])
-  return where
+  return { where, error }
 }
 
 export function BranchChangesView({
@@ -66,8 +78,10 @@ export function BranchChangesView({
   onClose(): void
 }) {
   const [reloads, setReloads] = useState(0)
-  const where = useWhere(host, root, refreshKey)
-  const state = useWorkingDiff(host, root, where?.prefix ?? null, refName, `${String(refreshKey)}:${reloads}`)
+  const refresh = `${String(refreshKey)}:${reloads}`
+  const { where, error: lookupError } = useWhere(host, root, refresh)
+  const state = useWorkingDiff(host, root, where?.prefix ?? null, refName, refresh)
+  const error = lookupError ?? state.error
   const [swapped, setSwapped] = useState(false)
   const [open, setOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map())
   const label = shortRef(refName)
@@ -135,6 +149,7 @@ export function BranchChangesView({
           <RefreshCw size={16} aria-hidden />
         </IconButton>
         <span className="shui-bchanges-spacer" />
+        {state.status ? <span className="shui-git-faint">{state.status}</span> : null}
         <IconButton label="Expand all" variant="ghost" disabled={files.length === 0} onClick={() => setAllOpen(true)}>
           <ChevronsUpDown size={16} aria-hidden />
         </IconButton>
@@ -148,12 +163,11 @@ export function BranchChangesView({
         </IconButton>
       </div>
       <div className="shui-bchanges-body">
-        {state.error !== null ? (
-          <p className="shui-side-note">{state.error}</p>
-        ) : state.files === null || where === null ? (
+        {error !== null ? <p className="shui-side-note">{error}</p> : null}
+        {state.files === null && error !== null ? null : state.files === null || where === null ? (
           [0, 1, 2].map((row) => <Skeleton key={row} className="shui-git-skeleton" />)
         ) : files.length === 0 ? (
-          <EmptyState compact title="No differences" description={`The working tree matches ${label}.`} />
+          !state.status && <EmptyState compact title="No differences" description={`The working tree matches ${label}.`} />
         ) : (
           <>
             <ChangesTree<ComparedFile>
@@ -166,7 +180,7 @@ export function BranchChangesView({
                   return new Map(previous).set(key, !wasOpen)
                 })
               }
-              onOpen={(entry, pin) => onOpenDiff(entry.file.view, sourceOf(entry.file), pin)}
+              onOpen={(entry, pin) => state.open(entry.file, (file) => onOpenDiff(file.view, sourceOf(file), pin))}
             />
             {state.truncated ? <p className="shui-side-note">More files differ than the shell output holds.</p> : null}
           </>

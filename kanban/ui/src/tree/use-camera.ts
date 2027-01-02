@@ -348,7 +348,8 @@ export function useCamera(paneKey: string) {
 
   useEffect(() => {
     if (!stage || !viewport) return
-    placed.current = false
+    placed.current = stage.dataset.placed === 'true'
+    if (placed.current) apply()
     let lastView = { vw: 0, vh: 0 }
     // The chart's own growth is corrected by use-chart-motion after each commit; this places the chart the first
     // time, and re-fits when the pane itself is resized.
@@ -385,7 +386,7 @@ export function useCamera(paneKey: string) {
       observer.disconnect()
       window.clearTimeout(settle)
     }
-  }, [stage, viewport, size, stop, clamp, refit, fitTarget, homeTarget])
+  }, [stage, viewport, size, stop, clamp, refit, fitTarget, homeTarget, apply])
 
   // ── wheel: pan, or pinch / ⌘ / Ctrl to zoom about the cursor ──────────────
 
@@ -413,11 +414,14 @@ export function useCamera(paneKey: string) {
   useEffect(
     () => () => {
       cancelAnimationFrame(frame.current)
-      cancelAnimationFrame(glide.current)
+      frame.current = 0
+      stop()
+      drag.current = null
+      setPanning(false)
       window.clearTimeout(idle.current)
       window.clearTimeout(persist.current)
     },
-    [],
+    [stop],
   )
 
   // ── drag the empty canvas, with momentum on release ──────────────────────

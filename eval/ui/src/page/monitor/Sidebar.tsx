@@ -96,6 +96,8 @@ const CARD_TONE: Record<CardState, Tone> = {
 }
 
 export interface SidebarProps {
+  fresh: boolean
+  canChange: boolean
   panelSide: PanelSide
   narrow: boolean
   state: MonitorState | null
@@ -198,6 +200,7 @@ export function Sidebar(props: SidebarProps) {
 }
 
 function StatusCard({
+  canChange,
   state,
   stateError,
   records,
@@ -233,7 +236,7 @@ function StatusCard({
           <span className="eval-ui-status-actions">
             <IconButton
               label={config.enabled ? 'Pause observation' : 'Resume observation'}
-              disabled={togglePending}
+              disabled={!canChange || togglePending}
               onClick={onToggleObservation}
             >
               {config.enabled ? <Pause size={16} aria-hidden /> : <Play size={16} aria-hidden />}
@@ -338,7 +341,7 @@ function Parts({ text }: { text: string }) {
   )
 }
 
-function AnalyzeForm({ state, narrow, inputRef, onAnalyze }: SidebarProps) {
+function AnalyzeForm({ canChange, state, narrow, inputRef, onAnalyze }: SidebarProps) {
   const inputId = useId()
   const hintId = useId()
   const [value, setValue] = useState('')
@@ -352,7 +355,7 @@ function AnalyzeForm({ state, narrow, inputRef, onAnalyze }: SidebarProps) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (busy || !configured) return
+    if (!canChange || busy || !configured) return
     if (!sessionId) {
       inputRef.current?.focus()
       return
@@ -364,7 +367,7 @@ function AnalyzeForm({ state, narrow, inputRef, onAnalyze }: SidebarProps) {
       const { reused, cancelled } = await onAnalyze(sessionId)
       // Backed out: the id stays, ready to be sent after all.
       if (cancelled) return
-      setValue('')
+      setValue((current) => (current === value ? '' : current))
       if (reused) setNote('Already analyzed — showing the existing analysis')
     } catch (failure) {
       setError(errorMessage(failure))
@@ -399,7 +402,7 @@ function AnalyzeForm({ state, narrow, inputRef, onAnalyze }: SidebarProps) {
           type="submit"
           variant="primary"
           size={narrow ? 'lg' : 'sm'}
-          disabled={!configured || busy}
+          disabled={!canChange || !configured || busy}
           aria-busy={busy || undefined}
         >
           Analyze
@@ -425,6 +428,7 @@ function AnalyzeForm({ state, narrow, inputRef, onAnalyze }: SidebarProps) {
 }
 
 function History({
+  fresh,
   narrow,
   records,
   listError,
@@ -445,9 +449,12 @@ function History({
   const selectedKey = settingsOpen
     ? undefined
     : records?.find((record) => record.evaluation_id === selectedId)?.observation_key
+  const previousKey = useRef<string | undefined>(undefined)
   useEffect(() => {
+    if (!fresh || previousKey.current === selectedKey) return
+    previousKey.current = selectedKey
     if (selectedKey) setOpen((current) => (current.has(selectedKey) ? current : new Set(current).add(selectedKey)))
-  }, [selectedKey])
+  }, [fresh, selectedKey])
   const toggle = (key: string) =>
     setOpen((current) => {
       const next = new Set(current)

@@ -26,7 +26,7 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
 import { Download, ImageIcon, Trash2 } from '@iii-workers/icons'
-import { type ReactNode, type Ref, useEffect, useReducer, useRef, useState } from 'react'
+import { type ReactNode, type Ref, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import {
   buildMetadata,
   canSubmit,
@@ -152,7 +152,7 @@ export function ImageResizeView({
     resized = <EmptyState compact title="Not resized yet" description="Set the options and select Resize." />
   } else if (running) {
     resized = (
-      <div role="status" aria-label="Resizing">
+      <div role="status" aria-label="Resizing" data-unmount-when-left="">
         <Skeleton className="imgr-skeleton" />
       </div>
     )
@@ -479,7 +479,8 @@ export function focusFallsWithCall(active: Element | null, figure: Element | nul
 /** An object URL for `blob`, revoked when the blob changes or the page unmounts. */
 export function useObjectUrl(blob: Blob | null): string | null {
   const [entry, setEntry] = useState<{ blob: Blob; url: string } | null>(null)
-  useEffect(() => {
+  // Activity revoked the old URL. Replace it before the image is shown again.
+  useLayoutEffect(() => {
     // Holding the entry past its blob would keep the old result in memory beside the next one.
     if (!blob) {
       setEntry(null)
@@ -497,6 +498,7 @@ export function ImageResizePage({ host, onRequestClose, commands }: { host: Host
   const [options, setOptions] = useState<Options>({ width: '', height: '', quality: '' })
   const [errors, setErrors] = useState<FieldErrors>({})
   const [dragging, setDragging] = useState(false)
+  useLayoutEffect(() => setDragging(false), [])
   const [viewer, setViewer] = useState<Viewer>(null)
   const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(null)
   // The generation of the latest pick, remove or submit, and of the call in flight: Mod+Enter and the

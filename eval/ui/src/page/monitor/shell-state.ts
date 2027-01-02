@@ -31,7 +31,7 @@ import { ago, clock, dayClock, span, spanRange } from './time'
 export { clock }
 
 /** `eval::list` returns at most this many rows (`limit` in api.ts). */
-export const LIST_LIMIT = 200
+export { LIST_LIMIT } from '../../api'
 /** Refresh cadence while something is running or the observer is not bound yet. */
 export const POLL_MS = 3_000
 /** A capacity rejection stops being worth a notice after an hour. */

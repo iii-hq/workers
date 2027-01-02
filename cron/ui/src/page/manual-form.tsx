@@ -1,7 +1,8 @@
-import { Button, CodeEditor, Input, Select, Selector, StatusPanel } from '@iii-dev/console-ui'
+import { Button, CodeEditor, type Host, Input, Select, Selector, StatusPanel } from '@iii-dev/console-ui'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { useMemo, useState } from 'react'
 import { Field, TextArea } from '../components'
-import type { FunctionSummary } from '../lib/api'
+import { type FunctionSummary, listFunctions } from '../lib/api'
 import { describeCron, nextCronRun, validateCron } from '../lib/cron'
 
 export interface ManualTaskSpec {
@@ -22,17 +23,33 @@ const PRESETS = [
   { value: 'custom', label: 'Custom expression', expression: '' },
 ] as const
 
+const NO_FUNCTIONS: FunctionSummary[] = []
+
 export function ManualTaskForm({
-  functions,
+  host,
+  handlerId,
   sending,
   onClose,
   onSubmit,
 }: {
-  functions: FunctionSummary[]
+  host: Host
+  /** Names this tab's handler for changes of the functions. */
+  handlerId: string
   sending: boolean
   onClose: () => void
   onSubmit: (spec: ManualTaskSpec) => void
 }) {
+  // Read and followed only while somebody fills in the form: it is every
+  // function of the engine.
+  const catalog = useWorkerLive({
+    iii: host.iii,
+    handlerId,
+    sources: ['engine::on-functions-changed'],
+    fetch: () => listFunctions(host),
+  })
+  const functions = (catalog.fresh && catalog.data) || NO_FUNCTIONS
+  const catalogLoading = catalog.loading && !catalog.fresh
+  const catalogError = catalog.error
   const [label, setLabel] = useState('')
   const [preset, setPreset] = useState('daily')
   const [expression, setExpression] = useState('0 0 9 * * *')
@@ -87,6 +104,9 @@ export function ManualTaskForm({
       .map(([label, options]) => ({ label, options }))
   }, [functions])
 
+  const isListed = !catalogError && functions.some((fn) => fn.functionId === functionId)
+  // While the list is read again, the function may just have gone.
+  const available = isListed && !catalog.loading
   const submit = () => {
     if (!label.trim()) {
       setFormError('Describe what the task should do.')
@@ -97,7 +117,7 @@ export function ManualTaskForm({
       setFormError(cronError)
       return
     }
-    if (delivery === 'call' && !functionId) {
+    if (delivery === 'call' && !available) {
       setFormError('Choose the function that should receive each cron event.')
       return
     }
@@ -206,6 +226,14 @@ export function ManualTaskForm({
 
       {delivery === 'call' ? (
         <>
+          {catalogLoading ? <span>Updating functions…</span> : catalogError || (functionId && !isListed) ? (
+            <StatusPanel
+              variant="warn"
+              headline={catalogError ? 'Could not read functions' : 'Choose an available function'}
+              detail={catalogError ?? undefined}
+              action={<Button variant="ghost" size="sm" onClick={catalog.refresh}>Retry functions</Button>}
+            />
+          ) : null}
           <Field label="Target function">
             <Selector
               value={functionId}
@@ -258,7 +286,7 @@ export function ManualTaskForm({
         <Button variant="ghost" size="sm" onClick={onClose}>
           Cancel
         </Button>
-        <Button variant="primary" size="sm" disabled={sending} onClick={submit}>
+        <Button variant="primary" size="sm" disabled={sending || (delivery === 'call' && !available)} onClick={submit}>
           {sending ? 'Creating…' : 'Create schedule'}
         </Button>
       </div>

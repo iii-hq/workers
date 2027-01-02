@@ -4,7 +4,7 @@
  * editor into a worker asset), under a stable document header (identity
  * crumb, dirty dot, revert/save) and over a status bar.
  *
- * Live semantics (the page-wide `state::on-changed` observer, filtered to
+ * Live semantics (the selected scope’s `state::on-changed` observer, filtered to
  * this entry): a clean editor applies server changes in place; an editor
  * with unsaved edits is never clobbered — a banner offers the new value
  * instead. A delete keeps the draft and warns that saving recreates the key.
@@ -36,6 +36,10 @@ export function ValueEditor({
   scope,
   itemKey,
   subscribe,
+  writable,
+  missing,
+  listError,
+  retryLists,
   narrow,
   onBack,
   onDirtyChange,
@@ -45,6 +49,10 @@ export function ValueEditor({
   host: Host
   scope: string
   itemKey: string
+  writable: boolean
+  missing: boolean
+  listError: string | null
+  retryLists: () => void
   subscribe: Subscribe
   narrow: boolean
   onBack: () => void
@@ -64,30 +72,75 @@ export function ValueEditor({
   const [liveAt, setLiveAt] = useState<number | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [serverNotice, setServerNotice] = useState<
-    { kind: 'changed'; value: unknown } | { kind: 'deleted' } | null
+    { value: unknown } | null
   >(null)
+  const storedRef = useRef(stored)
+  storedRef.current = stored
   const draftRef = useRef(draft)
   draftRef.current = draft
-  const flashTimer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(flashTimer.current), [])
+  const [fresh, setFresh] = useState(false)
+  const pending = useRef<{ again: boolean; beforeSave: boolean } | null>(null)
+  useEffect(() => {
+    if (!savedFlash) return
+    const timer = window.setTimeout(() => setSavedFlash(false), 2400)
+    return () => window.clearTimeout(timer)
+  }, [savedFlash])
 
-  const load = useCallback(() => {
-    setLoadError(null)
+  const load = useCallback(function read() {
+    if (pending.current) {
+      pending.current.again = true
+      return
+    }
+    const current = { again: false, beforeSave: false }
+    pending.current = current
     host.iii
       .call<unknown>('state::get', { scope, key: itemKey })
       .then((value) => {
+        if (current !== pending.current || current.beforeSave) return
+        setFresh(true)
         setLoadError(null)
-        setStored({ loaded: true, value })
+        const previous = storedRef.current
+        const text = JSON.stringify(value ?? null, null, 2)
+        const changed = previous.loaded && JSON.stringify(previous.value ?? null, null, 2) !== text
+        if (changed && draftRef.current !== null && draftRef.current !== text) {
+          setServerNotice({ value })
+        } else {
+          if (changed) setLiveAt(Date.now())
+          setStored({ loaded: true, value })
+          setServerNotice(null)
+        }
       })
-      .catch((err: unknown) => setLoadError(errorMessage(err)))
+      .catch((err: unknown) => {
+        if (current !== pending.current || current.beforeSave) return
+        setFresh(false)
+        setLoadError(errorMessage(err))
+      })
+      .finally(() => {
+        if (current !== pending.current) return
+        pending.current = null
+        if (current.again || current.beforeSave) read()
+      })
   }, [host, scope, itemKey])
-  useEffect(load, [load])
+  useEffect(() => {
+    setFresh(false)
+    setLoadError(null)
+    load()
+    return () => {
+      pending.current = null
+    }
+  }, [load])
+  const canWrite = writable && fresh && !loadError
 
   const storedText = stored.loaded
     ? JSON.stringify(stored.value ?? null, null, 2)
     : ''
   const text = draft ?? storedText
-  const dirty = draft !== null && draft !== storedText
+  // GET returns null for both a missing key and a stored JSON null.
+  const matches = draft === storedText && (draft !== 'null' || (writable && !missing))
+  const dirty = draft !== null && !matches
+  useEffect(() => {
+    if (fresh && matches) setDraft(null)
+  }, [fresh, matches])
 
   const onDirtyChangeRef = useRef(onDirtyChange)
   onDirtyChangeRef.current = onDirtyChange
@@ -98,29 +151,8 @@ export function ValueEditor({
   useEffect(() => () => onDirtyChangeRef.current(false), [])
 
   useStateEvents(subscribe, (e) => {
-    if (e.scope !== scope || e.key !== itemKey) return
-    if (e.event_type === 'state:deleted') {
-      setServerNotice({ kind: 'deleted' })
-      return
-    }
-    const nextText = JSON.stringify(e.new_value ?? null, null, 2)
-    if (draftRef.current !== null && draftRef.current !== nextText) {
-      // Never clobber an editor with unsaved changes — offer the new
-      // value instead.
-      setServerNotice({ kind: 'changed', value: e.new_value })
-      return
-    }
-    // Clean editor (or a draft that already equals the incoming value —
-    // typically the echo of our own save): apply in place.
-    setServerNotice(null)
-    setStored((prev) => {
-      const prevText = prev.loaded
-        ? JSON.stringify(prev.value ?? null, null, 2)
-        : null
-      if (prevText !== nextText) setLiveAt(Date.now())
-      return { loaded: true, value: e.new_value ?? null }
-    })
-    if (draftRef.current === nextText) setDraft(null)
+    // Only the store can order a change against a state::get result.
+    if (e.scope === scope && e.key === itemKey) load()
   })
 
   // The transient "updated live" note fades back to the default hint.
@@ -140,7 +172,7 @@ export function ValueEditor({
   }
 
   const save = useCallback(async () => {
-    if (saving) return
+    if (!canWrite || saving) return
     setSaveError(null)
     let parsed: unknown
     try {
@@ -155,18 +187,17 @@ export function ValueEditor({
         key: itemKey,
         value: parsed,
       })
+      if (pending.current) pending.current.beforeSave = true
       setStored({ loaded: true, value: parsed })
-      setDraft(null)
+      setDraft((current) => (current === text ? null : current))
       setServerNotice(null)
       setSavedFlash(true)
-      window.clearTimeout(flashTimer.current)
-      flashTimer.current = window.setTimeout(() => setSavedFlash(false), 2400)
     } catch (err) {
       setSaveError(errorMessage(err))
     } finally {
       setSaving(false)
     }
-  }, [host, scope, itemKey, text, saving])
+  }, [host, scope, itemKey, text, saving, canWrite])
 
   // Surfaces the existing ⌘S handler in ⌘K too; the raw keydown below stays
   // so the shortcut still works while the caret is inside Monaco.
@@ -180,15 +211,15 @@ export function ValueEditor({
           keywords: ['state::set', 'write'],
           shortcut: 'Mod+S',
           firesWhileTyping: true,
-          enabled: () => dirty && !parseError,
+          enabled: () => canWrite && dirty && !parseError,
           run: () => void save(),
         },
       ]),
-    [commands, dirty, parseError, save],
+    [commands, canWrite, dirty, parseError, save],
   )
 
   const loadLatest = useCallback(() => {
-    if (serverNotice?.kind !== 'changed') return
+    if (!serverNotice) return
     setStored({ loaded: true, value: serverNotice.value ?? null })
     setDraft(null)
     setServerNotice(null)
@@ -234,7 +265,7 @@ export function ValueEditor({
         </div>
         <div className="state-ui-save-area">
           <span className="state-ui-save-note" aria-live="polite">
-            {saveStatus}
+            {canWrite ? saveStatus : loadError || listError ? 'Update failed' : 'Updating…'}
           </span>
           {dirty && !saving ? (
             <Button
@@ -251,20 +282,30 @@ export function ValueEditor({
           <Button
             variant="primary"
             size="sm"
-            disabled={!dirty || !!parseError || saving}
+            disabled={!canWrite || !dirty || !!parseError || saving}
             onClick={() => void save()}
           >
             {saving ? 'saving…' : 'save'}
           </Button>
           {onRequestDelete ? (
-            <IconButton label="Delete key" onClick={onRequestDelete}>
+            <IconButton label="Delete key" disabled={!canWrite} onClick={onRequestDelete}>
               <Trash2 size={16} aria-hidden />
             </IconButton>
           ) : null}
         </div>
       </header>
 
-      {serverNotice?.kind === 'deleted' ? (
+      {listError ? (
+        <StatusPanel
+          variant="alert"
+          className="state-ui-banner"
+          headline="The scope or key list could not be loaded."
+          detail={listError}
+          action={<Button variant="ghost" size="sm" onClick={retryLists}>Retry lists</Button>}
+        />
+      ) : null}
+
+      {missing ? (
         <StatusPanel
           variant="warn"
           role="status"
@@ -273,14 +314,14 @@ export function ValueEditor({
         />
       ) : null}
 
-      {serverNotice?.kind === 'changed' ? (
+      {!missing && serverNotice ? (
         <StatusPanel
           variant="warn"
           role="status"
           className="state-ui-banner"
           headline="This value changed on the server while you were editing."
           action={
-            <Button variant="ghost" size="sm" onClick={loadLatest}>
+            <Button variant="ghost" size="sm" disabled={!canWrite} onClick={loadLatest}>
               load latest (discards your draft)
             </Button>
           }
@@ -296,7 +337,7 @@ export function ValueEditor({
           detail={saveError}
           action={
             <>
-              <Button variant="ghost" size="sm" onClick={() => void save()}>
+              <Button variant="ghost" size="sm" disabled={!canWrite} onClick={() => void save()}>
                 retry
               </Button>
               <Button variant="ghost" size="sm" onClick={() => setSaveError(null)}>

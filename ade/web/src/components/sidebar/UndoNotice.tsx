@@ -2,6 +2,9 @@ import { useEffect, useRef } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { holdUndo, useUndoNotice } from '@/lib/undo-offers'
 
+/** Focused once, by one list: another may come to the screen with it there. */
+let focused: ReturnType<typeof useUndoNotice> = null
+
 /**
  * What was just done to the list, and the way back. It floats over the
  * list's foot, so nothing moves when it comes and goes.
@@ -10,9 +13,14 @@ export function UndoNotice() {
   const notice = useUndoNotice()
   const button = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    if (!notice?.focus) return
+    if (!notice?.focus || notice === focused) return
     // After a composer that opens in the same moment took the focus.
-    const frame = requestAnimationFrame(() => button.current?.focus())
+    const frame = requestAnimationFrame(() => {
+      // Two lists may be on screen at once.
+      if (notice === focused) return
+      focused = notice
+      button.current?.focus()
+    })
     return () => cancelAnimationFrame(frame)
   }, [notice])
   // A list that goes away under the pointer lets the time run on.

@@ -100,27 +100,37 @@ export interface ExecRecords {
   clear(): void
 }
 
+type Edit = (rows: ExecRecord[]) => ExecRecord[]
+
 export function useExecRecords(
   host: Host,
   sandboxId: string | null,
 ): ExecRecords {
   const [records, setRecords] = useState<ExecRecord[]>([])
   const [loaded, setLoaded] = useState(false)
+  const [owner, setOwner] = useState(sandboxId)
+  if (owner !== sandboxId) {
+    setOwner(sandboxId)
+    setRecords([])
+    setLoaded(false)
+  }
   const recordsRef = useRef(records)
   // Synced post-commit, never during render (concurrent renders may be
   // thrown away); flush paths all run after commit, so the ref is current.
   useEffect(() => {
     recordsRef.current = records
   }, [records])
+  const pending = useRef(new Map<string, { edits: Edit[]; failed: boolean }>())
+  const active = useRef<string | null>(null)
   const saveTimer = useRef<number | null>(null)
 
   const flush = useCallback(
-    (key: string) => {
+    (key: string, rows = recordsRef.current) => {
       host.iii
         .call('state::set', {
           scope: RECORDS_SCOPE,
           key,
-          value: recordsRef.current.slice(-MAX_RECORDS),
+          value: rows.slice(-MAX_RECORDS),
         })
         .catch(() => {
           /* persistence is best-effort; the in-memory timeline stands */
@@ -129,45 +139,49 @@ export function useExecRecords(
     [host],
   )
 
-  // Load on select; the cleanup flushes a pending debounce for the sandbox
-  // being left (recordsRef still holds ITS records at cleanup time — the
-  // reset in the next run's body has not happened yet), so switching away
-  // right after a run cannot lose the record or write into the wrong key.
-  useEffect(() => {
-    setRecords([])
-    setLoaded(false)
-    if (!sandboxId) return
-    let cancelled = false
-    host.iii
-      .call('state::get', { scope: RECORDS_SCOPE, key: sandboxId })
-      .then((value) => {
-        // value IS the stored array (no { value } wrapper) — see header.
-        if (!cancelled) {
-          // Merge, never replace: records appended while this load was
-          // pending are the newest and win on id collision.
-          setRecords((pending) => {
-            const stored = parseRecords(value)
-            const pendingIds = new Set(pending.map((r) => r.id))
-            return [
-              ...stored.filter((r) => !pendingIds.has(r.id)),
-              ...pending,
-            ].slice(-MAX_RECORDS)
-          })
+  // A read can finish saving its own sandbox's edits after the selection changes.
+  const load = useCallback(
+    function read(key: string, retry = true) {
+      const edits = pending.current.get(key)?.edits ?? []
+      const request = { edits, failed: false }
+      pending.current.set(key, request)
+      host.iii.call('state::get', { scope: RECORDS_SCOPE, key }).then(
+        (value) => {
+          if (pending.current.get(key) !== request) return
+          pending.current.delete(key)
+          const merged = edits.reduce((rows, apply) => apply(rows), parseRecords(value))
+          if (edits.length) flush(key, merged)
+          if (active.current !== key) return
+          setRecords(merged)
           setLoaded(true)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLoaded(true)
-      })
+        },
+        () => {
+          if (pending.current.get(key) !== request) return
+          if (retry && edits.length) return read(key, false)
+          // Try again on the next edit or visit before writing a full history.
+          request.failed = true
+          if (active.current === key) setLoaded(true)
+        },
+      )
+    },
+    [host, flush],
+  )
+
+  useEffect(() => {
+    if (!sandboxId) return
+    active.current = sandboxId
+    setLoaded(false)
+    load(sandboxId)
     return () => {
-      cancelled = true
+      active.current = null
+      if (!pending.current.get(sandboxId)?.edits.length) pending.current.delete(sandboxId)
       if (saveTimer.current !== null) {
         window.clearTimeout(saveTimer.current)
         saveTimer.current = null
         flush(sandboxId)
       }
     }
-  }, [host, sandboxId, flush])
+  }, [load, sandboxId, flush])
 
   const scheduleSave = useCallback(() => {
     if (!sandboxId) return
@@ -178,28 +192,33 @@ export function useExecRecords(
     }, SAVE_DEBOUNCE_MS)
   }, [flush, sandboxId])
 
+  const edit = useCallback(
+    (apply: Edit) => {
+      if (!sandboxId || active.current !== sandboxId) return
+      setRecords(apply)
+      const request = pending.current.get(sandboxId)
+      if (!request) return scheduleSave()
+      request.edits.push(apply)
+      if (request.failed) load(sandboxId)
+    },
+    [sandboxId, scheduleSave, load],
+  )
+
   const append = useCallback(
     (record: ExecRecord) => {
-      setRecords((prev) => [...prev, record].slice(-MAX_RECORDS))
-      scheduleSave()
+      edit((rows) => [...rows.filter((row) => row.id !== record.id), record].slice(-MAX_RECORDS))
     },
-    [scheduleSave],
+    [edit],
   )
 
   const update = useCallback(
     (id: string, patch: Partial<ExecRecord>) => {
-      setRecords((prev) =>
-        prev.map((r) => (r.id === id ? { ...r, ...patch, id: r.id } : r)),
-      )
-      scheduleSave()
+      edit((rows) => rows.map((row) => (row.id === id ? { ...row, ...patch, id } : row)))
     },
-    [scheduleSave],
+    [edit],
   )
 
-  const clear = useCallback(() => {
-    setRecords([])
-    scheduleSave()
-  }, [scheduleSave])
+  const clear = useCallback(() => edit(() => []), [edit])
 
   return { records, loaded, append, update, clear }
 }

@@ -19,8 +19,9 @@ import {
   labelsBySha,
   shortRef,
 } from './git-log-window'
+import { usePageServices } from './page-services'
 import { useCommitDetails, useGitLog } from './use-git-log'
-import { useWorktreeEpoch, useWorktreeOps, type WorktreeOps, type WorktreesPage } from './use-worktree-ops'
+import type { WorktreeOps, WorktreesPage } from './use-worktree-ops'
 import { worktreeAt } from './worktrees'
 
 const NO_BRANCHES: ReadonlyArray<{ id: string; name: string }> = []
@@ -44,6 +45,7 @@ export interface GitCompareTabProps {
 
 export function GitCompareTab(props: GitCompareTabProps) {
   const { host, root, page, refName, against } = props
+  const { useWorktreeOps } = usePageServices()
   const ops = useWorktreeOps(host, root, page, true, 'view')
   return (
     <div className="shui-git-window shui-compare-tab">
@@ -65,7 +67,7 @@ function ComparePane({
   onOpenWorkingFile,
   onOpenRevision,
 }: GitCompareTabProps & { ops: WorktreeOps; tip: string; notIn: string }) {
-  const epoch = useWorktreeEpoch()
+  const { epoch } = ops
   const [filter, setFilter] = useState<LogFilter>({})
   // The comparison stays under whatever the filters say.
   const merged = useMemo(() => ({ ...filter, notIn }), [filter, notIn])

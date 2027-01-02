@@ -264,6 +264,8 @@ describe('pageState', () => {
     configDown: false,
     configError: null,
     stale: false,
+    overview: null,
+    fresh: true,
     loading: false,
     error: null,
     refresh: () => {},

@@ -63,7 +63,6 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { ActivityBar, SIDE_VIEWS, type SideView } from './ActivityBar'
 import { selectSideView } from './side-view'
-import { useHead } from './worktree-head'
 import { EditorWarmup } from './EditorWarmup'
 import { editorFontStack, useEditorPrefs } from './editor-prefs'
 import { createFilePrefetcher } from './file-prefetch'
@@ -96,7 +95,6 @@ import type { CommitDetails, CommitFile } from './git-log-window'
 import { gitDiscard } from './git-actions'
 import type { KeptPlaces } from './kept-place'
 import { EDITOR_FULL_READ_BUDGET } from './large-file'
-import { watchGit } from './git-watch'
 import { inTurn } from './in-turn'
 import { useWorkspaceChanges } from './live'
 import {
@@ -110,6 +108,7 @@ import {
   pushLocation,
   recentPaths,
 } from './nav-history'
+import { usePageServices } from './page-services'
 import { paneScopeToken, paneStateKey } from './pane-scope'
 import { parseShellPanelContext } from './panel-context'
 import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-open'
@@ -128,7 +127,7 @@ import {
 import { SearchTab, type SearchRequest } from './SearchTab'
 import { ShellLauncher } from './ShellLauncher'
 import { SourceControlTab } from './SourceControlTab'
-import { registerWorktreesPage, type SwitchOutcome, type WorktreesPage } from './use-worktree-ops'
+import type { SwitchOutcome, WorktreesPage } from './use-worktree-ops'
 import { WorktreeMenu } from './WorktreeSwitcher'
 import { DockPanel } from './DockPanel'
 import type { GitWindowRequest } from './branch-menu'
@@ -238,6 +237,7 @@ export function ShellExplorerPage({
   commands,
   setDirty,
 }: { host: Host; terminalRouter: TerminalOutputRouter } & PageRenderProps) {
+  const { registerWorktreesPage, useHead, watchGit } = usePageServices()
   const theme = host.useTheme()
   // Everything this instance keeps for itself is keyed by the pane.
   const paneKey = paneStateKey(tabId, paneId)
@@ -712,7 +712,7 @@ export function ShellExplorerPage({
         if (state !== null && state !== before && scmActiveRef.current) setGitEpoch((value) => value + 1)
       })
     })
-  }, [host, root, refreshGit])
+  }, [host, root, refreshGit, watchGit])
 
   // Folders the page expands on its own (restored state, reveals) are
   // listed the same way a click would list them.
@@ -1801,7 +1801,7 @@ export function ShellExplorerPage({
     }),
     [host],
   )
-  useEffect(() => registerWorktreesPage(worktreesPage), [worktreesPage])
+  useEffect(() => registerWorktreesPage(worktreesPage), [registerWorktreesPage, worktreesPage])
 
   // ── open request ──
   // The chat's "open in shell" arrives as panel context (parseShellPanelContext

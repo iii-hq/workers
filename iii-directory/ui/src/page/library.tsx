@@ -13,6 +13,7 @@ import {
   ShadcnKbd,
   ShadcnSkeleton,
 } from '@iii-dev/console-ui'
+import { AgentSymbol } from '@iii-dev/console-ui/agent-symbol'
 import { ChevronRight, Plus, Search, SearchX, X } from '@iii-workers/icons'
 import type { KeyboardEvent, ReactNode, Ref } from 'react'
 import { useMemo, useRef } from 'react'
@@ -140,7 +141,7 @@ export function Library({
   }
 
   let body: ReactNode
-  if (error) {
+  if (error && !rows) {
     body = (
       <div className="dir-lib-state" role="alert">
         <p className="dir-lib-state-title">{errorTitle ?? `Unable to load ${plural}.`}</p>
@@ -309,7 +310,17 @@ export function Library({
       <div className="dir-lib-meta" role="status">
         {needle && rows !== null && !error && visible.length > 0 ? `${visible.length} of ${rows.length}` : null}
       </div>
-      <div className="dir-lib-scroll">{body}</div>
+      <div className="dir-lib-scroll">
+        {error && rows ? (
+          <div className="dir-lib-state" role="alert">
+            <p className="dir-lib-state-detail">{error}</p>
+            <ShadcnButton variant="secondary" size="sm" onClick={onRetry}>
+              Try again
+            </ShadcnButton>
+          </div>
+        ) : null}
+        {body}
+      </div>
     </div>
   )
 }
@@ -326,9 +337,9 @@ function LibraryRow({ row, current, onOpen }: { row: BrowserRow; current: boolea
       aria-current={current ? 'true' : undefined}
       onClick={() => onOpen(row.key)}
     >
-      {row.icon ? (
+      {row.icon || row.iconToken ? (
         <span className="dir-lib-row-glyph" aria-hidden>
-          {row.icon}
+          {row.iconToken ? <AgentSymbol icon={row.iconToken} /> : row.icon}
         </span>
       ) : null}
       <span className="dir-lib-row-text">

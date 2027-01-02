@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { KeptWorkspace } from '@/components/workspace/kept-workspaces'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
 import type { Attachment, Conversation, Message } from '@/types/chat'
@@ -16,6 +17,10 @@ import type { Attachment, Conversation, Message } from '@/types/chat'
 
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
+  /** What a send waits for before it goes, when set. */
+  preparing: null as Promise<void> | null,
+  /** What reading a picked file waits for, when set. */
+  reading: null as Promise<void> | null,
   hydrate: vi.fn(),
 }))
 vi.mock('@/lib/attachments/draft-hydrate', async (importOriginal) => ({
@@ -29,6 +34,29 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConversationsCtxOptional: () => mocks.ctx,
 }))
+vi.mock('@/lib/attachments', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/attachments')>()
+  return {
+    ...real,
+    expandAttachments: async (
+      ...given: Parameters<typeof real.expandAttachments>
+    ) => {
+      await mocks.preparing
+      return real.expandAttachments(...given)
+    },
+  }
+})
+vi.mock('@/lib/attachments/from-files', async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import('@/lib/attachments/from-files')>()
+  return {
+    ...real,
+    attachmentsFromFiles: async (files: File[]) => {
+      await mocks.reading
+      return real.attachmentsFromFiles(files)
+    },
+  }
+})
 vi.mock('./ChatAside', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   ChatAside: () => null,
@@ -127,26 +155,29 @@ async function open(
   conversation: Conversation,
   backend: Partial<ChatBackend>,
   onUsed?: () => void,
+  shown = true,
 ) {
   const noop = vi.fn()
   commands = []
   await act(async () =>
     root.render(
       <TooltipProvider>
-        <ChatView
-          conversation={conversation}
-          backend={{ id: 'mock', ...backend } as unknown as ChatBackend}
-          modelOptions={[{ id: MODEL, label: 'Astra' }]}
-          catalogLoading={false}
-          commands={{ register } as PageCommandsApi}
-          onUpdateModel={noop}
-          onUpdateThinkingLevel={noop}
-          onUpdateWorkingDir={noop}
-          onAppendMessage={(_id, message) => said.push(message)}
-          onPatchMessage={noop}
-          onCompactConversation={noop}
-          onUsed={onUsed}
-        />
+        <KeptWorkspace shown={shown}>
+          <ChatView
+            conversation={conversation}
+            backend={{ id: 'mock', ...backend } as unknown as ChatBackend}
+            modelOptions={[{ id: MODEL, label: 'Astra' }]}
+            catalogLoading={false}
+            commands={{ register } as PageCommandsApi}
+            onUpdateModel={noop}
+            onUpdateThinkingLevel={noop}
+            onUpdateWorkingDir={noop}
+            onAppendMessage={(_id, message) => said.push(message)}
+            onPatchMessage={noop}
+            onCompactConversation={noop}
+            onUsed={onUsed}
+          />
+        </KeptWorkspace>
       </TooltipProvider>,
     ),
   )
@@ -715,4 +746,87 @@ it('a message that comes back does not take the caret from somebody writing else
   expect(editor().textContent).toContain('And the plums')
   expect(document.activeElement).toBe(elsewhere)
   elsewhere.remove()
+})
+
+it('coming back after the turn does not show a queued message as sent', async () => {
+  const backend = { queueMessage: vi.fn(async () => {}) }
+  draft.text = 'And the plums'
+  await open(working, backend)
+  await send()
+  expect(backend.queueMessage).toHaveBeenCalledOnce()
+  await open(working, backend, undefined, false)
+  // Meanwhile the turn ends, and the message was taken out of the queue.
+  await open(chat, backend)
+  expect(asks()).toEqual([])
+})
+
+it('nor one that was still being prepared as the chat was left', async () => {
+  let ready = () => {}
+  mocks.preparing = new Promise((resolve) => {
+    ready = resolve
+  })
+  // Only a real one prepares files.
+  const backend = { id: 'real', queueMessage: vi.fn(async () => {}) } as const
+  await open(working, backend)
+  await write('And the plums', 'plan.txt')
+  await send()
+  expect(backend.queueMessage).not.toHaveBeenCalled()
+  await open(working, backend, undefined, false)
+  await act(async () => ready())
+  await settle()
+  mocks.preparing = null
+  // It goes all the same; the chat only learns of it from the harness.
+  expect(backend.queueMessage).toHaveBeenCalledOnce()
+  await open(chat, backend)
+  expect(asks()).toEqual([])
+})
+
+it('a file whose message is refused while its chat is left is there on return', async () => {
+  let refuse: (error: Error) => void = () => {}
+  const queueMessage = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        refuse = reject
+      }),
+  )
+  await open(working, { queueMessage })
+  await write('And the plums', 'plan.txt')
+  await send()
+  expect(queueMessage).toHaveBeenCalledOnce()
+  await open(working, { queueMessage }, undefined, false)
+  await act(async () => refuse(new Error('the queue is full')))
+  await settle()
+  expect(files()).toEqual(['plan.txt'])
+  await open(working, { queueMessage })
+  expect(files()).toEqual(['plan.txt'])
+  expect(editor().textContent).toContain('And the plums')
+  expect(editor().textContent).toContain('plan.txt')
+})
+
+it('nor does one that was still being read then replace it', async () => {
+  let refuse: (error: Error) => void = () => {}
+  const queueMessage = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        refuse = reject
+      }),
+  )
+  await open(working, { queueMessage })
+  await write('And the plums', 'plan.txt')
+  await send()
+  let read = () => {}
+  mocks.reading = new Promise((resolve) => {
+    read = resolve
+  })
+  await act(async () => attachToComposer([new File(['x'], 'late.txt')]))
+  await open(working, { queueMessage }, undefined, false)
+  await act(async () => refuse(new Error('the queue is full')))
+  await act(async () => read())
+  await settle()
+  mocks.reading = null
+  expect(files()).toEqual(['plan.txt', 'late.txt'])
+  await open(working, { queueMessage })
+  expect(files()?.sort()).toEqual(['late.txt', 'plan.txt'])
+  expect(editor().textContent).toContain('plan.txt')
+  expect(editor().textContent).toContain('late.txt')
 })

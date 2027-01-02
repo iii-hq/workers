@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
   EmptyState,
@@ -73,6 +73,7 @@ function describe(cause: unknown): string {
 export function VscodePage({ host, onRequestClose, workingDir, panelContext, commands }: Props) {
   const [chosen, setChosen] = useState<string | null>(null);
   const [seenWorkingDir, setSeenWorkingDir] = useState(workingDir);
+  const [seenContext, setSeenContext] = useState<number>();
   const [instance, setInstance] = useState<Instance | null>(null);
   const [phase, setPhase] = useState<Phase>('starting');
   const [error, setError] = useState<string | null>(null);
@@ -84,14 +85,18 @@ export function VscodePage({ host, onRequestClose, workingDir, panelContext, com
     setChosen(null);
   }
 
+  if (panelContext && panelContext.id !== seenContext) {
+    setSeenContext(panelContext.id);
+    const fromContext = contextWorkspace(panelContext.context as PanelContext);
+    if (fromContext) setChosen(fromContext);
+  }
+
   const workspace = chosen ?? workingDir ?? null;
   const view = resolveView(workspace, phase, instance);
   const running = view === 'ready';
-  const recent = useMemo(
-    () =>
-      (host.workspace?.recentDirectories() ?? []).filter((dir) => dir !== workspace).slice(0, 8),
-    [host, workspace],
-  );
+  const recent = view === 'pick'
+    ? (host.workspace?.recentDirectories() ?? []).filter((dir) => dir !== workspace).slice(0, 8)
+    : [];
 
   const start = useCallback(
     async (path: string) => {
@@ -136,11 +141,6 @@ export function VscodePage({ host, onRequestClose, workingDir, panelContext, com
   const openExternal = useCallback(() => {
     if (instance) window.open(workbenchUrl(instance), '_blank', 'noopener');
   }, [instance]);
-
-  useEffect(() => {
-    const fromContext = contextWorkspace(panelContext?.context as PanelContext);
-    if (fromContext) setChosen(fromContext);
-  }, [panelContext?.id, panelContext?.context]);
 
   useEffect(() => {
     if (!workspace || autoStarted.current === workspace) return;
@@ -268,10 +268,15 @@ export function VscodePage({ host, onRequestClose, workingDir, panelContext, com
         onClose={onRequestClose}
       />
       <PageMain className="vscode-main">
-        {state && <div className="vscode-state">{state}</div>}
+        {state && (
+          <div className="vscode-state" data-unmount-when-left={view === 'starting' ? '' : undefined}>
+            {state}
+          </div>
+        )}
         {running && instance && (
           <iframe
             className="vscode-frame"
+            data-unmount-when-left=""
             src={workbenchUrl(instance)}
             title={`VS Code ${instance.workspace}`}
             allow="clipboard-read; clipboard-write"

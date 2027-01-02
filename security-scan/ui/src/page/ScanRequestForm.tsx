@@ -111,6 +111,7 @@ export function ScanRequestForm({
   useEffect(() => {
     const sessionId = conversationId?.trim()
     if (!sessionId) return
+    let active = true
     const metaFn = `${SESSION_META_FN}::${sessionId}`
     const createdFn = `${SESSION_CREATED_FN}::${sessionId}`
     const offMeta = host.iii.on<{
@@ -123,7 +124,9 @@ export function ScanRequestForm({
     })
     const offCreated = host.iii.on<{ session_id?: string }>(createdFn, (event) => {
       if (!event || event.session_id !== sessionId) return
-      void loadComposerModel(host, sessionId).then(setComposerModel)
+      void loadComposerModel(host, sessionId).then((model) => {
+        if (active) setComposerModel(model)
+      })
     })
     const filters = { 'input.session_id': { $eq: sessionId } }
     const offMetaObserver = host.iii.observe(
@@ -135,6 +138,7 @@ export function ScanRequestForm({
       `${createdFn}::${host.iii.browserId}`,
     )
     return () => {
+      active = false
       offMetaObserver()
       offCreatedObserver()
       offMeta()
@@ -167,7 +171,7 @@ export function ScanRequestForm({
         mode,
         ...(model ? { model } : {}),
       })
-      setTargetSha('')
+      setTargetSha((current) => (current === targetSha ? '' : current))
       onStarted(result.run_id)
     } catch (caught) {
       setError(errorMessage(caught))

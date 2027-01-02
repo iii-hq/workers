@@ -25,10 +25,14 @@ import {
   TableViewport,
 } from '@iii-dev/console-ui'
 import { Boxes, ExternalLink, Network } from '@iii-workers/icons'
+import { createContext, useContext } from 'react'
 import { groupPorts, locationLabel, portUrl, shortPath, stackListeners } from '../lib/model'
 import type { ComposeStack, Listener, PaneRef, PortsSnapshot } from '../lib/types'
 
+const PortsFresh = createContext(false)
+
 export interface PortsViewProps {
+  fresh: boolean
   ports: PortsSnapshot | null
   loading: boolean
   home?: string
@@ -36,7 +40,7 @@ export interface PortsViewProps {
 }
 
 function PortLink({ listener }: { listener: Pick<Listener, 'port' | 'role'> }) {
-  const url = portUrl(listener)
+  const url = useContext(PortsFresh) ? portUrl(listener) : null
   if (!url) return <span className="tmux-mono">:{listener.port}</span>
   return (
     <a className="tmux-port-link tmux-mono" href={url} target="_blank" rel="noreferrer" title={`Open ${url}`}>
@@ -47,12 +51,14 @@ function PortLink({ listener }: { listener: Pick<Listener, 'port' | 'role'> }) {
 }
 
 function LocationButton({ location, onSelect }: { location: PaneRef | null; onSelect(location: PaneRef): void }) {
+  const fresh = useContext(PortsFresh)
   if (!location) return <span className="tmux-faint">—</span>
   return (
     <Button
       size="sm"
       variant="ghost"
       className="tmux-mono"
+      disabled={!fresh}
       title={`Show ${location.session} window ${location.window_index} (${location.pane_id})`}
       onClick={() => onSelect(location)}
     >
@@ -166,7 +172,7 @@ function ComposeCard({
   )
 }
 
-export function PortsView({ ports, loading, home, onSelectLocation }: PortsViewProps) {
+export function PortsView({ fresh, ports, loading, home, onSelectLocation }: PortsViewProps) {
   if (!ports) {
     return loading ? (
       <div className="tmux-ports-empty">
@@ -180,7 +186,7 @@ export function PortsView({ ports, loading, home, onSelectLocation }: PortsViewP
   }
   const { composes, others } = groupPorts(ports)
 
-  return (
+  const content = (
     <div className="tmux-ports">
       {!ports.supported ? (
         <StatusPanel
@@ -250,4 +256,5 @@ export function PortsView({ ports, loading, home, onSelectLocation }: PortsViewP
       </section>
     </div>
   )
+  return <PortsFresh value={fresh}>{content}</PortsFresh>
 }

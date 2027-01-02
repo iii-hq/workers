@@ -6,7 +6,7 @@ import {
   usePaneState,
   useWorkerLive,
 } from '@iii-dev/console-ui/hooks'
-import { act } from 'react'
+import { Activity, act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionIii } from '@/types/injectable-ui'
@@ -26,7 +26,16 @@ function renderHook<T>(use: () => T) {
     latest = use()
     return null
   }
-  act(() => root.render(<Probe />))
+  /** Hidden, React keeps the state and stops the effects. */
+  const turn = (mode: 'visible' | 'hidden') =>
+    act(() =>
+      root.render(
+        <Activity mode={mode}>
+          <Probe />
+        </Activity>,
+      ),
+    )
+  turn('visible')
   const unmount = () => {
     act(() => root.unmount())
     container.remove()
@@ -36,6 +45,7 @@ function renderHook<T>(use: () => T) {
     get current() {
       return latest as T
     },
+    turn,
     unmount,
   }
 }
@@ -135,6 +145,17 @@ describe('useCopyFlash', () => {
     expect(writeText).toHaveBeenCalledTimes(2)
   })
 
+  it('does not say copied any more when the page comes back', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const hook = renderHook(() => useCopyFlash('abc'))
+    await act(async () => hook.current.copy())
+    expect(hook.current.state).toBe('copied')
+    hook.turn('hidden')
+    hook.turn('visible')
+    expect(hook.current.state).toBe('idle')
+  })
+
   it('reports failure', async () => {
     const hook = renderHook(() => useCopyFlash('abc'))
     // No clipboard API and no document for the textarea fallback.
@@ -216,7 +237,7 @@ describe('useWorkerLive', () => {
   })
 
   it('drops stale responses', async () => {
-    const { iii, handlers } = fakeIii()
+    const { iii } = fakeIii()
     const resolvers: Array<(v: string) => void> = []
     const fetch = vi.fn(
       () =>
@@ -228,7 +249,7 @@ describe('useWorkerLive', () => {
       useWorkerLive({ iii, sources: ['t::on-x'], fetch, handlerId: 'h' }),
     )
     await act(async () => {
-      handlers.get('h')?.({})
+      hook.current.refresh()
     })
     expect(resolvers).toHaveLength(2)
     await act(async () => {

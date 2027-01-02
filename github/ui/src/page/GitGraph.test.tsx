@@ -22,7 +22,8 @@ vi.mock('@iii-dev/console-ui', () => {
   }
 })
 vi.mock('@iii-dev/console-ui/format', () => ({ formatRelative: () => '' }))
-vi.mock('@iii-dev/console-ui/hooks', () => ({
+vi.mock('@iii-dev/console-ui/hooks', async (original) => ({
+  ...(await original<typeof import('@iii-dev/console-ui/hooks')>()),
   useContainerNarrow: () => ({ ref: { current: null }, narrow: false }),
 }))
 vi.mock('./result-views', () => ({ ResultView: () => null }))

@@ -5,14 +5,9 @@
  * its own asset: ../styles.css ships as a `style` asset, memory/styles.css —
  * the console mounts and link-swaps it, styles-before-scripts on boot.
  *
- * `setup(host)` registers one contribution:
- * - src/page/ — the `memory` page: banks in a navigation rail, the
- *   selected bank's workspace (always-injected markdown rules, memories with
- *   pin/edit/tombstone in place, a schematic graph, and a turn-preview dry
- *   run) behind one segmented control; a drill-in flow when the pane is
- *   narrow. Everything re-reads live off `memory::on-item-changed` /
- *   `memory::on-bank-changed` (re-read on tab focus while the observers are
- *   unavailable).
+ * `setup(host)` registers the palette and the page. The page body loads
+ * from memory/page-body.js on first open.
+ * The palette can search banks and memories immediately.
  *
  * The page declares its configuration id so the Console adds the standard
  * settings action. Its purpose-built form ships with the Console's shared
@@ -23,7 +18,8 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { MemoryPage } from './src/page'
+import { pageFromModule } from '@iii-dev/console-ui/page-from-module'
+import { Brain } from '@iii-workers/icons'
 import { registerMemoryPalette } from './src/page/palette'
 
 export default function setup(host: Host) {
@@ -31,7 +27,13 @@ export default function setup(host: Host) {
     id: 'memory',
     title: 'memory',
     configurationId: 'memory',
-    render: (props) => <MemoryPage host={host} {...props} />,
+    resumable: true,
+    render: pageFromModule<typeof import('./page-body')>(host, 'memory/page-body.js', {
+      title: 'Memory',
+      icon: <Brain size={16} />,
+      className: 'mem-ui-shell',
+      description: 'Banks of rules and memories, injected per turn',
+    }),
   })
   registerMemoryPalette(host)
 }

@@ -324,6 +324,9 @@ const releases: ControlPlaneRelease[] = [
 ]
 export const controlPlaneFixture: ControlPlaneData = {
   scope: 'all',
+  fresh: true,
+  updating: false,
+  assumptionsFresh: true,
   as_of: iso(0),
   sourceHash: 'fixture',
   median_decision_wait_ms: 90 * 60_000,

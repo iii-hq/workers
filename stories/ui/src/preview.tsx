@@ -88,6 +88,7 @@ export function StoryFrame({ previewUrl, story, args, globals, title }: StoryFra
       ) : null}
       <iframe
         className="stories-frame__iframe"
+        data-unmount-when-left=""
         data-ready={ready ? 'true' : undefined}
         ref={frame}
         sandbox="allow-scripts allow-same-origin"

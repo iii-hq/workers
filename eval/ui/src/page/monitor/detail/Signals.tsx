@@ -148,12 +148,16 @@ export function Signals({
     if (holder) setFlash({ fingerprint: holder.fingerprint, n: jump.n })
   }, [jump, snapshot])
 
+  const scrolled = useRef(0)
   useEffect(() => {
     if (!flash) return
     const target = Array.from(section.current?.querySelectorAll<HTMLElement>('[data-fingerprint]') ?? []).find(
       (element) => element.dataset.fingerprint === flash.fingerprint,
     )
-    scrollToElement(target)
+    if (scrolled.current !== flash.n) {
+      scrolled.current = flash.n
+      scrollToElement(target)
+    }
     const timer = window.setTimeout(() => setFlash(null), 1800)
     return () => window.clearTimeout(timer)
   }, [flash])

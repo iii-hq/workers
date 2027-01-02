@@ -9,7 +9,7 @@
 
 import type { ExtensionIii, Host } from '@iii-dev/console-ui'
 import { useEffect, useSyncExternalStore } from 'react'
-import { z } from 'zod'
+import * as z from 'zod'
 import {
   BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID,
   BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID,

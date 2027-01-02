@@ -54,13 +54,13 @@ func TestNativeEventKindsAreDocumented(t *testing.T) {
 		t.Fatalf("README native kinds = %v, the worker emits %v", documented, emitted)
 	}
 	t.Run("the ADE session list observes emitted kinds", func(t *testing.T) {
-		page, err := os.ReadFile("ui/src/page.tsx")
+		page, err := os.ReadFile("ui/src/use-session-list.ts")
 		if err != nil {
 			t.Fatal(err)
 		}
 		match := regexp.MustCompile(`const SESSION_LIST_KINDS = \[([^\]]*)\]`).FindSubmatch(page)
 		if match == nil {
-			t.Fatal("ui/src/page.tsx has no SESSION_LIST_KINDS")
+			t.Fatal("ui/src/use-session-list.ts has no SESSION_LIST_KINDS")
 		}
 		known := map[string]bool{}
 		for _, kind := range emitted {

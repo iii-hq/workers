@@ -200,6 +200,7 @@ function RuntimeRow({
               <button
                 type="button"
                 className="cr-page-linkish"
+                disabled={busy}
                 onClick={() => onInvoke(fn)}
                 title={`call ${fn} over the bus with a JSON payload`}
               >
@@ -214,6 +215,7 @@ function RuntimeRow({
 }
 
 export function FleetRail({
+  fresh,
   host,
   sandboxes,
   runtimes,
@@ -226,6 +228,7 @@ export function FleetRail({
   onSelect,
   onRefresh,
 }: {
+  fresh: boolean
   host: Host
   sandboxes: SandboxSummary[]
   runtimes: RuntimeInfo[]
@@ -309,7 +312,7 @@ export function FleetRail({
                 runtime={runtime}
                 onInvoke={setInvokeFn}
                 onTeardown={teardown}
-                busy={teardownBusy}
+                busy={!fresh || teardownBusy}
               />
             ))}
             {teardownError ? (
@@ -345,6 +348,7 @@ export function FleetRail({
       ) : null}
 
       <InvokeDialog
+        key={invokeFn}
         host={host}
         functionId={invokeFn}
         onClose={() => setInvokeFn(null)}

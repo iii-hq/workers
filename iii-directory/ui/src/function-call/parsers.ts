@@ -15,7 +15,7 @@
  * and the console's generic JSON card is the right rendering for a delete
  * confirmation.
  */
-import { z } from 'zod'
+import * as z from 'zod'
 import { unwrapEnvelope } from '../lib/envelope'
 
 export const DIRECTORY_FUNCTION_IDS = [

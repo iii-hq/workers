@@ -7,6 +7,7 @@ import { isChangedSinceVisit, type MatchContext } from './filters'
 import { BulkBar, type Field } from './list/bulk-bar'
 import { fold } from './list/labels-picker'
 import { ListRow, type RowPlan } from './list/list-row'
+import { useBoardFresh } from './live-board'
 import {
   type AgentProfile,
   api,
@@ -23,6 +24,7 @@ import { OptionMenu } from './ui/option-menu'
 
 export type TicketListProps = {
   host: Host
+  allTickets: TicketSummary[]
   tickets: TicketSummary[] // already filtered by the board, any order
   columns: Column[] // board columns in order (id, label)
   priorities: string[] // configured order, e.g. ['low','medium','high','urgent']
@@ -88,6 +90,7 @@ function compareTickets(a: TicketSummary, b: TicketSummary, by: SortBy, prioriti
  */
 export function TicketList({
   host,
+  allTickets,
   tickets,
   columns,
   priorities,
@@ -106,14 +109,12 @@ export function TicketList({
   onError,
   onAdd,
 }: TicketListProps) {
+  const fresh = useBoardFresh()
   const [sort, setSort] = useState<Sort>({ by: 'priority', dir: 1 })
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
   // What the last bulk action left out, in words. Gone with the next action or an empty selection.
   const [note, setNote] = useState<Note | null>(null)
-  // Every live ticket on the board: a parent can sit outside the filtered view, and its key is still wanted.
-  const [pool, setPool] = useState<TicketSummary[]>([])
-  const asked = useRef(new Set<string>())
   // Synchronous twin of `busy`: two events in the same tick both see the state as idle.
   const inFlight = useRef(false)
   const { confirm, dialog } = useConfirm()
@@ -123,23 +124,16 @@ export function TicketList({
 
   // Drop ids the board no longer shows (deleted, or filtered out).
   useEffect(() => {
+    if (!fresh) return
     setSelected((prev) => {
       const live = new Set(tickets.map((ticket) => ticket.id))
       const next = new Set([...prev].filter((id) => live.has(id)))
       return next.size === prev.size ? prev : next
     })
-  }, [tickets])
+  }, [tickets, fresh])
 
-  // Best effort: without the board the picker offers what the view shows, and the server still validates.
-  const loadPool = useCallback(() => {
-    api
-      .board(host.iii)
-      .then((board) => setPool(board.columns.flatMap((column) => column.tickets)))
-      .catch(() => undefined)
-  }, [host.iii])
-
-  // The view wins over the pool: it is the fresher copy.
-  const known = useMemo(() => new Map([...pool, ...tickets].map((ticket) => [ticket.id, ticket])), [pool, tickets])
+  // A parent can sit outside the filtered view.
+  const known = useMemo(() => new Map(allTickets.map((ticket) => [ticket.id, ticket])), [allTickets])
   // Ids that have live subtasks: they cannot become one.
   const parents = useMemo(
     () => new Set([...known.values()].flatMap((t) => (t.parent_id && !t.deleted_at ? [t.parent_id] : []))),
@@ -151,15 +145,6 @@ export function TicketList({
     [subtasks, tickets, doneStatus, canceledStatus],
   )
   const releaseNames = useMemo(() => new Map(releases.map((release) => [release.id, release.name])), [releases])
-
-  // A child whose parent is not in the view needs the board to say "Subtask of KEY"; ask once per parent.
-  useEffect(() => {
-    const loose = tickets.flatMap((t) =>
-      t.parent_id && !known.has(t.parent_id) && !asked.current.has(t.parent_id) ? [t.parent_id] : [],
-    )
-    for (const id of loose) asked.current.add(id)
-    if (loose.length > 0) loadPool()
-  }, [tickets, known, loadPool])
 
   const groups = useMemo(
     () =>
@@ -204,7 +189,7 @@ export function TicketList({
     setNote(null)
     if (jobs.length === 0) return new Set()
     // One batch at a time. The bar is disabled meanwhile, but Enter in the label search is not.
-    if (inFlight.current) return new Set(jobs.map((job) => job.key))
+    if (!fresh || inFlight.current) return new Set(jobs.map((job) => job.key))
     inFlight.current = true
     setBusy(true)
     try {
@@ -316,7 +301,7 @@ export function TicketList({
     // Tickets that left the view while the dialog was open (filter changed, deleted elsewhere) are not what was confirmed.
     const stillPicked = new Set(pickedRef.current.map((ticket) => ticket.id))
     const doomed = picked.filter((ticket) => stillPicked.has(ticket.id))
-    const failed = await run(
+    const failed = await runRef.current(
       doomed.map((ticket) => ({
         key: ticket.key,
         call: () => api.remove(host.iii, { id: ticket.key, actor: 'user' }),
@@ -395,7 +380,7 @@ export function TicketList({
               <span className="kb-list__group-count">{rows.length}</span>
               <span className="kb-list__spacer" />
               {onAdd ? (
-                <IconAction label={`New ticket in ${column.label}`} onClick={() => onAdd(column.id)} size="icon-xs">
+                <IconAction disabled={!fresh} label={`New ticket in ${column.label}`} onClick={() => onAdd(column.id)} size="icon-xs">
                   <Plus size={16} />
                 </IconAction>
               ) : null}
@@ -404,7 +389,7 @@ export function TicketList({
               {rows.map((ticket) => (
                 <ListRow
                   agents={agents}
-                  busy={busy}
+                  busy={!fresh || busy}
                   canceledStatus={canceledStatus}
                   changed={isChangedSinceVisit(ticket, ctx)}
                   columns={columns}
@@ -428,7 +413,7 @@ export function TicketList({
       {picked.length > 0 ? (
         <BulkBar
           agents={agents}
-          busy={busy}
+          busy={!fresh || busy}
           canceledStatus={canceledStatus}
           columns={columns}
           doneStatus={doneStatus}
@@ -439,7 +424,6 @@ export function TicketList({
           onFacet={setFacet}
           onField={setField}
           onLabel={setLabel}
-          onOpenParents={loadPool}
           onParent={(parent) => void setParent(parent)}
           parents={parents}
           picked={picked}

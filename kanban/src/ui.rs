@@ -1,10 +1,11 @@
 //! Injectable console UI for the kanban worker (authoring SOP:
 //! `workers/docs/sops/injectable-console-ui.md`).
 //!
-//! Two assets, built from `ui/` by esbuild and embedded at compile time:
+//! Three assets, built from `ui/` by esbuild and embedded at compile time:
 //! `kanban/page.js` (a `script` asset of `ade::ui::asset`) registers the
 //! board page, the ticket page, the configuration form, the function-call
-//! renderers and the observer renderer; `kanban/styles.css` (a `style` asset)
+//! renderers and the observer renderer. `kanban/page-body.js` loads when a
+//! page opens. `kanban/styles.css` (a `style` asset)
 //! is the stylesheet, every rule scoped
 //! under `[data-iii-ui="kanban"]`. Set `III_KANBAN_UI_WATCH=1` for hot reload
 //! from `ui/dist` during development.
@@ -15,13 +16,17 @@ use iii_console_ui::ConsoleUi;
 use iii_sdk::IIIClient;
 
 pub const PAGE_PATH: &str = "kanban/page.js";
+pub const PAGE_BODY_PATH: &str = "kanban/page-body.js";
 pub const STYLES_PATH: &str = "kanban/styles.css";
 
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
+const PAGE_BODY_JS: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page-body.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 
 fn console_ui() -> ConsoleUi {
     ConsoleUi::new("kanban")
+        .module(PAGE_BODY_PATH, PAGE_BODY_JS)
         .script(PAGE_PATH, PAGE_JS)
         .style(STYLES_PATH, STYLES_CSS)
 }
@@ -34,6 +39,12 @@ pub fn register(iii: &Arc<IIIClient>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_loads_its_body_from_the_module_asset() {
+        assert!(PAGE_BODY_JS.contains("export"));
+        assert!(PAGE_JS.contains(PAGE_BODY_PATH));
+    }
 
     #[test]
     fn ui_builder_accepts_the_assets() {
@@ -63,6 +74,7 @@ mod tests {
     fn embedded_page_does_not_bundle_react() {
         assert!(
             !PAGE_JS.contains("ReactCurrentDispatcher")
+                && !PAGE_BODY_JS.contains("ReactCurrentDispatcher")
                 && !PAGE_JS.contains("__SECRET_INTERNALS_DO_NOT_USE"),
             "built page.js must use the console's React runtime"
         );

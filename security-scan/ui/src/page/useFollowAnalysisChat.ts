@@ -29,6 +29,7 @@ export function useFollowAnalysisChat(
   onFollowedRef.current = onFollowed
 
   useEffect(() => {
+    let active = true
     const offHandler = host.iii.on<{ session_id?: string; title?: string }>(FOLLOW_FN, async (event) => {
       const runId = followRunIdRef.current
       if (
@@ -42,11 +43,13 @@ export function useFollowAnalysisChat(
       }
       if (!runId || !isSecurityAnalysisSession(event) || !event.session_id) return
       if ((await analysisConversationRunId(host, event.session_id)) !== runId) return
+      if (!active || runId !== followRunIdRef.current) return
       if (!openAnalysisConversation(host, event.session_id)) return
       onFollowedRef.current()
     })
     const offObserver = host.iii.observe('session::on-created', `${FOLLOW_FN}::${host.iii.browserId}`)
     return () => {
+      active = false
       offObserver()
       offHandler()
     }

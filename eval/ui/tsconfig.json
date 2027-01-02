@@ -3,5 +3,5 @@
   "compilerOptions": {
     "allowSyntheticDefaultImports": true
   },
-  "include": ["page.tsx", "src/**/*.ts", "src/**/*.tsx"]
+  "include": ["page.tsx", "page-body.tsx", "src/**/*.ts", "src/**/*.tsx"]
 }

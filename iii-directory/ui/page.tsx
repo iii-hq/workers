@@ -18,10 +18,11 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { pageFromModule } from '@iii-dev/console-ui/page-from-module'
+import { Library as LibraryIcon } from '@iii-workers/icons'
 import { createProfileOptionsControl } from './src/composer/profile-options'
 import { DirectoryConfigForm } from './src/configuration'
 import { createDirectoryCallRenderer } from './src/function-call'
-import { DirectoryPage } from './src/page'
 import { registerDirectoryPalette } from './src/page/palette'
 import { PAGE_TITLE } from './src/page/title'
 import { createSearchCallRenderer } from './src/search/search-card'
@@ -42,7 +43,13 @@ export default function setup(host: Host) {
     id: 'directory',
     title: PAGE_TITLE,
     configurationId: 'iii-directory',
-    render: (props) => <DirectoryPage host={host} {...props} />,
+    resumable: true,
+    render: pageFromModule<typeof import('./page-body')>(host, 'iii-directory/page-body.js', {
+      title: PAGE_TITLE,
+      icon: <LibraryIcon />,
+      className: 'dir-shell',
+      description: 'Agent profiles, the skills they read, and kits that install both',
+    }),
   })
 
   registerDirectoryPalette(host)

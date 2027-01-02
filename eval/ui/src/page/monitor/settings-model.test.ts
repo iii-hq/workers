@@ -17,6 +17,7 @@ import {
   isDirty,
   lastWeekLine,
   limitRows,
+  mergeDraft,
   modelKey,
   modelPriceHint,
   notReportedLine,
@@ -68,6 +69,24 @@ const config = (patch: Partial<MonitorConfig> = {}): MonitorConfig => ({
   revision: 'r1',
   updated_at: 1,
   ...patch,
+})
+
+describe('mergeDraft', () => {
+  it('keeps the typed cap and follows saved observation and model changes', () => {
+    const base = draftFromConfig(config())
+    const saved = draftFromConfig(config({ enabled: false, model: { provider: 'p', model: 'new' } }))
+    expect(mergeDraft(base, { ...base, costCap: '2.50' }, saved)).toEqual({
+      draft: { ...saved, costCap: '2.50' },
+      conflicts: [],
+    })
+  })
+
+  it('names overlapping edits and keeps the draft for review', () => {
+    const base = draftFromConfig(config())
+    const draft = { ...base, costCap: '12', codeDirectory: '/repo' }
+    const saved = { ...base, costCap: '15', codeDirectory: '/repo' }
+    expect(mergeDraft(base, draft, saved)).toEqual({ draft, conflicts: ['Daily cost cap'] })
+  })
 })
 
 describe('buildCatalog', () => {

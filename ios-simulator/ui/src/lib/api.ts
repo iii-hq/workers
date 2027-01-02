@@ -106,11 +106,12 @@ export class SimApi {
   key = (udid: string, keys: string[]) => this.call('key', { udid, keys })
 
   /** A whole media file, read in 8 MiB slices, as a blob URL. */
-  async mediaUrl(item: Media): Promise<string> {
+  async mediaUrl(item: Media, signal: AbortSignal): Promise<string> {
     const parts: BlobPart[] = []
     let offset = 0
     for (;;) {
       const slice = await this.call<{ data: string; eof: boolean }>('media::read', { name: item.name, offset }, 60_000)
+      signal.throwIfAborted()
       const bytes = Uint8Array.from(atob(slice.data), (c) => c.charCodeAt(0))
       parts.push(bytes)
       offset += bytes.length

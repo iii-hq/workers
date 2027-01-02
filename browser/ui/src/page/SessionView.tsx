@@ -44,7 +44,7 @@ import {
   X,
 } from '@iii-workers/icons'
 import type { RefObject } from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   BROWSER_ON_NAVIGATED_FUNCTION_ID,
   BROWSER_ON_PICKED_FUNCTION_ID,
@@ -110,7 +110,7 @@ import {
 import { DoctorDialog } from './DoctorDialog'
 import { DownloadsPanel, useDownloadCount } from './DownloadsPanel'
 import { FindBar, type FindState } from './FindBar'
-import { HandoffBar } from './HandoffBar'
+import type { HandoffBar } from './HandoffBar'
 import { HistoryPanel } from './HistoryPanel'
 import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
@@ -188,6 +188,8 @@ const PANE_LABELS: Record<DevtoolsPane, string> = {
 }
 
 interface SessionViewProps {
+  HandoffBar: typeof HandoffBar
+  updating: boolean
   /** Opens the saved-sets dialog (page-level; works without a tab). */
   onOpenSavedSets?: (key?: string | null) => void
   host: Host
@@ -207,6 +209,8 @@ interface SessionViewProps {
 }
 
 export function SessionView({
+  HandoffBar,
+  updating,
   host,
   onOpenSavedSets,
   session,
@@ -311,6 +315,7 @@ export function SessionView({
   const shownUrl = session.url === 'about:blank' ? '' : session.url
   const [urlDraft, setUrlDraft] = useState(shownUrl)
   const urlFocusedRef = useRef(false)
+  const editingUrl = useRef(false)
   // Mirrors urlFocusedRef for rendering: unfocused, the bar shows the url
   // the way Chrome does (no scheme, host in full ink, the rest dimmed).
   const [urlFocused, setUrlFocused] = useState(false)
@@ -322,12 +327,13 @@ export function SessionView({
     if (lastSessionUrlRef.current === shownUrl) return
     lastSessionUrlRef.current = shownUrl
     pendingUrlRef.current = null
-    if (!urlFocusedRef.current) setUrlDraft(shownUrl)
+    if (!urlFocusedRef.current && !editingUrl.current) setUrlDraft(shownUrl)
   }, [shownUrl])
 
   const submitUrl = useCallback(() => {
     const url = toUrlOrSearch(urlDraft)
     if (!url) return
+    editingUrl.current = false
     setUrlDraft(url)
     pendingUrlRef.current = url
     void runLoad(async () => {
@@ -337,7 +343,7 @@ export function SessionView({
         // The url was a file: the tab stayed on its page, so the bar goes
         // back to that page and the file shows in the downloads pane.
         pendingUrlRef.current = null
-        if (!urlFocusedRef.current) setUrlDraft(lastSessionUrlRef.current)
+        if (!urlFocusedRef.current && !editingUrl.current) setUrlDraft(lastSessionUrlRef.current)
         showDownloads()
         if (result.error) throw new Error(`download blocked: ${result.error}`)
         return
@@ -1033,9 +1039,23 @@ export function SessionView({
 
   // A download that begins from a link in the page shows the same way.
   const downloadCount = useDownloadCount(host, sessionId, enabled, showDownloads)
-  const [confirmingClear, setConfirmingClear] = useState(false)
+  const [clearRequest, setClearRequest] = useState<{ url: string } | null>(null)
+  const askToClear = useCallback(() => {
+    if (!updating) setClearRequest({ url: session.url })
+  }, [updating, session.url])
+  const confirmation = !updating && clearRequest?.url === session.url ? clearRequest : null
+  if (clearRequest && !confirmation) setClearRequest(null)
+  const activeConfirmation = useRef(confirmation)
+  useLayoutEffect(() => {
+    activeConfirmation.current = confirmation
+    return () => {
+      activeConfirmation.current = null
+    }
+  }, [confirmation])
   const [showDoctor, setShowDoctor] = useState(false)
   const clearSiteData = useCallback(() => {
+    if (!confirmation || activeConfirmation.current !== confirmation) return
+    activeConfirmation.current = null
     void runAction(async () => {
       const cleared = await clearBrowserData(host.iii, sessionId)
       setActionError(
@@ -1045,7 +1065,7 @@ export function SessionView({
       )
       handleHistory('reload')
     })
-  }, [host, sessionId, runAction, handleHistory])
+  }, [host, sessionId, runAction, handleHistory, confirmation])
 
   const urlInputRef = useRef<HTMLInputElement>(null)
   // A new tab opens with the address bar focused, like a browser's.
@@ -1072,7 +1092,7 @@ export function SessionView({
       takeScreenshot,
       screenshotToChat,
       printToPdf,
-      clearSiteData: () => setConfirmingClear(true),
+      clearSiteData: askToClear,
       toggleDevtools,
       showDownloads,
       toggleDeviceToolbar,
@@ -1087,6 +1107,7 @@ export function SessionView({
     }
   }, [
     actionsRef,
+    askToClear,
     toggleAnnotate,
     sendAnnotations,
     downloadAnnotations,
@@ -1129,6 +1150,7 @@ export function SessionView({
         session.incognito && 'is-incognito',
         session.read_only && 'is-readonly',
       )}
+      inert={updating}
       aria-label={`browser tab ${sessionId}`}
     >
       <div className="br-ui-browser-frame">
@@ -1192,7 +1214,10 @@ export function SessionView({
               ref={urlInputRef}
               name="browser-url"
               value={urlDraft}
-              onChange={setUrlDraft}
+              onChange={(value) => {
+                editingUrl.current = true
+                setUrlDraft(value)
+              }}
               preserveCase
               placeholder={
                 session.incognito
@@ -1208,6 +1233,8 @@ export function SessionView({
               onBlur={() => {
                 urlFocusedRef.current = false
                 setUrlFocused(false)
+                if (updating || document.hidden) return
+                editingUrl.current = false
                 // Typing abandoned: fall back to where the tab really is (or
                 // to the address just submitted, while it loads).
                 setUrlDraft(pendingUrlRef.current ?? shownUrl)
@@ -1260,7 +1287,8 @@ export function SessionView({
           >
             <ExternalLink size={16} aria-hidden />
           </button>
-          <PageMenu
+          {!updating && <PageMenu
+            key={session.url}
             zoom={zoom}
             devtoolsOpen={devtoolsOpen}
             canSendToChat={typeof host.chat?.compose === 'function'}
@@ -1276,14 +1304,14 @@ export function SessionView({
               zoomReset: () => applyZoom('reset'),
               toggleDevtools,
               showDownloads,
-              clearSiteData: () => setConfirmingClear(true),
+              clearSiteData: askToClear,
               toggleDeviceToolbar,
               importCookies,
               copyCookies,
               showDiagnostics: () => setShowDoctor(true),
               openSavedSets: () => onOpenSavedSets?.(),
             }}
-          />
+          />}
           <button type="submit" className="br-ui-visually-hidden" tabIndex={-1}>
             navigate to address
           </button>
@@ -1314,8 +1342,8 @@ export function SessionView({
           />
         ) : null}
         <ConfirmDialog
-          open={confirmingClear}
-          onOpenChange={setConfirmingClear}
+          open={!!confirmation}
+          onOpenChange={(open) => { if (!open) setClearRequest(null) }}
           title="Clear cookies and site data?"
           description="Cookies and storage for the site this tab is on, plus the cache, are cleared and the page reloads. Other sites stay signed in. Settings has the button that clears everything."
           confirmLabel="Clear"

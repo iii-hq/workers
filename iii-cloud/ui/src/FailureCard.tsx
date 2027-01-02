@@ -17,8 +17,7 @@ import {
   activeSameKind,
   type Diagnosed,
   diagnosed,
-  failedStage,
-  failureWords,
+  failureTitle,
   fixingThis,
   lapse,
   missingVariable,
@@ -33,18 +32,11 @@ import { RetryDialog } from './RetryDialog'
 import type { Route } from './route'
 import type { Deploy, DiagnosisEvidence, DiagnosisView, Status, VariableNames } from './types'
 
+export { failureTitle } from './model'
+
 /** Why the agent's button is off, and what to do instead. */
 const NO_CHAT =
   'This console has no agent chat. Fix the cause in your files and push it, or tell your agent yourself in its own tool.'
-
-/** The failure in one plain sentence: the worker's title, else the stage and what happened there. */
-export function failureTitle(d: Deploy): string {
-  // A build names the worker it built ("The build of rbac-auth failed"), also on records stored before it did.
-  const worker = d.failure?.worker ?? d.error?.worker
-  if ((d.failure?.code ?? d.error?.code) === 'BUILD_FAILED' && worker) return `The build of ${worker} failed`
-  if (d.failure?.title) return d.failure.title
-  return `The deploy failed at ${failedStage(d)}${d.error ? `: ${failureWords(d.error)}` : ''}`
-}
 
 /**
  * The hint where the page offers the agent's fix: the sentences that send the person to fix and push by hand are

@@ -12,12 +12,12 @@ import { errorMessage } from '@iii-dev/console-ui/format'
 import { ChevronLeft, ChevronRight, CornerLeftUp, Link2, Plus, TriangleAlert, Unlink } from '@iii-workers/icons'
 import { useId, useMemo, useState } from 'react'
 import { statusStep } from './board-state'
+import { noteOwnWrite } from './page-state'
 import {
   type AgentProfile,
   api,
   type Brief,
   type Column,
-  noteOwnWrite,
   type ProjectView,
   priorityLabel,
   type ReleaseView,
@@ -189,7 +189,7 @@ export function DoneWarning({ host, ticket, columns, doneStatus, canceledStatus,
   const moveBack = () =>
     back &&
     onAct(async () => {
-      noteOwnWrite(await api.move(host.iii, { id: ticket.key, status: back.id, actor: 'user' }))
+      noteOwnWrite(await api.move(host.iii, { id: ticket.id, status: back.id, actor: 'user' }))
     })
 
   const closeAll = async () => {
@@ -201,7 +201,7 @@ export function DoneWarning({ host, ticket, columns, doneStatus, canceledStatus,
     if (!yes) return
     await onAct(() =>
       eachChild(open, async (child) => {
-        noteOwnWrite(await api.move(host.iii, { id: child.key, status: doneStatus, actor: 'user' }))
+        noteOwnWrite(await api.move(host.iii, { id: child.id, status: doneStatus, actor: 'user' }))
       }),
     )
   }
@@ -215,7 +215,7 @@ export function DoneWarning({ host, ticket, columns, doneStatus, canceledStatus,
     if (!yes) return
     await onAct(() =>
       eachChild(open, async (child) => {
-        noteOwnWrite(await api.update(host.iii, { id: child.key, parent: null, actor: 'user' }))
+        noteOwnWrite(await api.update(host.iii, { id: child.id, parent: null, actor: 'user' }))
       }),
     )
   }
@@ -325,7 +325,7 @@ export function SubtasksSection({
     return attachOrder(tickets, reasons).map((candidate) => {
       const reason = reasons.get(candidate.id)
       return {
-        value: candidate.key,
+        value: candidate.id,
         label: `${candidate.key}  ${candidate.title}`,
         description: reason ?? `${statusLabel(columns, candidate.status)} · ${priorityLabel(candidate.priority)}`,
         disabled: Boolean(reason),
@@ -335,12 +335,12 @@ export function SubtasksSection({
 
   const detach = (child: Brief) =>
     onAct(async () => {
-      noteOwnWrite(await api.update(host.iii, { id: child.key, parent: null, actor: 'user' }))
+      noteOwnWrite(await api.update(host.iii, { id: child.id, parent: null, actor: 'user' }))
     })
 
-  const attach = (key: string) =>
+  const attach = (id: string) =>
     onAct(async () => {
-      noteOwnWrite(await api.update(host.iii, { id: key, parent: ticket.key, actor: 'user' }))
+      noteOwnWrite(await api.update(host.iii, { id, parent: ticket.id, actor: 'user' }))
     })
 
   const create = async () => {
@@ -355,7 +355,7 @@ export function SubtasksSection({
       const plan = hasPlan ? await readPlan(host, projects, releases) : { projects, releases }
       const fields = subtaskDefaults(ticket, plan.projects, plan.releases, firstColumn?.id)
       const send = async (body: Record<string, unknown>) =>
-        noteOwnWrite(await api.create(host.iii, { title: next, ...body, actor: 'user' }))
+        noteOwnWrite(await api.create(host.iii, { title: next, ...body, parent: ticket.id, actor: 'user' }))
       if ('project' in prefill && !('project' in fields)) {
         const archived = plan.projects.find((project) => project.id === ticket.project_id)
         left.project = archived?.name ?? ticket.project_id ?? ''

@@ -54,6 +54,8 @@
 - `deleteObjects` counts a repeated key once against its limit of 1,000.
 - A worker bucket's provider may answer `cache_control` in `headObject`; copies and moves
   through the worker then keep it.
+- The explorer loads when you open Storage and keeps the bucket and folder lists while it
+  updates them after a workspace switch.
 
 ### Fixed
 

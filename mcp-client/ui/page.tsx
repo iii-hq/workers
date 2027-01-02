@@ -6,12 +6,18 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { McpServersPage } from './src/McpServersPage'
+import { pageFromModule } from '@iii-dev/console-ui/page-from-module'
+import { Plug } from '@iii-workers/icons'
 
 export default function setup(host: Host) {
   host.pages.register({
     id: 'mcp-client-servers',
     title: 'MCP client',
-    render: (props) => <McpServersPage host={host} {...props} />,
+    resumable: true,
+    render: pageFromModule<typeof import('./page-body')>(host, 'mcp-client/page-body.js', {
+      title: 'MCP client',
+      icon: <Plug size={16} />,
+      description: 'Tools from MCP servers, registered as iii functions',
+    }),
   })
 }

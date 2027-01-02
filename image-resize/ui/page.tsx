@@ -14,6 +14,7 @@ export default function setup(host: Host) {
   host.pages.register({
     id: 'image-resize',
     title: 'Image resize',
+    resumable: true,
     configurationId: 'image-resize',
     render: (props) => <ImageResizePage host={host} {...props} />,
   })

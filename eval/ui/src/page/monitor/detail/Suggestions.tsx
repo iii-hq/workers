@@ -31,7 +31,7 @@ import {
   MessageSquare,
 } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import { useEffect, useId, useState } from 'react'
+import { useId, useState } from 'react'
 import type { EvalApi } from '../../../api'
 import { briefMarkdown, entryLabel, planMarkdown } from '../../../model'
 import type {
@@ -66,6 +66,7 @@ import { CriterionBlock } from './ReviewCriterion'
 import { LifecycleMenu } from './ReviewStatus'
 import { VerdictDialog } from './ReviewVerdict'
 import { criterionSentence, linksOf, OUTCOME_LABEL, OUTCOME_TONE, runActive, statusSentence } from './review-model'
+import { useAfterMenuClose, useCanChangeAnalysis } from './shared'
 import { StartValidationDialog } from './StartValidation'
 import { ValidationProgress } from './StartValidationProgress'
 import { ValidationPanel } from './ValidationPanel'
@@ -237,6 +238,8 @@ function SuggestionCard({
   onOpenE2e?: () => void
 }) {
   const titleId = useId()
+  const afterMenuClose = useAfterMenuClose()
+  const canChange = useCanChangeAnalysis()
   const [attachOpen, setAttachOpen] = useState(false)
   const [startOpen, setStartOpen] = useState(false)
   const [verdictOpen, setVerdictOpen] = useState(false)
@@ -245,7 +248,11 @@ function SuggestionCard({
   const [error, setError] = useState<string | null>(null)
   // What a change answered shows at once; the analysis is read again behind it.
   const [review, setReview] = useState(stored)
-  useEffect(() => setReview(stored), [stored])
+  const [previous, setPrevious] = useState(stored)
+  if (stored !== previous) {
+    setPrevious(stored)
+    setReview(stored)
+  }
   const saved = (row: SuggestionReview) => {
     setReview(row)
     setError(null)
@@ -284,7 +291,7 @@ function SuggestionCard({
   const e2eActive = Boolean(run || links.length > 0 || review.criterion || review.verdict)
 
   const attach = terminal ? (
-    <Button variant="ghost" size={size} onClick={() => setAttachOpen(true)}>
+    <Button variant="ghost" size={size} disabled={!canChange} onClick={() => setAttachOpen(true)}>
       <FlaskConical size={16} aria-hidden="true" />
       {links.length > 0 ? 'Replace E2E runs' : 'Attach E2E runs'}
     </Button>
@@ -294,7 +301,7 @@ function SuggestionCard({
       variant="pill"
       size={size}
       className="eval-ui-rv-validate"
-      disabled={running}
+      disabled={!canChange || running}
       title={running ? 'A validation of this suggestion is in progress' : undefined}
       onClick={() => setStartOpen(true)}
     >
@@ -316,20 +323,20 @@ function SuggestionCard({
           Copy implementation brief
         </DropdownMenuItem>
         {onDraft && codeRoot ? (
-          <DropdownMenuItem onSelect={draft}>
+          <DropdownMenuItem disabled={!canChange} onSelect={draft}>
             <MessageSquare size={16} aria-hidden="true" />
             Draft in chat
           </DropdownMenuItem>
         ) : null}
         {terminal ? <DropdownMenuSeparator /> : null}
         {terminal ? (
-          <DropdownMenuItem disabled={running} onSelect={() => window.setTimeout(() => setStartOpen(true), 0)}>
+          <DropdownMenuItem disabled={!canChange || running} onSelect={afterMenuClose(() => setStartOpen(true))}>
             <FlaskConical size={16} aria-hidden="true" />
             Validate in E2E
           </DropdownMenuItem>
         ) : null}
         {terminal ? (
-          <DropdownMenuItem onSelect={() => window.setTimeout(() => setAttachOpen(true), 0)}>
+          <DropdownMenuItem disabled={!canChange} onSelect={afterMenuClose(() => setAttachOpen(true))}>
             <FlaskConical size={16} aria-hidden="true" />
             {links.length > 0 ? 'Replace E2E runs' : 'Attach E2E runs'}
           </DropdownMenuItem>
@@ -364,7 +371,7 @@ function SuggestionCard({
         ) : (
           <div className="eval-ui-ad-card-actions">
             <CopyBriefButton brief={brief} narrow={narrow} />
-            {onDraft ? <DraftButton disabled={!codeRoot} narrow={narrow} onClick={draft} /> : null}
+            {onDraft ? <DraftButton disabled={!canChange || !codeRoot} narrow={narrow} onClick={draft} /> : null}
           </div>
         )}
       </div>

@@ -187,6 +187,7 @@ export function useLiveFrames(
       } catch (e) {
         // Screencast unavailable (permission refused, driver down): one
         // screenshot so the viewport is not blank, and surface why.
+        if (cancelled) return
         const shot = await takeScreenshot(host.iii, sessionId).catch(() => null)
         if (cancelled) return
         if (shot?.dataUrl) {

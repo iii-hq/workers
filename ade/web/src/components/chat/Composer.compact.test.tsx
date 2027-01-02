@@ -26,7 +26,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function render(compact: boolean) {
+async function render(compact: boolean, initialText?: string) {
   await act(async () =>
     root?.render(
       <Composer
@@ -39,6 +39,7 @@ async function render(compact: boolean) {
         onPermissionModeChange={vi.fn()}
         onSubmit={vi.fn()}
         compact={compact}
+        initialText={initialText}
       />,
     ),
   )
@@ -78,4 +79,13 @@ describe('the compact composer on a phone', () => {
     expect(document.querySelector('[data-composer-compact]')).toBeNull()
     expect(button('Attach files')).toBeUndefined()
   })
+})
+
+it('stays empty after a send when the phone is turned', async () => {
+  await render(true, 'A saved draft')
+  expect(document.body.textContent).toContain('A saved draft')
+  await act(async () => button('send message')?.click())
+  expect(document.body.textContent).not.toContain('A saved draft')
+  await render(false, 'A saved draft')
+  expect(document.body.textContent).not.toContain('A saved draft')
 })

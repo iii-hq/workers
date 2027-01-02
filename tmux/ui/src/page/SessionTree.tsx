@@ -24,6 +24,7 @@ import {
 const MAX_PORT_CHIPS = 2
 
 export interface SessionTreeProps {
+  fresh: boolean
   rows: SessionRow[]
   narrow: boolean
   /** Key of the sub-agent whose transcript the page shows. */
@@ -47,12 +48,14 @@ function activateOnKey(event: KeyboardEvent<HTMLElement>, run: () => void) {
 }
 
 function RowAction({
+  disabled,
   label,
   tone,
   pointer,
   onClick,
   children,
 }: {
+  disabled: boolean
   label: string
   tone?: 'alert'
   pointer?: 'fine'
@@ -62,6 +65,7 @@ function RowAction({
   return (
     <button
       type="button"
+      disabled={disabled}
       className={uiClasses.treeItemAction}
       aria-label={label}
       title={label}
@@ -226,6 +230,7 @@ function SubagentItem({
 }
 
 export function SessionTree({
+  fresh,
   rows,
   narrow,
   onSelectSession,
@@ -259,11 +264,12 @@ export function SessionTree({
               className={uiClasses.treeItem}
               role="button"
               aria-current={row.current ? 'true' : undefined}
-              tabIndex={0}
+              tabIndex={fresh ? 0 : -1}
               style={{ '--iii-ui-tree-depth': 0 } as CSSProperties}
               title={`${row.session.name} · ${row.session.windows.length} window${row.session.windows.length === 1 ? '' : 's'}`}
-              onClick={() => onSelectSession(row)}
-              onKeyDown={(event) => activateOnKey(event, () => onSelectSession(row))}
+              aria-disabled={!fresh}
+              onClick={() => fresh && onSelectSession(row)}
+              onKeyDown={(event) => fresh && activateOnKey(event, () => onSelectSession(row))}
             >
               <span className={uiClasses.treeItemIcon} data-color="teal">
                 <SquareTerminal aria-hidden />
@@ -284,13 +290,13 @@ export function SessionTree({
               <span className={uiClasses.treeItemTrailing}>
                 <SessionMeta row={row} />
                 <span className={uiClasses.treeItemActions}>
-                  <RowAction label={`New window in ${row.session.name}`} onClick={() => onNewWindow(row)}>
+                  <RowAction disabled={!fresh} label={`New window in ${row.session.name}`} onClick={() => onNewWindow(row)}>
                     <Plus aria-hidden />
                   </RowAction>
-                  <RowAction label={`Rename ${row.session.name}`} pointer="fine" onClick={() => onRenameSession(row)}>
+                  <RowAction disabled={!fresh} label={`Rename ${row.session.name}`} pointer="fine" onClick={() => onRenameSession(row)}>
                     <Pencil aria-hidden />
                   </RowAction>
-                  <RowAction label={`Kill session ${row.session.name}`} tone="alert" onClick={() => onKillSession(row)}>
+                  <RowAction disabled={!fresh} label={`Kill session ${row.session.name}`} tone="alert" onClick={() => onKillSession(row)}>
                     <Trash2 aria-hidden />
                   </RowAction>
                 </span>
@@ -304,11 +310,12 @@ export function SessionTree({
                       className={uiClasses.treeItem}
                       role="button"
                       aria-current={row.current && windowRow.active ? 'true' : undefined}
-                      tabIndex={0}
+                      tabIndex={fresh ? 0 : -1}
                       style={{ '--iii-ui-tree-depth': 1 } as CSSProperties}
                       title={windowTitle(windowRow)}
-                      onClick={() => onSelectWindow(row, windowRow)}
-                      onKeyDown={(event) => activateOnKey(event, () => onSelectWindow(row, windowRow))}
+                      aria-disabled={!fresh}
+                      onClick={() => fresh && onSelectWindow(row, windowRow)}
+                      onKeyDown={(event) => fresh && activateOnKey(event, () => onSelectWindow(row, windowRow))}
                     >
                       <span className={uiClasses.treeItemIcon}>
                         <AppWindow aria-hidden />
@@ -330,6 +337,7 @@ export function SessionTree({
                         <WindowBadges row={windowRow} />
                         <span className={uiClasses.treeItemActions}>
                           <RowAction
+                            disabled={!fresh}
                             label={`Rename window ${windowRow.label}`}
                             pointer="fine"
                             onClick={() => onRenameWindow(row, windowRow)}
@@ -337,6 +345,7 @@ export function SessionTree({
                             <Pencil aria-hidden />
                           </RowAction>
                           <RowAction
+                            disabled={!fresh}
                             label={`Kill window ${windowRow.label}`}
                             tone="alert"
                             onClick={() => onKillWindow(row, windowRow)}

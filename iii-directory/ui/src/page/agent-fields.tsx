@@ -32,6 +32,7 @@ import {
 } from '@iii-dev/console-ui'
 import { AGENT_SYMBOL_OPTIONS, AgentSymbol } from '@iii-dev/console-ui/agent-symbol'
 import { copyText } from '@iii-dev/console-ui/format'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
 import {
   Check,
   ChevronDown,
@@ -60,13 +61,6 @@ import {
 } from './frontmatter'
 import { countLabel } from './library-model'
 
-/** The mark for an avatar token (`agent`, `code`, …): the shared agent
- * symbol the composer, the chat and the sidebar render for the same token.
- * An unknown or empty token shows the spark. */
-export function TokenIcon({ token, className }: { token: string; className?: string }) {
-  return <AgentSymbol icon={token} className={className} />
-}
-
 interface PickItem {
   id: string
   label: string
@@ -78,37 +72,28 @@ interface CatalogState<T> {
   error: boolean
 }
 
-/** Last catalog per host + fetcher: reopening an agent paints at once from
- * it (no skeleton, no reveal) while a fresh copy loads behind. */
-const catalogCache = new WeakMap<Host, Map<unknown, unknown[]>>()
-
-/** Load a catalog (skills, functions, models, agents) for the form, seeded from the per-host cache. */
-function useCatalog<T>(host: Host, fetch: (host: Host) => Promise<T[]>): CatalogState<T> {
-  const [items, setItems] = useState<T[] | null>(() => (catalogCache.get(host)?.get(fetch) as T[] | undefined) ?? null)
-  const [error, setError] = useState(false)
-
+export function useCatalog<T>(
+  host: Host,
+  name: string,
+  /** The events after which the list is another one. */
+  sources: readonly string[],
+  fetch: (host: Host) => Promise<T[]>,
+): CatalogState<T> {
+  const { data, error, refresh } = useWorkerLive({
+    iii: host.iii,
+    handlerId: `iii::iii-directory-ui::picker-${name}`,
+    sources,
+    remember: ['directory::agent-picker', name],
+    fetch: () => fetch(host),
+  })
+  // A refused read is only asked again after the next event: also when the
+  // person comes back to the window.
   useEffect(() => {
-    let cancelled = false
-    setError(false)
-    fetch(host)
-      .then((next) => {
-        let byFetch = catalogCache.get(host)
-        if (!byFetch) {
-          byFetch = new Map()
-          catalogCache.set(host, byFetch)
-        }
-        byFetch.set(fetch, next)
-        if (!cancelled) setItems(next)
-      })
-      .catch(() => {
-        if (!cancelled) setError(true)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [host, fetch])
-
-  return { items, error }
+    if (!error) return
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [error, refresh])
+  return { items: data, error: !!error }
 }
 
 /** The skill catalog for the skills picker. */
@@ -155,7 +140,11 @@ interface AgentCatalogRow {
 
 /** The agent catalog for "Based on". */
 const fetchAgents = (host: Host): Promise<AgentCatalogRow[]> =>
-  host.iii.call<{ agents?: AgentCatalogRow[] }>('directory::agents::list').then((out) => out.agents ?? [])
+  host.iii.call<{ agents?: AgentCatalogRow[] }>('directory::agents::list').then((out) =>
+    (out.agents ?? []).map(({ id, name, description, icon, builtin, inheritance_error }) => ({
+      id, name, description, icon, builtin, inheritance_error,
+    })),
+  )
 
 interface CatalogModelRow {
   id?: unknown
@@ -387,9 +376,11 @@ function EditIdentityDialog({
   const [draftDescription, setDraftDescription] = useState(description)
   const fieldId = useId()
   const nameRef = useRef<HTMLInputElement | null>(null)
-  // Every opening starts from what the page shows now.
+  const wasOpen = useRef(false)
   useEffect(() => {
-    if (!open) return
+    const opening = open && !wasOpen.current
+    wasOpen.current = open
+    if (!opening) return
     setDraftName(name)
     setDraftDescription(description)
   }, [open, name, description])
@@ -1222,10 +1213,10 @@ export function AgentForm(ctx: FormContext) {
   const icon = readFrontmatterField(draft, ['icon']).value.trim()
   const hidden = readFrontmatterField(draft, ['hidden']).value.trim() === 'true'
   const composerPlaceholder = readFrontmatterField(draft, ['composer_placeholder']).value
-  const skillCatalog = useCatalog(host, fetchSkills)
-  const functionCatalog = useCatalog(host, fetchFunctions)
-  const modelCatalog = useCatalog(host, fetchModels)
-  const agentCatalog = useCatalog(host, fetchAgents)
+  const skillCatalog = useCatalog(host, 'skills', ['directory::skills::on-change'], fetchSkills)
+  const functionCatalog = useCatalog(host, 'functions', ['engine::on-functions-changed'], fetchFunctions)
+  const modelCatalog = useCatalog(host, 'models', ['router::models::on-changed'], fetchModels)
+  const agentCatalog = useCatalog(host, 'agents', ['directory::agents::on-change'], fetchAgents)
   const derived = useMemo(() => slugify(nameValue), [nameValue])
   // A new agent that builds on another shows what it builds on: the base's
   // instructions as chats will get them, read here, never edited from here.
@@ -1519,15 +1510,16 @@ export function AgentForm(ctx: FormContext) {
   )
 
   const [copied, setCopied] = useState(false)
-  const copyTimer = useRef<number | undefined>(undefined)
-  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1400)
+    return () => window.clearTimeout(timer)
+  }, [copied])
   const copyId = () => {
     if (!entryKey) return
     void copyText(entryKey).then((ok) => {
       if (!ok) return
       setCopied(true)
-      window.clearTimeout(copyTimer.current)
-      copyTimer.current = window.setTimeout(() => setCopied(false), 1400)
     })
   }
 
@@ -1541,6 +1533,7 @@ export function AgentForm(ctx: FormContext) {
         derived={derived}
         starter={matchedStarter(nameValue, icon)}
         saving={saving}
+        fresh={ctx.fresh ?? true}
         saveError={saveError}
         onSave={onSave}
         onCancel={onCancel}
@@ -1726,6 +1719,7 @@ function AgentCreateView({
   instructions,
   derived,
   starter,
+  fresh,
   saving,
   saveError,
   onSave,
@@ -1743,6 +1737,7 @@ function AgentCreateView({
   instructions: string
   derived: string
   starter: AgentStarter | undefined
+  fresh: boolean
   saving: boolean
   saveError: string | null
   onSave: () => void
@@ -1773,7 +1768,7 @@ function AgentCreateView({
   // A name made only of punctuation or symbols has no file name.
   const nameUnusable = nameTyped && derived === ''
   const nameOk = nameTyped && !nameUnusable
-  const canCreate = nameOk && !saving
+  const canCreate = nameOk && !saving && fresh
   const nameHelpId = `${fieldId}-name-help`
   const last = stepIndex === CREATE_STEPS.length - 1
   const status = saveError
@@ -1796,8 +1791,10 @@ function AgentCreateView({
   }
   const nameInputRef = useRef<HTMLInputElement | null>(null)
   const instructionsRef = useRef<HTMLTextAreaElement | null>(null)
-  // Each step opens on its first field.
+  const focusedStep = useRef<typeof step | null>(null)
   useEffect(() => {
+    if (focusedStep.current === step) return
+    focusedStep.current = step
     if (step === 'identity') nameInputRef.current?.focus()
     else if (step === 'instructions') instructionsRef.current?.focus()
   }, [step])

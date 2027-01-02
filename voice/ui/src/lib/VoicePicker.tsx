@@ -33,10 +33,12 @@ export function VoicePicker({ iii, option, service, model, value, name, onChange
   const known = useRef(new Map<string, VoiceEntry>())
   const { state, play, stop } = useBrowserPlayback()
 
-  useEffect(() => {
+  const [previous, setPrevious] = useState(option)
+  if (option !== previous) {
+    setPrevious(option)
     known.current.clear()
     setVoices(null)
-  }, [option])
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -104,7 +106,7 @@ export function VoicePicker({ iii, option, service, model, value, name, onChange
           disabled={disabled}
         />
         {value && sample ? (
-          <ShadcnButton variant="secondary" size="sm" onClick={() => (busy ? stop() : void hear())}>
+          <ShadcnButton variant="secondary" size="sm" disabled={disabled && !busy} onClick={() => (busy ? stop() : void hear())}>
             {busy ? <Square /> : <Volume2 />}
             {busy ? 'Stop' : 'Hear it'}
           </ShadcnButton>

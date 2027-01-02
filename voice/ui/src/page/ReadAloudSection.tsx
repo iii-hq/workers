@@ -11,7 +11,7 @@ import { speak } from '../lib/client'
 import { useBrowserPlayback } from '../lib/playback'
 import type { DoctorResponse } from '../lib/types'
 import { StatusBadge } from '../ui/status'
-import { Fact, Facts, PanelBody, SectionCard } from './shared'
+import { Fact, Facts, PanelBody, SectionCard, useVoiceFresh } from './shared'
 
 const SAMPLE = 'Build finished. Three tests failed in the billing module; the rest passed.'
 
@@ -21,6 +21,7 @@ export function ReadAloudSection({ host, report }: { host: Host; report: DoctorR
   const selectedText = text.slice(selection.start, selection.end).trim()
   const { state, play, stop } = useBrowserPlayback()
   const { tts } = report
+  const fresh = useVoiceFresh()
   const disabled = tts.backend === 'off' || !tts.available
   const busy = state.phase === 'speaking' || state.phase === 'loading'
   const onSpeak = () => {
@@ -64,7 +65,7 @@ export function ReadAloudSection({ host, report }: { host: Host; report: DoctorR
                 Stop
               </ShadcnButton>
             ) : (
-              <ShadcnButton onClick={onSpeak} disabled={disabled || !text.trim()}>
+              <ShadcnButton onClick={onSpeak} disabled={!fresh || disabled || !text.trim()}>
                 <Volume2 />
                 {selectedText ? 'Read selection' : 'Speak'}
               </ShadcnButton>

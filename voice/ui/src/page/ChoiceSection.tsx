@@ -41,7 +41,7 @@ import { useBrowserPlayback } from '../lib/playback'
 import { VoicePicker } from '../lib/VoicePicker'
 import { OptionSelect } from '../ui/option-select'
 import { StatusBadge } from '../ui/status'
-import { Fact, Facts, LoadingRows, PanelBody, SectionCard } from './shared'
+import { Fact, Facts, LoadingRows, PanelBody, SectionCard, useVoiceFresh } from './shared'
 
 const TITLES: Record<Side, { title: string; description: string; name: string; key: string }> = {
   listening: {
@@ -63,11 +63,12 @@ export function ChoiceSection({ host, side, data, onChanged, onConfigureRouter }
   host: Host
   side: Side
   data: SideChoices | null
-  onChanged: () => Promise<void>
+  onChanged: () => void
   onConfigureRouter: () => void
 }) {
   const text = TITLES[side]
   const group = useId()
+  const fresh = useVoiceFresh()
   const [picked, setPicked] = useState<string | null>(null)
   if (!data) return <SectionCard title={text.title} description={text.description}><LoadingRows rows={3} /></SectionCard>
   const option = optionOf(data, picked) ?? optionOf(data, data.getting?.option) ?? optionOf(data, data.chosen)
@@ -75,7 +76,7 @@ export function ChoiceSection({ host, side, data, onChanged, onConfigureRouter }
   return (
     <SectionCard title={text.title} description={text.description}>
       <PanelBody>
-        <fieldset className="voice-setup-models">
+        <fieldset className="voice-setup-models" disabled={!fresh}>
           <legend className="voice-sr-only">{text.title}</legend>
           {data.options.map((entry) => (
             <label className="voice-setup-model" key={entry.id}>
@@ -97,7 +98,7 @@ export function ChoiceSection({ host, side, data, onChanged, onConfigureRouter }
       </PanelBody>
       {option ? (
         <OptionDetails key={option.id} host={host} side={side} data={data} option={option}
-          onChanged={onChanged} onConfigureRouter={onConfigureRouter} />
+          onPick={setPicked} onChanged={onChanged} onConfigureRouter={onConfigureRouter} />
       ) : null}
     </SectionCard>
   )
@@ -120,18 +121,29 @@ function facts(option: Choice): string {
   return said ? ` ${said[0].toUpperCase()}${said.slice(1)}.` : ''
 }
 
-function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter }: {
+function OptionDetails({ host, side, data, option, onPick, onChanged, onConfigureRouter }: {
+  onPick: (id: string | null) => void
   host: Host
   side: Side
   data: SideChoices
   option: Choice
-  onChanged: () => Promise<void>
+  onChanged: () => void
   onConfigureRouter: () => void
 }) {
   // Only what the person changed: the rest follows the worker, which may learn of models after a key.
   const [edits, setEdits] = useState<Partial<Draft>>({})
   const draft: Draft = { ...draftOf(data, option), ...edits }
-  const [busy, setBusy] = useState<string | null>(null)
+  const [working, setBusy] = useState<string | null>(null)
+  const fresh = useVoiceFresh()
+  const busy = fresh ? working : 'updating'
+  const [submitted, setSubmitted] = useState(false)
+  const confirmed = !isChanged(data, option, draft)
+  useEffect(() => {
+    if (!submitted || !fresh || working || !confirmed) return
+    setSubmitted(false)
+    setEdits({})
+    onPick(null)
+  }, [submitted, fresh, working, confirmed, onPick])
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<CheckReport | null>(null)
   const alive = useRef(true)
@@ -142,16 +154,19 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   }, [])
 
   const change = (next: Partial<Draft>) => {
+    onPick(option.id)
+    setSubmitted(false)
     // What a server answered says nothing of another, or of another key.
     if ('address' in next || 'keyRef' in next) setReport(null)
     setEdits((current) => ({ ...current, ...next }))
   }
   const run = async (what: string, work: () => Promise<unknown>) => {
+    if (busy !== null) return
     setBusy(what)
     setError(null)
     try {
       await work()
-      await onChanged()
+      onChanged()
     } catch (err) {
       if (alive.current) setError(problemMessage(err))
     } finally {
@@ -166,7 +181,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
   const blocking = option.needs.filter((need) => need.kind !== 'download' && !(need.kind === 'address' && draft.address?.trim()))
   const getting = data.getting?.option === option.id ? data.getting : undefined
   const typedReady = !option.types_model || Boolean(draft.address?.trim() && draft.model?.trim())
-  const canSet = blocking.length === 0 && typedReady && (isChanged(data, option, draft) || !option.ready)
+  const canSet = blocking.length === 0 && typedReady && (!confirmed || !option.ready)
   const check = (spend?: true) => run('check', async () => {
     const answer = await choicesCheck(host.iii, {
       for: side, option: option.id, ...(spend ? { spend } : {}),
@@ -180,6 +195,8 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
 
   return (
     <>
+      {working || report?.sample || option.types_model || blocking.some((need) => need.kind === 'key')
+        ? <span hidden data-unmount-when-left="" /> : null}
       <Facts>
         {option.goes_to ? <Fact label="Where it goes" hint={option.goes_to.says} /> : null}
         {data.cleanup && option.kind !== 'off' ? (
@@ -266,7 +283,7 @@ function OptionDetails({ host, side, data, option, onChanged, onConfigureRouter 
               <ShadcnButton disabled={busy !== null}
                 onClick={() => void run('set', async () => {
                   await choicesSet(host.iii, setRequest(side, option, draft, live, size))
-                  if (alive.current) setEdits({})
+                  if (alive.current) setSubmitted(true)
                 })}>
                 {size > 0 ? <Download /> : <Check />}
                 {setLabel(side, data, option, size)}
@@ -384,7 +401,11 @@ function KeyStep({ host, Field, keyName, provider, says, disabled, onKey }: {
 }) {
   const existed = useRef(true)
   useEffect(() => {
-    void secretExists(host.iii, keyName).then((exists) => { existed.current = exists })
+    let active = true
+    void secretExists(host.iii, keyName).then((exists) => {
+      if (active) existed.current = exists
+    })
+    return () => { active = false }
   }, [host.iii, keyName])
   return (
     <>
@@ -411,7 +432,7 @@ function AddressFields({ host, side, option, draft, report, disabled, onChange }
   return (
     <>
       <Fact label={<label htmlFor={`${id}-address`}>Address</label>} hint="A server that speaks as OpenAI's does, like https://example.com/v1.">
-        <Input id={`${id}-address`} value={draft.address ?? ''} disabled={disabled} preserveCase onChange={(address) => onChange({ address })} />
+        <Input id={`${id}-address`} value={draft.address ?? ''} disabled={disabled} preserveCase onChange={(address) => onChange({ address, keyRef: undefined })} />
       </Fact>
       {Field ? (
         <Fact stack label="Key" hint={key.kept
@@ -420,7 +441,7 @@ function AddressFields({ host, side, option, draft, report, disabled, onChange }
             : 'Only if the server asks for one.'}>
           <div className="voice-key-field">
             <Field name={TITLES[side].key} value={key.ref} consumers={['voice']} environment disabled={disabled}
-              onChange={(keyRef) => onChange({ keyRef: keyRef ?? '' })} />
+              onChange={(keyRef) => onChange({ address: draft.address, keyRef: keyRef ?? '' })} />
             {key.kept ? (
               <ShadcnButton variant="ghost" size="sm" disabled={disabled} onClick={() => onChange({ keyRef: '' })}>
                 Use no key

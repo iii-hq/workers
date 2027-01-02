@@ -12,7 +12,7 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createFleetStore, type FleetState, type FleetStore } from './store'
 
 const EVENTS_FN = 'iii::sandbox-code-runner-ui::events'
@@ -30,7 +30,7 @@ export function useFleet(host: Host): Fleet {
   // The store is created once, so its call closure reads the host off
   // a ref — a re-rendered host prop must not strand it on the first one.
   const hostRef = useRef(host)
-  useEffect(() => {
+  useLayoutEffect(() => {
     hostRef.current = host
   }, [host])
   const storeRef = useRef<FleetStore | null>(null)
@@ -44,7 +44,7 @@ export function useFleet(host: Host): Fleet {
   const [state, setState] = useState<FleetState>(store.getState())
   const [live, setLive] = useState(false)
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const off = store.subscribe(() => setState(store.getState()))
     store.start()
     setState(store.getState())

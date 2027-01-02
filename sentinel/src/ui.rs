@@ -12,13 +12,17 @@ use iii_console_ui::ConsoleUi;
 use iii_sdk::IIIClient;
 
 pub const PAGE_PATH: &str = "sentinel/page.js";
+pub const PAGE_BODY_PATH: &str = "sentinel/page-body.js";
 pub const STYLES_PATH: &str = "sentinel/styles.css";
 
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
+const PAGE_BODY_JS: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page-body.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 
 fn console_ui() -> ConsoleUi {
     ConsoleUi::new("sentinel")
+        .module(PAGE_BODY_PATH, PAGE_BODY_JS)
         .script(PAGE_PATH, PAGE_JS)
         .style(STYLES_PATH, STYLES_CSS)
 }
@@ -33,6 +37,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn page_loads_its_body_from_the_module_asset() {
+        assert!(PAGE_BODY_JS.contains("export"));
+        assert!(PAGE_JS.contains(PAGE_BODY_PATH));
+    }
+
+    #[test]
     fn the_builder_accepts_the_embedded_assets() {
         let _ = console_ui();
     }
@@ -40,6 +50,7 @@ mod tests {
     #[test]
     fn the_page_calls_this_workers_functions_and_not_the_engines() {
         assert!(PAGE_JS.contains("export"), "the built page is not ESM");
+        assert!(PAGE_JS.contains("sentinel::diagnosis::record"));
         for function_id in [
             "sentinel::groups::list",
             "sentinel::groups::get",
@@ -49,10 +60,9 @@ mod tests {
             "sentinel::diagnoses::list",
             "sentinel::investigate",
             "sentinel::investigations::cancel",
-            "sentinel::diagnosis::record",
         ] {
             assert!(
-                PAGE_JS.contains(function_id),
+                PAGE_BODY_JS.contains(function_id),
                 "{function_id} is not called by the page"
             );
         }
@@ -63,18 +73,18 @@ mod tests {
             "sentinel::on-investigation-changed",
         ] {
             assert!(
-                PAGE_JS.contains(function_id),
+                PAGE_BODY_JS.contains(function_id),
                 "{function_id} is not observed by the page"
             );
         }
         // What the page shows is the frozen bundle. Reading the live engine
         // is the investigation's business, through the redacting proxies.
         assert!(
-            !PAGE_JS.contains("engine::traces::"),
+            !PAGE_JS.contains("engine::traces::") && !PAGE_BODY_JS.contains("engine::traces::"),
             "the page must not read the engine's telemetry directly"
         );
         assert!(
-            !PAGE_JS.contains("database::"),
+            !PAGE_JS.contains("database::") && !PAGE_BODY_JS.contains("database::"),
             "the page never touches the store"
         );
         // One deliberate exception to "this worker's functions": the model
@@ -82,7 +92,7 @@ mod tests {
         // says it changed, the same way `security-scan` feeds its own.
         for function_id in ["router::models::list", "router::models::on-changed"] {
             assert!(
-                PAGE_JS.contains(function_id),
+                PAGE_BODY_JS.contains(function_id),
                 "the model picker needs {function_id}"
             );
         }
@@ -91,7 +101,7 @@ mod tests {
     #[test]
     fn the_page_opens_the_investigation_beside_itself() {
         assert!(
-            PAGE_JS.contains("selectConversation"),
+            PAGE_BODY_JS.contains("selectConversation"),
             "Investigate has to put the session in front of the user"
         );
     }

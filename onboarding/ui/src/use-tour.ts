@@ -1,7 +1,8 @@
 import type { Host } from '@iii-dev/console-ui'
 import { sendInChat } from '@iii-dev/console-ui/chat'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useWorkerLive } from '@iii-dev/console-ui/hooks'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { bindCondition, type Condition, type Fired, reconcileCondition } from './conditions'
 import { sendPrompt } from './send-prompt'
 
@@ -60,6 +61,8 @@ interface ProgressResponse {
 export type StepState = 'complete' | 'active' | 'pending'
 
 export interface TourController {
+  updating: boolean
+  retry: () => void
   tour: Tour | null
   records: StepRecords
   error: string | null
@@ -100,8 +103,21 @@ export function useTour(host: Host): TourController {
   const recordsRef = useRef(records)
   recordsRef.current = records
   const completing = useRef(new Set<string>())
+  const chatSession = useRef<string | null>(null)
+  const loadedTour = useRef<string | null>(null)
+  const [reading, setReading] = useState(true)
+  const [attempt, setAttempt] = useState(0)
+  const retry = () => {
+    setReading(true)
+    setAttempt((previous) => previous + 1)
+  }
+  useLayoutEffect(() => {
+    setReading(true)
+    chatSession.current = null
+  }, [])
 
   useEffect(() => {
+    if (attempt) setError(null)
     let live = true
     void (async () => {
       try {
@@ -109,6 +125,7 @@ export function useTour(host: Host): TourController {
           host.iii.call<{ tours: { id: string }[] }>('learn-iii::tours::list'),
           host.iii.call<ProgressResponse>('learn-iii::progress::get', {}),
         ])
+        if (!live) return
         const id = progress.next_tour_id ?? list.tours[0]?.id
         if (!id) {
           if (live) setError('This engine has no tours registered.')
@@ -117,10 +134,22 @@ export function useTour(host: Host): TourController {
         const { tour: loaded } = await host.iii.call<{ tour: Tour }>('learn-iii::tours::get', { id })
         if (!live) return
         const stored = progress.tours[id]?.steps ?? {}
+        const sameTour = loadedTour.current === id
+        const previous = recordsRef.current
+        const front = firstIncomplete(loaded, stored)?.id ?? loaded.steps[0]?.id ?? null
+        loadedTour.current = id
+        setError(null)
         setTour(loaded)
         setRecords(stored)
         setSubscribed(Boolean(progress.subscribed_at))
-        setOpen(firstIncomplete(loaded, stored)?.id ?? loaded.steps[0]?.id ?? null)
+        setOpen((current) => {
+          if (!sameTour) return front
+          if (!current) return null
+          // A reset or a step completed elsewhere can move the front.
+          if (current === front || (stored[current] && previous[current])) return current
+          return front
+        })
+        setReading(false)
       } catch (cause) {
         if (live) setError(errorMessage(cause))
       }
@@ -128,7 +157,7 @@ export function useTour(host: Host): TourController {
     return () => {
       live = false
     }
-  }, [host])
+  }, [host, attempt])
 
   /**
    * Take in records that just closed steps, and move the reader on only from
@@ -203,7 +232,6 @@ export function useTour(host: Host): TourController {
   // The chat the tour started last, kept in the engine's state so a later
   // step (or a reload) sends to that chat: shown again when the operator
   // closed its pane, selected again when they moved to another one.
-  const chatSession = useRef<string | null>(null)
   /** The step whose prompt is being sent: a click meanwhile does nothing. */
   const asking = useRef<string | null>(null)
   /** Why a step's prompt is not on its way, shown under its button. */
@@ -280,7 +308,8 @@ export function useTour(host: Host): TourController {
         .join(',')
     : ''
   useEffect(() => {
-    if (!tour || !waiting) return
+    if (reading || !tour || !waiting) return
+    let live = true
     const steps = tour.steps.filter((step) => waiting.split(',').includes(step.id))
     const unbinds = steps.map((step) =>
       bindCondition(host, `${tour.id}::${step.id}`, step.condition as Condition, (fired) => {
@@ -289,14 +318,13 @@ export function useTour(host: Host): TourController {
         // setup, or any other chat, finishing a turn says nothing about it.
         const session = (fired.payload as { session_id?: unknown } | null)?.session_id
         void readTourChat().then((id) => {
-          if (id && session === id) complete(step.id, fired)
+          if (live && id && session === id) complete(step.id, fired)
         })
       }),
     )
     // Bind first, then read what each condition waits on: a write that
     // landed while nothing was listening (a reload, a restart, a console
     // without the tour loaded) still closes its step.
-    let live = true
     for (const step of steps) {
       void reconcileCondition(host, step.condition as Condition).then((fired) => {
         if (live && fired) complete(step.id, fired)
@@ -306,7 +334,7 @@ export function useTour(host: Host): TourController {
       live = false
       for (const unbind of unbinds) unbind()
     }
-  }, [host, tour, waiting, complete, readTourChat])
+  }, [host, reading, tour, waiting, complete, readTourChat])
 
   const openStep = useMemo(() => tour?.steps.find((step) => step.id === open) ?? null, [tour, open])
   const active = tour ? firstIncomplete(tour, records) : undefined
@@ -317,7 +345,7 @@ export function useTour(host: Host): TourController {
   )
 
   const watching = openStep?.to_open?.screen ?? null
-  const presence = useScreenPresent(host, watching)
+  const { presence, checking } = useScreenPresent(host, watching)
   const awaitingScreen = Boolean(openStep?.to_open) && presence?.present === false
   // Open, but only in tabs that are not the one showing: the step's anchor
   // has nothing on screen to land on, so the step points at the tab instead.
@@ -341,14 +369,21 @@ export function useTour(host: Host): TourController {
   // A `to_close` step still to do closes its screen as it opens, to make
   // room. Once, per open: a step read again later leaves the layout alone.
   const closing = openStep?.to_close && records[openStep.id]?.status !== 'complete' ? openStep.to_close.screen : null
+  const lastClose = useRef<string | null>(null)
   useEffect(() => {
+    if (reading) return
+    const key = closing ? JSON.stringify([tour?.id, open, closing]) : null
+    if (lastClose.current === key) return
+    lastClose.current = key
     if (!closing) return
     void host.iii.call('ade::workspace::close', { screen: closing }).catch(() => undefined)
-  }, [host, closing])
+  }, [host, reading, tour?.id, open, closing])
 
   const markSubscribed = useCallback(() => setSubscribed(true), [])
 
   return {
+    updating: reading || checking,
+    retry,
     tour,
     records,
     error,
@@ -392,51 +427,28 @@ interface ScreenPresence {
  * Read once when the step opens too: the operator may have opened or closed
  * the screen before reading this far.
  */
-function useScreenPresent(host: Host, screen: string | null): ScreenPresence | null {
-  const [seen, setSeen] = useState<({ screen: string } & ScreenPresence) | null>(null)
-  useEffect(() => {
-    if (!screen) return
-    let live = true
-    const check = () =>
-      void host.iii
-        .call<{ tabs: { id: string; screens: string[]; active?: boolean }[] }>('ade::workspace::list')
-        .then((ws) => {
-          if (!live) return
-          const holding = ws.tabs.filter((tab) => tab.screens.includes(screen))
-          // A console that does not mark the showing tab is taken to be
-          // showing it: the step then frames its own anchor, as it used to.
-          const inActiveTab = holding.some((tab) => tab.active !== false)
-          setSeen({
-            screen,
-            present: holding.length > 0,
-            inActiveTab,
-            tabIds: holding.filter((tab) => !tab.active).map((tab) => tab.id),
-          })
-        })
-        // A console too old for `workspace::list` just never answers; the
-        // step treats unknown as "on screen", so it is never a dead end.
-        .catch(() => {})
-    const localId = `learn-iii::layout::${screen}`
-    let offHandler: () => void = () => {}
-    let offObserver: () => void = () => {}
-    try {
-      offHandler = host.iii.on(localId, check)
-      offObserver = host.iii.observe('ade::workspace::on-changed', `${localId}::${host.iii.browserId}`)
-    } catch {
-      // Same rule as `bindCondition`: no handler without its observer. The
-      // read below still runs once.
-      offHandler()
-      offHandler = () => {}
-    }
-    // Observe first, then read: a change that landed before the observer still counts.
-    check()
-    return () => {
-      live = false
-      offObserver()
-      offHandler()
-    }
-  }, [host, screen])
-  return screen && seen?.screen === screen ? seen : null
+function useScreenPresent(host: Host, screen: string | null) {
+  const id = useId()
+  const { data, fresh, error } = useWorkerLive<ScreenPresence | null>({
+    iii: host.iii,
+    handlerId: `learn-iii::layout::${id}`,
+    sources: screen ? ['ade::workspace::on-changed'] : [],
+    remember: ['ade::workspace::list', { screen }],
+    fetch: async () => {
+      if (!screen) return null
+      const ws = await host.iii.call<{ tabs: { id: string; screens: string[]; active?: boolean }[] }>(
+        'ade::workspace::list',
+      )
+      const holding = ws.tabs.filter((tab) => tab.screens.includes(screen))
+      return {
+        present: holding.length > 0,
+        inActiveTab: holding.some((tab) => tab.active !== false),
+        tabIds: holding.filter((tab) => !tab.active).map((tab) => tab.id),
+      }
+    },
+  })
+  // Older consoles may not support the read. Keep the step usable there.
+  return { presence: error ? null : data, checking: Boolean(screen && !error && !fresh) }
 }
 
 export function firstIncomplete(tour: Tour, records: StepRecords): Step | undefined {

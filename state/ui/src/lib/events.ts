@@ -1,21 +1,8 @@
-/**
- * Live state events: the page observes `state::on-changed`.
- *
- * `useStateEventHub` registers ONE tab-scoped observer (no filters = every
- * scope/key) whose target is a per-tab handler, and fans the events out to
- * whichever consumers attach via the returned `Subscribe`. The `iii::`
- * handler prefix keeps the per-event invocations span-suppressed, and the
- * observer is disposed with the page.
- */
-
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useId, useRef } from 'react'
 import type { Host } from '@iii-dev/console-ui'
 
 /** The observed function: one call per committed state change. */
 export const ON_CHANGED_FN = 'state::on-changed'
-
-/** Per-tab handler id (host.iii.on namespaces it `::<browserId>`). */
-export const EVENTS_FN = 'iii::state-ui::events'
 
 /** The event `state::on-changed` returns per write. */
 export interface StateEvent {
@@ -34,22 +21,25 @@ export type Subscribe = (listener: (e: StateEvent) => void) => () => void
  * `Subscribe` for descendants. Observed on mount, disposed on unmount — hot
  * reload disposes it with the page.
  */
-export function useStateEventHub(host: Host): Subscribe {
+export function useStateEventHub(host: Host, scope: string | null): Subscribe {
+  const id = useId().replace(/[^a-z0-9]/gi, '')
+  const handler = `iii::state-ui::events-${id}`
   const listenersRef = useRef<Set<(e: StateEvent) => void>>(new Set())
   useEffect(() => {
-    const offHandler = host.iii.on<StateEvent>(EVENTS_FN, (event) => {
+    if (scope === null) return
+    const offHandler = host.iii.on<StateEvent>(handler, (event) => {
       if (!event || event.type !== 'state') return
       for (const listener of [...listenersRef.current]) listener(event)
     })
     const dispose = host.iii.observe(
-      { function_id: ON_CHANGED_FN },
-      `${EVENTS_FN}::${host.iii.browserId}`,
+      { function_id: ON_CHANGED_FN, filters: { 'input.scope': { $eq: scope } } },
+      `${handler}::${host.iii.browserId}`,
     )
     return () => {
       dispose()
       offHandler()
     }
-  }, [host])
+  }, [host, handler, scope])
   return useCallback((listener) => {
     listenersRef.current.add(listener)
     return () => {

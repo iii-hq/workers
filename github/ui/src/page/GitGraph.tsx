@@ -6,8 +6,8 @@
  * Sourcetree/gitk-style graph that refreshes live as the agent works.
  *
  * Live: it observes the worker's `github::on-called` function with a
- * tab-scoped handler (the same idiom the activity feed uses) and re-fetches the DAG,
- * debounced, whenever a github call lands — plus a manual refresh and a
+ * tab-scoped handler (the same idiom the activity feed uses) and re-fetches the DAG
+ * whenever a github call lands — plus a manual refresh and a
  * live/paused toggle in the view's toolbar. Selecting a row opens a detail
  * panel that runs `git show <hash>` and renders it with the shared diff
  * renderer.
@@ -35,7 +35,7 @@ import {
   Toolbar,
 } from '@iii-dev/console-ui'
 import { formatRelative } from '@iii-dev/console-ui/format'
-import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import { ChevronLeft, CircleAlert, FolderGit2, RefreshCw } from '@iii-workers/icons'
 import {
   type KeyboardEvent,
@@ -43,11 +43,13 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
-import { useGithubCalled } from './events'
+import { ON_CALLED_SOURCE } from './events'
 import {
   type Commit,
   type GraphEdge,
@@ -64,8 +66,6 @@ const GRAPH_EVENTS_FN = 'iii::github-ui::graph-called'
 const MAX_COMMITS = 300
 /** Unit separator between `git log` format fields (matches %x1f). */
 const US = '\u001f'
-/** Coalesce a burst of github calls into one refetch. */
-const REFRESH_DEBOUNCE_MS = 500
 /** Marks a git read for `shell::exec`, which then runs git and no program the
  *  repository's settings name (ide/README.md, "Git reads"). */
 const GIT_READ = '--no-optional-locks'
@@ -184,75 +184,56 @@ function refLabels(refs: string[]): RefLabel[] {
   return labels
 }
 
-/**
- * Fetch + parse the DAG, and keep it live. Observes `github::on-called` with
- * ONE handler for the component's lifetime; each event schedules a debounced
- * refetch when live. The observer is disposed and the timer cleared on unmount.
- */
+const logRequest = {
+  command: 'git',
+  args: [
+    GIT_READ,
+    'log',
+    '--all',
+    '--format=%H%x1f%P%x1f%D%x1f%an%x1f%ct%x1f%s',
+    `--max-count=${MAX_COMMITS}`,
+  ],
+}
+
 function useGitGraph(host: Host) {
-  const [commits, setCommits] = useState<Commit[]>([])
-  const [status, setStatus] = useState<Status>('loading')
-  const [error, setError] = useState<string>('')
   const [live, setLive] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-  const liveRef = useRef(live)
-  liveRef.current = live
-  const inFlight = useRef(false)
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-
-  const fetchDag = useCallback(async () => {
-    if (inFlight.current) return
-    inFlight.current = true
-    setRefreshing(true)
-    try {
-      const res = await host.iii.call<ExecResponse>('shell::exec', {
-        command: 'git',
-        args: [
-          GIT_READ,
-          'log',
-          '--all',
-          '--format=%H%x1f%P%x1f%D%x1f%an%x1f%ct%x1f%s',
-          `--max-count=${MAX_COMMITS}`,
-        ],
-      })
+  const instance = useId()
+  const frozen = useRef<Commit[] | null>(null)
+  const manual = useRef(false)
+  const { data, error, loading, refresh: read, fresh } = useWorkerLive<Commit[]>({
+    iii: host.iii,
+    handlerId: `${GRAPH_EVENTS_FN}::${instance}`,
+    sources: [ON_CALLED_SOURCE],
+    // Keep the observer while paused so focusing the tab doesn't refresh it.
+    onEvent: (shown) => (live ? undefined : shown),
+    fetch: async () => {
+      const requested = manual.current
+      manual.current = false
+      if (frozen.current && !requested) return frozen.current
+      const res = await host.iii.call<ExecResponse>('shell::exec', logRequest)
+      if (frozen.current && !requested) return frozen.current
       if (res.exit_code !== 0) {
-        setStatus('error')
-        setError(res.stderr.trim() || `git exited ${res.exit_code}`)
-        return
+        throw new Error(res.stderr.trim() || `git exited ${res.exit_code}`)
       }
-      setCommits(enrichWithGithub(parseLog(res.stdout), host))
-      setStatus('ready')
-      setError('')
-    } catch (e) {
-      setStatus('error')
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      inFlight.current = false
-      setRefreshing(false)
-    }
-  }, [host])
-
-  useEffect(() => {
-    void fetchDag()
-    return () => {
-      if (timer.current) clearTimeout(timer.current)
-    }
-  }, [fetchDag])
-
-  useGithubCalled(host, GRAPH_EVENTS_FN, () => {
-    if (!liveRef.current) return
-    if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(() => void fetchDag(), REFRESH_DEBOUNCE_MS)
+      return enrichWithGithub(parseLog(res.stdout), host)
+    },
   })
-
+  useLayoutEffect(() => {
+    frozen.current = live ? null : data
+  }, [live, data])
+  const refresh = useCallback(() => {
+    manual.current = true
+    read()
+  }, [read])
   return {
-    commits,
-    status,
+    commits: data ?? [],
+    status: data ? 'ready' : error ? 'error' : 'loading',
     error,
+    fresh,
     live,
     setLive,
-    refreshing,
-    refresh: fetchDag,
+    refreshing: loading,
+    refresh,
   }
 }
 
@@ -267,7 +248,7 @@ export function GitGraph({
   refreshRef?: MutableRefObject<(() => void) | null>
   closeDetailRef?: MutableRefObject<(() => void) | null>
 }) {
-  const { commits, status, error, live, setLive, refreshing, refresh } =
+  const { commits, status, error, fresh, live, setLive, refreshing, refresh } =
     useGitGraph(host)
   const [selected, setSelected] = useState<string | null>(null)
   const { ref: rootRef, narrow } = useContainerNarrow()
@@ -342,6 +323,8 @@ export function GitGraph({
             : status === 'error'
               ? 'could not read the repository'
               : 'reading the working repository'}
+          {status === 'ready' && !fresh && (refreshing || !error) ? ' · Updating…' : null}
+          {status === 'ready' && error ? ` · git log failed: ${error}` : null}
         </span>
       </Toolbar>
 
@@ -374,6 +357,7 @@ export function GitGraph({
           ) : null}
           {selected ? (
             <CommitDetail
+              key={selected}
               host={host}
               hash={selected}
               narrow={narrow}
@@ -599,7 +583,6 @@ function CommitDetail({
 
   useEffect(() => {
     let cancelled = false
-    setStatus('loading')
     host.iii
       .call<ExecResponse>('shell::exec', {
         command: 'git',

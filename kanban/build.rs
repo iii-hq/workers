@@ -1,8 +1,8 @@
 //! Build script for the `kanban` worker.
 //!
 //! Builds the embedded frontends when missing or stale (`ui_build`):
-//! - `src/ui.rs` embeds the injected console UI, `ui/dist/page.js` and
-//!   `ui/dist/styles.css`;
+//! - `src/ui.rs` embeds the injected console UI, `ui/dist/page.js`,
+//!   `ui/dist/page-body.js` and `ui/dist/styles.css`;
 //! - `src/native_ui.rs` embeds the native app for the iii app,
 //!   `native-ui/dist/native.js` (which bundles the `@iii-dev/native-ui` SDK)
 //!   and `native.widgets.json` and `native.messages.json`, what its widgets
@@ -14,7 +14,7 @@
 mod ui_build;
 
 fn main() {
-    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
+    ui_build::ensure_console_ui(&["dist/page.js", "dist/page-body.js", "dist/styles.css"]);
     ui_build::ensure_built(&ui_build::Frontend {
         dir: "native-ui",
         assets: &[

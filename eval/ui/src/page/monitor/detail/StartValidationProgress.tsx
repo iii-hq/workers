@@ -26,7 +26,11 @@ function useFollow(api: EvalApi, evaluationId: string, initial: ValidationRun, i
   const [progress, setProgress] = useState<{ baseline?: Progress; candidate?: Progress }>({})
   const settled = useRef(onSettled)
   settled.current = onSettled
-  useEffect(() => setRun(initial), [initial])
+  const [previous, setPrevious] = useState(initial)
+  if (previous !== initial) {
+    setPrevious(initial)
+    setRun(initial)
+  }
 
   const active = runActive(run)
   const running = run.state === 'running'

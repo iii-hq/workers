@@ -1,3 +1,16 @@
 import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'
 
-await buildWorkerUi({ scope: 'iii-directory', lint: { strict: true } })
+await buildWorkerUi({
+  scope: 'iii-directory',
+  pageModules: {
+    'page-body.tsx': [
+      'src/kits/api.ts',
+      'src/kits/model.ts',
+      'src/kits/parts.tsx',
+      'src/lib/format.ts',
+      'src/page/title.ts',
+      'src/page/token-icon.tsx',
+    ],
+  },
+  lint: { strict: true },
+})

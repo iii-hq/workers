@@ -3,7 +3,7 @@
    whole page. */
 
 import type { Host } from '@iii-dev/console-ui'
-import { useShellReviewSummaryBridge } from './review-summary-store'
+import { usePageServices } from './page-services'
 import type { SessionTurn, SessionTurnSummary } from './turns'
 import { useTurnSummary } from './use-turn-summary'
 
@@ -33,6 +33,7 @@ export function TurnReviewBridge({
   sourceId: string
   onSelectFile(path: string): void
 }) {
+  const { useShellReviewSummaryBridge } = usePageServices()
   const files = useTurnSummary(host, root, turn, turnCache, epoch, written, isProtected)
   useShellReviewSummaryBridge({ sessionId, sourceId, turnId: turn?.turn_id ?? null, files, onSelectFile })
   return null

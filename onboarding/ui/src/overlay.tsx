@@ -1,7 +1,7 @@
-import { Button, type Host, type OverlayRenderProps, Skeleton, StatusPanel, uiClasses } from '@iii-dev/console-ui'
+import { Button, type Host, type OverlayRenderProps, Skeleton, uiClasses } from '@iii-dev/console-ui'
 import { ChevronLeft, ChevronRight, Compass, Minus, X } from '@iii-workers/icons'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { RemoveLearnIii } from './page'
+import { RemoveLearnIii, TourError } from './page'
 import { disposeSpotlight, hideSpotlight, onSpotlightMove, type SpotlightRect, showSpotlight } from './spotlight'
 import { StateChip, StepContent } from './step-content'
 import { type TourController, useTour } from './use-tour'
@@ -91,10 +91,10 @@ function TourCard({
   const caption = openStep ? `${index + 1} · ${openStep.title}` : undefined
   useEffect(() => {
     // Folded is out of the way: the box goes with the card.
-    if (folded) return
+    if (folded || tour.updating) return
     showSpotlight(framed, caption)
     return hideSpotlight
-  }, [framed, caption, folded])
+  }, [framed, caption, folded, tour.updating])
   useEffect(() => disposeSpotlight, [])
 
   // Every step done: the last one asked the agent to remove this worker, so
@@ -133,6 +133,7 @@ function TourCard({
         {loaded && openStep ? (
           <span className="learn-overlay-count learn-num">
             {index + 1} / {loaded.steps.length}
+            {tour.updating && !tour.error ? ' · Updating…' : null}
           </span>
         ) : null}
         <Button
@@ -160,7 +161,7 @@ function TourCard({
 
       <div className="learn-overlay-scroll">
         {tour.error ? (
-          <StatusPanel variant="alert" headline={tour.error} role="alert" />
+          <TourError error={tour.error} retry={tour.retry} />
         ) : !loaded ? (
           <div className="learn-loading" role="status" aria-busy="true" aria-label="Loading the tour">
             <Skeleton className="learn-skeleton learn-skeleton--bar" />
@@ -182,7 +183,7 @@ function TourCard({
       <footer className="learn-overlay-foot">
         {/* Removing the worker is the last step's business. */}
         {loaded && openStep && index === loaded.steps.length - 1 ? (
-          <RemoveLearnIii host={host} onClose={closeTour} label="Remove this worker" />
+          <RemoveLearnIii host={host} onClose={closeTour} disabled={tour.updating} />
         ) : null}
         {loaded && openStep ? <StepNav tour={tour} index={index} /> : null}
       </footer>

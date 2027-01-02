@@ -40,6 +40,7 @@ export function StepContent({ host, tour, step }: { host: Host; tour: TourContro
       {step.id === 'stay-in-touch' ? (
         <StayInTouch
           host={host}
+          disabled={tour.updating}
           subscribed={tour.subscribed}
           // The step stays open on "check your inbox"; Continue closes it.
           onSubscribed={tour.markSubscribed}
@@ -49,14 +50,14 @@ export function StepContent({ host, tour, step }: { host: Host; tour: TourContro
       {step.ask && state !== 'complete' ? (
         <div className="learn-ask">
           <div className="learn-actions">
-            <Button className="learn-action" onClick={() => tour.ask(step)}>
+            <Button className="learn-action" disabled={tour.updating} onClick={() => tour.ask(step)}>
               {step.ask.label}
             </Button>
             {step.condition || tour.notSent?.stepId === step.id ? (
               // The agent reports the step done by writing a state key; one
               // that answers without writing it would leave the tour stuck
               // here, so the operator can move it on by hand.
-              <Button variant="ghost" className="learn-ghost" onClick={() => tour.complete(step.id)}>
+              <Button variant="ghost" className="learn-ghost" disabled={tour.updating} onClick={() => tour.complete(step.id)}>
                 Mark as done
               </Button>
             ) : null}
@@ -75,20 +76,20 @@ export function StepContent({ host, tour, step }: { host: Host; tour: TourContro
             // The button opens the screen beside the chat; the step moves on
             // once it is there. Skipping is there so it is never a dead end.
             <>
-              <Button className="learn-action" onClick={() => tour.openScreen(step)}>
+              <Button className="learn-action" disabled={tour.updating} onClick={() => tour.openScreen(step)}>
                 {step.to_open?.label}
               </Button>
-              <Button variant="ghost" className="learn-ghost" onClick={() => tour.complete(step.id)}>
+              <Button variant="ghost" className="learn-ghost" disabled={tour.updating} onClick={() => tour.complete(step.id)}>
                 Skip this step
               </Button>
             </>
           ) : screenElsewhere ? (
             // The operator brings the tab up; the step moves on when they have.
-            <Button variant="ghost" className="learn-ghost" onClick={() => tour.complete(step.id)}>
+            <Button variant="ghost" className="learn-ghost" disabled={tour.updating} onClick={() => tour.complete(step.id)}>
               Skip this step
             </Button>
           ) : (
-            <Button className="learn-action" onClick={() => tour.complete(step.id)}>
+            <Button className="learn-action" disabled={tour.updating} onClick={() => tour.complete(step.id)}>
               {step.to_open ? 'Continue' : 'Got it'}
             </Button>
           )}
@@ -244,12 +245,14 @@ const INVALID_EMAIL = 'Enter an email address like name@example.com'
  * gets a quiet note with a way to try again, never an error.
  */
 function StayInTouch({
+  disabled,
   host,
   subscribed,
   onSubscribed,
   onContinue,
 }: {
   host: Host
+  disabled: boolean
   subscribed: boolean
   onSubscribed: () => void
   /** Skip the signup, or go on from it: closes the step when it is still open. */
@@ -265,7 +268,7 @@ function StayInTouch({
     (event: React.FormEvent) => {
       event.preventDefault()
       const address = email.trim()
-      if (!address || status === 'sending') return
+      if (disabled || !address || status === 'sending') return
       setStatus('sending')
       void host.iii
         .call<SubscribeResult>('learn-iii::subscribe', { email: address, source: 'learn_iii_flow' })
@@ -289,11 +292,11 @@ function StayInTouch({
           }
         })
     },
-    [email, host, status, onSubscribed],
+    [disabled, email, host, status, onSubscribed],
   )
 
   const continueButton = (
-    <Button type="button" className="learn-action" onClick={onContinue}>
+    <Button type="button" className="learn-action" disabled={disabled} onClick={onContinue}>
       Continue
     </Button>
   )
@@ -333,7 +336,7 @@ function StayInTouch({
               {continueButton}
             </div>
           </>
-        ) : subscribed && !sentTo && status === 'idle' ? (
+        ) : subscribed && !email && !sentTo && status === 'idle' ? (
           // Signed up on an earlier visit (or a restarted tour): the step
           // still needs a way on. A signup made here goes back to the form
           // instead, to use a different address.
@@ -377,11 +380,11 @@ function StayInTouch({
                 variant="ghost"
                 className="learn-ghost"
                 onClick={onContinue}
-                disabled={status === 'sending'}
+                disabled={disabled || status === 'sending'}
               >
                 Skip this step
               </Button>
-              <Button type="submit" className="learn-action" disabled={status === 'sending' || !email.trim()}>
+              <Button type="submit" className="learn-action" disabled={disabled || status === 'sending' || !email.trim()}>
                 {status === 'sending' ? 'Sending…' : 'Get updates'}
               </Button>
             </div>

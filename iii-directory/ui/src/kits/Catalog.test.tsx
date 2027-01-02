@@ -7,7 +7,8 @@ import { KitListView } from '../function-call/KitsViews'
 import { KitsView, type KitsRoute } from './KitsView'
 
 const pane = vi.hoisted(() => ({ narrow: false }))
-vi.mock('@iii-dev/console-ui/hooks', () => ({
+vi.mock('@iii-dev/console-ui/hooks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@iii-dev/console-ui/hooks')>()),
   usePaneState: (_: string, initial: unknown) => useState(initial),
   useContainerNarrow: () => pane,
 }))
@@ -66,7 +67,7 @@ const call = vi.fn(async (fn: string, payload: Record<string,string>) => {
 const host = { iii: { call, on: () => () => {}, observe: () => () => {} } } as unknown as Host
 function App({ start }: { start: KitsRoute }) {
   const [route, setRoute] = useState(start)
-  return <KitsView host={host} active panelSide="left" nav={null} route={route} onRoute={setRoute} onOpenEntry={() => {}} />
+  return <KitsView host={host} panelSide="left" nav={null} route={route} onRoute={setRoute} onOpenEntry={() => {}} />
 }
 let root: Root
 beforeEach(() => {

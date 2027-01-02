@@ -263,7 +263,7 @@ function GitHubSourceCard({
 }
 
 export function SecuritySources({
-  runId,
+  fresh,
   harnessFindingCount,
   reconciliation,
   loading,
@@ -274,7 +274,7 @@ export function SecuritySources({
   onRefresh,
   onLoadMore,
 }: {
-  runId: string
+  fresh: boolean
   harnessFindingCount: number
   reconciliation: SecurityReconciliation | null
   loading: boolean
@@ -311,17 +311,6 @@ export function SecuritySources({
   const remainingAlertCount = filteredAlerts.length - visibleAlerts.length
 
   useEffect(() => {
-    setFilter('all')
-    setVisibleAlertCount(INITIAL_ALERT_COUNT)
-    setRevealAfterLoad(false)
-  }, [runId])
-
-  useEffect(() => {
-    setVisibleAlertCount(INITIAL_ALERT_COUNT)
-    setRevealAfterLoad(false)
-  }, [filter])
-
-  useEffect(() => {
     if (!revealAfterLoad || loadingMore || filteredAlerts.length <= visibleAlertCount) return
     setVisibleAlertCount((current) => nextVisibleAlertCount(current, filteredAlerts.length, ALERT_PAGE_SIZE))
     setRevealAfterLoad(false)
@@ -351,7 +340,7 @@ export function SecuritySources({
           <Eyebrow>source reconciliation</Eyebrow>
           <h3 id="security-scan-sources-title">Security sources</h3>
         </div>
-        <Button variant="ghost" size="sm" onClick={onRefresh} disabled={loading || refreshing || loadingMore}>
+        <Button variant="ghost" size="sm" onClick={onRefresh} disabled={!fresh || loading || refreshing || loadingMore}>
           <RefreshCw size={16} className={refreshing ? uiClasses.spin : undefined} />
           {refreshing ? 'refreshing' : stateCopy.action}
         </Button>
@@ -430,7 +419,11 @@ export function SecuritySources({
         <SegmentedControl<GitHubAlertFilter>
           variant="radio"
           value={filter}
-          onChange={setFilter}
+          onChange={(value) => {
+            setFilter(value)
+            setVisibleAlertCount(INITIAL_ALERT_COUNT)
+            setRevealAfterLoad(false)
+          }}
           options={GITHUB_ALERT_FILTERS.map((option) => ({
             value: option.id as GitHubAlertFilter,
             label: option.label,

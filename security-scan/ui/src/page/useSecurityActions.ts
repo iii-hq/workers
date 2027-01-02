@@ -28,6 +28,7 @@ const EMPTY_ACTION_STATE: FindingActionState = {
 }
 
 export interface SecurityActionsLive {
+  fresh: boolean
   stateFor(
     runId: string,
     findingIndex: number,
@@ -40,7 +41,7 @@ export interface SecurityActionsLive {
   ): Promise<void>
 }
 
-export function useSecurityActions(host: Host): SecurityActionsLive {
+export function useSecurityActions(host: Host, fresh: boolean): SecurityActionsLive {
   const instanceId = useId().replace(/[^a-zA-Z0-9]/g, '')
   const store = useMemo(
     () =>
@@ -64,6 +65,7 @@ export function useSecurityActions(host: Host): SecurityActionsLive {
 
   return useMemo(
     () => ({
+      fresh,
       stateFor(runId, findingIndex, action) {
         return (
           snapshot[securityActionKey(runId, findingIndex, action)] ??
@@ -72,6 +74,6 @@ export function useSecurityActions(host: Host): SecurityActionsLive {
       },
       request: store.request,
     }),
-    [snapshot, store],
+    [fresh, snapshot, store],
   )
 }

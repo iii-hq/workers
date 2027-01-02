@@ -12,7 +12,7 @@
 
 import { Badge } from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { z } from 'zod'
+import * as z from 'zod'
 
 const infraErrorWireSchema = z.object({
   type: z.string(),

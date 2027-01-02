@@ -22,6 +22,7 @@ export default function setup(host: Host) {
   host.pages.register({
     id: 'ios-simulator',
     title: 'Simulators',
+    resumable: true,
     configurationId: 'ios-simulator',
     render: (props) => <SimulatorsPage host={host} {...props} />,
   })

@@ -28,6 +28,7 @@ does not restate any of it.
 | Two assets, the template to copy | `state/Cargo.toml`, `state/build.rs`, `state/src/ui.rs`, `state/src/boot.rs` |
 | More than one script asset | `ade/src/ui.rs`, `ade/build.rs` |
 | A lazy `module` asset (xterm, loaded when a terminal opens) | `ide/src/ui.rs`, `ide/build.rs`, `ide/ui/build.mjs` |
+| A page whose body loads when it opens | `database/src/ui.rs`, `database/build.rs`, `database/ui/build.mjs`, `database/ui/page.tsx` |
 | Custom content function id | `code-runner/src/ui.rs` |
 | A worker that hosts an event source | `cron/src/ui.rs` |
 
@@ -137,6 +138,13 @@ pub fn register(iii: &Arc<IIIClient>) {
   `dist/<name>.js`. The console serves it but never imports it at mount; the
   page calls `host.importModule<typeof import('./<name>')>(path)` and imports
   the library itself only as types (`ade/injectable-ui` › Lazy modules).
+- A page whose body is most of `page.js` ships that body as a `module` asset
+  too, so that no tab downloads it before somebody opens the page:
+  `.module("mywork/page-body.js", include_str!(…))` here, `dist/page-body.js`
+  in `build.rs`, and `pageModules: { 'page-body.tsx': [] }` instead of an
+  `entryPoints` entry in `ui/build.mjs`. The registrations stay in `page.js`,
+  with `pageFromModule` as the page's `render` (`ade/injectable-ui` › Pages
+  that load when opened).
 - Modules come first, in every SDK. The console commits assets in the order
   their observers reach it, and every SDK sends a worker's observers to the
   engine in the order the worker created them, on the first connection and

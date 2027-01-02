@@ -10,14 +10,18 @@ use iii_console_ui::ConsoleUi;
 use iii_sdk::IIIClient;
 
 pub const PAGE_PATH: &str = "iii-cloud/page.js";
+pub const PAGE_BODY_PATH: &str = "iii-cloud/page-body.js";
 pub const STYLES_PATH: &str = "iii-cloud/styles.css";
 
 /// Built by `build.rs` (esbuild over `ui/`).
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
+const PAGE_BODY_JS: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page-body.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 
 fn console_ui() -> ConsoleUi {
     ConsoleUi::new("iii-cloud")
+        .module(PAGE_BODY_PATH, PAGE_BODY_JS)
         .script(PAGE_PATH, PAGE_JS)
         .style(STYLES_PATH, STYLES_CSS)
 }
@@ -35,6 +39,12 @@ mod tests {
     fn ui_builder_accepts_the_assets() {
         // The builder panics on any path/kind the ADE worker would reject.
         let _ = console_ui();
+    }
+
+    #[test]
+    fn page_loads_its_body_from_the_module_asset() {
+        assert!(PAGE_BODY_JS.contains("export"));
+        assert!(PAGE_JS.contains(PAGE_BODY_PATH));
     }
 
     #[test]

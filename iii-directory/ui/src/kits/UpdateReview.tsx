@@ -44,6 +44,7 @@ import type { Decision, Plan, PlanFile, PlanWorker } from './types'
 export function UpdateReview({
   host,
   record,
+  updating,
   onBack,
   onLater = onBack,
   backLabel,
@@ -86,7 +87,7 @@ export function UpdateReview({
       <div className="dir-ui-kit-screen">
         <PlanHeader title={title} plan={plan} badges={badges} />
         <div className="dir-ui-kit-scroll">
-          <RunProgress plan={plan} phase={phase} onRetry={apply} onBack={reset} />
+          <RunProgress plan={plan} phase={phase} updating={updating} onRetry={apply} onBack={reset} />
         </div>
       </div>
     )
@@ -193,14 +194,14 @@ export function UpdateReview({
       </div>
       <footer className="dir-ui-kit-foot">
         {plan.to ? (
-          <Button variant="ghost" size="sm" onClick={onIgnore} title="Skip this version in update checks">
+          <Button variant="ghost" size="sm" disabled={updating} onClick={onIgnore} title="Skip this version in update checks">
             Ignore {plan.to}
           </Button>
         ) : null}
         <Button variant="ghost" size="sm" onClick={onLater}>
           Later
         </Button>
-        <Button variant="ghost" size="sm" onClick={onDiscard}>
+        <Button variant="ghost" size="sm" disabled={updating} onClick={onDiscard}>
           Discard plan
         </Button>
         <span className="dir-ui-kit-foot-gap" />
@@ -208,7 +209,7 @@ export function UpdateReview({
           <Button
             variant="primary"
             size="sm"
-            disabled={pending.length > 0}
+            disabled={updating || pending.length > 0}
             onClick={apply}
             title={pending.length > 0 ? `Resolve: ${pending.map((f) => f.path).join(', ')}` : undefined}
           >

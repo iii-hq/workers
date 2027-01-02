@@ -103,6 +103,7 @@ func TestWorkerInterfaceObserveFrames(t *testing.T) {
 		{Source: observedSource{FunctionID: "http::on-request", Args: map[string]any{"method": "GET", "path": "/webhooks/whatsapp-cloud/wa-boot", "public_webhook": true}}},
 		{Source: observedSource{FunctionID: "http::on-request", Args: map[string]any{"method": "POST", "path": "/webhooks/whatsapp-cloud/wa-boot", "public_webhook": true}}},
 		{Source: observedSource{FunctionID: "http::on-request", Args: map[string]any{"method": "POST", "path": "/webhooks/whatsapp-flows/wa-boot", "public_webhook": true}}},
+		{Source: observedSource{FunctionID: "ade::ui::asset", Args: map[string]any{"kind": "module", "path": "whatsapp/page-body.js"}}},
 		{Source: observedSource{FunctionID: "ade::ui::asset", Args: map[string]any{"kind": "script", "path": "whatsapp/page.js"}}},
 		{Source: observedSource{FunctionID: "ade::ui::asset", Args: map[string]any{"kind": "style", "path": "whatsapp/styles.css"}}},
 		{Source: observedSource{FunctionID: "tunnel::on-changed", Filters: map[string]any{
@@ -115,6 +116,7 @@ func TestWorkerInterfaceObserveFrames(t *testing.T) {
 		"whatsapp::cloud::webhook::verify",
 		"whatsapp::cloud::webhook::receive",
 		"whatsapp::cloud::flows::endpoint",
+		"whatsapp::ui-content",
 		"whatsapp::ui-content",
 		"whatsapp::ui-content",
 		"whatsapp::cloud::tunnel::changed",

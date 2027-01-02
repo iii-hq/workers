@@ -181,12 +181,12 @@ function ControlPlaneScreenContent({
   // The scope's controller chat: the worker creates or finds the session, the console opens it.
   // A scope change remounts this screen: the old instance must not open its scope's chat afterwards.
   const mounted = useRef(true)
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true
+    return () => {
       mounted.current = false
-    },
-    [],
-  )
+    }
+  }, [])
   const currentScope = useRef(scope)
   currentScope.current = scope
   const openController = async () => {
@@ -199,7 +199,10 @@ function ControlPlaneScreenContent({
         { scope: requested },
       )
       // The person moved to another scope meanwhile: do not open the old scope's chat over it.
-      if (!mounted.current || currentScope.current !== requested) return
+      if (!mounted.current || currentScope.current !== requested) {
+        setController({ opening: false, error: null })
+        return
+      }
       host.chat?.openConversation?.(opened.session_id)
       // A new chat adopts the configured effort the way the console wants it: on the mounted conversation.
       if (opened.created && opened.thinking_level)
@@ -346,8 +349,8 @@ function ControlPlaneScreenContent({
               narrow={narrow}
               onFocusDecision={() => setView('needs-you')}
               data={data}
-              iii={iii}
-              chat={chat}
+              iii={data.fresh ? iii : undefined}
+              chat={data.fresh ? chat : undefined}
               user={user}
               paneId={paneId}
               initialSelectedId={selectedId}
@@ -374,14 +377,14 @@ function ControlPlaneScreenContent({
                 summaryError={summary?.error}
                 configurationId={configurationId}
                 refreshSummary={summary?.refresh ?? data.refresh}
-                canAsk={!!chat?.openDecisionChat}
+                canAsk={data.fresh && !!chat?.openDecisionChat}
               />
             ) : view === 'runs' ? (
               <Runs data={data} scope={scope} openNeed={openNeed} summary={freshSummary} />
             ) : (
               <>
                 {view === 'needs-you' ? null : (
-                  <QuestionLog key={`${scope}:${view}`} data={data} view={view} iii={iii} user={user} paneId={paneId} />
+                  <QuestionLog key={`${scope}:${view}`} data={data} view={view} iii={data.assumptionsFresh ? iii : undefined} user={user} paneId={paneId} />
                 )}
               </>
             )}
@@ -390,7 +393,7 @@ function ControlPlaneScreenContent({
             end={
               <span className="control-plane-inline-status">
                 <StatusDot tone="ink" />
-                live
+                {data.updating ? 'Updating…' : data.fresh && !data.errors.prs ? 'live' : 'Update failed'}
               </span>
             }
           >
@@ -1062,7 +1065,7 @@ function PullRequests({ data, scope, summary }: { data: ControlPlaneData; scope:
       subtitle="open, with why each one waits"
       aside={<span className="control-plane-count-chip">{data.errors.prs ? '—' : data.prs.length} open</span>}
     >
-      {data.errors.prs || (!data.loading.prs && !data.availability.github) ? (
+      {(!data.prs.length && (data.errors.prs || (!data.loading.prs && !data.availability.github))) ? (
         <CardBody>
           <StatusPanel
             variant="warn"
@@ -1087,7 +1090,7 @@ function PullRequests({ data, scope, summary }: { data: ControlPlaneData; scope:
         <CardBody>
           <Skeleton className="control-plane-h-32 control-plane-w-full" />
         </CardBody>
-      ) : !data.repositories.length ? (
+      ) : !data.repositories.length && !data.prs.length ? (
         <CardBody>
           <EmptyState
             compact

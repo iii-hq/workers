@@ -2,10 +2,10 @@
 //! (iii/tech-specs/2026-07-17-injectable-ui; authoring SOP:
 //! workers/docs/sops/injectable-console-ui.md).
 //!
-//! Ships two assets into any running console:
+//! Ships three assets into any running console:
 //!
-//! - `iii-directory/page.js` (a `script` asset) — the directory
-//!   browser/editor page (page `directory`), plus the `directory::*`
+//! - `iii-directory/page-body.js` (a `module` asset) — the directory browser and editor.
+//! - `iii-directory/page.js` (a `script` asset) — page registration, the `directory::*`
 //!   function-call renderer and the custom `iii-directory`
 //!   configuration form its `setup(host)` registers.
 //! - `iii-directory/styles.css` (a `style` asset) — the stylesheet, every
@@ -21,7 +21,7 @@
 //! external — they resolve through the console's import map at runtime) and
 //! embedded at compile time so the worker stays one self-contained binary.
 //! For the dev loop, set `III_III_DIRECTORY_UI_WATCH` to the build output
-//! directory (or `1` for `ui/dist`): the worker polls both files and
+//! directory (or `1` for `ui/dist`): the worker polls all three files and
 //! observes a changed asset again — every open console tab hot-swaps it.
 
 use std::sync::Arc;
@@ -30,14 +30,18 @@ use iii_console_ui::ConsoleUi;
 use iii_sdk::IIIClient;
 
 pub const PAGE_PATH: &str = "iii-directory/page.js";
+pub const PAGE_BODY_PATH: &str = "iii-directory/page-body.js";
 pub const STYLES_PATH: &str = "iii-directory/styles.css";
 
 /// Built by `build.rs` (esbuild over `ui/`).
 const PAGE_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page.js"));
+const PAGE_BODY_JS: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/page-body.js"));
 const STYLES_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/dist/styles.css"));
 
 fn console_ui() -> ConsoleUi {
     ConsoleUi::new("iii-directory")
+        .module(PAGE_BODY_PATH, PAGE_BODY_JS)
         .script(PAGE_PATH, PAGE_JS)
         .style(STYLES_PATH, STYLES_CSS)
 }
@@ -61,6 +65,18 @@ mod tests {
     #[test]
     fn embedded_page_is_nonempty_esm() {
         assert!(PAGE_JS.contains("export"), "built page.js looks wrong");
+    }
+
+    #[test]
+    fn page_loads_its_body_from_the_module_asset() {
+        assert!(
+            PAGE_BODY_JS.contains("export"),
+            "built page-body.js looks wrong"
+        );
+        assert!(
+            PAGE_JS.contains(PAGE_BODY_PATH),
+            "page.js must load the page from {PAGE_BODY_PATH}"
+        );
     }
 
     #[test]

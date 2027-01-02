@@ -26,12 +26,12 @@ import {
   Eyebrow,
   type Host,
   IconButton,
+  LiveBadge,
   PageHeader,
   type PageRenderProps,
   PageShell,
   PageSidebar,
   StatusBar,
-  LiveBadge,
   StatusPanel,
   useConfirm,
 } from '@iii-dev/console-ui'
@@ -46,12 +46,12 @@ import {
   MousePointerClick,
   Plus,
 } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createActQueue } from '../lib/actQueue'
 import {
   type ActPayload,
   act,
-  type ComputerDisplay,
-  type ComputerSessionInfo,
+  DISPLAYS_FUNCTION_ID,
   LIFECYCLE_FUNCTION_IDS,
   listDisplays,
   listSessions,
@@ -59,17 +59,11 @@ import {
   startSession,
   stopSession,
 } from '../lib/computer'
-import {
-  asSentence,
-  describeEndpoint,
-  formatAge,
-  isSandbox,
-} from '../lib/format'
-import { createActQueue } from '../lib/actQueue'
-import { claimOnPage } from '../overlay/store'
 import { explainError } from '../lib/explain-error'
+import { asSentence, formatAge } from '../lib/format'
+import { claimOnPage } from '../overlay/store'
 import { Launcher, type LauncherHandle } from './Launcher'
-import { SessionRail } from './SessionRail'
+import { SessionRail, type SessionRow, sessionRow } from './SessionRail'
 import { type PointerMode, Viewport, type ViewportHandle } from './Viewport'
 
 /** Where the person's own choice of pointer mode is kept (this browser). */
@@ -107,7 +101,7 @@ function readPointerMode(): PointerMode | null {
   }
 }
 
-const NO_SESSIONS: ComputerSessionInfo[] = []
+const NO_SESSIONS: SessionRow[] = []
 
 export function ComputerPage({
   host,
@@ -118,15 +112,23 @@ export function ComputerPage({
 }: { host: Host } & Partial<PageRenderProps>) {
   // `computer::sessions::list`, re-read on every call of
   // computer::on-session-started / computer::on-session-stopped.
-  const { data, loading, error, live, refresh } = useWorkerLive({
+  const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const { data, loading, error, live, refresh, fresh: current } = useWorkerLive({
     iii: host.iii,
     sources: LIFECYCLE_FUNCTION_IDS,
-    fetch: () => listSessions(host.iii),
-    handlerId: 'iii::computer-ui::lifecycle',
+    fetch: async () => (await listSessions(host.iii)).map(sessionRow),
+    handlerId: `iii::computer-ui::lifecycle::${instance}`,
   })
+  const displays = useWorkerLive({
+    iii: host.iii,
+    sources: [],
+    fetch: () => listDisplays(host.iii),
+    handlerId: `iii::computer-ui::displays::${instance}`,
+    remember: [DISPLAYS_FUNCTION_ID],
+  })
+  const fresh = current && !error
   const sessions = data ?? NO_SESSIONS
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [displays, setDisplays] = useState<ComputerDisplay[]>([])
   const [starting, setStarting] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -149,6 +151,7 @@ export function ComputerPage({
   // Selection follows the session list: keep the current pick while it lives,
   // otherwise fall back to the newest session.
   useEffect(() => {
+    if (!fresh) return
     setSelectedId((current) => {
       const live = current && sessions.some((s) => s.session_id === current)
       if (live) {
@@ -161,30 +164,17 @@ export function ComputerPage({
         ? sessions[sessions.length - 1].session_id
         : null
     })
-  }, [sessions])
+  }, [fresh, sessions])
 
   // The drilled-into session can die underneath us (stopped from chat or
   // another tab): drill back out to the list rather than silently showing
   // whichever session the selection fell back to. A session still waiting
   // to appear in the list (pendingIdRef) is not dead — keep the viewport.
   useEffect(() => {
-    if (!drilled || launching || selectedId === null) return
+    if (!fresh || !drilled || launching || selectedId === null) return
     const alive = sessions.some((s) => s.session_id === selectedId)
     if (!alive && pendingIdRef.current !== selectedId) setDrilled(false)
-  }, [sessions, drilled, launching, selectedId])
-
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      const found = await listDisplays(host.iii).catch(
-        () => [] as ComputerDisplay[],
-      )
-      if (!cancelled) setDisplays(found)
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [host])
+  }, [fresh, sessions, drilled, launching, selectedId])
 
   const selected = useMemo(
     () => sessions.find((s) => s.session_id === selectedId) ?? null,
@@ -201,9 +191,9 @@ export function ComputerPage({
   // The desktop shown here gets no corner preview in this window, even when
   // its own viewport input calls computer::on-activity.
   useEffect(() => {
-    if (stageVisible && !showLauncher && selectedId)
+    if (fresh && stageVisible && !showLauncher && selectedId)
       return claimOnPage(selectedId)
-  }, [stageVisible, showLauncher, selectedId])
+  }, [fresh, stageVisible, showLauncher, selectedId])
 
   const viewportRef = useRef<ViewportHandle>(null)
   const [keyboardOpen, setKeyboardOpen] = useState(false)
@@ -300,8 +290,11 @@ export function ComputerPage({
   // Stopping a sandbox throws its desktop away, so it asks first; a desktop
   // on this machine or a remote one only disconnects, and stops at once.
   const { confirm, dialog: confirmDialog } = useConfirm()
-  const requestStop = async (session: ComputerSessionInfo) => {
-    if (isSandbox(session.endpoint)) {
+  const currentSessions = useRef(data)
+  currentSessions.current = fresh ? data : null
+  const requestStop = async (session: SessionRow) => {
+    if (!currentSessions.current) return
+    if (session.sandbox) {
       const stop = await confirm({
         title: `Stop ${session.session_id}?`,
         description:
@@ -311,6 +304,9 @@ export function ComputerPage({
         tone: 'danger',
       })
       if (!stop) return
+      if (!currentSessions.current?.some(
+        (s) => s.session_id === session.session_id && s.created_ms === session.created_ms,
+      )) return
     }
     await handleStop(session.session_id)
   }
@@ -351,13 +347,13 @@ export function ComputerPage({
           title: 'Stop session',
           detail: 'Stop the selected desktop session',
           keywords: ['close', 'end'],
-          enabled: () => selected !== null && busyId === null,
+          enabled: () => fresh && selected !== null && busyId === null,
           run: () => {
-            if (selected && busyId === null) void requestStop(selected)
+            if (fresh && selected && busyId === null) void requestStop(selected)
           },
         },
       ]),
-    [commands, starting, selected, busyId, openLauncher],
+    [commands, starting, fresh, selected, busyId, openLauncher],
   )
 
   return (
@@ -367,14 +363,18 @@ export function ComputerPage({
         title="Computer"
         description="Live desktops you can watch and drive"
         actions={
-          <LiveBadge
-            live={live}
-            title={
-              live
-                ? 'live — observing the session lifecycle functions; the rail updates as sessions start and stop'
-                : 'not live — the session lifecycle observers are unavailable; the session list refreshes when this tab is focused'
-            }
-          />
+          data && !fresh ? (
+            <small>{loading ? 'Updating…' : 'Could not update sessions'}</small>
+          ) : (
+            <LiveBadge
+              live={live}
+              title={
+                live
+                  ? 'live — observing the session lifecycle functions; the rail updates as sessions start and stop'
+                  : 'not live — the session lifecycle observers are unavailable; the session list refreshes when this tab is focused'
+              }
+            />
+          )
         }
         onClose={onRequestClose}
       />
@@ -432,6 +432,7 @@ export function ComputerPage({
             <div className="cp-ui-rail-scroll">
               <SessionRail
                 sessions={sessions}
+                fresh={fresh}
                 selectedId={showLauncher ? null : selectedId}
                 loading={loading}
                 busyId={busyId}
@@ -477,22 +478,25 @@ export function ComputerPage({
                     >
                       <span className="txt">{selected.session_id}</span>
                     </span>
-                    <span className="cp-ui-doc-crumb" title={selected.endpoint}>
-                      {describeEndpoint(selected.endpoint)} · {selected.os}
+                    <span className="cp-ui-doc-crumb" title={selected.location}>
+                      {selected.location} · {selected.os}
                     </span>
                   </div>
                   <Button
                     variant="secondary"
                     size="sm"
                     className="cp-ui-doc-stop"
-                    disabled={busyId === selected.session_id}
+                    disabled={!fresh || busyId === selected.session_id}
                     onClick={() => void requestStop(selected)}
                   >
                     Stop
                   </Button>
                 </header>
-                <div className="cp-ui-stage-body">
-                  {selected.coordinates?.supported === false ? (
+                <div
+                  className="cp-ui-stage-body"
+                  data-unmount-when-left={fresh && selected.coordinates?.supported !== false ? '' : undefined}
+                >
+                  {!fresh ? null : selected.coordinates?.supported === false ? (
                     // No screenshots and no coordinate input here (a
                     // Wayland desktop): say so, rather than wait for a
                     // picture that never comes.
@@ -567,7 +571,7 @@ export function ComputerPage({
                   as="footer"
                   className="cp-ui-status"
                   end={
-                    selected.coordinates?.supported === false ? null : (
+                    !fresh || selected.coordinates?.supported === false ? null : (
                       <>
                         <span className="cp-ui-hint cp-ui-hint-mouse">
                           Click the desktop to control it
@@ -671,7 +675,10 @@ export function ComputerPage({
                   <Launcher
                     ref={launcherRef}
                     host={host}
-                    displays={displays}
+                    displays={displays.data ?? []}
+                    displaysFresh={displays.fresh && !displays.error}
+                    displaysLoading={displays.loading}
+                    onEdit={openLauncher}
                     starting={starting}
                     onStart={(input) => void handleStart(input)}
                     error={startError}

@@ -22,22 +22,34 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { pageFromModule } from '@iii-dev/console-ui/page-from-module'
+import { Globe } from '@iii-workers/icons'
 import { BrowserConfigForm } from './src/configuration'
 import {
   createBrowserRenderer,
   createBrowserScreenshotRenderer,
 } from './src/function-call-message'
 import { createScraplingRenderer } from './src/function-call-message/scrapling'
+import { useWaitingHandoffs } from './src/lib/handoffs'
 import { BrowserOverlay } from './src/overlay/BrowserOverlay'
-import { BrowserPage } from './src/page'
+import { browserPageShows } from './src/overlay/overlay-store'
+import { HandoffBar, OtherTabBar } from './src/page/HandoffBar'
 import { registerBrowserPalette } from './src/page/palette'
+import { useBrowserSessionsLive } from './src/page/useBrowserSessionsLive'
 
 export default function setup(host: Host) {
+  // The page and the floating preview must see the same tabs and waiting requests.
+  const shared = { browserPageShows, useWaitingHandoffs, useBrowserSessionsLive, HandoffBar, OtherTabBar }
+  const Page = pageFromModule<typeof import('./page-body')>(host, 'browser/page-body.js', {
+    title: 'Browser',
+    icon: <Globe />,
+    className: 'br-ui-shell',
+  })
   host.pages.register({
     id: 'browser',
     title: 'browser',
     configurationId: 'browser',
-    render: (props) => <BrowserPage host={host} {...props} />,
+    render: (props) => <Page {...props} shared={shared} />,
   })
 
   registerBrowserPalette(host)

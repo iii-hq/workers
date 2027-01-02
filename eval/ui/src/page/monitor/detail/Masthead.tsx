@@ -18,7 +18,7 @@ import type { TurnRelation } from './compare'
 import { Pill } from './marks'
 import { canReanalyze } from './notices'
 import { metaRest } from './present'
-import type { DetailActions } from './shared'
+import { type DetailActions, useAfterMenuClose } from './shared'
 
 /** The pill words the monitor's work: `Completed · 1 suggestion`. */
 function statusLabel(record: AnalysisRecord): { label: string; tone: ReturnType<typeof statusPresentation>['tone'] } {
@@ -26,12 +26,6 @@ function statusLabel(record: AnalysisRecord): { label: string; tone: ReturnType<
   return record.status === 'completed'
     ? { label: `Completed · ${status.label.toLowerCase()}`, tone: status.tone }
     : status
-}
-
-// A menu item that opens a dialog waits one tick, so the menu has returned
-// focus before the dialog takes it.
-const afterMenuClose = (run: () => void) => () => {
-  window.setTimeout(run, 0)
 }
 
 export function Masthead({
@@ -54,6 +48,7 @@ export function Masthead({
   now: number
   onSelect: (evaluationId: string) => void
 }) {
+  const afterMenuClose = useAfterMenuClose()
   const active = isActive(record.status)
   const status = statusLabel(record)
   const busy = actions.busy !== null

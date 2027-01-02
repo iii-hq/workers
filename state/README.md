@@ -161,15 +161,11 @@ one module each under `ui/src/`:
 `ui/page.tsx` is the esbuild entry: a thin `setup(host)` composing the three
 registrations plus the shared scoped stylesheet (`ui/src/lib/styles.ts`).
 
-The page is **live**: it observes `state::on-changed` once per tab (no
-filters = every scope/key, `capture: ['output']`, the console host handing
-the handler the event) with a per-tab handler as
-the target (`iii::state-ui::events::<browserId>`), and applies the
-created/updated/deleted events in place — new scopes and keys appear as
-they are written, an open item editor updates in place when clean, and
-unsaved edits are never clobbered (a "changed on the server" notice offers
-the incoming value instead). The observer is disposed with the page; the
-`iii::` prefix keeps the per-event invocations out of the trace feed.
+The page observes `state::on-changed` for the scope list and watches the
+selected scope for changes to its keys and the open editor. Only scope names
+are remembered between visits. Returning to the workspace keeps the selection
+and draft while the page reads again. If a value changed during editing, the
+editor offers the incoming value without replacing the draft.
 
 - Build: esbuild over `ui/page.tsx` and `ui/styles.css` (`cd ui && pnpm
   build`; `build.rs` does this automatically) with `react` and

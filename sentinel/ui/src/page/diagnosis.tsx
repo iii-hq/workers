@@ -14,7 +14,7 @@ import {
 } from '@iii-dev/console-ui'
 import type { ChipTone, Host } from '@iii-dev/console-ui'
 import { FileCode, MessageSquare, ScanSearch } from '@iii-workers/icons'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { Diagnosis, DiagnosisRecord, GroupSummary, Investigation } from '../api'
 import { Dot } from './marks'
 import { ago, codeLocation, patchHint, versionRange } from './present.js'
@@ -66,7 +66,6 @@ export function DiagnosisTab({
   repositoryPath,
 }: Props) {
   const [shownId, setShownId] = useState<string | null>(null)
-  useEffect(() => setShownId(null), [records[0]?.id])
   const shownIndex = Math.max(0, records.findIndex((record) => record.id === shownId))
   const shown = records[shownIndex]
   const version = (index: number) => records.length - index

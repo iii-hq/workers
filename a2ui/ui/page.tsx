@@ -5,6 +5,7 @@ import { createA2uiCallRenderer } from './src/call-renderer'
 
 export default function setup(host: Host) {
   host.pages.register({
+    resumable: true,
     id: 'a2ui',
     title: 'A2UI',
     configurationId: 'a2ui',

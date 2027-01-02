@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Host } from '@iii-dev/console-ui'
 import setup from '../page'
-import { TooltipProvider, host } from './test-ui'
+import { TooltipProvider, host, mockUi } from './test-ui'
 vi.mock('@iii-dev/console-ui', async () => (await import('./test-ui')).mockUi)
 import { ControlPlane, ControlPlaneScreen } from '.'
 import * as overviewHook from './useControlPlaneOverview'
@@ -78,8 +78,11 @@ describe('Control plane views', () => {
           }
         : { id },
     )
+    const importModule = vi.fn(async () => ({ default: ControlPlane }))
     const dispose = await setup({
       ...host,
+      components: mockUi as unknown as Host['components'],
+      importModule: importModule as unknown as Host['importModule'],
       iii: { ...host.iii, call },
       pages: { register: registerPage },
       commands: { register: registerCommands },
@@ -98,8 +101,10 @@ describe('Control plane views', () => {
       summary: { ...controlPlaneFixture.summary, error: 'set the summary model in the Control plane settings' },
     })
     try {
+      expect(importModule).not.toHaveBeenCalled()
       const Page = registerPage.mock.calls[0][0].render
       await act(() => root.render(<Page tabId="" panelSide="left" />))
+      expect(importModule).toHaveBeenCalledWith('control-plane/page-body.js')
       expect(container.textContent).toContain('No summary for this project')
       await click('Open settings')
       expect(window.location.hash).toBe(`#/configuration/workers/${id}`)

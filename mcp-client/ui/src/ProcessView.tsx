@@ -8,7 +8,7 @@ import type { ProcessLogs, Server } from './types'
 
 /** Column 3 for the Process row of a stdio server: the command, the process's facts, its stderr tail, Restart
  * now and Stop. */
-export function ProcessView({ api, server, cwd }: { api: Api; server: Server; cwd: string | null }) {
+export function ProcessView({ api, server, cwd, fresh }: { fresh: boolean; api: Api; server: Server; cwd: string | null }) {
   const { confirm, dialog } = useConfirm()
   const [logs, setLogs] = useState<ProcessLogs | null>(null)
   const [readError, setReadError] = useState<string | null>(null)
@@ -33,6 +33,9 @@ export function ProcessView({ api, server, cwd }: { api: Api; server: Server; cw
         if (mine === seq.current) setReadError(errorMessage(err))
       },
     )
+    return () => {
+      seq.current += 1
+    }
   }, [api, server])
   useLayoutEffect(() => {
     if (logs && tail.current && follow.current) tail.current.scrollTop = tail.current.scrollHeight
@@ -72,12 +75,12 @@ export function ProcessView({ api, server, cwd }: { api: Api; server: Server; cw
       <div className="mcp-ui-run">
         <Button
           size="sm"
-          disabled={busy}
+          disabled={!fresh || busy}
           onClick={() => void act('Could not restart', () => api.reconnect(server.name))}
         >
           Restart now
         </Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void stop()}>
+        <Button size="sm" variant="ghost" disabled={!fresh || busy} onClick={() => void stop()}>
           Stop
         </Button>
       </div>

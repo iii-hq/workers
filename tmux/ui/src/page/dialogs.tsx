@@ -133,11 +133,13 @@ export interface NewSessionValues {
 }
 
 export function NewSessionDialog({
+  disabled,
   recentDirectories,
   claudeMissing = false,
   onSubmit,
   onClose,
 }: {
+  disabled: boolean
   recentDirectories: readonly string[]
   /** The worker says Claude Code is not installed: a `claude` command is refused here. */
   claudeMissing?: boolean
@@ -152,7 +154,7 @@ export function NewSessionDialog({
   const windowError = validateName(values.window_name)
   const cwdError = validateDirectory(values.cwd)
   const commandError = validateCommand(values.command) ?? validateClaudeCommand(values.command, claudeMissing)
-  const invalid = Boolean(nameError || windowError || cwdError || commandError)
+  const invalid = disabled || Boolean(nameError || windowError || cwdError || commandError)
   const set = (key: keyof NewSessionValues) => (next: string) => setValues((current) => ({ ...current, [key]: next }))
 
   const submit = async (event: FormEvent) => {
@@ -245,12 +247,14 @@ export interface NewWindowValues {
 }
 
 export function NewWindowDialog({
+  disabled,
   sessionName,
   recentDirectories,
   claudeMissing = false,
   onSubmit,
   onClose,
 }: {
+  disabled: boolean
   sessionName: string
   recentDirectories: readonly string[]
   /** The worker says Claude Code is not installed: a `claude` command is refused here. */
@@ -265,7 +269,7 @@ export function NewWindowDialog({
   const nameError = validateName(values.name)
   const cwdError = validateDirectory(values.cwd)
   const commandError = validateCommand(values.command) ?? validateClaudeCommand(values.command, claudeMissing)
-  const invalid = Boolean(nameError || cwdError || commandError)
+  const invalid = disabled || Boolean(nameError || cwdError || commandError)
   const set = (key: 'name' | 'cwd' | 'command') => (next: string) =>
     setValues((current) => ({ ...current, [key]: next }))
 
@@ -344,11 +348,13 @@ export function NewWindowDialog({
 }
 
 export function RenameDialog({
+  disabled,
   title,
   current,
   onSubmit,
   onClose,
 }: {
+  disabled: boolean
   title: string
   current: string
   onSubmit(name: string): Promise<void>
@@ -362,7 +368,7 @@ export function RenameDialog({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (nameError || busy) return
+    if (disabled || nameError || busy) return
     if (name.trim() === current) {
       onClose()
       return
@@ -399,7 +405,7 @@ export function RenameDialog({
               {failure}
             </p>
           ) : null}
-          <DialogActions busy={busy} submitLabel="Rename" onCancel={onClose} />
+          <DialogActions busy={busy} invalid={disabled} submitLabel="Rename" onCancel={onClose} />
         </form>
       </DialogContent>
     </Dialog>

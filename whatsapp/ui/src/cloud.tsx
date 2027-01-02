@@ -8,6 +8,7 @@ import { type CloudConnection, type CloudSent, type CloudStatus } from './cloud-
 import { mergeChats, mergeMessages, messageKey, messageLabel, type ChatTarget, type MessagePage, type ChatPage } from './inbox-model'
 import { requestScope } from './model'
 import { useInboxPages } from './use-inbox'
+import { STATUS_READ, useTimedRefresh } from './use-timed-refresh'
 import { CloudTunnel } from './cloud-tunnel'
 import { ChatIdentity, MessageRow } from './messages'
 import { TestMessage } from './test-message'
@@ -21,8 +22,9 @@ export function CloudPanel({ host, narrow, panelSide, onDirty, navigate, configu
 }) {
   const instance = useId()
   const [archiveIdentity, setArchiveIdentity] = useState<string | null>(null)
-  const status = useWorkerLive<CloudStatus>({ iii: host.iii, sources: [], pollMs: 10000,
-    handlerId: `iii::whatsapp-ui::cloud::${instance}`, fetch: () => host.iii.call('whatsapp::cloud::status', {}) })
+  const status = useWorkerLive<CloudStatus>({ iii: host.iii, sources: [],
+    handlerId: `iii::whatsapp-ui::cloud::${instance}`, fetch: () => host.iii.call('whatsapp::cloud::status', {}, STATUS_READ) })
+  useTimedRefresh(status, 10000)
   if (!status.data) return status.error
     ? <div className="wa-ui-reader-notice"><StatusPanel role="alert" variant="alert" headline="Cloud API status unavailable" detail={status.error} action={<Button variant="ghost" onClick={status.refresh}>Try again</Button>} /></div>
     : <Skeleton className="wa-ui-loading" />
@@ -30,7 +32,7 @@ export function CloudPanel({ host, narrow, panelSide, onDirty, navigate, configu
   const identity = `${current.enabled}:${current.business_account_id}:${current.phone_number_id}:${current.api_version}`
   const needsAccount = !current.enabled || !current.configured
   if (needsAccount && archiveIdentity !== identity) return <CloudSetup host={host} configurationId={configurationId} status={current} statusError={status.error} refreshStatus={status.refresh} onBrowse={() => setArchiveIdentity(identity)} />
-  return <DraftScope id={`cloud:${current.business_account_id}:${current.phone_number_id}`}><CloudWorkspace key={identity} host={host} status={current} statusError={status.error} refreshStatus={status.refresh} narrow={narrow} panelSide={panelSide} onDirty={onDirty} navigate={navigate} initialHistoryOpen={archiveIdentity === identity} onSetup={needsAccount ? () => { void navigate(() => setArchiveIdentity(null)) } : undefined} /></DraftScope>
+  return <DraftScope id={`cloud:${configurationId}:${current.business_account_id}:${current.phone_number_id}`}><CloudWorkspace key={identity} host={host} status={current} statusError={status.error} refreshStatus={status.refresh} narrow={narrow} panelSide={panelSide} onDirty={onDirty} navigate={navigate} initialHistoryOpen={archiveIdentity === identity} onSetup={needsAccount ? () => { void navigate(() => setArchiveIdentity(null)) } : undefined} /></DraftScope>
 }
 
 function CloudSetup({ host, status, statusError, refreshStatus, onBrowse, configurationId }: { host: Host; status: CloudStatus; statusError: string | null; refreshStatus(): void; onBrowse(): void; configurationId: string }) {

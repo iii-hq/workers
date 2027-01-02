@@ -40,8 +40,8 @@ import {
   TriangleAlert,
 } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
-import { TokenIcon } from '../page/agent-fields'
 import { frontmatterBody } from '../page/frontmatter'
+import { TokenIcon } from '../page/token-icon'
 import {
   type Choices,
   collisionHeadline,
@@ -110,7 +110,12 @@ export function PlanHeader({
   badges?: ReactNode
 }) {
   const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { if (backLabel) heading.current?.focus() }, [backLabel])
+  const focused = useRef(false)
+  useEffect(() => {
+    if (!backLabel || focused.current) return
+    focused.current = true
+    heading.current?.focus()
+  }, [backLabel])
   const author = plan.author
   return (
     <header className="dir-ui-kit-head">

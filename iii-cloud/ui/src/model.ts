@@ -1,5 +1,5 @@
 import { formatDuration, formatRelative, unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { clock } from './asked'
+import { drafts } from './pageState'
 import type { BarPart } from './StageBar'
 import type {
   AgentState,
@@ -20,6 +20,8 @@ import type {
   Status,
   WorkerError,
 } from './types'
+
+export { drafts, getSwitchedFrom, setSwitchedFrom } from './pageState'
 
 export const PAGE_ID = 'iii-cloud'
 export const EVENTS_FN = 'iii::iii-cloud-ui::events'
@@ -770,7 +772,10 @@ export const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-G
 
 /** 14:34 today, else 3 Dec. */
 export function when(iso: string): string {
-  return new Date(iso).toDateString() === new Date().toDateString() ? clock(iso) : shortDate(iso)
+  const at = new Date(iso)
+  return at.toDateString() === new Date().toDateString()
+    ? at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false })
+    : shortDate(iso)
 }
 
 /** Who started a deployment, as iii cloud says: you, a teammate by name, an API key, or null for a push. */
@@ -1305,6 +1310,15 @@ export const failureWords = (e: { worker: string | null; code: string }) =>
 // One label per stage: the five of `STAGE_GROUPS` (Plan, Build, Database and secrets, Workers, Address), whichever screen says it.
 const groupLabel = (stage: string) =>
   STAGE_GROUPS.find(([, , names]) => names.includes(stage))?.[1] ?? cloudStageLabel(stage)
+/** The failure in one plain sentence: the worker's title, else the stage and what happened there. */
+export function failureTitle(d: Deploy): string {
+  // A build names the worker it built ("The build of rbac-auth failed"), also on records stored before it did.
+  const worker = d.failure?.worker ?? d.error?.worker
+  if ((d.failure?.code ?? d.error?.code) === 'BUILD_FAILED' && worker) return `The build of ${worker} failed`
+  if (d.failure?.title) return d.failure.title
+  return `The deploy failed at ${failedStage(d)}${d.error ? `: ${failureWords(d.error)}` : ''}`
+}
+
 export const failedStage = (d: Deploy) =>
   d.error ? groupLabel(d.error.stage) : d.failure ? groupLabel(d.failure.stage) : 'a stage'
 
@@ -1523,14 +1537,6 @@ export const workerError = (err: unknown, code: string | undefined, message: str
   }
 }
 
-let switchedFrom: string | null = null
-/** Set to who was signed in when Switch account is confirmed (`useLeave` does it), `null` once they are not waiting: the sign-in screen names them. */
-export const setSwitchedFrom = (who: string | null) => {
-  switchedFrom = who
-}
-/** Who was signed in when the person chose Switch account, while that sign-in waits. */
-export const getSwitchedFrom = () => switchedFrom
-
 /** A role as the person reads it: 'owner' is Owner; nothing gives nothing. */
 export const roleLabel = (role: string | null | undefined): string =>
   role ? role.charAt(0).toUpperCase() + role.slice(1) : ''
@@ -1712,9 +1718,6 @@ export const tilde = (path: string) => path.replace(/^\/(?:home|Users)\/[^/]+(?=
 
 /** The cloud project's name, else the repository: what the person calls the selected project. */
 export const projectName = (s: Status) => s.project?.cloud_project?.name ?? s.project?.repository ?? ''
-
-/** Fields holding a typed value nobody saved yet (`useDraft`): leaving the page asks first. */
-export const drafts = new Set<symbol>()
 
 /**
  * What waits on the person in the selected project, as clauses: the agent's question, a secret to enter, a

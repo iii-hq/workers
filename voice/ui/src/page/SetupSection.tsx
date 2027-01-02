@@ -17,7 +17,7 @@ import {
   voiceSetupTranscriptionOptions,
 } from '../lib/setup'
 import type { ModelInfo } from '../lib/types'
-import { Fact, Facts, PanelBody, SectionCard } from './shared'
+import { Fact, Facts, PanelBody, SectionCard, useVoiceFresh } from './shared'
 
 const RECORDING_SECONDS = 10
 const SAMPLE_RATE = 16000
@@ -43,6 +43,7 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
   onChanged: () => void
   onContinue: () => void
 }) {
+  const fresh = useVoiceFresh()
   const [step, setStep] = useState<Step>({ phase: 'idle' })
   const [canFinish, setCanFinish] = useState(false)
   const transcriptionGroup = useId()
@@ -172,6 +173,7 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
 
   return (
     <SectionCard title="Find a model for your language" description="Say a sentence, and see which models of this engine know your language.">
+      {!showStart ? <span hidden data-unmount-when-left="" /> : null}
       {step.phase !== 'recommended' ? <PanelBody>
         <div aria-live="polite" aria-atomic="true">
           {step.phase === 'idle' && setUp ? <StatusPanel variant="success" headline="Voice is already set up"
@@ -228,11 +230,11 @@ export function SetupSection({ host, models, liveModel, setUp, readAloud, progre
         <div className="voice-inline-actions">
           {step.phase === 'done' ? <ShadcnButton onClick={onContinue}><Check /> Open Dictate</ShadcnButton> : null}
           {plan && canChoose ? (
-            <ShadcnButton onClick={() => download(plan)}>
+            <ShadcnButton disabled={!fresh} onClick={() => download(plan)}>
               <Download /> {needsDownload ? 'Download selected models' : 'Use selected models'}
             </ShadcnButton>
           ) : null}
-          <ShadcnButton variant="outline" disabled={!models || microphoneBusy} onClick={() => void record()}>
+          <ShadcnButton variant="outline" disabled={!fresh || !models || microphoneBusy} onClick={() => void record()}>
             <Mic /> {detectionModel && !detectionModel.installed
               ? `Download ${megabytes(detectionModel.size_bytes)} and record`
               : step.phase !== 'idle' ? 'Record again' : 'Record a sentence'}

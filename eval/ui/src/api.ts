@@ -21,6 +21,7 @@ import type {
   ValidationResolution,
 } from './types'
 
+export const LIST_LIMIT = 200
 const TIMEOUT_MS = 30_000
 /** `eval::attach-validation` reads two E2E executions, 60 s each, then computes the evidence. */
 const ATTACH_TIMEOUT_MS = 130_000
@@ -140,7 +141,7 @@ export function createEvalApi(host: Host): EvalApi {
     },
     async list(observationKey) {
       const response = await call<{ evaluations: AnalysisRecord[] }>('eval::list', {
-        limit: 200,
+        limit: LIST_LIMIT,
         ...(observationKey ? { observation_key: observationKey } : {}),
       })
       return response.evaluations

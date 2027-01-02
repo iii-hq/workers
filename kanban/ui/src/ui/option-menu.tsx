@@ -68,11 +68,11 @@ export function OptionMenu({
       <ShadcnDropdownMenuContent align={align} className="kb-menu" onClick={swallow} onKeyDown={swallow}>
         <ShadcnDropdownMenuGroup>
           <ShadcnDropdownMenuLabel>{label}</ShadcnDropdownMenuLabel>
-          <ShadcnDropdownMenuRadioGroup onValueChange={(next) => next !== value && onChange(next)} value={value}>
+          <ShadcnDropdownMenuRadioGroup onValueChange={(next) => !disabled && next !== value && onChange(next)} value={value}>
             {options.map((option) => (
               <ShadcnDropdownMenuRadioItem
                 className="kb-menu__row"
-                disabled={option.disabled}
+                disabled={disabled || option.disabled}
                 key={option.value}
                 value={option.value}
               >

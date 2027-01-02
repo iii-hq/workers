@@ -145,12 +145,16 @@ export function Evidence({
   }, [jump, snapshot])
 
   // The flash and the opened row land in one render, so the entry exists here.
+  const scrolled = useRef(0)
   useEffect(() => {
     if (!flash) return
     const target = Array.from(section.current?.querySelectorAll<HTMLElement>('[data-entry-key]') ?? []).find(
       (element) => element.dataset.entryKey === flash.key,
     )
-    scrollToElement(target)
+    if (scrolled.current !== flash.n) {
+      scrolled.current = flash.n
+      scrollToElement(target)
+    }
     const timer = window.setTimeout(() => setFlash(null), 1800)
     return () => window.clearTimeout(timer)
   }, [flash])

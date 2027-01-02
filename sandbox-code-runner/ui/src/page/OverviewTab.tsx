@@ -47,6 +47,7 @@ function SlotsMeter({ free }: { free: number }) {
 }
 
 export function OverviewTab({
+  fresh,
   host,
   sandbox,
   snapshotAt,
@@ -56,6 +57,7 @@ export function OverviewTab({
   onGoFiles,
   onStopped,
 }: {
+  fresh: boolean
   host: Host
   sandbox: SandboxSummary
   snapshotAt: number | null
@@ -168,7 +170,7 @@ export function OverviewTab({
       </dl>
 
       <div className="cr-page-actions">
-        <Button variant="ghost" size="sm" onClick={onGoConsole} disabled={sandbox.stopped}>
+        <Button variant="ghost" size="sm" onClick={onGoConsole} disabled={!fresh || sandbox.stopped}>
           exec <ArrowRight size={16} aria-hidden />
         </Button>
         <Button variant="ghost" size="sm" onClick={onGoFiles} disabled={sandbox.stopped}>
@@ -190,7 +192,7 @@ export function OverviewTab({
               type="button"
               className="cr-page-danger-btn"
               onClick={stop}
-              disabled={stopping}
+              disabled={!fresh || stopping}
               ref={confirmRef}
             >
               {stopping ? 'stopping…' : 'confirm stop'}
@@ -200,6 +202,7 @@ export function OverviewTab({
           <button
             type="button"
             className="cr-page-danger-btn"
+            disabled={!fresh}
             onClick={() => setConfirmStop(true)}
             title="sandbox::stop { wait: true } — destroys the microVM and its filesystem"
           >

@@ -19,7 +19,6 @@ export function GroupTimeline({ api, group, now }: { api: Client; group: GroupSu
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
 
-  useEffect(() => setRows(null), [group.id])
   useEffect(() => {
     let live = true
     setError(null)

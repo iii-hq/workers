@@ -8,7 +8,7 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { useEffect, useRef } from 'react'
+import { useEffect, useId, useRef } from 'react'
 
 /** The function the worker calls after each github function; see github/src/events.rs. */
 export const ON_CALLED_FN = 'github::on-called'
@@ -41,13 +41,14 @@ export function calledEventOf(observed: { output?: unknown } | null | undefined)
 }
 
 /**
- * Observe `github::on-called` with ONE tab-scoped handler under `handlerId`
+ * Observe `github::on-called` with one handler per pane under `prefix`
  * for the caller's lifetime and deliver each event to `onEvent`. The latest
  * `onEvent` is held in a ref so a changing callback identity never observes
  * again (mirrors state/ui's `useStateEvents`). The observer is disposed on
  * unmount / host change — hot reload disposes it with the page.
  */
-export function useGithubCalled(host: Host, handlerId: string, onEvent: (event: CalledEvent) => void): void {
+export function useGithubCalled(host: Host, prefix: string, onEvent: (event: CalledEvent) => void): void {
+  const handlerId = `${prefix}::${useId()}`
   const onEventRef = useRef(onEvent)
   onEventRef.current = onEvent
   useEffect(() => {

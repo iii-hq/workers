@@ -179,9 +179,12 @@ export function NeedsYou({
   const [focused, setFocused] = useState<NeedsYouItem | null>(
     () => data.items.find((item) => item.id === initialSelectedId) ?? (!phoneViewport ? data.items[0] : null) ?? null,
   )
-  useEffect(() => {
-    if (visible && initialSelectedId) setFocused(data.items.find((item) => item.id === initialSelectedId) ?? null)
-  }, [initialSelectedId, visible])
+  const requestedId = visible ? initialSelectedId : null
+  const [lastRequest, setLastRequest] = useState(requestedId)
+  if (requestedId !== lastRequest) {
+    setLastRequest(requestedId)
+    if (requestedId) setFocused(data.items.find((item) => item.id === requestedId) ?? null)
+  }
   const [release, setRelease] = useState('all')
   const [query, setQuery] = useState('')
   const [drafts, setDrafts] = useState<Record<string, Selection[]>>({})
@@ -433,7 +436,7 @@ export function NeedsYou({
           break
         } catch (error) {
           const message = errorMessage(error)
-          if (!isRetryableAnswerError(message)) throw error
+          if (!active.current || !isRetryableAnswerError(message)) throw error
           updateState(item.id, { type: 'failed', error: message })
           await new Promise((resolve) => setTimeout(resolve, 500))
           if (!active.current || !currentItems.current.has(item.id)) return
@@ -485,7 +488,7 @@ export function NeedsYou({
           return { ...current, [selected.id]: next }
         })
       }}
-      canSend={!!iii}
+      canSend={!!iii && currentItems.current.has(selected.id)}
       askAbout={
         chatError ? (
           <StatusPanel variant="alert" headline="Side chat could not be prepared" detail={chatError} />
@@ -522,9 +525,10 @@ export function NeedsYou({
       onBack={closeDetail}
     />
   ) : null
-  if (!visible) return null
+  const sending = inFlight.current.size > 0
+  if (!visible) return sending ? <span hidden data-unmount-when-left="" /> : null
   return (
-    <div ref={inbox} className="control-plane-inbox" data-phone={phone || undefined} data-detail-open={!!selected || undefined}>
+    <div ref={inbox} data-unmount-when-left={sending ? '' : undefined} className="control-plane-inbox" data-phone={phone || undefined} data-detail-open={!!selected || undefined}>
       <PageSidebar label="Needs you releases" width={220} collapsible={false} className="control-plane-needs-rail">
         <List aria-label="Filter by release">
           <ListItem
@@ -952,7 +956,7 @@ export function NeedDetail({
             }
             action={
               state.status === 'failed' ? (
-                <Button variant="pill" size="sm" onClick={retry}>
+                <Button variant="pill" size="sm" disabled={!canSend} onClick={retry}>
                   Retry
                 </Button>
               ) : state.status === 'not-delivered' && item.card ? (
@@ -1040,7 +1044,7 @@ export function NeedDetail({
               <Button variant="primary" disabled={!canSend} onClick={onResume}>
                 Resume
               </Button>
-              <Button variant="ghost" onClick={onLeave}>
+              <Button variant="ghost" disabled={!data.fresh} onClick={onLeave}>
                 Leave it
               </Button>
             </>
@@ -1175,7 +1179,7 @@ export function QuestionLog({
               </p>
               {view === 'assumptions' ? (
                 <div className="control-plane-log-actions">
-                  <Button variant="pill" size="sm" onClick={() => setKept((current) => [...current, row.key])}>
+                  <Button variant="pill" size="sm" disabled={!data.assumptionsFresh} onClick={() => setKept((current) => [...current, row.key])}>
                     Keep
                   </Button>
                   <Button
@@ -1211,6 +1215,7 @@ export function QuestionLog({
                     <Button
                       variant="pill"
                       size="sm"
+                      disabled={!iii}
                       onClick={() => {
                         void reopen(row)
                       }}

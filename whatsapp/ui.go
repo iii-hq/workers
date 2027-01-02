@@ -12,7 +12,7 @@ import (
 // Checked-in bundles allow `go build` without installing Node or pnpm.
 // Rebuild them with `make ui` after editing the frontend sources.
 //
-//go:embed assets/page.js assets/styles.css
+//go:embed assets/page.js assets/page-body.js assets/styles.css
 var uiAssets embed.FS
 
 type UIRequest struct {
@@ -29,6 +29,9 @@ func uiContent(_ context.Context, request UIRequest) (UIResponse, error) {
 	case "whatsapp/page.js":
 		file = "assets/page.js"
 		contentType = "text/javascript; charset=utf-8"
+	case "whatsapp/page-body.js":
+		file = "assets/page-body.js"
+		contentType = "text/javascript; charset=utf-8"
 	case "whatsapp/styles.css":
 		file = "assets/styles.css"
 		contentType = "text/css; charset=utf-8"
@@ -44,7 +47,11 @@ func registerUI(client *iii.Client) error {
 	}
 	// The console accepts each asset's observer and calls whatsapp::ui-content
 	// through it with {path}.
-	for _, asset := range []struct{ path, kind string }{{"whatsapp/page.js", "script"}, {"whatsapp/styles.css", "style"}} {
+	for _, asset := range []struct{ path, kind string }{
+		{"whatsapp/page-body.js", "module"},
+		{"whatsapp/page.js", "script"},
+		{"whatsapp/styles.css", "style"},
+	} {
 		if err := observeFunction(client, iii.Source{
 			FunctionID: "ade::ui::asset",
 			Args:       iii.Args{"kind": asset.kind, "path": asset.path},

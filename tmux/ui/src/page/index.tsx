@@ -95,7 +95,7 @@ export function TmuxPage({
   }, [])
 
   // Where the terminal opens first; later moves go through moveTo.
-  const initial = pickInitialSession(overview.sessions, remembered)
+  const initial = overview.fresh ? pickInitialSession(overview.sessions, remembered) : null
   const initialId = initial?.id ?? null
   const target = useMemo(() => (initialId ? { session: initialId } : null), [initialId])
   const terminal = useTmuxTerminal({ host, api, router, target })
@@ -110,8 +110,8 @@ export function TmuxPage({
 
   // Remember the session by name: ids restart with the tmux server.
   useEffect(() => {
-    if (currentSession && currentSession.name !== remembered) setRemembered(currentSession.name)
-  }, [currentSession, remembered, setRemembered])
+    if (overview.fresh && currentSession && currentSession.name !== remembered) setRemembered(currentSession.name)
+  }, [overview.fresh, currentSession, remembered, setRemembered])
 
   const fail = useCallback(
     (what: string, error: unknown) => {
@@ -122,12 +122,15 @@ export function TmuxPage({
     [announce],
   )
 
+  const focusFrame = useRef(0)
+  useEffect(() => () => window.cancelAnimationFrame(focusFrame.current), [])
   const showTerminal = useCallback(() => {
     setView('terminal')
     // Touch devices: focusing xterm's hidden textarea pops the on-screen keyboard open.
     // Only auto-focus with a precise pointer; on touch the user taps the terminal to type.
     if (window.matchMedia('(pointer: coarse)').matches) return
-    window.requestAnimationFrame(() => terminal.focus())
+    window.cancelAnimationFrame(focusFrame.current)
+    focusFrame.current = window.requestAnimationFrame(() => terminal.focus())
   }, [setView, terminal])
 
   const selectWindow = useCallback(
@@ -176,6 +179,8 @@ export function TmuxPage({
     terminal.reconnect(session ? { session: session.id } : undefined)
   }, [currentSession, overview.sessions, terminal])
 
+  const fresh = useRef(overview.fresh)
+  fresh.current = overview.fresh
   const killSession = useCallback(
     async (row: SessionRow) => {
       const ok = await confirm({
@@ -184,7 +189,7 @@ export function TmuxPage({
         confirmLabel: 'Kill session',
         tone: 'danger',
       })
-      if (!ok) return
+      if (!ok || !fresh.current) return
       try {
         await api.killSession(row.session.id)
         announce(`Session ${row.session.name} killed`)
@@ -204,7 +209,7 @@ export function TmuxPage({
         confirmLabel: 'Kill window',
         tone: 'danger',
       })
-      if (!ok) return
+      if (!ok || !fresh.current) return
       try {
         await api.killWindow(session.session.id, row.window.id)
         announce(`Window ${row.label} killed`)
@@ -227,7 +232,7 @@ export function TmuxPage({
         description: tmux.error ?? 'Install tmux on the machine running the tmux worker.',
       }
     }
-    if (noSessions) {
+    if (noSessions && overview.fresh) {
       return {
         title: 'No tmux sessions',
         description: 'Start one here, or run tmux in any terminal — it shows up at once.',
@@ -235,18 +240,18 @@ export function TmuxPage({
       }
     }
     return null
-  }, [noSessions, tmux])
+  }, [noSessions, tmux, overview.fresh])
 
   // Palette rows and pane-scoped commands while the page is mounted.
   useEffect(() => {
     if (!commands) return
     return commands.register([
-      { id: 'new-session', title: 'New tmux session', run: () => setDialog({ kind: 'new-session' }) },
+      { id: 'new-session', title: 'New tmux session', enabled: () => overview.fresh, run: () => setDialog({ kind: 'new-session' }) },
       { id: 'show-ports', title: 'Show listening ports', run: () => setView('ports') },
       { id: 'show-terminal', title: 'Show the tmux terminal', run: showTerminal },
       { id: 'refresh', title: 'Refresh tmux sessions and ports', run: overview.refresh },
     ])
-  }, [commands, overview.refresh, setView, showTerminal])
+  }, [commands, overview.fresh, overview.refresh, setView, showTerminal])
 
   const description = tmux
     ? tmux.available
@@ -255,7 +260,7 @@ export function TmuxPage({
     : 'Sessions, windows and the ports behind them'
 
   const newSessionButton = (
-    <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: 'new-session' })}>
+    <Button size="sm" variant="ghost" disabled={!overview.fresh} onClick={() => setDialog({ kind: 'new-session' })}>
       <Plus aria-hidden />
       New session
     </Button>
@@ -268,7 +273,9 @@ export function TmuxPage({
       <PageHeader
         icon={<SquareTerminal />}
         title="tmux"
-        description={<span className="tmux-mono">{description}</span>}
+        description={
+          overview.sessions && !overview.fresh ? (overview.error ?? 'Updating…') : <span className="tmux-mono">{description}</span>
+        }
         actions={
           <IconButton label="Refresh sessions and ports" variant="ghost" onClick={overview.refresh}>
             <RefreshCw aria-hidden />
@@ -290,7 +297,7 @@ export function TmuxPage({
           narrowBelow={640}
           narrowMode="drawer"
           collapsedActions={
-            <IconButton label="New session" onClick={() => setDialog({ kind: 'new-session' })}>
+            <IconButton label="New session" disabled={!overview.fresh} onClick={() => setDialog({ kind: 'new-session' })}>
               <Plus aria-hidden />
             </IconButton>
           }
@@ -315,6 +322,7 @@ export function TmuxPage({
                 <p className="tmux-faint tmux-side-note">No sessions on this tmux server.</p>
               ) : (
                 <SessionTree
+                  fresh={overview.fresh}
                   rows={rows}
                   narrow={narrow}
                   onSelectSession={selectSession}
@@ -367,13 +375,24 @@ export function TmuxPage({
                 terminal={terminal}
                 sessionName={currentSession?.name ?? null}
                 windowLabel={currentWindow ? windowLabel(currentWindow) : null}
-                live={overview.live}
+                live={overview.live && overview.fresh}
+                fresh={overview.fresh}
                 empty={empty}
                 onReconnect={reconnect}
               />
             </TabsContent>
             <TabsContent value="ports" className="tmux-tab tmux-tab-scroll">
-              <PortsView ports={overview.ports} loading={overview.loading} onSelectLocation={selectLocation} />
+              {overview.portsError ? (
+                <StatusPanel variant="alert" headline="Could not list listening ports" detail={overview.portsError} />
+              ) : overview.ports && !overview.portsFresh ? (
+                <p className="tmux-faint">Updating…</p>
+              ) : null}
+              <PortsView
+                fresh={overview.fresh && overview.portsFresh}
+                ports={overview.ports}
+                loading={overview.portsLoading}
+                onSelectLocation={selectLocation}
+              />
             </TabsContent>
             {subagent ? (
               <TabsContent value="subagent" className="tmux-tab">
@@ -386,6 +405,7 @@ export function TmuxPage({
 
       {dialog?.kind === 'new-session' ? (
         <NewSessionDialog
+          disabled={!overview.fresh}
           recentDirectories={recentDirectories}
           claudeMissing={claudeMissing(tmux)}
           onClose={() => setDialog(null)}
@@ -400,6 +420,7 @@ export function TmuxPage({
       ) : null}
       {dialog?.kind === 'new-window' ? (
         <NewWindowDialog
+          disabled={!overview.fresh}
           sessionName={dialog.session.session.name}
           recentDirectories={recentDirectories}
           claudeMissing={claudeMissing(tmux)}
@@ -426,6 +447,7 @@ export function TmuxPage({
       ) : null}
       {dialog?.kind === 'rename-session' ? (
         <RenameDialog
+          disabled={!overview.fresh}
           title={`Rename session ${dialog.session.session.name}`}
           current={dialog.session.session.name}
           onClose={() => setDialog(null)}
@@ -438,6 +460,7 @@ export function TmuxPage({
       ) : null}
       {dialog?.kind === 'rename-window' ? (
         <RenameDialog
+          disabled={!overview.fresh}
           title={`Rename window ${dialog.window.label}`}
           current={dialog.window.window.name}
           onClose={() => setDialog(null)}

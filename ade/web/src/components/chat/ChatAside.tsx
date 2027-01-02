@@ -347,6 +347,12 @@ export function ChatAside({
       conversation.id,
     )[0] ??
     null
+  // Deleted, perhaps while this chat was out of sight: the next one may open.
+  const listedForkId = useRef<string | null>(null)
+  useEffect(() => {
+    if (listed) listedForkId.current = listed.id
+    else if (listedForkId.current === forkId) setForkId(null)
+  }, [listed, forkId])
   // Forked, but its session::on-created has not reached the list yet.
   const forkPending = forkId !== null && !listed && !discarding.has(forkId)
   const forkRef = useRef(fork)
@@ -443,7 +449,7 @@ export function ChatAside({
     })()
     forkingRef.current = run
     return run
-  }, [conversation.id, conversation.title])
+  }, [conversation])
 
   // ── engine side chats (chat-projects §2.3): several per conversation ──
   const engine = engineSideChats

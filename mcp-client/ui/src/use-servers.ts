@@ -1,7 +1,7 @@
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useWorkerLive } from '@iii-dev/console-ui/hooks'
-import { useMemo, useRef } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { createApi } from './api'
 import { holdSnapshot } from './presentation'
 import type { EngineFunction, ServersList } from './types'
@@ -10,7 +10,11 @@ import type { EngineFunction, ServersList } from './types'
 const EVENTS_FN = 'iii::mcp-client-ui::events'
 const SOURCES = ['mcp-client::on-servers-changed', 'engine::on-functions-changed'] as const
 
+type Overview = string[]
+
 export interface ServersData {
+  overview: Overview | null
+  fresh: boolean
   list: ServersList | null
   /** The entry's `mcpServers`, raw; null when it could not be read. */
   config: Record<string, unknown> | null
@@ -35,12 +39,16 @@ export type Snapshot = Pick<
 /** The servers, the entry and the registered functions, re-read on every server or function change. */
 export function useServers(host: Host): ServersData {
   const api = useMemo(() => createApi(host.iii), [host])
-  const held = useRef<Snapshot | null>(null)
-  const { data, loading, error, refresh } = useWorkerLive<Snapshot>({
+  // Configuration and login details belong to this mount alone.
+  const [held, setHeld] = useState<{ order: number; snapshot: Snapshot } | null>(null)
+  const order = useRef(0)
+  const { data: overview, fresh, loading, error, refresh } = useWorkerLive<Overview>({
     iii: host.iii,
     sources: SOURCES,
     handlerId: EVENTS_FN,
+    remember: ['mcp-client::servers::list', 'names'],
     fetch: async () => {
+      const mine = ++order.current
       // Each read fails alone, and a failed one keeps its last good read. The entry's id comes from the worker,
       // so a worker never seen running leaves no entry to edit.
       const [list, config, fns] = await Promise.allSettled([api.listServers(), api.readConfig(), api.listFunctions()])
@@ -48,7 +56,7 @@ export function useServers(host: Host): ServersData {
       if (fns.status === 'fulfilled') {
         for (const fn of fns.value) (functions[fn.function_id.split('::')[1]] ??= []).push(fn)
       }
-      held.current = holdSnapshot(held.current, {
+      const next = {
         list: list.status === 'fulfilled' ? list.value : null,
         config: config.status === 'fulfilled' ? config.value.mcpServers : null,
         functions,
@@ -57,11 +65,18 @@ export function useServers(host: Host): ServersData {
         functionsDown: fns.status === 'rejected',
         configError: config.status === 'rejected' ? errorMessage(config.reason) : null,
         stale: false,
-      })
-      return held.current
+      }
+      setHeld((prev) =>
+        prev && prev.order > mine ? prev : { order: mine, snapshot: holdSnapshot(prev?.snapshot ?? null, next) },
+      )
+      if (list.status === 'rejected') throw list.reason
+      return list.value.servers.map(({ name }) => name)
     },
   })
+  const data = held?.snapshot
   return {
+    overview,
+    fresh: fresh && !data?.stale,
     list: data?.list ?? null,
     config: data?.config ?? null,
     functions: data?.functions ?? {},

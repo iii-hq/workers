@@ -8,12 +8,8 @@
  * drill-in flow: scopes → keys → value, one pane at a time with ← back
  * buttons.
  *
- * Live updates ride the page-wide `state::on-changed` observer
- * (src/lib/events.ts): a write into an unseen scope/key appends to its
- * column with a flash; deletes prune the keys column and refetch the
- * scope list (only the worker knows when a scope emptied — debounced
- * across bursts). The value workspace guards its own draft (ValueEditor
- * reports dirty up); column navigation asks before discarding one.
+ * The worker owns list membership and order. Keep only the scope names
+ * between visits. The value workspace guards its own draft.
  *
  * Create and delete (./entries): "New scope" in the scopes column and
  * "New key" in the keys column open one form (./NewEntryDialog); the keys
@@ -39,7 +35,7 @@ import {
   useConfirm,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
 import {
   ArrowLeft,
   Database,
@@ -51,8 +47,8 @@ import {
   Trash2,
 } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { type Subscribe, useStateEvents } from '../lib/events'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { ON_CHANGED_FN, useStateEventHub, useStateEvents } from '../lib/events'
 import { deleteEntry, deleteScope } from './entries'
 import { type NewEntryRequest, NewEntryDialog } from './NewEntryDialog'
 import { parseStatePanelContext } from './panel-context'
@@ -67,14 +63,12 @@ function useFlash(): [ReadonlySet<string>, (k: string) => void] {
   const [flashed, setFlashed] = useState<ReadonlySet<string>>(new Set())
   const mark = useCallback((k: string) => {
     setFlashed((prev) => new Set(prev).add(k))
-    window.setTimeout(() => {
-      setFlashed((prev) => {
-        const next = new Set(prev)
-        next.delete(k)
-        return next
-      })
-    }, 1400)
   }, [])
+  useEffect(() => {
+    if (!flashed.size) return
+    const timer = window.setTimeout(() => setFlashed(new Set()), 1400)
+    return () => window.clearTimeout(timer)
+  }, [flashed])
   return [flashed, mark]
 }
 
@@ -111,7 +105,8 @@ function ColumnBody({
             </Button>
           }
         />
-      ) : rows === null ? (
+      ) : null}
+      {rows === null && error ? null : rows === null ? (
         <div className="state-ui-col-skel" aria-hidden>
           {[60, 80, 40, 70].map((w) => (
             <Skeleton key={w} className="state-ui-skel" style={{ width: `${w}%` }} />
@@ -140,19 +135,31 @@ function ColumnBody({
 
 export function StateBrowser({
   host,
-  subscribe,
   panelSide = 'left',
   panelContext,
   commands,
 }: {
   host: Host
-  subscribe: Subscribe
   panelSide?: 'left' | 'right'
   panelContext?: PanelContextEvent
   commands?: PageCommandsApi
 }) {
-  const [scopes, setScopes] = useState<string[] | null>(null)
-  const [scopesError, setScopesError] = useState<string | null>(null)
+  const id = useId().replace(/[^a-z0-9]/gi, '')
+  const { data: scopes, error: scopesError, refresh: loadScopes, fresh, loading } = useWorkerLive({
+    iii: host.iii,
+    handlerId: `iii::state-ui::scopes-${id}`,
+    sources: [{
+      function_id: ON_CHANGED_FN,
+      filters: { 'input.event_type': { $in: ['state:created', 'state:deleted'] } },
+    }],
+    remember: ['state::list_groups'],
+    fetch: async () => (await host.iii.call<{ groups: string[] }>('state::list_groups', {})).groups,
+    onEvent: (groups, event) => {
+      if (!event || typeof event !== 'object' || !('scope' in event) || !('event_type' in event)) return
+      // A write in a known scope cannot change this list unless it deletes a key.
+      if (event.event_type === 'state:created' && typeof event.scope === 'string' && groups.includes(event.scope)) return groups
+    },
+  })
   const [scopeFlash, flashScope] = useFlash()
 
   const [scope, setScope] = useState<string | null>(null)
@@ -164,13 +171,16 @@ export function StateBrowser({
 
   const { ref: rootRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
 
-  // Live mirrors for the event handler (its closure is kept fresh by
-  // useStateEvents, but list membership checks want the latest arrays
-  // without re-subscribing per render).
-  const scopesRef = useRef(scopes)
-  scopesRef.current = scopes
-  const keysRef = useRef(keys)
-  keysRef.current = keys
+  const subscribe = useStateEventHub(host, scope)
+  const previous = useRef(scopes)
+  useEffect(() => {
+    if (!fresh || !scopes) return
+    if (previous.current) {
+      const before = new Set(previous.current)
+      for (const name of scopes) if (!before.has(name)) flashScope(name)
+    }
+    previous.current = scopes
+  }, [fresh, scopes, flashScope])
   const scopeRef = useRef(scope)
   scopeRef.current = scope
 
@@ -183,57 +193,39 @@ export function StateBrowser({
   const confirmDiscard = async () =>
     !dirtyRef.current || confirm({ title: 'Discard unsaved changes?', confirmLabel: 'Discard', tone: 'danger' })
 
-  const loadScopes = useCallback(() => {
-    host.iii
-      .call<{ groups: string[] }>('state::list_groups', {})
-      .then((r) => {
-        setScopesError(null)
-        setScopes(r.groups)
-      })
-      .catch((err: unknown) => setScopesError(errorMessage(err)))
-  }, [host])
-  useEffect(loadScopes, [loadScopes])
-
-  // Deletes can empty a scope — only the worker knows, so refetch
-  // (debounced across bursts).
-  const refetchTimer = useRef<number | null>(null)
-  const scheduleScopesRefetch = useCallback(() => {
-    if (refetchTimer.current !== null) window.clearTimeout(refetchTimer.current)
-    refetchTimer.current = window.setTimeout(() => {
-      refetchTimer.current = null
-      loadScopes()
-    }, 300)
-  }, [loadScopes])
-  useEffect(
-    () => () => {
-      if (refetchTimer.current !== null)
-        window.clearTimeout(refetchTimer.current)
-    },
-    [],
-  )
-
-  const loadKeys = useCallback(() => {
-    const current = scopeRef.current
-    if (current === null) return
-    host.iii
-      .call<{ keys: string[] }>('state::list_keys', { scope: current })
-      .then((r) => {
-        // Stale async result: the user switched scopes while this list
-        // was in flight — applying it would show A's keys under B.
-        if (scopeRef.current !== current) return
-        setKeysError(null)
-        setKeys(r.keys)
-      })
-      .catch((err: unknown) => {
-        if (scopeRef.current !== current) return
-        setKeysError(errorMessage(err))
-      })
-  }, [host])
-  useEffect(() => {
+  const request = useRef(0)
+  const [keysFresh, setKeysFresh] = useState(false)
+  const [listedScope, setListedScope] = useState(scope)
+  if (listedScope !== scope) {
+    setListedScope(scope)
     setKeys(null)
     setKeysError(null)
-    if (scope !== null) loadKeys()
-  }, [scope, loadKeys])
+    setKeysFresh(false)
+  }
+  const loadKeys = useCallback(() => {
+    if (scope === null) return
+    const current = ++request.current
+    setKeysFresh(false)
+    host.iii
+      .call<{ keys: string[] }>('state::list_keys', { scope })
+      .then((r) => {
+        if (request.current !== current) return
+        setKeysError(null)
+        setKeys(r.keys)
+        setKeysFresh(true)
+      })
+      .catch((err: unknown) => {
+        if (request.current === current) setKeysError(errorMessage(err))
+      })
+  }, [host, scope])
+  useEffect(() => {
+    setKeysFresh(false)
+    loadKeys()
+    return () => {
+      request.current++
+    }
+  }, [loadKeys])
+  const writable = fresh && keysFresh && !keysError && !scopesError
 
   // A context from the palette source (or another worker's "inspect this
   // key" affordance) selects a scope, then its key, as each list loads —
@@ -246,7 +238,7 @@ export function StateBrowser({
       appliedContextRef.current = panelContext.id
       return
     }
-    if (scopes === null) return
+    if (!fresh || scopes === null) return
     if (!scopes.includes(context.scope)) {
       appliedContextRef.current = panelContext.id
       return
@@ -256,36 +248,19 @@ export function StateBrowser({
       setKey(null)
       return
     }
-    if (keys === null) return
+    if (!keysFresh || keys === null) return
     if (!keys.includes(context.key)) {
       appliedContextRef.current = panelContext.id
       return
     }
     appliedContextRef.current = panelContext.id
     setKey(context.key)
-  }, [panelContext, scopes, scope, keys])
+  }, [panelContext, scopes, scope, keys, fresh, keysFresh])
 
   useStateEvents(subscribe, (e) => {
-    if (e.event_type === 'state:deleted') {
-      scheduleScopesRefetch()
-      if (e.scope === scopeRef.current) {
-        setKeys((prev) => prev?.filter((k) => k !== e.key) ?? prev)
-      }
-      return
-    }
-    // created/updated: a write into an unseen scope = a new scope, live.
-    if (scopesRef.current && !scopesRef.current.includes(e.scope)) {
-      flashScope(e.scope)
-      setScopes([...scopesRef.current, e.scope].sort())
-    }
-    if (e.scope === scopeRef.current) {
-      flashKey(e.key)
-      // created: append (kv scopes are insertion-ordered); updated: no
-      // membership change, just the flash above.
-      if (keysRef.current && !keysRef.current.includes(e.key)) {
-        setKeys([...keysRef.current, e.key])
-      }
-    }
+    if (e.scope !== scope) return
+    if (e.event_type !== 'state:deleted') flashKey(e.key)
+    if (e.event_type !== 'state:updated' || !keys?.includes(e.key)) loadKeys()
   })
 
   const openScope = async (next: string) => {
@@ -317,17 +292,9 @@ export function StateBrowser({
   }
   const onCreated = (entry: { scope: string; key: string }) => {
     setNewEntry(null)
-    // Show it now; the created event that follows is idempotent with this.
-    if (scopesRef.current && !scopesRef.current.includes(entry.scope)) {
-      setScopes([...scopesRef.current, entry.scope].sort())
-    }
-    if (entry.scope === scopeRef.current) {
-      if (keysRef.current && !keysRef.current.includes(entry.key)) {
-        setKeys([...keysRef.current, entry.key])
-      }
-    } else {
-      setScope(entry.scope)
-    }
+    loadScopes()
+    if (entry.scope === scopeRef.current) loadKeys()
+    else setScope(entry.scope)
     // The panel-context effect's pattern: a scope switch reloads keys, so
     // the key is selected directly — the editor loads it by name.
     setKey(entry.key)
@@ -338,22 +305,21 @@ export function StateBrowser({
   >(null)
   const confirmDelete = async () => {
     const target = pendingDelete
-    if (!target) return
+    if (!target || !writable) return
     if (target.kind === 'key') {
       await deleteEntry(host.iii, target.scope, target.key)
       if (scopeRef.current === target.scope) {
-        setKeys((prev) => prev?.filter((k) => k !== target.key) ?? prev)
+        loadKeys()
       }
       setKey((current) => (scopeRef.current === target.scope && current === target.key ? null : current))
     } else {
       await deleteScope(host.iii, target.scope)
-      setScopes((prev) => prev?.filter((s) => s !== target.scope) ?? prev)
       if (scopeRef.current === target.scope) {
         setScope(null)
         setKey(null)
       }
     }
-    scheduleScopesRefetch()
+    loadScopes()
   }
 
   // Narrow: one pane at a time — scopes, keys, or the opened value.
@@ -369,14 +335,16 @@ export function StateBrowser({
       {dialog}
       <NewEntryDialog
         host={host}
+        key={newEntry?.kind ?? 'closed'}
         request={newEntry}
+        disabled={newEntry?.kind === 'key' && !writable}
         onOpenChange={(open) => {
           if (!open) setNewEntry(null)
         }}
         onCreated={onCreated}
       />
       <ConfirmDialog
-        open={pendingDelete !== null}
+        open={pendingDelete !== null && writable}
         onOpenChange={(open) => {
           if (!open) setPendingDelete(null)
         }}
@@ -406,6 +374,7 @@ export function StateBrowser({
             <div className="state-ui-col-head state-ui-primary-head">
               <span className={uiClasses.eyebrow}>scopes</span>
               <span className="spacer" />
+              {scopes && !fresh ? <span className="count">{loading ? 'Updating…' : 'Update failed'}</span> : null}
               {scopes !== null && !scopesError ? (
                 <span className="count">{scopes.length}</span>
               ) : null}
@@ -463,11 +432,13 @@ export function StateBrowser({
                   {scope}
                 </span>
                 <span className="spacer" />
+                {!writable && !keysError ? <span className="count">Updating…</span> : null}
                 {keys !== null && !keysError ? (
                   <span className="count">{keys.length}</span>
                 ) : null}
                 <IconButton
                   label="New key"
+                  disabled={!writable}
                   onClick={() => void openNewEntry({ kind: 'key', scope })}
                 >
                   <Plus size={16} aria-hidden />
@@ -477,6 +448,7 @@ export function StateBrowser({
                 </IconButton>
                 <IconButton
                   label="Delete scope"
+                  disabled={!writable || !keys?.length}
                   onClick={() => setPendingDelete({ kind: 'scope', scope })}
                 >
                   <Trash2 size={16} aria-hidden />
@@ -519,15 +491,22 @@ export function StateBrowser({
           ) : (
             <ValueEditor
               // Remount per entry so draft/save state never leaks across keys.
-              key={`${scope} ${key}`}
+              key={`${scope}\u0000${key}`}
               host={host}
               scope={scope}
               itemKey={key}
               subscribe={subscribe}
+              writable={writable}
+              missing={keysFresh && !keysError && keys !== null && !keys.includes(key)}
+              listError={scopesError ?? keysError}
+              retryLists={() => {
+                if (scopesError) loadScopes()
+                if (keysError) loadKeys()
+              }}
               narrow={narrow}
               onBack={backToKeys}
               onDirtyChange={onDirtyChange}
-              onRequestDelete={() => setPendingDelete({ kind: 'key', scope, key })}
+              onRequestDelete={keys?.includes(key) ? () => setPendingDelete({ kind: 'key', scope, key }) : undefined}
               commands={commands}
             />
           )}

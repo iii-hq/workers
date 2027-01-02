@@ -68,8 +68,8 @@ function ConnectionHelp() {
   </details>
 }
 
-export function SessionDetail({ host, sessionId, refreshList, commands, onDirty, onOpenConversation }: {
-  host: Host; sessionId: string; refreshList(): void; commands?: PageCommandsApi
+export function SessionDetail({ host, fresh, sessionId, refreshList, commands, onDirty, onOpenConversation }: {
+  host: Host; fresh: boolean; sessionId: string; refreshList(): void; commands?: PageCommandsApi
   onDirty?(value: boolean): void; onOpenConversation?(chat: ChatTarget): void
 }) {
   const [operation, setOperation] = useState<string | null>(null)
@@ -77,16 +77,17 @@ export function SessionDetail({ host, sessionId, refreshList, commands, onDirty,
   const busy = useRef(false)
   const scope = useRef(requestScope())
   const pairScope = useRef(requestScope())
-  const { session, qr, feed, error, loading, refresh } = useSession(host, sessionId, operation === 'start' || operation === 'stop')
+  const { session, qr, feed, error, loading, confirmed, refresh } = useSession(host, sessionId, !fresh || operation === 'start' || operation === 'stop')
   const [phone, setPhone] = useState('')
   const [phonePair, setPhonePair] = useState<PairingCode | null>(null)
   const [announcement, setAnnouncement] = useState<LiveAnnouncement | null>(null)
   const [now, setNow] = useState(Date.now())
   const instance = useId()
   const status = session?.status ?? 'stopped'
-  const canStart = !!session && !error && ['stopped', 'disconnected', 'logged_out', 'failed'].includes(status)
-  const canStop = !!session && !['stopped', 'logged_out', 'stopping'].includes(status)
-  const pairAllowed = status === 'pairing' && !error && operation !== 'start' && operation !== 'stop'
+  const ready = fresh && confirmed
+  const canStart = ready && !!session && !error && ['stopped', 'disconnected', 'logged_out', 'failed'].includes(status)
+  const canStop = ready && !!session && !['stopped', 'logged_out', 'stopping'].includes(status)
+  const pairAllowed = ready && status === 'pairing' && !error && operation !== 'start' && operation !== 'stop'
   const validQr = pairAllowed && pairingIsCurrent(qr, status, now) ? qr : null
   const validPhonePair = pairAllowed && pairingIsCurrent(phonePair, status, now) ? phonePair : null
 
@@ -147,7 +148,8 @@ export function SessionDetail({ host, sessionId, refreshList, commands, onDirty,
   ]), [commands, canStart, canStop, pairAllowed, phone])
 
   if (!session && loading) return <div className="wa-ui-content wa-ui-connection"><Skeleton className="wa-ui-loading" /><Skeleton className="wa-ui-loading" /></div>
-  return <div className="wa-ui-content wa-ui-connection">
+  const leave = operation || phone || phonePair || qr || feed.events.length || status === 'starting' || status === 'pairing'
+  return <div className="wa-ui-content wa-ui-connection" data-unmount-when-left={leave ? '' : undefined}>
     {error && <StatusPanel role="alert" variant="alert" headline="Could not refresh this session" detail={error} action={<Button variant="ghost" onClick={refresh}>Try again</Button>} />}
     {actionError && <StatusPanel role="alert" variant="alert" headline="The operation did not complete" detail={actionError} action={<Button variant="ghost" onClick={() => setActionError(null)}>Dismiss</Button>} />}
     <div className="wa-ui-connection-grid">
@@ -182,7 +184,7 @@ export function SessionDetail({ host, sessionId, refreshList, commands, onDirty,
         </div>
       </section>}
 
-      <TestMessage host={host} transport="native" sessionId={sessionId} ready={status === 'connected' && !error} onDirty={onDirty} onOpenConversation={onOpenConversation} />
+      <TestMessage host={host} transport="native" sessionId={sessionId} ready={ready && status === 'connected' && !error} onDirty={onDirty} onOpenConversation={onOpenConversation} />
       <details className="wa-ui-test-activity">
         <summary><span>Session activity</span><span className="wa-ui-note">{feed.events.length} events</span><ChevronDown size={16} aria-hidden="true" /></summary>
         <header className="wa-ui-activity-heading"><div><h3 id={`${instance}-activity`} className="wa-ui-title">Recent activity</h3><p className="wa-ui-note">Connection changes, incoming messages, and delivery receipts.</p></div><span className="wa-ui-note">{feed.events.length} events</span></header>
