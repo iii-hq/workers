@@ -1,7 +1,11 @@
 // Which functions a conversation may name. Nothing is allowed that no list names.
 
 /// These no agent ever calls, whatever the lists say: a person's answers, and what holds the agent to its limits.
-const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask::open", "harness::ask::relay", "harness::limits::*", "harness::function::*", "harness::filesystem::*", "harness::turn", "harness::turn::*", "harness::autocompact::*", "harness::chat-settings::set", "harness::projects::create", "harness::projects::update", "harness::projects::delete", "harness::projects::assign", "approval::*"]
+const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask::open", "harness::ask::relay", "harness::limits::*", "harness::function::*", "harness::filesystem::*", "harness::turn", "harness::turn::*", "harness::autocompact::*", "harness::chat-settings::set", "harness::projects::create", "harness::projects::update", "harness::projects::delete", "harness::projects::assign", "approval::*",
+  "harness::agent-named", "harness::child-report", "harness::needs-you::list", "harness::switch", "harness::handoff::*", "harness::delete-session-tree", "harness::delete-session-tree-*", "harness::edit_queued", "harness::move_queued", "harness::unqueue", "harness::side-chat::said", "session::set-harness", "ade::conversations::*", "engine::observers::dispose",
+  // What the workers of other harnesses answer to this one, and what runs in the background of another agent.
+  "*::harness::turn", "*::harness::cancel", "*::harness::answer", "*::harness::steer", "*::harness::release", "*::harness::adopt", "*::harness::sessions", "*::harness::options::get", "*::harness::options::set", "*::harness::options::reset", "*::harness::options::on-changed",
+  "*::background::list", "*::background::read", "*::background::stop", "*::background::on-changed"]
 const TODO = "harness::todo"
 
 /// `<namespace>/<pattern>` holds in that namespace only, and a bare pattern in all of them.

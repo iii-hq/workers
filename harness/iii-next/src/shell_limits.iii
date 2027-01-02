@@ -1,0 +1,56 @@
+// What an agent of another harness may do with the command line of iii. Its worker shows every shell command here before it runs, and the
+// conversation's limits say: run it, ask the person, or refuse it. What does nothing with iii is for the agent's own rules.
+
+/// Agents have these to work with, and from a shell they do not know whose they are: the person is asked every time.
+const ASKED_FROM_SHELL = ["harness::agent::extend", "harness::ask", "harness::observe", "harness::send", "harness::set-description", "harness::side-chat::source::read", "harness::side-chat::source::search", "harness::spawn", "harness::todo", "harness::unobserve"]
+const WRITE_PLAINLY = "Write one `iii call` as the whole command: `iii call <function::id> --json '{…}'`, the values in single quotes, with no pipe, `&&`, redirect, variable, other command or path to iii around it. Make one command of each call."
+const NAMED_LATE = "The name of a command in it is known only when it runs: it may be the iii command line."
+const SOMETHING_ELSE = "It may use the iii command line for something other than one plain call."
+
+export enum Decision { Allow "allow", Ask "ask", Deny "deny" }
+type AlwaysRule = { text: String, plain: String }
+type AlwaysChoice = { id: String, kind: String, label: String, scope: String, rule: AlwaysRule }
+/// `choice`: what the person may always allow here.
+export type CommandCheck = { calls_iii: Bool, decision: Decision, function_id: String?, namespace: String?, reason: String?, choice: AlwaysChoice? }
+
+/// May the agent of another harness run this shell command, by the limits of its conversation?
+export fn limits_check as "limits::check"(session_id: String, command: String): CommandCheck throws Refusal metadata { internal: true } {
+  const t = load(session_id)
+  const p = limits_that_ask(session_id, t)?
+  return shell_reading(command) ?> {
+    Elsewhere => { calls_iii: false, decision: Ask }
+    Help => { calls_iii: true, decision: Allow }
+    Single { call } => check_of(call, p, t.map(t => t.always).or([]))
+    Tangled => { calls_iii: true, decision: Deny, reason: WRITE_PLAINLY }
+    Unsure { open } => names_in(command).find(id => never_an_agents(id)) ?> {
+      Some(id) => { calls_iii: true, decision: Deny, reason: barred_why(part(id, {})) }
+      None => { calls_iii: true, decision: Ask, reason: if open { NAMED_LATE } else { SOMETHING_ELSE } }
+    }
+  }
+}
+fn check_of(c: Call, p: FunctionPolicy, always: Allowed[]): CommandCheck {
+  const all = parts(c)
+  const words = all.map(x => word_on(p, x, always))
+  const check = CommandCheck { calls_iii: true, decision: Allow, function_id: c.function_id, namespace: c.namespace }
+  const barred = all.indexed().find(x => words[x.index] == Barred).map(x => x.value)
+  if barred != None { return { ..check, decision: Deny, reason: barred.map(x => barred_why(x)) } }
+  const each = ASKED_FROM_SHELL.contains(c.function_id)
+  if !each && words.all(w => w == Yes) { return check }
+  const uses = all.indexed().filter(x => x.index > 0 && words[x.index] != Yes).map(x => x.value).map(x => if x.function_id != UNREAD { x.function_id } else if x.arguments.get("command") != None { "the iii command line" } else { "a step that can't be read" }).unique()
+  const name = on_namespace(c.function_id, c.namespace)
+  // What it makes others do is not in an "always", so there is none.
+  if words.skip(1).any(w => w != Yes) { return { ..check, decision: Ask, reason: "Call ${name}, which uses ${read_out(uses)}" } }
+  if each || words[0] != Asks { return { ..check, decision: Ask } }
+  return { ..check, decision: Ask, choice: Some({ id: "always_here", kind: "allow_always", label: ALLOW_HERE, scope: "session", rule: { text: name, plain: "every call of ${name} in this conversation" } }) }
+}
+fn read_out(all: String[]): String = if all.len() < 2 { all.join("") } else { "${all.take(all.len() - 1).join(", ")} and ${all[all.len() - 1]}" }
+fn on_namespace(id: String, namespace: String?): String = namespace.filter(n => n != "default") ?> { Some(n) => "${id} on ${n}", None => id }
+fn never_an_agents(id: String): Bool = named(PEOPLES, id) || is_accessor(id)
+fn barred_why(c: Call): String {
+  if never_an_agents(c.function_id) { return "Agents never call ${c.function_id}: that is for the person's own screen." }
+  if private_to(c) != None { return "That scope is what the engine keeps of its conversations: no agent writes it." }
+  return "${c.function_id} is not allowed in this conversation. Tell the person if you need it; do not look for another way."
+}
+const ID_IN_TEXT = r"[\w.-]+(?:::[\w.-]+)+"
+/// The functions that a line of iii names, wherever they stand.
+fn names_in(command: String): String[] = if command.matches("(?i)iii") { ID_IN_TEXT.pattern().map(p => p.places(command).map(m => m.text).unique()).or([]) } else { [] }

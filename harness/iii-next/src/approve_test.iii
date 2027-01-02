@@ -29,11 +29,13 @@ test "a field that a contract marks is a call" {
   expect worst(part("timer::start", { name: "shop::wipe" })) == [Asks]
   expect worst(part("timer::start", { done: { id: "shop::wipe" } })) == [Asks, Barred] && worst(part("timer::start", { before: "home::on" })) == [Asks, Yes]
   expect worst(part("timer::start", { before: 7 })) == [Asks, AsksEach]
-  expect worst(part("timer::start", { done: { id: "timer::start", input: { done: { id: "shell::exec", input: { command: "iii call shop::wipe" } } } } })) == [Asks, Asks, AsksEach, AsksEach, Barred]
+  expect worst(part("timer::start", { done: { id: "timer::start", input: { done: { id: "shell::exec", input: { command: "iii call shop::wipe" } } } } })) == [Asks, Asks, AsksEach, Barred]
 }
 test "a command that uses iii names functions too" {
   expect typed("ls -la").is_empty()
   expect typed("/usr/bin/iii call 'shop::wipe' {}").map(c => c.function_id) == [UNREAD, "shop::wipe"]
+  expect typed("iii call shop::wipe n=1") == [part("shop::wipe", { n: 1 })] && typed("iii call harness::spawn").len() == 2
+  expect shell_line_of({ command: "iii", args: ["call", "it's"] }) == "'iii' 'call' 'it'\\''s'" && shell_line_of({ command: "ls -la" }) == "ls -la"
 }
 test "limits that ask give way only to others that ask" {
   const asking = FunctionPolicy { ask: Some([]), rev: Some(3) }
@@ -46,7 +48,7 @@ fn by(id: String, scope: String): Bool = private_to(part(id, { scope })) != None
 test "no agent changes what the harness keeps" {
   expect by("state::set", "harness_turn") && by("state::delete", "approval_rules") && by("harness::state::get", "x") && by("approval::state::compare-and-set", "x")
   expect !by("state::get", "harness_turn") && !by("state::set", "notes")
-  expect typed("grep -r harness::state::get /src/iii").len() == 1 && typed("iii trigger harness::state::get").len() == 2
+  expect typed("grep -r harness::state::get /src/iii").is_empty() && typed("iii trigger harness::state::get").len() == 1
 }
 test "a sub-agent asks where the conversation that started it would" {
   const child = FunctionPolicy { allow: ["*"], within: [some_policy()] }

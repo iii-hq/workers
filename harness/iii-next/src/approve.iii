@@ -62,7 +62,7 @@ const DEEPEST = 12
 fn parts(c: Call): Call[] = [c].concat(inside(c, 0))
 fn inside(c: Call, depth: Int): Call[] {
   if depth > DEEPEST { return [part(UNREAD, {})] }
-  if SHELLS.contains(c.function_id) { return typed(c.arguments.text()) }
+  if SHELLS.contains(c.function_id) { return typed(shell_line_of(c.arguments)) }
   const schema = contract_of(c).get("request_schema").or({})
   const named = marked(schema, schema, c.arguments, c.arguments, 0).map(x => { ..x, namespace: x.namespace ?> { Some(n) => Some(n), None => c.namespace } })
   if named.is_empty() && CARRIERS.contains(c.function_id) { return carried(c.arguments, depth) }
@@ -103,13 +103,22 @@ fn carried(j: Json, depth: Int): Call[] {
   return found
 }
 fn part(function_id: String, arguments: Json): Call = { id: "", function_id, arguments }
-/// What a command does with the `iii` command line is not worked out here: the person is asked, and the functions that it names count.
-fn typed(command: String): Call[] {
-  const words = ["\"", "'", " ", "\\n", "\\t", "/", "\\", "(", ")", ";", "|", "&", "=", ",", "[", "]", "`", "$", "{", "}", "<", ">"].fold([command], (all, by) => all.flat_map(w => w.split(by)))
-  if !words.contains("iii") { return [] }
-  // A command that only looks for the name of an accessor does not call it.
-  const calls_it = ["call", "trigger", "t"].any(v => words.contains(v))
-  return [part(UNREAD, {})].concat(words.filter(w => w.contains("::") && (calls_it || !is_accessor(w))).map(w => part(w, {})))
+/// What a command calls with the command line of iii. What is written in no plain way, or uses iii for something else, counts as unread.
+fn typed(command: String): Call[] = shell_reading(command) ?> {
+  Elsewhere => []
+  Help => []
+  // From a shell these carry none of the limits of this conversation.
+  Single { call } => (if ASKED_FROM_SHELL.contains(call.function_id) { [part(UNREAD, { command })] } else { [] }).concat(parts(call))
+  _ => [part(UNREAD, { command })].concat(names_in(command).map(id => part(id, {})))
+}
+fn in_quotes(x: String): String = "'${x.replace("'", "'\\''")}'"
+/// The command that the shell worker gets, as one line.
+fn shell_line_of(j: Json): String {
+  const args = j.items_at("args").map(a => a.string().or(a.text()))
+  const command = j.text_at("command").or("")
+  const words = if args.is_empty() { command } else { [command].concat(args).map(x => in_quotes(x)).join(" ") }
+  const read = j.text_at("stdin").map(t => " <<< ${in_quotes(t)}").or("")
+  return "${words}${read}"
 }
 /// The strictest word counts: that of its own limits, or of the conversations that started it.
 fn word_on(p: FunctionPolicy, c: Call, always: Allowed[]): Says throws Never {
@@ -204,11 +213,14 @@ fn limits_of(t: Talk?): Limits = {
 }
 /// Whether the conversation asks the person, and what the person always allows in it.
 export fn limits_get as "limits::get"(session_id: String): Limits metadata { internal: true } = limits_of(load(session_id))
+fn limits_that_ask(session_id: String, t: Talk?): FunctionPolicy throws Refusal =
+  t.then(t => t.options.functions).filter(p => asks(Some(p))) ?> { Some(p) => p, None => throw refused("not_limited", "conversation `${session_id}` has no limits: the agent's own rules are all there is", { session_id }) }
 /// The person always allows a function in the conversation.
-export fn limits_always as "limits::always"(session_id: String, function_id: String, namespace: String?): Limits throws SendError metadata { internal: true } {
+export fn limits_always as "limits::always"(session_id: String, function_id: String, namespace: String?): Limits throws Refusal metadata { internal: true } {
   const t = load(session_id)
-  const p = t.then(t => t.options.functions).filter(p => asks(Some(p))) ?> { Some(p) => p, None => throw InvalidRequest { why: "this conversation has no limits that ask" } }
-  if word_on(p, { ..part(function_id, {}), namespace }, []) != Asks { throw InvalidRequest { why: "`${function_id}` is not one that can always be allowed here" } }
+  const word = word_on(limits_that_ask(session_id, t)?, { ..part(function_id, {}), namespace }, [])
+  if word == Yes { return limits_of(t) }
+  if word != Asks || ASKED_FROM_SHELL.contains(function_id) { throw refused("asked_every_time", "`${function_id}` is not one the person can always allow in this conversation", { function_id }) }
   return limits_of(change(session_id, t => Some(always_allowing(t, { function_id, namespace }))))
 }
 /// Ask the person about everything again.
