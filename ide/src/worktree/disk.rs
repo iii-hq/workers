@@ -124,7 +124,7 @@ fn no_room(free: u64, need: Option<u64>, keep: u64) -> Option<String> {
     };
     Some(format!(
         "There is no room for another worktree: {needs}, {} are free, and {} have to stay free \
-         (setting worktrees.keep_free_mb).",
+         (worktrees.keep_free_mb). Change Keep free (MB) under Worktrees in the IDE settings.",
         size(free),
         size(keep)
     ))

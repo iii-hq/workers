@@ -485,6 +485,8 @@ It answers `{ path, folder, branch, created, base?, commit?, note?, disk? }`. `f
 
 ### Disk space of worktrees
 
+In the IDE settings, open **Worktrees** to change **Keep free (MB)**, **Fast checkout** or **Copy packages**. The next call uses the new settings. Set **Keep free (MB)** to `0` to turn the limit off.
+
 On most Linux disks (ext4) every worktree takes its full size. Before `create` fetches or writes anything it works out what the new one will take: the files of the checkout `path` is in, by the sizes in git's index, each rounded up to 4 KiB. When a kept checkout can share its files (see Fast checkout), that is nothing; the first worktree of a repository always takes its full size, and when a fast checkout does not work out after all, it is asked again whether there is room for an ordinary one. In a bare repository it is not known: then it is not counted, and `note` says so. If less than `worktrees.keep_free_mb` (default 10240, `0` turns this off) would be left free on the disk, `create` refuses with `S227` and says what is needed, what is free and what has to stay free. A disk that does not say what is free is no reason to refuse; then `note` says that the limit was not looked at. A checkout is only kept for the next worktree when the disk has room for it by the same rule.
 
 `create` answers with `disk: { bytes, shared }`: what the files of the new worktree take, and whether they share their space with another copy until they change (then `bytes` counts only the files in which it differs from the kept checkout, often 0). It is left out for a worktree that was there already, and when it is not known.

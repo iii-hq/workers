@@ -19,6 +19,7 @@ fn what_is_needed_and_what_has_to_stay_free_both_count() {
         "10.0 GB are free",
         "6.0 GB have to stay free",
         "worktrees.keep_free_mb",
+        "Keep free (MB) under Worktrees in the IDE settings",
     ] {
         assert!(why.contains(part), "{part}: {why}");
     }

@@ -537,7 +537,7 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
   {
     id: 'shell',
     title: 'IDE',
-    description: 'Commands, file access and commit messages.',
+    description: 'Commands, file access, worktrees and commit messages.',
     sections: [
       {
         title: 'Execution',
@@ -631,6 +631,24 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
         ],
       },
       {
+        title: 'Worktrees',
+        fields: [
+          object('worktrees', 'New worktrees', [
+            number('keep_free_mb', 'Keep free (MB)', 'Space to leave on disk after checkout. Zero turns off the limit.', {
+              min: 0,
+              optional: true,
+              placeholder: '10240',
+            }),
+            toggle('fast_checkout', 'Fast checkout', 'Share disk space with a saved checkout where possible.', {
+              defaultValue: true,
+            }),
+            toggle('packages', 'Copy packages', 'Reuse matching pnpm packages from the main checkout where possible.', {
+              defaultValue: true,
+            }),
+          ]),
+        ],
+      },
+      {
         title: 'Commit messages',
         fields: [
           object('commit_messages', 'Generate in the Commit panel', [
@@ -686,6 +704,9 @@ export const serviceCollectionWorkerSpecs: readonly WorkerConfigurationSpec[] = 
       'code.search_response_budget_bytes',
       'turns.data_dir',
       'turns.max_blob_bytes',
+      'worktrees.keep_free_mb',
+      'worktrees.fast_checkout',
+      'worktrees.packages',
       'commit_messages.model',
       'commit_messages.thinking',
       'commit_messages.instructions',

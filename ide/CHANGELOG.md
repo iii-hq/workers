@@ -33,6 +33,8 @@
   `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it
   made in a repository and when each was last used, `shell::worktree::usage`
   what removing one would free.
+  In the IDE settings, **Worktrees** has the free space limit and the
+  switches for fast checkout and copying packages. `S227` says where to look.
 - **A worktree that was cleaned up can come back: `shell::worktree::restore`.**
   It makes the worktree again in the same place and on the branch it was on,
   also when that branch went with it: `remove` and `sweep` now leave a ref
