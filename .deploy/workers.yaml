@@ -2744,7 +2744,7 @@ workers:
         version: 1.97.1
       binary: home
       targets: *id001
-    publish: false
+    publish: true
   palette:
     source:
       path: palette
