@@ -32,6 +32,7 @@ fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
 enum Went { Ran(Came), Kept { call: Call, hold: Hold, card: Ask? } }
 fn dispatched(c: Call, t: Talk): Went {
   if c.function_id == TODO { return Ran(keep_todo(c, t)) }
+  if c.function_id == DESCRIBE { return Ran(keep_description(c, t)) }
   if c.function_id == ASK { return Ran(keep_ask(c, t)) }
   if c.function_id == EXTEND { return Ran(extend_talk(c, t)) }
   const m = mended(c)
@@ -41,7 +42,7 @@ fn dispatched(c: Call, t: Talk): Went {
   const came = after_call(call, t, ran)
   return Ran(if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") })
 }
-fn as_seen(came: Came, c: Call, t: Talk): Came = if c.function_id == INFO && !came.is_error { contracts(came, rows_of(t.session_id)) } else { came }
+fn as_seen(came: Came, c: Call, t: Talk): Came = if c.function_id == INFO && !came.is_error { contracts(came, window_of(t.session_id).rows) } else { came }
 /// Every call says for which conversation it is made. So the harness's own functions know who asks, and an observer whose calls it hears.
 fn reached(c: Call, session_id: String, p: FunctionPolicy?): Json {
   const stamp: Json = { __harness_session: session_id }

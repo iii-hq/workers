@@ -278,8 +278,8 @@ fn with_words(t: Talk, key: String, text: String): Talk {
   return came_in(t, { ..a, after_stop: t.stopped }, t.options, text.take(200))
 }
 
-fn answer_text(a: Ask, given: Answer[]): String = given.map(g => "${g.header}: ${words_of(g)}").join("\n")
-fn words_of(g: Answer): String {
+fn answer_text(a: Ask, given: Answer[]): String = given.map(g => "${g.header}: ${words_in(g)}").join("\n")
+fn words_in(g: Answer): String {
   if g.skipped == Some(true) { return "(skipped)" }
   return [g.choice.map(c => [c]).or([]), g.choices.or([]), g.other.map(o => [o.trim()]).or([])].flat_map(x => x).join(", ")
 }

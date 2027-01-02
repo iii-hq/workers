@@ -3,10 +3,11 @@
 The harness worker, designed anew in the iii language. It is not finished: the turn loop is here, and today's harness stays in
 use until the rest is. The design says what comes next.
 
-What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo`, `ask` with `answer`, `dismiss`, `withdraw` and `list`,
+What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo`, `set-description`, `compact`, `chat-settings::get` and `set`, `autocompact::log` and `models`, `ask` with `answer`, `dismiss`, `withdraw` and `list`,
 `spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
-`on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-ask` and `on-ask-settled`. Options of `send` that belong to later parts are not read yet.
-@@COUNT@@
+`on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask` and `on-ask-settled`. Options of `send` that belong to later parts are not read yet.
+55 of the 58 integration scenarios pass. INT-046, 048 and 051 wait for the parts that they test: other harnesses, projects and folders, and
+`function::call`.
 
 How it holds together:
 
@@ -44,6 +45,10 @@ How it holds together:
   the person is asked about there too. It ends with a report that wakes its parent.
 - `harness::observe` begins an engine observer that belongs to a conversation (`src/observe.iii`). It is in the record of that conversation,
   so what it brings (`src/fire.iii`) is counted and put in line in one write, and a harness that starts again observes again.
+- A long conversation goes on from a summary of its older part. `src/window.iii` reads from the latest summary on and nothing before it.
+  `src/compact.iii` makes one: when somebody asks (`/compact`), when a turn ends past its threshold, or in a step that would not fit. Once the
+  reply is there, nothing that goes wrong with a summary fails the turn, and a stop ends only the summary.
+- The names of attached files, the list of steps and the description stay when their messages are summarised.
 - Locks and mailboxes inside the process only save waiting. Nothing relies on them for order.
 
 `sh build.sh` builds it, and `iiic test .` runs the tests of the parts. `node tests/limits.mjs <engine> <workers>` tests what a
@@ -52,9 +57,13 @@ lets the provider fail, and ends the harness, stops the turn or sends a message 
 `node tests/agents.mjs <engine> <workers>` tests agent profiles, their prompt, and what a conversation hears when something in it changes.
 `node tests/cards.mjs <engine> <workers>` tests cards and hooks there, also with the harness killed while a card is open.
 `node tests/watch.mjs <engine> <workers>` kills the harness while a conversation waits for an observer or a sub-agent.
+`node tests/compact.mjs <engine> <workers>` tests compaction there: on command, stopped, with the harness killed, with a summary that fails, and in
+the middle of a turn. These need `effects/build/effects`.
 
 Not here yet, of cards and hooks: `ask::open` and `ask::relay` for the cards of other harnesses, `limits::check` for their shells, the Needs-you
 index, `function::call`, the move of the working folder by a `post_call` hook, and the folder grants of `function::resolve`, which are
 not read.
+Not here yet: the autocompact setting of a project (the conversation's own and the global one are), titles that the harness gives after the first
+turn, and the exact token counts of a provider for each part of the context (the total that decides is the billed one).
 
 `src/language.iii` finds the language of a text. It is the port of the `whatlang` library from `harness/iii`, with its data.

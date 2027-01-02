@@ -1,6 +1,6 @@
 // A real engine with the real queue, state, session-manager, context-manager and effects, and a model that says what the test wants.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, createWriteStream } from 'node:fs';
+import { mkdtempSync, writeFileSync, openSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect, sleep } from '../../iii-design/limits/lib.mjs';
@@ -18,8 +18,9 @@ export async function stack(port, replies) {
   const [engine, bins] = process.argv.slice(2);
   const dir = mkdtempSync(join(tmpdir(), 'harness-')), url = `ws://127.0.0.1:${port}`, procs = [];
   const start = (name, bin, args = ['--url', url]) => {
-    const p = spawn(bin, args, { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, III_URL: url, III_TELEMETRY_ENABLED: 'false' }, stdio: ['ignore', 'pipe', 'pipe'] });
-    const log = createWriteStream(join(dir, name + '.log')); p.stdout.pipe(log); p.stderr.pipe(log); procs.push(p); return p;
+    const log = openSync(join(dir, name + '.log'), 'w');
+    const p = spawn(bin, args, { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, III_URL: url, III_TELEMETRY_ENABLED: 'false' }, stdio: ['ignore', log, log] });
+    procs.push(p); return p;
   };
   const s = { dir, url, asked: [], over: [], stop: () => { for (const p of procs.reverse()) p.kill('SIGKILL'); } };
   try {

@@ -3,12 +3,13 @@
 fn tools_of(p: FunctionPolicy?): Json[] {
   const names = allowed_names(p)
   if names.is_empty() { return [] }
-  const todo_ = if may_call(p, TODO) { [tool(TODO, "Keep the list of the steps of your work. Send the whole list each time; it replaces the one before.", todo_shape())] } else { [] }
-  if exposes_one(p) { return [agent_call()].concat(todo_) }
+  const todo_ = if may_call(p, TODO) { [tool(TODO, "Keep your execution list for this conversation: your own steps for work of three or more steps, not notes the user asks to pin or track. Send the whole list on every call; it replaces the previous one. Mark an item in_progress before you start it and completed right after you finish it. Keep one item in_progress at a time unless steps run in parallel. Replace or clear a list left from earlier work. Skip it for short tasks.", todo_shape())] } else { [] }
+  const own = (if may_call(p, DESCRIBE) && agents_describe() { [describe_tool()] } else { [] }).concat(todo_)
+  if exposes_one(p) { return [agent_call()].concat(own) }
   const all: Json = ask("engine::functions::list", {})
-  const ids = all.items_at("functions").filter(f => f.bool_at("private") != Some(true)).map(f => f.text_at("function_id")).compact().filter(id => id != TODO && may_call(p, id) && may_call(Some({ ..p.or(FunctionPolicy {}), looks_up: false }), id)).unique()
+  const ids = all.items_at("functions").filter(f => f.bool_at("private") != Some(true)).map(f => f.text_at("function_id")).compact().filter(id => id != TODO && id != DESCRIBE && may_call(p, id) && may_call(Some({ ..p.or(FunctionPolicy {}), looks_up: false }), id)).unique()
   const tools = known_contracts(ids).map(f => tool(f.text_at("function_id").or(""), f.text_at("description").or(""), f.get("request_schema").or({ "type": "object" })))
-  return tools.filter(t => is_own(t)).concat(todo_).concat(tools.filter(t => !is_own(t)).sorted_by(t => t.text_at("name").or("")))
+  return tools.filter(t => is_own(t)).concat(own).concat(tools.filter(t => !is_own(t)).sorted_by(t => t.text_at("name").or("")))
 }
 fn is_own(t: Json): Bool = t.text_at("name").or("").starts_with("harness::")
 fn tool(name: String, description: String, parameters: Json): Json = { name, description, parameters, execution_mode: "sequential" }

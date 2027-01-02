@@ -1,7 +1,9 @@
 // How words come in, and how a person sees and stops what runs.
 
 type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
-export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool? }
+export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool?, compaction: CompactionStarted? }
+/// `/compact` was sent: no turn runs, and the compaction goes on by itself.
+export type CompactionStarted = { compaction_id: String, entry_id: String }
 enum SendError {
   Forbidden "invocation_failed" { code: String, why: String } says "harness/${code}: ${why}"
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
@@ -37,6 +39,17 @@ export fn send(
     None => {}
   }
   const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
+  compact_command(text) ?> {
+    Some(command) => {
+      const t = load(id) ?> { Some(t) => t, None => throw InvalidRequest { why: "there is nothing to compact: no turn ran in this session yet" } }
+      const compaction_id = new_compaction_id()
+      const sent = Sent { session_id: id, turn_id: t.turn_id, compaction: CompactionStarted { compaction_id, entry_id } }
+      idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
+      compact_later(t, command, compaction_id, entry_id) with { wait: false }
+      return sent
+    }
+    None => {}
+  }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
   const sent = arrive(id, arrival, said, model, provider, session, options, is_person(idempotency_key), None)?
@@ -64,7 +77,7 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
   Object(_) if !message.items_at("content").is_empty() => message.get("content").or([])
   _ => throw InvalidRequest { why: "`message` has no text" }
 }
-fn preview_of(content: Json): String = content.items().map(b => b.text_at("text").or("")).join(" ").trim().take(200)
+fn preview_of(content: Json): String = words_of(content).take(200)
 
 type Parentage = { link: ParentLink?, depth: Int, leaf: Bool }
 /// `person`: a person wrote it, so it answers an open question.
@@ -153,7 +166,7 @@ export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
   pending_function_calls: String[], children: Child[], observing: Bool, observers: Observing_[], expects_wake: Bool, armed_wakes: Observing_[], open_asks: Int = 0,
   queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?,
-  transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, created_at: Int, updated_at: Int,
+  transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, context: Snapshot?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
 export fn status(session_id: String, verbose: Bool = false): Standing? = load(session_id).map(t => Standing {
@@ -163,7 +176,8 @@ export fn status(session_id: String, verbose: Bool = false): Standing? = load(se
   open_asks: open_asks(t), queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => plain(f).summary),
   failure: t.failure.filter(_ => t.status == Failed).map(f => WhyFailed { code: f.code, retryable: f.retryable, details: if verbose { f.details } else { None } }),
   transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
-  partial_result_available: if verbose { Some(t.partial) } else { None }, todo: t.todo,
+  partial_result_available: if verbose { Some(t.partial) } else { None }, todo: if verbose { t.todo } else { t.todo.filter(l => !l.items.is_empty()).map(l => { ..l, finished: None }) },
+  context: if verbose { t.context } else { None },
   created_at: t.created_at, updated_at: t.updated_at,
 })
 fn parking(t: Talk): Observing_[] = t.watches.filter(w => holds(w)).map(w => shown(w))
@@ -187,6 +201,8 @@ export fn stop_turn as "stop"(
     // The sub-agents are stopped too, so nobody waits for them.
     reports = t.watches.filter(w => w.report != None)
     const left = { ..t, quiet: true, watches: t.watches.filter(w => w.report == None) }
+    // The reply is final while the turn compacts, so only that stops.
+    if t.compacting != None { return Some({ ..left, compaction_stopped: true }) }
     return Some(if runs { { ..left, stopped: true, inbox: t.inbox.map(a => { ..a, after_stop: false }) } } else { at_rest(left) })
   }).filter(_ => heard) ?> { Some(t) => t, None => { return { stopping: false } } }
   if runs {

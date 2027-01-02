@@ -146,7 +146,8 @@ engine::on-functions-changed ~> () => { Changes.set("", Changes.get("").or(0) + 
 
 /// One reply of the model, with what the hooks add to the question and with those who watch the answer.
 fn hooked_reply(t: Talk): Reply {
-  let r = request_of(t, rows_before(t))
+  let r = request_of(t, with_list(t, window_before(t)))
+  const window = note_inline(t, r)
   if hooks_at("pre_generate").any(h => h.args.inject_prompt == None) {
     const heard = hear("pre_generate", t, { generate: { system_prompt: r.system_prompt, messages: r.messages, model: r.model, provider: r.provider, functions_generation: Changes.get("").or(0), tools: r.tools, expose: t.options.functions.map(p => p.expose).or("agent_call") } })
     heard.denied ?> { Some(why) => { return { calls: [], text: "", failure: Some({ code: "hook_denied", message: why }) } }, None => {} }
@@ -154,7 +155,10 @@ fn hooked_reply(t: Talk): Reply {
   }
   const reply = generate(t, r)
   reply.message ?> { Some(m) => { hear("post_generate", t, { generated: { message: m } }) }, None => {} }
-  return reply
+  const context = snapshot_of(t, window, r.fit, reply.message.then(m => m.get("usage")))
+  show_context(context)
+  note_model(context)
+  return { ..reply, context, no_inline: gives_up_inline(r.fit) }
 }
 const MOST_SENT_BACK = 3
 /// A hook that denies the end of a turn sends the model back to work. None when the turn may end.
@@ -165,7 +169,7 @@ fn sent_back(t: Talk, s: Status): Talk? throws Lost {
   if t.sent_back >= MOST_SENT_BACK { return Some(now_as(t, n => Some({ ..n, failure: Some({ code: "hook_denied", message: why }) }))?) }
   const text = heard.prompt.or("The result was not accepted: ${why}\nCorrect it and answer again.")
   add_custom(t.session_id, "e_${t.turn_id}_${t.step}_sent_back", "model_notice", { kind: "sent_back", text, at: now() })
-  return Some(now_as(t, n => Some({ ..n, answered: false, sent_back: n.sent_back + 1 }))?)
+  return Some(now_as(t, n => Some({ ..n, answered: false, settled: false, sent_back: n.sent_back + 1 }))?)
 }
 
 export type HookObserver = { target: String, priority: Int, on_error: OnError, functions: String[]?, sessions: String[]?, static_prompt: Bool }

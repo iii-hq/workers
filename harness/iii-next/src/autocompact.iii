@@ -1,0 +1,132 @@
+// When a conversation compacts by itself: the setting, what it means for a model, and what came of it lately.
+
+export enum AutocompactMode { Off "off", Tokens "tokens" }
+/// `tokens` and `instructions` are kept while the mode is `off`, so turning it back on restores them.
+export type AutocompactConfig = {
+  mode: AutocompactMode = Off,
+  /// The threshold in tokens, 20,000 to 2,000,000.
+  tokens: Int?,
+  /// What the summary keeps, up to 1,000 characters: sent with every automatic compaction, as the text after `/compact` is.
+  instructions: String?,
+}
+export enum RuleScope { Global "global", Project "project", Session "session" }
+/// The level that decided.
+export type Rule = { scope: RuleScope, project_id: String?, project_name: String? }
+/// What holds for a conversation. Without `tokens` it compacts only at the limit of its model.
+type Setting = { tokens: Int?, rule: Rule }
+export type Threshold = {
+  /// The setting; None for off.
+  setting_tokens: Int?,
+  /// Where the end of a turn compacts; None when the limit of the model comes first.
+  effective_tokens: Int?,
+  /// Where a step in the middle of a turn compacts.
+  cap_tokens: Int?,
+  rule: Rule?,
+}
+
+const LEAST = 20000
+const MOST = 2000000
+
+/// The conversation's own setting, else the global one. A sub-agent has none of its own.
+fn setting_of(t: Talk): Setting {
+  const own = if t.depth > 0 { None } else { call("session::get", { session_id: t.session_id }) ?> { Ok(s) => s.dig("meta.metadata.autocompact"), Err(_) => None } }
+  const mode = own.then(o => o.text_at("mode")).or("inherit")
+  const tokens = own.then(o => o.int_at("tokens")).filter(n => in_range(n))
+  const session = Rule { scope: Session }
+  if mode == "off" { return { tokens: None, rule: session } }
+  if mode == "tokens" && tokens != None { return { tokens, rule: session } }
+  const c = autocompact_now()
+  return { tokens: (if c.mode == Tokens { c.tokens.filter(n => in_range(n)) } else { None }), rule: Rule { scope: Global } }
+}
+fn in_range(n: Int): Bool = n >= LEAST && n <= MOST
+fn threshold_of(s: Setting?, usable: Int): Threshold = Threshold {
+  setting_tokens: s.then(s => s.tokens),
+  effective_tokens: s.then(s => s.tokens).filter(n => n < usable),
+  cap_tokens: s.then(s => s.tokens).map(n => n + max(n / 10, LEAST)),
+  rule: s.map(s => s.rule),
+}
+/// What the global setting says that a summary keeps.
+fn autocompact_now(): AutocompactConfig = config.autocompact.or(AutocompactConfig {})
+fn to_keep(): String? = config.autocompact.then(c => c.instructions).map(i => i.trim()).filter(i => i != "")
+
+/// The end of this turn compacts. After an attempt that gained little, the next one waits until there is more to gain.
+fn is_due(t: Talk): Bool {
+  const c = t.context ?> { Some(c) => c, None => { return false } }
+  const from = c.autocompact.effective_tokens ?> { Some(n) => n, None => { return false } }
+  return t.depth == 0 && !t.settled && weight(c) >= max(from, t.compact_from.or(0))
+}
+/// Less than a tenth is not worth a summary each time.
+fn gained(before: Int, after: Int): Bool = after * 10 <= before * 9
+
+/// With one digit behind the point, when it is not 0.
+fn in_tenths(n: Int, of: Int): String {
+  const t = (n * 10 + of / 2) / of
+  return if t % 10 == 0 { "${t / 10}" } else { "${t / 10}.${t % 10}" }
+}
+fn short_tokens(n: Int): String {
+  if n >= 999500 { return "${in_tenths(n, 1000000)}M" }
+  if n >= 10000 { return "${(n + 500) / 1000}k" }
+  return if n >= 1000 { "${in_tenths(n, 1000)}k" } else { "${n}" }
+}
+fn rule_name(r: Rule): String = r.scope ?> {
+  Global => "global rule"
+  Session => "this conversation's rule"
+  Project => "${r.project_name.or(r.project_id.or("project"))} rule"
+}
+
+const LOG = "harness_autocompact_log"
+const LOG_KEPT = 50
+export type Compacted = { session_id: String, title: String, at_ms: Int, trigger: Trigger, threshold_tokens: Int?, context_before: Int?, context_after: Int?, rule: Rule? }
+/// Internal control-plane: the engine's last automatic compactions, newest first.
+export fn autocompact_log as "autocompact::log"(
+  /// How many, newest first (default 20, at most 50).
+  limit: Int?,
+): Compacted[] metadata { internal: true } = ask("state::get", { scope: LOG, key: "ring" }).read<Compacted[]>().or([]).take(max(0, min(limit.or(20), LOG_KEPT)))
+
+fn log_compaction(c: Compacted) {
+  let old = ask("state::get", { scope: LOG, key: "ring" })
+  for _ in 0..8 {
+    const swap = ask("state::compare-and-set", { scope: LOG, key: "ring", expected: old, value: [c].concat(old.read<Compacted[]>().or([])).take(LOG_KEPT) })
+    if swap.bool_at("swapped") == Some(true) { return }
+    old = swap.get("current").or({})
+  }
+}
+
+const MODELS = "harness_autocompact_models"
+const A_WEEK = 604800000
+type ModelUse = { provider: String, model: String, usable: Int, last_used_ms: Int, .. }
+export type AutocompactModel = { provider: String, model: String, name: String, context_window: Int?, usable: Int, last_used_ms: Int }
+resource Told = memory<Int>() aside
+/// Which models run here and how much fits into each. Written at most every ten minutes for each.
+fn note_model(s: Snapshot) {
+  const provider = s.provider.or("")
+  const key = "${provider}::${s.model}"
+  if now() - Told.get(key).or(0) < 600000 { return }
+  Told.set(key, now())
+  const use: ModelUse = { provider, model: s.model, usable: s.usable, last_used_ms: now() }
+  call("state::set", { scope: MODELS, key, value: use }) ?> { Ok(_) => {}, Err(e) => log.warn("the model was not noted", { code: e.code }) }
+}
+/// Internal control-plane: the models that ran a turn on this engine in the last 7 days, with the input budget measured on their last turn.
+export fn autocompact_models as "autocompact::models"(): AutocompactModel[] metadata { internal: true } {
+  const used = ask("state::list", { scope: MODELS })
+  const catalog: Json = call("router::models::list", {}) ?> { Ok(c) => c, Err(_) => no_fields() }
+  const known = if catalog.items().is_empty() { catalog.items_at("models") } else { catalog.items() }
+  return used.items().map(u => u.get("value").or(u).read<ModelUse>()).compact().filter(u => now() - u.last_used_ms < A_WEEK).sorted_by(u => -u.last_used_ms).map(u => {
+    const m = known.find(m => m.text_at("id") == Some(u.model) && (u.provider == "" || m.text_at("provider") == Some(u.provider)))
+    return AutocompactModel {
+      provider: u.provider, model: u.model, usable: u.usable, last_used_ms: u.last_used_ms,
+      name: m.then(m => (m.text_at("display_name") ?> { Some(n) => Some(n), None => m.text_at("name") })).or(u.model),
+      context_window: m.then(m => (m.int_at("context_window") ?> { Some(n) => Some(n), None => m.int_at("limits.context_window") })),
+    }
+  })
+}
+
+test "sizes read as people say them" {
+  expect [999, 1000, 9250, 20000, 160400, 999500, 1250000].map(n => short_tokens(n)) == ["999", "1k", "9.3k", "20k", "160k", "1M", "1.3M"]
+}
+test "a setting beyond the model leaves it to the limit of the model" {
+  const s: Setting = { tokens: Some(50000), rule: Rule { scope: Global } }
+  expect threshold_of(s, 40000).effective_tokens == None
+  expect threshold_of(s, 90000) == Threshold { setting_tokens: 50000, effective_tokens: 50000, cap_tokens: 70000, rule: Rule { scope: Global } }
+  expect threshold_of(Setting { tokens: Some(500000), rule: Rule { scope: Global } }, 900000).cap_tokens == Some(550000)
+}

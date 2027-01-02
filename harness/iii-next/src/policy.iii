@@ -1,7 +1,7 @@
 // Which functions a conversation may name. Nothing is allowed that no list names.
 
 /// These no agent ever calls, whatever the lists say: a person's answers, and what holds the agent to its limits.
-const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask::open", "harness::ask::relay", "harness::limits::*", "harness::function::*", "harness::turn", "harness::turn::*", "approval::*"]
+const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask::open", "harness::ask::relay", "harness::limits::*", "harness::function::*", "harness::turn", "harness::turn::*", "harness::autocompact::*", "harness::chat-settings::set", "approval::*"]
 const TODO = "harness::todo"
 
 fn fits(pattern: String, id: String): Bool {
@@ -17,12 +17,12 @@ fn fits(pattern: String, id: String): Bool {
   return true
 }
 /// `<namespace>/<pattern>` holds in that namespace only, and a bare pattern in all of them.
-type Rule = { namespace: String?, id: String }
-fn rule_of(pattern: String): Rule = pattern.index_of("/") ?> { Some(i) => { namespace: Some(pattern.slice(0, i)), id: pattern.slice(i + 1, pattern.len()) }, None => { id: pattern } }
+type Pattern = { namespace: String?, id: String }
+fn rule_of(pattern: String): Pattern = pattern.index_of("/") ?> { Some(i) => { namespace: Some(pattern.slice(0, i)), id: pattern.slice(i + 1, pattern.len()) }, None => { id: pattern } }
 fn named(list: String[], id: String, namespace: String? = None): Bool = list.map(p => rule_of(p)).any(r => (r.namespace == None || r.namespace == Some(namespace.or("default"))) && fits(r.id, id))
 /// A list with a pattern that nobody can hold anything to allows nothing: a denial that does not work would be worse.
 fn misspelt(list: String[]): String? = list.find(p => p.trim() == "" || ["[", "]", "{", "}", "?"].any(c => p.contains(c)) || p.starts_with("hub::") || p.starts_with("peer::") || p.contains("/") && is_bad(rule_of(p))).map(p => "`${p}` is no id, no pattern with `*`, and no `<namespace>/<pattern>`")
-fn is_bad(r: Rule): Bool = r.namespace.map(n => n == "" || n.contains("*")).or(false) || r.id == "" || r.id.contains("/")
+fn is_bad(r: Pattern): Bool = r.namespace.map(n => n == "" || n.contains("*")).or(false) || r.id == "" || r.id.contains("/")
 
 /// With these a sub-agent looks up the functions that it is given.
 const LOOKS_UP = ["directory::search_functions", "engine::functions::info"]

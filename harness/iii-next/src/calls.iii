@@ -8,7 +8,7 @@ fn is_call(b: Json): Bool = b.text_at("type") == Some("function_call")
 /// A model that names the function itself meant `agent_call`, and the conversation shows it like that.
 fn wrapped(b: Json): Json {
   const id = b.text_at("function_id").or("")
-  if !is_call(b) || id == AGENT_CALL || id == TODO { return b }
+  if !is_call(b) || id == AGENT_CALL || id == TODO || id == DESCRIBE { return b }
   return b.and("function_id", AGENT_CALL).and("arguments", { function: id, payload: b.get("arguments").or({}) })
 }
 fn calls_in(content: Json[]): Call[] = content.filter(b => is_call(b)).map(b => call_of(b.text_at("id").or(""), b.text_at("function_id").or(""), b.get("arguments").or({})))

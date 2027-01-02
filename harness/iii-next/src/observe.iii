@@ -108,7 +108,7 @@ fn begin_to_observe(ask: ObserveAsk, session_id: String): Observed_ throws SendE
   same ?> { Some(o) => { return { observer_id: o.id, once: o.once, note: "the same observer was there already" } }, None => {} }
   if full { throw InvalidRequest { why: "this session has ${MOST_WATCHES} observers already; remove one with harness::unobserve" } }
   engage(w, t.session_id)
-  const pending = settled(w, t.session_id)?
+  const pending = is_settled(w, t.session_id)?
   on_observers_changed(t.session_id, now())
   const notes = [
     if usual { Some("one-shot observer expires in 10 minutes unless it fires; set `lifecycle.expires_in_ms` for another deadline") } else { None },
@@ -172,7 +172,7 @@ fn engage(w: Watch, session_id: String) {
   observe(w.id, w.function_id, to: deliver, args: args, when: filters, namespace: w.namespace, capture: ["input", "output", "error", "caller", "metadata"], metadata: { __binding: w.id }, expires_in: within, news: became)
 }
 /// Waits a moment until the engine has said whether the observer works. True when nobody hosts the function yet.
-fn settled(w: Watch, session_id: String): Bool throws SendError {
+fn is_settled(w: Watch, session_id: String): Bool throws SendError {
   for _ in 0..100 {
     observer_state(w.id) ?> {
       Some(Observing) => { return false }
