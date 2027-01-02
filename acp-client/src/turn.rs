@@ -842,13 +842,16 @@ impl Turn {
             env.insert(variable.to_string(), folder.clone());
         }
         if let Some(begun) = self.begun {
+            if cfg!(windows) {
+                env.retain(|key, _| !key.eq_ignore_ascii_case(begun.variable));
+            }
             env.insert(begun.variable.to_string(), begun.mode.to_string());
         }
         // Keep the setting for reuse, even if this launch falls back.
         let app_server = self.manager.app_server_of(&self.entry);
         let mut route = self.manager.route(&self.entry);
         let server = matches!(app_server, Some(crate::route::Direct::OpenCode(_)));
-        let mut once_only = false;
+        let mut once_only = Habits::of(&self.entry).is_goose();
         let mut rules = None;
         let asks_by = Habits::asks_by(&self.entry).filter(|_| asks);
         if asks && process::kilo_command(&self.entry.command) {
@@ -1305,7 +1308,16 @@ impl Turn {
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.row.adopted = false;
             self.row.note_in_system = note_in_system;
-            self.row.start_mode = modes.current(&values);
+            // A new Goose reports the mode we gave this process. Its probe
+            // saw the person's own mode, which a chat on Full returns to.
+            self.row.start_mode = if habits.is_goose() && begun {
+                self.manager
+                    .cache(&key)
+                    .await
+                    .and_then(|c| modes.current(&c))
+            } else {
+                modes.current(&values)
+            };
             self.row.home = self.placed.folder().map(str::to_string);
             self.save().await;
         } else {
@@ -1865,6 +1877,10 @@ impl Turn {
         let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
         // The chat's mode, where the agent keeps its own and only has to fit.
         let fits = chat.filter(|_| keeps);
+        let goose_asks = habits.is_goose() && self.begun.is_some_and(|b| b.by_chat);
+        if goose_asks && (follows.is_none() || !live.values.is_config_option("mode")) {
+            return Err(self.asks_nobody("it did not offer its approve mode over ACP"));
+        }
         self.mode_rule = follows.map(|option| ModeRule {
             modes,
             option,
@@ -2075,6 +2091,15 @@ impl Turn {
                         continue 'options;
                     }
                     let listed = set?;
+                    if habits.is_goose()
+                        && is_ruled
+                        && (by_chat.is_some() || goose_asks)
+                        && (!listed
+                            || live.values.listed(&id).and_then(|(_, now)| now).as_ref()
+                                != Some(&value))
+                    {
+                        return Err(self.asks_nobody("it did not confirm its mode over ACP"));
+                    }
                     note(&live.values);
                     if listed {
                         break;
@@ -2398,6 +2423,16 @@ impl Turn {
                 )));
             }
             Err(event) => return self.stopped_before_prompt(slot, event).await,
+        }
+        if Habits::of(&self.entry).is_goose()
+            && self.begun.is_some_and(|b| b.by_chat)
+            && !slot.as_ref().is_some_and(|live| {
+                live.written.contains("mode")
+                    && live.values.listed("mode").and_then(|(_, now)| now)
+                        == Some(OptionValue::Text("approve".into()))
+            })
+        {
+            return Err(self.asks_nobody("it did not confirm approve before the message"));
         }
         prompt.extend(said_block(self.req.said.as_deref()));
         let live = slot.as_mut().expect("the turn's process is up");
@@ -3174,6 +3209,9 @@ impl Turn {
             // The process already reported ask. Only Manual can use it.
             return !self.manager.fx_manual(&self.req.session_id).await;
         }
+        if Habits::of(&self.entry).is_goose() && self.begins_in().await != self.begun {
+            return true;
+        }
         if !self.row.asks_from_start && self.asks_from_start().await {
             return true;
         }
@@ -3201,7 +3239,7 @@ impl Turn {
         self.manager.settle_options(session_id).await;
         let shared = self.manager.cache(key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
-        if takes_it_in_a_session(habits, &shared) {
+        if !habits.is_goose() && takes_it_in_a_session(habits, &shared) {
             return None;
         }
         let record = self.manager.chat_record(session_id, key);

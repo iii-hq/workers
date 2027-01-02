@@ -134,6 +134,20 @@ const FX: Habits = Habits {
     ..NONE
 };
 
+/// Goose starts new sessions in GOOSE_MODE but loads a saved mode with
+/// the session. It accepts the mode again over ACP and reports the result.
+const GOOSE: Habits = Habits {
+    writes: &[OptionKind::Mode],
+    keeps_mode: &["approve"],
+    start_mode: Some(("GOOSE_MODE", &["approve", "smart_approve", "auto"])),
+    modes: Modes {
+        steps: &["approve", "auto", "smart_approve"],
+        auto: 0,
+        ..CODEX
+    },
+    ..NONE
+};
+
 /// Kiro's `mode` is its list of agents.
 const KIRO: Habits = Habits {
     models_come_late: true,
@@ -191,11 +205,16 @@ impl Habits {
         match bare.unwrap_or(program) {
             "agy" => &ANTIGRAVITY,
             "fx" => &FX,
+            "goose" => &GOOSE,
             "kiro-cli" => &KIRO,
             "opencode" => &OPENCODE,
             "pi-acp" => &PI,
             _ => &NONE,
         }
+    }
+
+    pub(crate) fn is_goose(&self) -> bool {
+        self == &GOOSE
     }
 
     pub(crate) fn fx_acp(entry: &AgentEntry) -> bool {
@@ -224,11 +243,11 @@ impl Habits {
         by.filter(|by| *by != AsksBy::Rules || !entry.env.contains_key(opencode::SETTINGS))
     }
 
-    /// The variable that gives the agent its mode at the start, for an entry
-    /// that doesn't set it itself, which is the person's word.
+    /// A chat sets Goose's mode even over its environment. For fx an
+    /// explicit variable in the entry wins.
     pub(crate) fn mode_variable(&self, entry: &AgentEntry) -> Option<&'static str> {
         let (variable, _) = self.start_mode?;
-        (!entry.env.contains_key(variable)).then_some(variable)
+        (self.is_goose() || !entry.env.contains_key(variable)).then_some(variable)
     }
 
     /// That variable, whatever the entry says: for a mode somebody picked.
@@ -252,6 +271,7 @@ impl Habits {
     ) -> Option<&'static str> {
         self.start_mode?;
         match chat? {
+            ChatMode::Auto if self.is_goose() => self.keeps_mode.first().copied(),
             ChatMode::Manual => self.keeps_mode.first().copied(),
             ChatMode::Auto => {
                 let less = saved.is_some() && !self.asks_enough(ChatMode::Auto, saved);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs tests/real_agents.rs against the real OpenCode, Kilo, pi and fx, with a made-up
+# Runs tests/real_agents.rs against the real OpenCode, Kilo, Goose, pi and fx, with a made-up
 # model and no account: `tests/real-agents.sh pinned` or `latest`.
 # Each agent is installed in a temporary folder, and has that for its home.
 set -euo pipefail
@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 # name, the agent, OpenCode's generation, its npm packages; fx's release on
 # GitHub and the checksum of its Linux x86-64 archive
 pinned=(
+  "goose-1.64.0|goose||v1.64.0 a0a1f491f9adf74ed78ba81c0b75465aac3d7ff41dade4ff38c818336ad36b00"
   "opencode-1.15|opencode|1|opencode-ai@1.15.0"
   "opencode-1.19|opencode|1|opencode-ai@1.19.6"
   "opencode-2.6|opencode|2|@opencode/cli@2.6.7"
@@ -18,6 +19,7 @@ pinned=(
   "fx-0.0.21|fx||v0.0.21 60aed37d851e524c262187e4b7a3403ed6a85581f0dbf735a1f71b01467a22b1"
 )
 latest=(
+  "goose-latest|goose||latest"
   "opencode-1-latest|opencode|1|opencode-ai@latest"
   "opencode-2-latest|opencode|2|@opencode/cli@latest"
   "kilo-latest|kilo||@kilocode/cli@latest"
@@ -54,6 +56,23 @@ JSON
   chmod 600 "$1/.fx/settings.json"
 }
 
+get_goose() {
+  local at=https://github.com/aaif-goose/goose/releases/download/$2 file=goose-x86_64-unknown-linux-gnu.tar.gz
+  [[ $2 == latest ]] && at=https://github.com/aaif-goose/goose/releases/latest/download
+  mkdir -p "$1/unpacked" "$1/npm/node_modules/.bin" "$1/.config/goose"
+  curl -fsSL --retry 3 -o "$1/$file" "$at/$file"
+  if [[ -n ${3:-} ]]; then echo "$3  $1/$file" | sha256sum -c -; fi
+  tar xzf "$1/$file" -C "$1/unpacked"
+  mv "$(find "$1/unpacked" -type f -name goose -print -quit)" "$1/npm/node_modules/.bin/goose"
+  HOME="$1" GOOSE_DISABLE_KEYRING=1 "$1/npm/node_modules/.bin/goose" --version
+  cat > "$1/.config/goose/config.yaml" <<YAML
+GOOSE_PROVIDER: openai
+GOOSE_MODEL: m
+GOOSE_MODE: auto
+OPENAI_HOST: http://127.0.0.1:$TOLD_MODEL_PORT
+YAML
+}
+
 work=$(mktemp -d)
 node tests/fixtures/told-model.mjs &
 model=$!
@@ -76,6 +95,9 @@ for row in "${agents[@]}"; do
   if [[ $agent == fx ]]; then
     # shellcheck disable=SC2086 # the release and its checksum
     get_fx "$home" $packages
+  elif [[ $agent == goose ]]; then
+    # shellcheck disable=SC2086 # the release and its checksum
+    get_goose "$home" $packages
   else
     # shellcheck disable=SC2086 # more than one package
     npm install --silent --no-audit --no-fund --prefix "$home/npm" $packages

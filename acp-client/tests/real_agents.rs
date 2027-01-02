@@ -5,6 +5,8 @@
 
 #[path = "real_agents/gateway.rs"]
 mod gateway;
+#[path = "real_agents/goose.rs"]
+mod goose;
 mod support;
 
 use std::path::{Path, PathBuf};
@@ -52,13 +54,14 @@ impl Real {
         let entry = match agent.as_str() {
             "pi" => json!({"command": "pi-acp", "args": [], "env": {"PI_SKIP_VERSION_CHECK": "1"}}),
             "kilo" => kilo_entry(),
+            "goose" => goose::entry(),
             "fx" => json!({"command": "fx", "args": ["acp"], "env": {}}),
             _ => {
                 json!({"command": "opencode", "args": ["acp"], "env": {"OPENCODE_DISABLE_AUTOUPDATE": "1"}})
             }
         };
         let mut options = acp_client::manager::ManagerOptions::default();
-        if agent == "kilo" {
+        if matches!(agent.as_str(), "kilo" | "goose") {
             options.run.idle = Some(Duration::from_secs(2));
         }
         let follows = json!({"auto_allow": null});
@@ -161,8 +164,8 @@ impl Real {
             };
             // An agent that doesn't wait would have run it by then.
             let there = folder.join("made.txt").exists();
-            if self.agent == "kilo" {
-                assert!(!there, "Kilo acted before the card opened");
+            if matches!(self.agent.as_str(), "kilo" | "goose") {
+                assert!(!there, "{} acted before the card opened", self.agent);
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
             let still = folder.join("made.txt").exists();
@@ -185,7 +188,10 @@ impl Real {
             }
         };
         let always = labels.iter().any(|l| l.to_lowercase().contains("always"));
-        assert!(!(self.remembers() && always), "no yes for good: {labels:?}");
+        assert!(
+            !((self.remembers() || self.agent == "goose") && always),
+            "no yes for good: {labels:?}"
+        );
         let choice = labels.iter().find(|label| is(label));
         let choice = choice.unwrap_or_else(|| panic!("no such choice in {labels:?}"));
         let header = &question["header"];
@@ -210,6 +216,9 @@ fn made(folder: &Path) -> bool {
 #[tokio::test]
 #[ignore = "needs a real program: tests/real-agents.sh"]
 async fn the_real_agent_asks_by_the_chats_mode() {
+    if std::env::var("REAL_AGENT").as_deref() == Ok("goose") {
+        return goose::asks().await;
+    }
     if std::env::var("REAL_AGENT").as_deref() == Ok("kilo") {
         return kilo_asks_before_commands_and_file_changes().await;
     }

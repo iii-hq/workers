@@ -29,7 +29,9 @@ function reply({ messages, tools = [] }) {
   const names = tools.map((tool) => tool.function?.name)
   const filePath = said.match(/write marker: ([^\n"<]+made\.txt)/)?.[1]
   if (filePath && !done && names.includes('write')) {
-    const write = { name: 'write', arguments: JSON.stringify({ filePath, content: 'written' }) }
+    const fields = tools.find((tool) => tool.function?.name === 'write').function.parameters?.properties ?? {}
+    const target = fields.path ? { path: filePath } : { filePath }
+    const write = { name: 'write', arguments: JSON.stringify({ ...target, content: 'written' }) }
     return { role: 'assistant', tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: write }] }
   }
   const shell = names.find((name) => ['bash', 'shell'].includes(name))

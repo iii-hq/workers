@@ -247,7 +247,7 @@ A mode picked in the agent's own list wins in that chat, also on Full: from then
 - These win over it, each leaving Codex's mode alone: a mode picked in its Mode list, a `mode` in the agent's entry, and an `auto_allow` written out (`true`, `"edits"` or `false`). Writing `auto_allow` out later puts a session whose mode the chat had set back into its start mode, once. An `auto_allow` that is mistyped or can't be read again doesn't count as written out: the chat's mode then sets Codex's, whatever was set before.
 - Without approval-gate Codex keeps its own mode. But a chat whose permission mode had set it counts as Manual from then on, so that a gate that restarts never leaves it asking nobody. When approval-gate is there and fails or gives no answer within 2 s, the chat counts as Manual for that turn.
 - When Codex does not take the mode, the turn fails and says so.
-- Codex is told by its modes: any agent that offers both `workspace-write` and `agent`, so an entry of your own that runs its adapter too. Another agent keeps its own mode, and one whose mode does not ask runs its commands with no card, on Manual too, but for the five below.
+- Codex is told by its modes: any agent that offers both `workspace-write` and `agent`, so an entry of your own that runs its adapter too. Another agent keeps its own mode, and one whose mode does not ask runs its commands with no card, on Manual too, but for the six below.
 
 fx and Kiro follow the chat's mode by the same rules. fx is told by its program, `fx`, so in an entry of your own too. Behind a wrapper of another name it isn't recognised, and keeps the mode it starts in, whatever the chat's is. Kiro is told by its program, `kiro-cli`, and its Autopilot also by itself (below):
 
@@ -262,6 +262,8 @@ fx and Kiro follow the chat's mode by the same rules. fx is told by its program,
 - With Autopilot on, Kiro changes files without asking ([Kiro's documentation](https://kiro.dev/docs/ide/chat/autopilot), where newer versions call it "Accept file changes").
 - Kiro's `mode` is its list of agents, not of permissions: a `mode` in Kiro's entry, or one picked in a chat, leaves Autopilot to the chat's mode. Picking Autopilot in a chat makes that chat ask, as picking a mode does. Picking one of Kiro's agents does not.
 - An option `autopilot` that is a switch, or a list of only `on` and `off`, follows the chat like Kiro's, whatever program the entry runs, so Kiro behind a wrapper follows it too. An agent that has Codex's modes follows it with those instead. Behind a wrapper nobody can tell that `mode` is a list of agents, so picking one there does make the chat ask.
+
+**Goose** (`goose acp`) starts in `approve` on Manual and Auto by default. The worker gives it `GOOSE_MODE` for that process and sets the mode again in each new or loaded session. If Goose doesn't confirm it, the message stays unsent. Full returns to the session's own mode. The same picks and settings as for fx take precedence. A yes on a card is for once. Tools you put under `always_allow` in Goose's `permission.yaml` still run without a card in `approve`.
 
 **OpenCode** has no mode that asks: until its settings say otherwise it allows nearly everything, and its modes, such as Build and Plan, are agents. So by default a chat on Manual or Auto starts it with rules that ask:
 
