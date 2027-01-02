@@ -2,7 +2,16 @@
    one of its name, git replaces it and keeps no copy. Against a real git.
    Outside `src` because it drives git through node APIs (see git-host.ts). */
 
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -16,7 +25,7 @@ import {
   pullInto,
   rebaseCurrent,
 } from '../src/page/branch-actions'
-import { refuseRevertOverIgnored } from '../src/page/ignored-files'
+import { refuseRebaseOverIgnored, refuseRevertOverIgnored } from '../src/page/ignored-files'
 import { listWorktrees, mergeBranch, mergeWorktree, updateBranch } from '../src/page/worktrees'
 import { commit, env, host, sh } from './git-host'
 
@@ -56,6 +65,35 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
 /** `main` gets a commit of its own, so that nothing is a fast-forward. */
 const diverge = () => commit(repo, 'b.txt', 'b', 'mine')
+
+/** Programs the repository names, which note that git started them: a hook, one
+    that the settings name, and a file watcher. What has run since the last time. */
+const programs = () => {
+  const names = ['hook', 'named', 'watch']
+  for (const name of names) {
+    writeFileSync(join(dir, `${name}.sh`), `#!/bin/sh\ntouch '${join(dir, name)}'\n`, { mode: 0o755 })
+  }
+  mkdirSync(at('.git', 'hooks'), { recursive: true })
+  symlinkSync(join(dir, 'hook.sh'), at('.git', 'hooks', 'post-index-change'))
+  sh(repo, 'config', 'hook.a.b.event', 'post-index-change')
+  sh(repo, 'config', 'hook.a.b.command', join(dir, 'named.sh'))
+  sh(repo, 'config', 'core.fsmonitor', join(dir, 'watch.sh'))
+  return () => {
+    const ran = names.filter((name) => existsSync(join(dir, name)))
+    for (const name of ran) rmSync(join(dir, name))
+    return ran
+  }
+}
+
+/** Also does the worker's part: a plain read starts no file watcher. */
+const quiet = {
+  iii: {
+    call: (fn: string, payload: { args?: string[] }) =>
+      payload.args?.[0] === '--no-optional-locks' && !/create|write-tree/.test(payload.args.join(' '))
+        ? host.iii.call(fn, { ...payload, args: ['-c', 'core.fsmonitor=', ...payload.args] })
+        : host.iii.call(fn, payload),
+  },
+} as unknown as typeof host
 
 /** What `run` says when it is refused. A checkout lists the files, for its
     dialog. */
@@ -234,6 +272,203 @@ describe('it stays where only the way there replaces it', () => {
     expect(read('b', '.env')).toBe('mine')
   })
 
+  describe('in a rebase after a folder was renamed', () => {
+    /** `a` with a file of its own on `adds`, and as `b` on `renames`. */
+    const both = () => {
+      rmSync(at('.env'))
+      mkdirSync(at('a'))
+      for (const name of ['one', 'two']) writeFileSync(at('a', name), `${name}\n`)
+      sh(repo, 'add', '.')
+      sh(repo, 'commit', '-q', '-m', 'a folder')
+      sh(repo, 'branch', 'plain')
+      sh(repo, 'switch', '-q', '-c', 'renames')
+      sh(repo, 'mv', 'a', 'b')
+      sh(repo, 'commit', '-q', '-m', 'renames it')
+      sh(repo, 'switch', '-q', '-c', 'adds', 'plain')
+      force(repo, 'a/.env', 'theirs')
+    }
+    const mine = () => {
+      mkdirSync(at('b'), { recursive: true })
+      writeFileSync(at('b', '.env'), 'mine')
+    }
+
+    it.each([
+      ['there', 'adds', 'renames'],
+      ['here', 'renames', 'adds'],
+    ])('%s', async (_, branch, onto) => {
+      both()
+      sh(repo, 'switch', '-q', branch)
+      mine()
+      const why = await refusal(() => rebaseCurrent(host, repo, branch, onto))
+      expect(read('b', '.env')).toBe('mine')
+      expect(why).toContain('b/.env')
+    })
+
+    it('and a later commit takes the file out again', async () => {
+      both()
+      sh(repo, 'rm', '-q', 'a/.env')
+      sh(repo, 'commit', '-q', '-m', 'stops tracking it')
+      mine()
+      const why = await refusal(() => rebaseCurrent(host, repo, 'adds', 'renames'))
+      expect(read('b', '.env')).toBe('mine')
+      expect(why).toContain('b/.env')
+    })
+
+    it('by changes that wait beside the rebase and come back after it', async () => {
+      both()
+      sh(repo, 'switch', '-q', 'plain')
+      commit(repo, 'work.txt', 'work', 'work')
+      sh(repo, 'push', '-q', 'origin', 'renames:plain')
+      sh(repo, 'fetch', '-q', 'origin')
+      writeFileSync(at('a', '.env'), 'theirs')
+      sh(repo, 'add', '-f', 'a/.env')
+      mine()
+      const locals = ['plain']
+      const why = await refusal(() => checkoutRemoteBranch(host, repo, 'origin/plain', locals, 'plain', 'rebase'))
+      expect(read('b', '.env')).toBe('mine')
+      expect(why).toContain('b/.env')
+      // Without the file in the way they come back.
+      sh(repo, 'config', 'merge.directoryRenames', 'true')
+      rmSync(at('b'), { recursive: true })
+      await checkoutRemoteBranch(host, repo, 'origin/plain', locals, 'plain', 'rebase')
+      expect([read('b', '.env'), sh(repo, 'stash', 'list')]).toEqual(['theirs', ''])
+    })
+
+    it('by changes that wait on a branch from before the rename', async () => {
+      both()
+      sh(repo, 'switch', '-q', 'renames')
+      sh(repo, 'branch', 'topic')
+      commit(repo, 'up.txt', 'up', 'on')
+      sh(repo, 'push', '-q', 'origin', 'renames:topic')
+      sh(repo, 'fetch', '-q', 'origin')
+      sh(repo, 'switch', '-q', 'topic')
+      commit(repo, 'work.txt', 'work', 'work')
+      sh(repo, 'switch', '-q', 'plain')
+      writeFileSync(at('a', '.env'), 'theirs')
+      sh(repo, 'add', '-f', 'a/.env')
+      mine()
+      const why = await refusal(() => checkoutRemoteBranch(host, repo, 'origin/topic', ['topic'], 'plain', 'rebase'))
+      expect(read('b', '.env')).toBe('mine')
+      expect(why).toContain('b/.env')
+    })
+
+    it('by two lines that got the folder after the two sides parted', async () => {
+      both()
+      sh(repo, 'switch', '-q', '-c', 'up', 'plain~1')
+      commit(repo, 'up.txt', 'up', 'on')
+      sh(repo, 'switch', '-q', 'renames')
+      sh(repo, 'merge', '-q', '--no-commit', '-X', 'no-renames', 'adds')
+      sh(repo, 'rm', '-q', '-f', 'a/.env')
+      sh(repo, 'commit', '-q', '-m', 'without it')
+      mine()
+      const why = await refusal(() => rebaseCurrent(host, repo, 'renames', 'up'))
+      expect(read('b', '.env')).toBe('mine')
+      expect(why).toContain('b/.env')
+    })
+
+    it('and a commit whose change is there already is left out', async () => {
+      both()
+      sh(repo, 'switch', '-q', '-c', 'topic', 'plain')
+      commit(repo, 'a/one', 'new', 'the change')
+      sh(repo, 'rm', '-q', 'a/two')
+      sh(repo, 'commit', '-q', '-m', 'one file less')
+      force(repo, 'a/.env', 'theirs')
+      sh(repo, 'switch', '-q', '-c', 'up', 'plain')
+      sh(repo, 'cherry-pick', 'topic~2')
+      sh(repo, 'revert', '--no-edit', 'HEAD')
+      sh(repo, 'rm', '-q', 'a/two')
+      sh(repo, 'mv', 'a', 'b')
+      sh(repo, 'commit', '-q', '-m', 'renames it')
+      mkdirSync(at('a'))
+      writeFileSync(at('a', '.env'), 'mine')
+      const why = await refusal(() => checkoutAndRebase(host, repo, 'topic', 'up'))
+      expect(read('a', '.env')).toBe('mine')
+      expect(why).toContain('a/.env')
+    })
+
+    it('and the look starts nothing of the repository’s', async () => {
+      both()
+      sh(repo, 'switch', '-q', 'plain')
+      writeFileSync(at('a', 'one'), 'changed')
+      const ran = programs()
+      await refuseRebaseOverIgnored(quiet, repo, 'renames')
+      expect(ran()).toEqual([])
+      writeFileSync(at('a', '.env'), 'theirs')
+      sh(repo, 'add', '-f', 'a/.env')
+      ran()
+      mine()
+      await expect(refuseRebaseOverIgnored(quiet, repo, 'renames')).rejects.toThrow('b/.env')
+      expect(ran()).toEqual([])
+      // They do run otherwise. An older git knows no hook that the settings name.
+      sh(repo, 'stash', 'create')
+      expect(ran()).toEqual(expect.arrayContaining(['hook', 'watch']))
+    })
+
+    it('and where a hook has a name that can’t be switched off, it refuses', async () => {
+      both()
+      sh(repo, 'config', 'hook.a=b.command', 'true')
+      await expect(rebaseCurrent(host, repo, 'adds', 'plain')).rejects.toThrow('hook.a=b')
+    })
+
+    it('by changes that could not be looked at, because git is busy', async () => {
+      both()
+      sh(repo, 'switch', '-q', 'plain')
+      writeFileSync(at('a', 'one'), 'changed')
+      const busy = {
+        iii: {
+          call: async (fn: string, payload: { args?: string[] }) =>
+            payload.args?.includes('create')
+              ? { exit_code: 1, stdout: '', stderr: 'error: no', timed_out: false, stdout_truncated: false }
+              : host.iii.call(fn, payload),
+        },
+      } as unknown as typeof host
+      await expect(rebaseCurrent(busy, repo, 'plain', 'renames')).rejects.toThrow('no')
+    })
+
+    it('by two lines of this branch, whose merge the rebase leaves out', async () => {
+      both()
+      sh(repo, 'switch', '-q', 'plain')
+      commit(repo, 'up.txt', 'up', 'on')
+      sh(repo, 'switch', '-q', 'renames')
+      sh(repo, 'merge', '-q', '--no-commit', '-X', 'no-renames', 'adds')
+      sh(repo, 'rm', '-q', '-f', 'a/.env')
+      sh(repo, 'commit', '-q', '-m', 'without it')
+      mine()
+      const why = await refusal(() => rebaseCurrent(host, repo, 'renames', 'plain'))
+      expect(read('b', '.env')).toBe('mine')
+      expect(why).toContain('b/.env')
+    })
+
+    it('but goes on when the file is not in the way', async () => {
+      both()
+      sh(repo, 'switch', '-q', 'plain')
+      commit(repo, 'a/three', 'three', 'adds to it')
+      sh(repo, 'config', 'merge.directoryRenames', 'true')
+      mine()
+      await rebaseCurrent(host, repo, 'plain', 'renames')
+      expect([read('b', 'three'), read('b', '.env')]).toEqual(['three', 'mine'])
+    })
+  })
+
+  it('in a merge, where the look starts no merge driver', async () => {
+    rmSync(at('.env'))
+    writeFileSync(at('.gitattributes'), 'both.txt merge=own\n')
+    sh(repo, 'add', '.')
+    commit(repo, 'both.txt', 'one', 'a file')
+    sh(repo, 'switch', '-q', '-c', 'brings')
+    commit(repo, 'both.txt', 'theirs', 'changes it')
+    force(repo, '.env', 'theirs')
+    sh(repo, 'switch', '-q', 'main')
+    commit(repo, 'both.txt', 'ours', 'changes it too')
+    sh(repo, 'config', 'merge.own.driver', `touch '${join(dir, 'driver')}'`)
+    writeFileSync(at('.env'), 'mine')
+    await keeps(() => mergeIntoCurrent(host, repo, 'main', 'brings'))
+    expect(existsSync(join(dir, 'driver'))).toBe(false)
+    rmSync(at('.env'))
+    await mergeIntoCurrent(host, repo, 'main', 'brings')
+    expect([existsSync(join(dir, 'driver')), read('.env')]).toEqual([true, 'theirs'])
+  })
+
   it('a file where a folder comes, and a folder where a file does', async () => {
     sh(repo, 'switch', '-q', '--force', 'side')
     sh(repo, 'rm', '-q', '.env')
@@ -314,6 +549,7 @@ describe('it stays where only the way there replaces it', () => {
       await expect(mergeIntoCurrent(old, repo, 'main', 'adds')).rejects.toThrow('a is gone on one side')
       sh(repo, 'switch', '-q', 'adds')
       await expect(mergeIntoCurrent(old, repo, 'adds', 'main')).rejects.toThrow('a is gone on one side')
+      await expect(rebaseCurrent(old, repo, 'adds', 'main')).rejects.toThrow('a is gone on one side')
       sh(repo, 'switch', '-q', 'plain')
       commit(repo, 'c.txt', 'c', 'two')
       await mergeIntoCurrent(old, repo, 'plain', 'adds')

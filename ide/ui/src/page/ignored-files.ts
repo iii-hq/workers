@@ -12,9 +12,13 @@ import { EMPTY_TREE } from './git-log'
 /** So many paths are asked about at once: a command line has an end. */
 const AT_ONCE = 1_000
 const LONG_MS = 120_000
-/** The paths a `git diff` or `git log` leaves with something in them. */
-const NAMES = ['--no-ext-diff', '--no-renames', '--name-only', '--diff-filter=d', '-z']
-/** A read of those. */
+/** What a `git diff` or `git log` needs to name nothing but such paths. */
+const only = (kind: string) => ['--no-ext-diff', '--no-renames', '--name-only', `--diff-filter=${kind}`, '-z']
+/** The paths it leaves with something in them. */
+const NAMES = only('d')
+/** The commits a rebase makes anew, in its order, each with its parent. */
+const IN_ORDER = ['--reverse', '--topo-order', '--no-merges', '--parents']
+/** A read of paths. */
 type Look = [typeof READ_ONLY, 'diff' | 'log' | 'ls-tree', ...string[]]
 
 /** Refuses a `git merge <from>` that would replace a file of no commit. */
@@ -33,15 +37,21 @@ export async function refuseRevertOverIgnored(host: Host, cwd: string, sha: stri
     file goes to when one side renamed it. `base`, where the two parted, is git's
     to find unless it is given. */
 async function merged(host: Host, cwd: string, from: string, base?: string): Promise<string[]> {
-  const flags = ['--write-tree', '--name-only', '--no-messages', ...(base ? [`--merge-base=${base}`] : [])]
-  const out = await git(host, cwd, ['merge-tree', ...flags, 'HEAD', from], LONG_MS)
+  const { code, tree, failed } = await mergeTree(host, cwd, await startingNothing(host, cwd), 'HEAD', from, base)
   // Before git 2.38, and 2.40 for a revert.
-  if (out.exit_code === 129) return unmerged(host, cwd, from, base)
+  if (code === 129) return unmerged(host, cwd, from, base)
+  if (failed !== null) throw new Error(failed)
+  return ['HEAD', tree]
+}
+
+async function mergeTree(host: Host, cwd: string, quiet: string[], ours: string, theirs: string, base?: string) {
+  const flags = ['--write-tree', '--name-only', '--no-messages', ...(base ? [`--merge-base=${base}`] : [])]
+  // No plain read: a partial clone may have to fetch a file for it.
+  const out = await git(host, cwd, [...quiet, 'merge-tree', ...flags, ours, theirs], LONG_MS)
   const [tree] = out.stdout.split('\n')
   // 1: it has conflicts, and the tree has those files too.
   const failed = out.exit_code === 1 && tree ? null : failure(out, 'git merge-tree')
-  if (failed !== null) throw new Error(failed)
-  return ['HEAD', tree]
+  return { code: out.exit_code, tree, failed }
 }
 
 const BEYOND = "and this git can't say where its files go: use a terminal, or git 2.40"
@@ -53,21 +63,70 @@ async function unmerged(host: Host, cwd: string, from: string, base?: string): P
   const [fork, another] = all.trim().split('\n')
   if (another) throw new Error(`the two parted more than once, ${BEYOND}`)
   const top = await topOf(host, cwd)
-  for (const [side, other] of [
-    [from, 'HEAD'],
-    ['HEAD', from],
-  ]) {
-    const added = ['--no-ext-diff', '--no-renames', '--name-only', '--diff-filter=A', '-z']
-    const into = [...foldersOf(await pathsOf(host, top, [READ_ONLY, 'diff', ...added, fork, side]))]
-    if (into.length === 0) continue
-    // `-t`: also one whose own folder is asked for too.
-    const foldersIn = async (commit: string) =>
-      new Set(await pathsOf(host, top, [READ_ONLY, 'ls-tree', '-d', '-t', '--name-only', '-z', commit, '--', ...into]))
-    const [before, there] = [await foldersIn(fork), await foldersIn(other)]
-    const gone = into.find((folder) => before.has(folder) && !there.has(folder))
-    if (gone !== undefined) throw new Error(`${gone} is gone on one side and has a new file on the other, ${BEYOND}`)
-  }
+  const changed = async (kind: 'A' | 'D') => [
+    ...(await pathsOf(host, top, [READ_ONLY, 'diff', ...only(kind), fork, from])),
+    ...(await pathsOf(host, top, [READ_ONLY, 'diff', ...only(kind), fork, 'HEAD'])),
+  ]
+  const gone = await goneFolder(host, top, changed, [fork], [from, 'HEAD'])
+  if (gone !== undefined) throw new Error(`${gone} ${GONE}, ${BEYOND}`)
   return [fork, from]
+}
+
+const GONE = 'is gone on one side and has a new file on the other'
+
+/** A folder of `before`, or any without it, that one of `sides` no longer has,
+    and that a new file was put in: git may take it for renamed, and put the file
+    there. `changed` lists the files that came (`A`) and went (`D`). */
+async function goneFolder(
+  host: Host,
+  top: string,
+  changed: (kind: 'A' | 'D') => Promise<string[]>,
+  before: string[] | null,
+  sides: string[],
+): Promise<string | undefined> {
+  const left = foldersOf(await changed('D'))
+  if (left.size === 0) return undefined
+  const into = foldersOf(await changed('A'))
+  const both = [...left].filter((folder) => into.has(folder))
+  if (both.length === 0) return undefined
+  // `-t`: also one whose own folder is asked for too.
+  const foldersIn = async (commit: string) =>
+    new Set(await pathsOf(host, top, [READ_ONLY, 'ls-tree', '-d', '-t', '--name-only', '-z', commit, '--', ...both]))
+  const had = new Set(before ? [] : both)
+  for (const commit of before ?? []) for (const folder of await foldersIn(commit)) had.add(folder)
+  for (const side of sides) {
+    const there = await foldersIn(side)
+    const gone = both.find((folder) => had.has(folder) && !there.has(folder))
+    if (gone !== undefined) return gone
+  }
+  return undefined
+}
+
+/** The settings for a look that writes objects: it starts no hook, file watcher
+    or merge driver of the repository's. The worker sees to that for a plain
+    read, and runs these as they are. */
+async function startingNothing(host: Host, cwd: string): Promise<string[]> {
+  const asked = [READ_ONLY, 'config', '-z', '--name-only', '--get-regexp', '^(hook|merge)\\.']
+  const out = await git(host, cwd, asked)
+  // 1: there are none.
+  const failed = out.exit_code === 1 ? null : failure(out, 'git config')
+  if (failed !== null) throw new Error(failed)
+  const keys = out.stdout.split('\0').filter((key) => key.split('.').length > 2)
+  const names = [...new Set(keys.map((key) => key.slice(0, key.lastIndexOf('.'))))]
+  // `-c` ends a name at its first `=`, and U+FFFD stands for what was no UTF-8.
+  const odd = names.find((name) => /[=\uFFFD]/.test(name))
+  if (odd) throw new Error(`this repository's settings have ${odd}, which can't be switched off for a look`)
+  const off = names.map((name) => (name.startsWith('hook.') ? `${name}.enabled=false` : `${name}.driver=false`))
+  return ['core.hooksPath=/dev/null', 'core.fsmonitor=', ...off].flatMap((setting) => ['-c', setting])
+}
+
+/** What is changed and not committed here as a stash that no list has, made
+    without touching a file: its first parent is `HEAD`, its second what is
+    staged. Null when nothing is. */
+async function changesHere(host: Host, cwd: string): Promise<string | null> {
+  const quiet = await startingNothing(host, cwd)
+  const out = await run(host, cwd, [READ_ONLY, ...quiet, 'stash', 'create'], 'git stash create')
+  return out.stdout.trim() || null
 }
 
 /** The same for `git rebase <onto> [<branch>]`. `pulled` is the remote branch
@@ -83,18 +142,17 @@ export async function refuseRebaseOverIgnored(
   const read = async (verb: 'rev-list' | 'rev-parse', ...args: string[]) =>
     (await run(host, cwd, [READ_ONLY, verb, ...args], `git ${verb}`)).stdout.trim()
   const fork = pulled ? await git(host, cwd, [READ_ONLY, 'merge-base', '--fork-point', pulled, branch]) : null
-  const parted = fork?.exit_code === 0 ? [`^${fork.stdout.trim()}`] : []
+  const point = fork?.exit_code === 0 ? fork.stdout.trim() : null
+  const parted = point ? [`^${point}`] : []
   // Commits that stand on `onto` already stay as they are, one on the other, and
   // git checks out the last of them. All of them: nothing is replayed.
   let start = await read('rev-parse', `${onto}^{commit}`)
   const range = [branch, `^${onto}`, ...parted]
   // Any of these settings makes git begin at `onto` when a merge is among them.
   const own = ['--get-regexp', '^rebase\\.(updaterefs|rebasemerges|backend)$']
-  const isPlain =
-    (await git(host, cwd, [READ_ONLY, 'config', ...own])).exit_code !== 0 ||
-    (await read('rev-list', '--count', '--merges', ...range)) === '0'
-  const order = ['--reverse', '--topo-order', '--no-merges', '--parents']
-  for (const line of isPlain ? (await read('rev-list', ...order, ...range)).split('\n') : []) {
+  const hasMerges = (await read('rev-list', '--count', '--merges', ...range)) !== '0'
+  const isPlain = !hasMerges || (await git(host, cwd, [READ_ONLY, 'config', ...own])).exit_code !== 0
+  for (const line of isPlain ? (await read('rev-list', ...IN_ORDER, ...range)).split('\n') : []) {
     const [commit, parent] = line.split(' ')
     if (parent !== start) break
     start = commit
@@ -102,11 +160,102 @@ export async function refuseRebaseOverIgnored(
   // The others are made anew: a file that one brings and a later one takes out
   // again is on disk in between.
   const anew = [...range, `^${start}`]
+  const bases = point
+    ? [point]
+    : (await git(host, cwd, [READ_ONLY, 'merge-base', '--all', onto, branch])).stdout.split('\n')
+  // With `--autostash` they come back at the end, as one more commit.
+  const changes = await changesHere(host, cwd)
+  const gone = await goneInRebase(host, cwd, {
+    onto,
+    branch,
+    anew,
+    bases: bases.filter(Boolean),
+    changes,
+    hasMerges,
+  })
+  // As git picks them: without one whose change `onto` has already.
+  const picks = ['--right-only', '--cherry-pick', `${onto}...${branch}`, ...parted, `^${start}`]
+  const looks = gone === undefined ? [] : await replayed(host, cwd, { start, picks, changes, gone })
   await refuse(host, cwd, [
+    ...looks,
     [READ_ONLY, 'diff', ...NAMES, 'HEAD', start],
     // With those settings a merge can be made anew too, and bring one itself.
     [READ_ONLY, 'log', '--format=', '--no-show-signature', ...(isPlain ? [] : ['-c']), ...NAMES, ...anew],
   ])
+}
+
+/** The folder that a side of a rebase, or one of its commits, may have renamed
+    while another put a new file in it. */
+async function goneInRebase(
+  host: Host,
+  cwd: string,
+  rebase: {
+    onto: string
+    branch: string
+    anew: string[]
+    bases: string[]
+    changes: string | null
+    hasMerges: boolean
+  },
+): Promise<string | undefined> {
+  const { onto, branch, anew, bases, changes, hasMerges } = rebase
+  const top = await topOf(host, cwd)
+  // The changes were made on `HEAD`, which may be another branch.
+  const pairs = [
+    ...bases.map((base) => [base, onto]),
+    ...(changes ? [changes, onto, branch].map((side) => ['HEAD', side]) : []),
+  ]
+  const changed = async (kind: 'A' | 'D') => {
+    const looks = [
+      [READ_ONLY, 'log', '--format=', '--no-show-signature', ...only(kind), ...anew] satisfies Look,
+      ...pairs.map((pair): Look => [READ_ONLY, 'diff', ...only(kind), ...pair]),
+    ]
+    const paths: string[] = []
+    for (const look of looks) for (const path of await pathsOf(host, top, look)) paths.push(path)
+    return paths
+  }
+  // Lines of this branch that a merge joined become one: one of them may have
+  // renamed a folder that both only got after the two sides parted.
+  const before = hasMerges ? null : [...bases, ...(changes ? ['HEAD'] : [])]
+  return goneFolder(host, top, changed, before, [onto, branch, ...(changes ? [changes] : [])])
+}
+
+/** `tree` as a commit that no branch has: before 2.45 git merges only those. */
+async function asCommit(host: Host, cwd: string, tree: string): Promise<string> {
+  const made = ['-c', 'user.name=iii', '-c', 'user.email=iii@localhost', 'commit-tree', tree, '-m', 'a look ahead']
+  return (await run(host, cwd, made, 'git commit-tree')).stdout.trim()
+}
+
+/** What each of the commits `picks` writes when it is made anew, the first on
+    `start`, and `changes` after them: every one is merged without touching a
+    file, as the rebase will. */
+async function replayed(
+  host: Host,
+  cwd: string,
+  { start, picks, changes, gone }: { start: string; picks: string[]; changes: string | null; gone: string },
+): Promise<Look[]> {
+  const list = await run(host, cwd, [READ_ONLY, 'rev-list', ...IN_ORDER, ...picks], 'git rev-list')
+  const steps = list.stdout.split('\n').filter(Boolean)
+  if (changes) steps.push(`${changes} HEAD`)
+  const quiet = await startingNothing(host, cwd)
+  const looks: Look[] = []
+  let on = start
+  for (const step of steps) {
+    const [commit, parent] = step.split(' ')
+    const { code, tree, failed } = await mergeTree(
+      host,
+      cwd,
+      quiet,
+      on,
+      commit,
+      parent ?? (await asCommit(host, cwd, EMPTY_TREE)),
+    )
+    if (code === 129) throw new Error(`${gone} ${GONE}, ${BEYOND}`)
+    if (failed !== null) throw new Error(failed)
+    looks.push([READ_ONLY, 'diff', ...NAMES, on, tree])
+    on = await asCommit(host, cwd, tree)
+  }
+  return looks
 }
 
 const hasCommit = async (host: Host, cwd: string) =>
