@@ -2,9 +2,9 @@
   "schema": "iii.fx/1",
   "worker": "queue",
   "source": {
-    "iii.worker.yaml": "sha256:bf77e7779cdb8933b984e27c25e332df6f85c0cb34ea3d550d808caefa3b6365",
+    "iii.worker.yaml": "sha256:9e635b5af36dd4ad069d39fea6a47de7b9266cfd94064388ddbb559a509613c5",
     "src/cut.iii": "sha256:cc38d066c5bead75e8823a38cec3af81652b31d932fcfbe9bbb39eb4780a8cd6",
-    "src/dispatch.iii": "sha256:7dce9d059d13029c33fe6c8e9c1fbe2cb99cbe290154a63c4490e1d9c1eb5444",
+    "src/dispatch.iii": "sha256:2d3b72315c54ace96a50910392775c26f8393610afb26f3938f81eca6ff34689",
     "src/envelope.iii": "sha256:c47f601f1c6872d772fdc661218e0c99ad73778660860c4924583a7fbf59c9a1",
     "src/functions.iii": "sha256:5392d4b230234765cf51dd7bf3dbc20e23d47b76ad473ae0fd38ad0a7ed83d94",
     "src/insiders.iii": "sha256:26552a682583df555ec663ca1ca707ae368e6c5a03f361d17ea28bdcc5958027",
@@ -16,7 +16,7 @@
     "src/steps.iii": "sha256:ec257da317c9bd095f1b83ee5a5bdcddadd462dca6bbfb275586577eb1f70282",
     "src/store.iii": "sha256:b0d7e49f70442082a2be535fc52c467fb8e8d491917c417d8394ac0b9271748e",
     "src/topics.iii": "sha256:4e435fb9c534e02f8f86125aa99e4970352d2f9a261beb8082c19f220e595d35",
-    "dist/native.js": "sha256:473a5a1110f099fb665d12696443155cb7a6f2a0172461f3dadf2f9d9d857688",
+    "dist/native.js": "sha256:c5dc556efaa7a6fa1dc0848c504b0d848950e672242e7ae840e558b6f3b05b7e",
     "dist/native.widgets.json": "sha256:5f9eb2d6beec8ffa83a5f6725859713f2c7ccf6ee93b796db007b8972d7d86a8"
   },
   "functions": [

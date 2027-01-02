@@ -346,7 +346,11 @@ async fn check(l: L, a: Folder) -> Result<Checked, Error> {
 async fn lint(l: L, a: Folder) -> Result<Linted, Error> {
     let (w, live) = (l.work(&a.folder, &a.open)?, l.live().await);
     let problems = w.look(&live).problems;
-    let found = if problems.is_empty() { w.lint(&live) } else { vec![] };
+    let found = if problems.is_empty() {
+        w.lint(&live)
+    } else {
+        vec![]
+    };
     Ok(Linted {
         ok: problems.is_empty() && found.is_empty(),
         problems: problems.iter().map(value::<&Problem>).collect(),
