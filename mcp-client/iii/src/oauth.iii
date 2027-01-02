@@ -421,7 +421,7 @@ fn constrained(s: Signer, limit: Ceiling?): Signer throws OauthError {
 fn is_just(u: Url, name: String, value: String): Bool = u.params().filter(p => p.name == name).map(p => p.value) == [value]
 fn permits_link(l: Ceiling, u: Url): Bool = is_just(u, "scope", l.scopes.join(" ")) && l.document.map(d => is_just(u, "client_id", d)).or(true)
 fn ceiling_of(e: Entry): Ceiling? = e.way ?> {
-  Web_ { url: _, headers: _, auth: Oauth { scopes, client_id: _, client_secret: _, client_metadata_url, authorize_params: _ } } => if scopes.is_empty() { None } else { Some({ scopes, document: client_metadata_url }) }
+  OverWeb { url: _, headers: _, auth: Oauth { scopes, client_id: _, client_secret: _, client_metadata_url, authorize_params: _ } } => if scopes.is_empty() { None } else { Some({ scopes, document: client_metadata_url }) }
   _ => None
 }
 /// With the parameters of the entry in place of those that are there.

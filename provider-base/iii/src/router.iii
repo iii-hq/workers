@@ -1,6 +1,7 @@
 // The router: who a provider is, the key it may use, and its models.
 
-import { request, socket, Heard, Part } from http-client
+/// The services of the providers, each at the address of its settings.
+resource Services = web(env "PROVIDER_HOSTS", "*")
 
 /// The router asks others itself.
 const ROUTER_PATIENCE = 15000
@@ -140,7 +141,7 @@ export fn send(
   local_only: Bool = false,
   /// As in `Dialect`.
   renew: Renewal?,
-  /// As in `http-client::request`: where sound goes as it comes.
+  /// Where sound goes as it comes.
   into: Sink<Bytes>?,
 ): Sent? execution { unobservable } throws Refusal {
   const a = access_to(provider, own)
@@ -153,16 +154,21 @@ fn in_short(s: Sent): String = s.text.or(s.json.map(j => j.text()).or("")).chars
 fn sent(a: Access, route: String, body: Json?, form: Part[]?, headers: Header[], timeout_ms: Int, local_only: Bool = false, renew: Renewal? = None, into: Sink<Bytes>? = None): Sent throws Refusal {
   const url = route_of(a.url, route)
   const all = headers_with(a, headers).filter(h => form == None || h.name != "content-type")
-  const said = request({ method: if body == None && form == None { "GET" } else { "POST" }, url, headers: all, body: body.map(b => b.text()).or(""), form, timeout_ms, local_only, into }) ?> {
+  if local_only && !stays_here(url) { throw NotLocal }
+  const mark = "iii-${uuid()}"
+  const typed = if form == None { all } else { all.concat([{ name: "content-type", value: "multipart/form-data; boundary=${mark}" }]) }
+  const what = form ?> { Some(parts) => form_of(parts, mark)?, None => body.map(b => b.text()).or("").bytes() }
+  const said = Services.fetch(url, if body == None && form == None { "GET" } else { "POST" }, typed, what, timeout_ms, into: into) ?> {
     Ok(s) => s
-    Err(e) if e.code == "http-client/not_local" => throw NotLocal
     // Somebody pasted something else.
-    Err(e) if e.code == "http-client/invalid_header" => { return { status: 401, text: Some("the key has characters that no key has") } }
-    Err(e) => throw UpstreamUnavailable { why: "${route} fetch failed: ${e.message}" } }
+    Err(InvalidHeader { name: _ }) => { return { status: 401, text: Some("the key has characters that no key has") } }
+    Err(e) => throw UpstreamUnavailable { why: "${route} fetch failed: ${e.message}" }
+  }
   const other = (if said.status == 401 { renew } else { None }).then(r => renewed(r, a.key).key)
   other ?> { Some(key) => { return sent({ ..a, key }, route, body, form, headers, timeout_ms, local_only, None, into) }, None => {} }
-  const json = json_of(said.body)
-  return { status: said.status, json, text: if json == None { Some(said.body) } else { None }, headers: said.headers }
+  const text = said.text()
+  const json = json_of(text)
+  return { status: said.status, json, text: if json == None { Some(text) } else { None }, headers: said.headers }
 }
 /// The JSON that the service of a provider answers there. None when its key is missing or not good any more.
 export fn ask(provider: String, route: String, body: Json?, own: Access, headers: Header[] = [], timeout_ms: Int = 60000): Json? execution { unobservable } throws Refusal {
@@ -174,12 +180,86 @@ export fn ask(provider: String, route: String, body: Json?, own: Access, headers
 }
 fn is_good(s: Sent): Bool = s.status >= 200 && s.status < 300
 
-/// Opens a WebSocket beside the address of a provider, with its key. What comes is as `http-client::socket` tells it, and `http-client::tell` and `cancel` take its `id`.
+/// Whether a request to this address leaves this machine.
+fn stays_here(url: String): Bool = url.url().map(u => u.is_here() || u.host == "0.0.0.0" || u.host == "[::]").or(false)
+
+/// A part of a form: a `text`, or a file as `data` in base64.
+type Part = { name: String, text: String?, data: String?, file: String?, type: String? }
+fn form_of(parts: Part[], mark: String): Bytes throws Refusal {
+  let all: Bytes[] = []
+  for p in parts {
+    const inside = (p.text ?> { Some(t) => Some(t.bytes()), None => p.data.then(d => d.from_base64()) }) ?> { Some(b) => b, None => throw InvalidRequest { why: "the part ${p.name} of the form needs either a text or data in base64" } }
+    const head = ["--${mark}", "Content-Disposition: form-data; name=\"${in_quotes(p.name)}\"${p.file.map(f => "; filename=\"${in_quotes(f)}\"").or("")}"].concat(p.type.map(t => ["Content-Type: ${t.replace("\r", "").replace("\n", "")}"]).or([]))
+    all.push("${head.join("\r\n")}\r\n\r\n".bytes())
+    all.push(inside)
+    all.push("\r\n".bytes())
+  }
+  all.push("--${mark}--\r\n".bytes())
+  return all.joined()
+}
+/// As browsers write it: a name cannot end the line it is in.
+fn in_quotes(name: String): String = name.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+test "a form has its parts between its marks" {
+  const f = form_of([{ name: "model", text: Some("m") }, { name: "file", data: Some("aGk="), file: Some("a\".wav"), type: Some("audio/wav\r\nx: y") }], "MARK")?
+  expect f.text() == Some("--MARK\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm\r\n--MARK\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a%22.wav\"\r\nContent-Type: audio/wavx: y\r\n\r\nhi\r\n--MARK--\r\n")
+  expect form_of([{ name: "file", data: Some("?") }], "M") throws InvalidRequest
+}
+
+// ── a line that stays open
+
+/// The WebSockets that `live` opened, by the name that their callers gave them.
+resource Lines = memory<WebSocket>() aside
+/// What comes on such a line, in this order.
+enum Heard by "type" {
+  /// It is open, and `tell` can begin.
+  Opened "opened"
+  Words "text" { text: String }
+  Sound "data" { data: Bytes }
+  /// Nothing came for so long.
+  Waiting "silence" { ms: Int }
+  /// The service gave no socket.
+  NoLine "refused" { status: Int, body: String }
+  /// Nothing was asked: the key has characters that no key has.
+  BadKey "bad_key"
+  /// The service ended it. `code`: 1005 when it says none.
+  Ended "closed" { code: Int, why: String }
+  /// It broke off, or never opened.
+  Cut "cut_off" { why: String }
+}
+/// Opens a WebSocket beside the address of a provider, with its key, which stays here. Send with `provider-base::tell`, and end it with `provider-base::hang_up`.
 export fn live(provider: String, route: String, own: Access, id: String, quiet_ms: Int = 2000): Stream<Heard> execution { unobservable } throws Refusal {
   const a = access_to(provider, own)
   if !can_ask(a) { throw NoKey { provider } }
-  return socket({ url: route_of(a.url, route).replace_match("^http", "ws"), headers: headers_with(a, []).filter(h => h.name != "content-type"), id, quiet_ms })
+  return line(route_of(a.url, route).replace_match("^http", "ws"), headers_with(a, []).filter(h => h.name != "content-type"), id, quiet_ms)
 }
+fn line(url: String, headers: Header[], id: String, quiet_ms: Int): Stream<Heard> {
+  const s = Services.socket(url, headers) ?> {
+    Ok(s) => s
+    Err(WebError.Refused { status, body }) => { yield NoLine { status, body }; return }
+    Err(InvalidHeader { name: _ }) => { yield BadKey; return }
+    Err(e) => { yield Cut { why: e.message }; return }
+  }
+  using l = s then { Lines.delete(id); l.close() }
+  Lines.set(id, s)
+  yield Opened
+  for m in s.heard(quiet_ms) {
+    m ?> {
+      Text { text } => { yield Words { text } }
+      Data { data } => { yield Sound { data } }
+      Silence { ms } => { yield Waiting { ms } }
+      Closed { code, why } => { yield Ended { code, why } }
+      CutOff { why } => { yield Cut { why } }
+      _ => {}
+    }
+  }
+}
+/// Sends one message on a line of `provider-base::live`, as a text or as bytes. Messages of one caller arrive in their order.
+export fn tell(id: String, text: String?, data: Bytes?): { told: Bool } execution { unobservable } {
+  const s = Lines.get(id) ?> { Some(s) => s, None => { return { told: false } } }
+  return { told: data ?> { Some(d) => s.say_bytes(d), None => s.say(text.or("")) } }
+}
+/// Ends a line of `provider-base::live`. False when it was over.
+export fn hang_up(id: String): { ended: Bool } execution { unobservable } = { ended: Lines.get(id).map(s => s.close()).or(false) }
 
 /// The address as people write it: the machine alone, or with `/v1`, or all of it. Any other path is a gateway's own.
 fn whole_url(said: String, own: String): String {
@@ -201,7 +281,6 @@ fn beside(url: String, route: String): String? {
   return Some(if route.starts_with("/") { "${base.replace_match(r"/v\d+$", "")}${route}${query}" } else { "${base}/${route}${query}" })
 }
 fn route_of(url: String, route: String): String throws Refusal = beside(url, route) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no ${route} endpoint for the configured api_url: it must end in /chat/completions, /responses, /messages or /interactions" } }
-type Header = { name: String, value: String }
 fn headers_with(a: Access, more: Header[]): Header[] {
   let all: Header[] = [{ name: "content-type", value: "application/json" }]
   if a.key != "" {

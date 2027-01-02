@@ -10,7 +10,7 @@
     "src/handler.iii": "sha256:7376107d3290f38583b4beb28e441a89ad2a478a2369bc803de8616b1cbdca16",
     "src/locked.iii": "sha256:9f3e252c7b9d89cd7be1405662d05a6063dbfeba56a270e452b617cba35b5c36",
     "src/reads.iii": "sha256:f03b5ed08650c5fbb8697cdf7c10fe56023ea42b5e6daa54f933e87f04ee904f",
-    "src/serve.iii": "sha256:521b4d04de96ca918966214af6d216e62a3a5c42d5f347d953653bded8b0e2af",
+    "src/serve.iii": "sha256:2679d4a58c77f5c6cc3b9896a7e90383a4378006d09e9be77fbe374f09ecfe28",
     "src/serving.iii": "sha256:58d4bb9ae93e8ebf569a23d463473e617ae42296a64c089030b5dc60026e4f72",
     "src/sessions.iii": "sha256:dfc5a7ed07282b52568325113583bc7c333d524bb1f269cf5612271de9952af4",
     "src/settings.iii": "sha256:89566edf99b7038bd04a7ca315bf4d58907bfec36cc38f479a4a9eb884a5a6b2",

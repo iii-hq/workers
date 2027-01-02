@@ -1,7 +1,8 @@
 // One request to the service of a judge: bounded in bytes and in time, tried again when that can help, and with what it says of a
 // failure told without the key.
 
-import { request, Header, Said } from http-client
+/// The services that the judges ask, each at the address of its settings.
+resource Services = web(env "JUDGE_HOSTS", "*")
 
 const MOST_ERROR = 65536
 /// A `Retry-After` that is longer ends the call.
@@ -10,8 +11,6 @@ const LONGEST_HINT = 60000
 const AT_ONCE = 4
 /// On a 429 these say that somebody has to pay or to raise a limit first.
 const BILLING = ["insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "organization_usage_limit_exceeded"]
-/// On top of the time of a request, for the way to who sends it.
-const SLACK = 5000
 
 type Limits = {
   /// Bytes of a request.
@@ -103,22 +102,24 @@ fn attempt(id: String, s: Service, url: String, key: String, body: String?): Jso
   const r = going(id)
   const ms = max(min(r.until - uptime(), r.attempt_ms.or(MOST_TIMEOUT)), 1)
   const until = uptime() + ms
-  const name = uuid()
-  using f = name then landed(id, f)
-  fly(id, name)
-  const said = request({
-    method: if body == None { "GET" } else { "POST" }, url, id: name, timeout_ms: ms, most_bytes: s.limits.response, body: body.or(""),
-    headers: Some([Header { name: "authorization", value: "Bearer ${key}" }].concat(if body == None { [] } else { [Header { name: "content-type", value: "application/json" }] })),
-  }) with { timeout: ms + SLACK } ?> {
+  const headers = [Header { name: "authorization", value: "Bearer ${key}" }].concat(if body == None { [] } else { [{ name: "content-type", value: "application/json" }] })
+  const w = Services.ask(url, if body == None { "GET" } else { "POST" }, headers, body.or("").bytes(), ms) ?> {
+    Ok(w) => w
+    Err(WebError.InvalidHeader { name: _ }) => throw failed(InvalidRequest)
+    Err(e) => throw lost(id, until, e.code == "TOO_SLOW")
+  }
+  using f = w then { landed(id, f); f.stop() }
+  fly(id, w)
+  going(id)
+  const said = w.answer(max(until - uptime(), 1), s.limits.response) ?> {
     Ok(said) => said
-    Err(HttpClientInvalidHeader) => throw failed(InvalidRequest)
     Err(e) => {
       lose_usage(id)
-      throw lost(id, until, e.code == "http-client/timeout")
+      throw lost(id, until, e.code == "TOO_SLOW")
     }
   }
   if said.status < 200 || said.status > 299 { throw Stopped { failure: refusal(said, key, min(s.limits.response, MOST_ERROR), s.quotes_keys) } }
-  return said.body.json().filter(j => said.whole && !has_twins(said.body, j)) ?> {
+  return said.text().json().filter(j => said.whole && !has_twins(said.text(), j)) ?> {
     Some(j) => j
     None => {
       lose_usage(id)
@@ -143,9 +144,10 @@ fn names_in(j: Json): Int throws Never = j ?> {
 
 // ── what a failure says
 
-fn refusal(said: Said, key: String, most: Int, quotes_keys: Bool): Failing {
-  const truncated = !said.whole || said.body.len() > most
-  const text = said.body.slice(0, whole_to(said.body, most))
+fn refusal(said: WebAnswer, key: String, most: Int, quotes_keys: Bool): Failing {
+  const all = said.text()
+  const truncated = !said.whole || all.len() > most
+  const text = all.slice(0, whole_to(all, most))
   const error = if text == "" && !truncated { None } else { Some(diagnosis(text, key, truncated, most)) }
   const discreet = quotes_keys && (said.status == 401 || said.status == 403)
   return { code: Http, http_status: Some(u64(said.status)), provider_error: if discreet { error.map(e => only_type(e)) } else { error }, retry_after_ms: retry_after(said.headers).map(ms => u64(ms)) }
@@ -233,7 +235,7 @@ test "no failure tells the key" {
   expect diagnosis("abcdef", "zz", false, 5) == ProviderError { message: Some("abc"), truncated: Some(true) }
 }
 test "a refused key is not quoted" {
-  const f = refusal({ status: 401, reason: "", headers: [], body: "{\"error\":{\"message\":\"key sk-..9\",\"type\":\"a\",\"code\":\"b\"}}", whole: true }, "zz", 1000, true)
+  const f = refusal({ status: 401, reason: "", headers: [], body: "{\"error\":{\"message\":\"key sk-..9\",\"type\":\"a\",\"code\":\"b\"}}".bytes(), whole: true }, "zz", 1000, true)
   expect f.provider_error.then(p => p.detail) == Some({ error: { type: "a", code: "b" } })
 }
 test "what is worth another try" {

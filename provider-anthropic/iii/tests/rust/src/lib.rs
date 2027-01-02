@@ -1,5 +1,5 @@
 //! What the tests of the Rust worker use of it, over the worker in iii: `register_provider` starts the built programs
-//! `http-client`, `provider-base` and `provider-anthropic` on the engine of the connection that they give it.
+//! `provider-base` and `provider-anthropic` on the engine of the connection that they give it.
 
 pub mod register {
     use std::os::unix::process::CommandExt;
@@ -28,7 +28,7 @@ pub mod register {
 
     /// As with the Rust worker, its functions are there soon after this returns.
     pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
-        for worker in ["http-client", "provider-base", "provider-anthropic"] {
+        for worker in ["provider-base", "provider-anthropic"] {
             start(worker, &iii.address());
         }
         Ok(())

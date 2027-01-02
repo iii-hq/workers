@@ -76,7 +76,7 @@ def objects(b, other):
      f("deleteObject", **o, key="moved"), f("deleteObject", **o, key="moved"), f("headObject", **o, key="moved"), f("deleteObjects", **o, keys=["d/1", "d/2", "nobody"]), f("listObjects", **o, prefix="d/"), f("getObject", **o, key="nobody"), f("putObject", **o, key="../x", body_base64=b64("x")), f("putObject", **o, key="", body_base64=""), f("putObject", **o, key="x", body_base64="%%"), f("multipartCapabilities", **o)]
 def ways(b): return [signed(b, "up 1", "PUT", b"by url", content_type="text/plain"), f("getObject", bucket=b, key="up 1"), signed(b, "up 1", "GET"), signed(b, "up 1", "GET", response_content_disposition="attachment; filename=\"x.txt\"", response_content_type="a/b"), signed(b, "up 1", "PUT", b"again", content_type="text/plain", if_none_match="*"), signed(b, "none", "GET"), f("presignUrl", bucket=b, key="k", method="GET", expires_in_seconds=0), posted(b, "form", 10), f("headObject", bucket=b, key="form"), posted(b, "form2", 10, max_size_bytes=5)]
 C = {
- "both": ["ide"], "iii": ["iii:http-client"], "before": stores, "after": configured, "ready": ["storage::listBuckets", {}], "apart": True,
+ "both": ["ide"], "before": stores, "after": configured, "ready": ["storage::listBuckets", {}], "apart": True,
  "vary": ["last_modified", "version_id", "expires_at", "upload_id", "created_at", "next_cursor", "raw_event_id", "endpoint_url", "latency_ms"],
  "cases": {
   **{f"objects on {b}": objects(b, o) for b, o in (("s3", "s3b"), ("gcs", "gcsb"), ("disk", "diskb"), ("r2", "s3b"))},

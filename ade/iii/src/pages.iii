@@ -1,7 +1,8 @@
 // What the ADE answers over HTTP, except for its sockets: the console itself, what other workers ship for it, and the
 // settings that a page cannot know by itself.
 
-import { request } from http-client
+/// The HTTP worker of this project, at the port of its settings.
+resource Near = web("http://127.0.0.1:*, http://localhost:*")
 
 /// The console as `web/` builds it. It is a folder beside the program and not in it: see the README.
 resource Web_ = folder(env "ADE_WEB_DIR", "dist/web") read
@@ -109,8 +110,8 @@ fn probe_page(p: Probe): Page {
   const at = http_worker() ?> { Ok(at) => at, Err(e) => { return failed_page(502, e.message) } }
   const url = "http://${at}${p.path}"
   const headers = p.headers.or(map()).entries().map(h => head(h.key, h.value))
-  const came = request(method: p.method, url: url, headers: headers, body: p.body.or(""), timeout_ms: PROBE_WITHIN, most_bytes: MOST_PROBED) ?> { Ok(r) => r, Err(e) => { return failed_page(502, "request to ${url} failed: ${e.message}") } }
-  return json_page(200, { status: came.status, location: value_in(came.headers, "location"), contentType: value_in(came.headers, "content-type"), body: came.body })
+  const came = Near.fetch(url, p.method, headers, p.body.or("").bytes(), timeout_ms: PROBE_WITHIN, most_bytes: MOST_PROBED) ?> { Ok(r) => r, Err(e) => { return failed_page(502, "request to ${url} failed: ${e.message}") } }
+  return json_page(200, { status: came.status, location: value_in(came.headers, "location"), contentType: value_in(came.headers, "content-type"), body: came.text() })
 }
 enum ProbeError { NoHttpWorker { why: String } says "${why}" }
 /// Host and port of the HTTP worker of this project, and never of another one.

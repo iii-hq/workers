@@ -15,6 +15,5 @@ dependencies:
   # Serves the OAuth sign-in redirect.
   http: "latest"
   # Carries what goes to servers and to who signs in for them.
-  http-client: "latest"
   # Runs the servers that are programs.
   programs: "latest"

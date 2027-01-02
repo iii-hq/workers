@@ -58,8 +58,8 @@ def keep(name, value): return ["secrets::set", {"name": name, "value": value, "m
 OAUTH = {"oauth_client_id": "c1", "oauth_client_secret": "secret://TS_GOOD", "oauth_scopes": "devices:core all"}
 D = "tailscale::devices::"; N = {"device": "nHub"}; CALLS = {"file": "HERE/home/cli.log"}
 C = {
- "both": ["secrets", "ide"], "iii": ["iii:http-client"], "before": service_of, "ready": ["tailscale::configuration-id", {}], "vary": ["fingerprint", "qr_svg", "created_at", "updated_at"],
- "env": {"III_TAILSCALE_API_LOOPBACK": "1", "III_SECRETS_MANAGER_TOKEN": MANAGER}, "files": {"tailscale": CLI, "a file": "x"},
+ "both": ["secrets", "ide"], "before": service_of, "ready": ["tailscale::configuration-id", {}], "vary": ["fingerprint", "qr_svg", "created_at", "updated_at"],
+ "env": {"III_TAILSCALE_API_LOOPBACK": "1", "TAILSCALE_API_HOSTS": "http://127.0.0.1:*", "III_SECRETS_MANAGER_TOKEN": MANAGER}, "files": {"tailscale": CLI, "a file": "x"},
  "cases": {
   "an OAuth client": [keep("TS_GOOD", "good-secret-1"), keep("TS_BAD", "bad-secret-1"), keep("TS_KEY", "api-key-secret"), api(**OAUTH), [D + "list", {}], [D + "list", {"online_only": True}], [D + "list", {"tag": "tag:hub"}], [D + "get", N], asked],
   "a client that is refused": [api(oauth_client_id="c1", oauth_client_secret="secret://TS_BAD"), [D + "list", {}], asked],

@@ -52,7 +52,7 @@ export fn transcribe(
 }
 enum NoSpeech { NotDone "provider/speech" { why: String } says "${why}" }
 fn invalid(why: String): NoSpeech = NotDone { why: "provider/invalid_input: ${why}" }
-/// What the file is without its base64. `http-client` takes that off.
+/// What the file is without its base64.
 fn recording(audio_base64: String): String throws NoSpeech {
   const encoded = audio_base64.trim()
   if encoded == "" { throw invalid("audio is empty") }

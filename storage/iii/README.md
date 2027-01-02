@@ -3,7 +3,7 @@
 The storage worker of the folder above, written in iii. It has the same functions and the same configuration, and it reads and
 writes the same files in the local data folder.
 
-- `src/ask.iii`: what is asked of a store, through `http-client`.
+- `src/ask.iii`: what is asked of a store.
 - `src/s3.iii`, `s3_parts.iii`, `s3_copy.iii`, `sigv4.iii`, `aws_keys.iii`, `xml.iii`: S3 and R2.
 - `src/gcs.iii`, `gcs_login.iii`: Google Cloud Storage.
 - `src/local.iii`, `local_http.iii`: buckets on the disk, and the server of their signed URLs.
@@ -32,5 +32,4 @@ SQS, Pub/Sub and Cloudflare, and anything with a real account.
 - A changed `providers.local.http.bind_address` counts after a restart. With a changed `data_dir`, local buckets are
   unavailable until a restart, with a clear message.
 - The five multipart functions without a description have one here, since iii asks for it.
-- The stores are asked through `http-client`, so what it may reach is the setting of that worker. The environment variable
-  `STORAGE_KEY_FILES` narrows which key files this one may read.
+- `STORAGE_HOSTS` narrows which stores this worker may reach, and `STORAGE_KEY_FILES` which key files this one may read.

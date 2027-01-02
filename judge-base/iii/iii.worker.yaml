@@ -9,4 +9,3 @@ scripts:
   build: iiic build .
   start: ./build/judge-base
 dependencies:
-  http-client: "latest"

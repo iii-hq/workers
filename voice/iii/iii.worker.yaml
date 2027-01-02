@@ -12,7 +12,6 @@ scripts:
 
 dependencies:
   configuration: "latest"
-  http-client: "latest"
   # shell::program runs the system's voice and Piper.
   ide: "latest"
   # The speech models themselves are to come from `voice-models`, which does not exist yet.

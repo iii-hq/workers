@@ -1,8 +1,6 @@
 // The project of `iii compose`, for the page of the workers: what its file says, one entry to edit, versions in the registry.
 // Starting and stopping is the daemon's, and the page asks it itself. Secrets in the file never leave this worker.
 
-import { request } from http-client
-
 const REGISTRY = "api.workers.iii.dev"
 const REGISTRY_WITHIN = 10000
 const MOST_REGISTRY = 33554432
@@ -239,9 +237,9 @@ fn package_in(ref: String): Package throws BadExample {
   return { host, name }
 }
 fn registry_json(address: String): Json throws ComposeError {
-  const r = request(url: address, timeout_ms: REGISTRY_WITHIN, most_bytes: MOST_REGISTRY) ?> { Ok(r) => r, Err(e) => throw compose_error("REGISTRY_ERROR", "${address}: ${e.message}") }
+  const r = Services.fetch(address, timeout_ms: REGISTRY_WITHIN, most_bytes: MOST_REGISTRY) ?> { Ok(r) => r, Err(e) => throw compose_error("REGISTRY_ERROR", "${address}: ${e.message}") }
   if r.status < 200 || r.status > 299 { throw compose_error("REGISTRY_ERROR", "${address}: HTTP ${r.status}") }
-  return r.body.json() ?> { Some(v) if r.whole => v, _ => throw compose_error("REGISTRY_ERROR", "${address}: error decoding response body") }
+  return r.text().json() ?> { Some(v) if r.whole => v, _ => throw compose_error("REGISTRY_ERROR", "${address}: error decoding response body") }
 }
 fn package_versions(p: Package): PackageVersion[] throws ComposeError {
   const v = registry_json("https://${p.host}/w/${p.name}/versions")?

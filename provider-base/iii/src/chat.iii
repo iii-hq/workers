@@ -1,7 +1,5 @@
 // One answer: asked of the service, and told to the router as it is written.
 
-import { events, cancel } from http-client
-
 /// How a service takes a chat completion. What it says nothing of, it does as most do.
 type Dialect = {
   /// What its address ends in says it, unless it is said here.
@@ -124,12 +122,13 @@ export fn stop(
 } {
   const r = Runs.get(run).filter(r => !r.stopped) ?> { Some(r) => r, None => { return { aborted: false } } }
   Runs.set(run, Running { ..r, stopped: true })
-  cancel(r.id)
+  r.r ?> { Some(w) => { w.stop() }, None => {} }
   return { aborted: true }
 }
 
 /// What is being answered, by the router's name for it. `id`: the name that `http` knows it by.
-type Running = { id: String, stopped: Bool }
+/// `r`: the request to the service, once it was sent.
+type Running = { id: String, stopped: Bool, r: WebRequest? }
 resource Runs = memory<Running>() aside
 type Run = { key: String, id: String }
 /// One that the router has no name for cannot be stopped by it.
@@ -139,6 +138,8 @@ fn begin(key: String?): Run {
   Runs.set(r.key, { id, stopped: false })
   return r
 }
+/// What `stop` ends from now on.
+fn goes_on(r: Run, w: WebRequest) { Runs.get(r.key).filter(x => x.id == r.id) ?> { Some(x) => { Runs.set(r.key, Running { ..x, r: Some(w) }) }, None => {} } }
 fn finish(r: Run) { if Runs.get(r.key).map(x => x.id) == Some(r.id) { Runs.delete(r.key) } }
 fn is_stopped(r: Run): Bool = Runs.get(r.key).map(x => x.stopped || x.id != r.id).or(true)
 
@@ -224,7 +225,16 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
   const started = uptime()
   let refused: Int? = None
   let limit: ErrorDetails? = None
-  for p in events({ url: c.url, headers: all_headers(c, d), body: c.body.text(), id: run.id, local_only: c.local_only }) {
+  if c.local_only && !stays_here(c.url) { return Some(broke(a, Permanent, "provider/not_local: the call is local_only and this provider's endpoint is not on this machine")) }
+  const asked = Services.ask(c.url, "POST", all_headers(c, d), c.body.text().bytes()) ?> {
+    Ok(w) => w
+    Err(InvalidUrl { url }) => { return Some(broke(a, Permanent, "provider ${a.provider} has an invalid endpoint url: \"${url}\" (must be an absolute http(s) URL)")) }
+    Err(InvalidHeader { name }) => { return Some(broke(a, Permanent, "the header ${name} holds a character that no header can hold")) }
+    Err(e) => { return Some(broke(a, Transient, "${a.provider} fetch failed: ${e.message}")) }
+  }
+  using w = asked then w.stop()
+  goes_on(run, asked)
+  for p in asked.events() {
     if is_stopped(run) { return None }
     const frames = p ?> {
       Started { status, reason, headers } => if status >= 200 && status < 300 {
@@ -265,24 +275,17 @@ fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
       Data { data: _ } => []
       Silence { ms } => if ms >= silence(d) && !d.patient { [broke(a, Transient, "stream read failed: nothing came for ${ms / 1000} seconds")] } else { [if d.silent_in_calls && !a.parts.is_empty() { heartbeat(a) } else { Ping }] }
       Over { rest } => on_rest(mut a, rest, d)
-      Unasked { code, why } => [broke(a, Permanent, code ?> {
-        "http-client/not_local" => "provider/not_local: the call is local_only and this provider's endpoint is not on this machine"
-        "http-client/invalid_url" => "provider ${a.provider} has an invalid endpoint url: \"${c.url}\" (must be an absolute http(s) URL)"
-        _ => why
-      })]
       CutOff { why } => [broke(a, Transient, if a.started { "stream read failed: ${why}" } else { "${a.provider} fetch failed: ${why}" })]
     }
     for f in frames {
       if is_last(f) {
-        // It does not know yet that nobody waits any more.
-        if p ?> { Silence => true, _ => false } { cancel(run.id) }
         return Some(f)
       }
       // Nobody reads it any more, and nobody wants the tokens that are being paid for.
-      if !c.out.send(f) { cancel(run.id); return None }
+      if !c.out.send(f) { return None }
     }
     const late = d.first_word_ms.filter(ms => a.parts.is_empty() && uptime() - started >= ms)
-    late ?> { Some(ms) => { cancel(run.id); return Some(broke(a, Transient, "${a.provider} model ${a.model} did not start generating within ${ms}ms. The request may be queued upstream. Try again or choose another model.")) }, None => {} }
+    late ?> { Some(ms) => { return Some(broke(a, Transient, "${a.provider} model ${a.model} did not start generating within ${ms}ms. The request may be queued upstream. Try again or choose another model.")) }, None => {} }
   }
   return None
 }

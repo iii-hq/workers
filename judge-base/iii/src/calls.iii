@@ -1,7 +1,5 @@
 // The calls that are being answered: until when each one has time, and who may end it.
 
-import { cancel as end_request } from http-client
-
 /// Why there is no answer.
 export type Failing = { code: ErrorCode, http_status: U64?, provider_error: ProviderError?, retry_after_ms: U64? }
 enum Trouble { Stopped { failure: Failing } }
@@ -17,8 +15,8 @@ type Running = {
   attempts: Int,
   /// Something was sent, and nobody said what it used.
   unknown_usage: Bool,
-  /// Its requests that are on their way, as `http-client` knows them.
-  flying: String[],
+  /// Its requests that are on their way.
+  flying: WebRequest[],
 }
 resource Calls = memory<Running>() aside
 /// Which call goes by a caller and an id of theirs.
@@ -70,15 +68,15 @@ fn cancel_named(judge: String, caller: String?, request_id: String): Bool throws
   return true
 }
 /// Ends the requests that are on their way.
-fn land(r: Running) { for name in r.flying { end_request(name) with { wait: false } } }
+fn land(r: Running) { for w in r.flying { w.stop() } }
 /// Ends what is left of a call, for what went wrong first.
 fn break_off(id: String, why: Failing) {
   const r = Calls.get(id).filter(r => r.why == None) ?> { Some(r) => r, None => { return } }
   Calls.set(id, Running { ..r, why: Some(why) })
   land(r)
 }
-fn fly(id: String, name: String) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, attempts: r.attempts + 1, flying: r.flying.concat([name]) }) }, None => {} } }
-fn landed(id: String, name: String) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, flying: r.flying.filter(n => n != name) }) }, None => {} } }
+fn fly(id: String, w: WebRequest) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, attempts: r.attempts + 1, flying: r.flying.concat([w]) }) }, None => {} } }
+fn landed(id: String, w: WebRequest) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, flying: r.flying.filter(x => x.c != w.c) }) }, None => {} } }
 fn lose_usage(id: String) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, unknown_usage: true }) }, None => {} } }
 /// The call, while it goes on.
 fn going(id: String): Running throws Trouble {

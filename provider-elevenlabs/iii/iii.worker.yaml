@@ -10,6 +10,5 @@ scripts:
   build: iiic build .
   start: ./build/provider-elevenlabs
 dependencies:
-  http-client: "latest"
   llm-router: "latest"
   provider-base: "latest"

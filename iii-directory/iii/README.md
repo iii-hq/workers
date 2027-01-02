@@ -24,7 +24,7 @@ into the program.
   same change, which the original refuses as a whole.
 - A relative folder is taken from where the worker runs, and not from `III_COMPOSE_DIR`. `kits.lock` is looked for in
   `III_COMPOSE_DIR`, and not beside the file that `III_COMPOSE_FILE` names.
-- The registry is asked through `http-client`. A redirect is not followed.
+- The registry is the one that `registry_url` names when the worker starts. Another one needs a restart. A redirect is not followed.
 - `.iii-skill-complete` has the same fields, on one line.
 - Functions that take nothing refuse fields that they do not know.
 - Changes on the disk are looked for every three seconds, in place of a watcher. A file that changes twice in between counts once.

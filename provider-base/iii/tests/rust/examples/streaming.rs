@@ -202,7 +202,7 @@ async fn main() {
     register_router(iii.clone()).await.expect("the router");
     let repo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../..");
     let programs: Vec<String> = match args[1].as_str() {
-        "iii" => ["http-client", "provider-base", "provider-deepseek"]
+        "iii" => ["provider-base", "provider-deepseek"]
             .map(|w| format!("{repo}/{w}/iii/build/{w}"))
             .to_vec(),
         _ => vec![format!("{}/provider-deepseek", args[2])],

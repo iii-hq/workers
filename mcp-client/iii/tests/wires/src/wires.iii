@@ -1,9 +1,8 @@
-// An MCP server that is none, and who signs in for it, in the place of `http-client`. `Mode` says how it behaves, and `Asks`
+// An MCP server that is none, and who signs in for it, at a port of this machine. `Mode` says how it behaves, and `Asks`
 // keeps what it was asked.
 
-import { Said as Answered_ } from http-client
-
-const SERVER = "http://127.0.0.1:8090"
+const SERVER = "http://127.0.0.1:18090"
+resource Door_ = port("18090")
 resource Mode = memory<String>() aside
 resource Asks = memory<String[]>() aside
 fn mode(key: String): String = Mode.get(key).or("")
@@ -18,26 +17,24 @@ fn noted_ask(method: String, url: String, headers: Header[], body: String): Stri
   Asks.set("", Asks.get("").or([]).concat(["${method} ${url.after(SERVER)} ${token.or("-")} ${body}"]))
   return token.or("")
 }
-fn fake_events(method: String, url: String, headers: Header[], body: String): Stream<Piece> {
-  const token = noted_ask(method, url, headers, body)
-  const t = mcp_says(method, token, body.json().or(null))
-  yield Started { status: t.status, reason: "", headers: t.headers }
-  if header_in(t.headers, "content-type") == Some("text/event-stream") {
-    if method == "GET" {
-      while mode("changes") != "now" { sleep(20); if mode("changes") == "" { return } }
-      Mode.delete("changes")
-    }
-    yield Event { event: None, data: t.body, id: None, retry: None }
-    yield Over { rest: "" }
-    return
+fn fake_server(l: Listener) { while true { l.accept(60000) ?> { Ok(c) => { fake_answer(c) with { wait: false } }, Err(_) => { return } } } }
+fn fake_answer(c: Connection) {
+  using k = c then k.close()
+  const top = c.read_until("\r\n\r\n".bytes(), within: 2000) ?> { Ok(b) => b.lossy().lines(), Err(_) => return }
+  const headers = top.slice(1, top.len()).filter(h => h.contains(":")).map(h => Header { name: h.before(":").lower(), value: h.after(":").trim() })
+  const size = header_in(headers, "content-length").then(n => n.int()).or(0)
+  const body = if size == 0 { "" } else { c.read_exact(size, within: 2000) ?> { Ok(b) => b.lossy(), Err(_) => return } }
+  const method = top.first().or("").before(" ")
+  const path = top.first().or("").after(" ").before(" ")
+  const token = noted_ask(method, "${SERVER}${path}", headers, body)
+  const t = if path == "/mcp" { mcp_says(method, token, body.json().or(null)) } else { sign_in_says(path, body) }
+  const events = header_in(t.headers, "content-type") == Some("text/event-stream")
+  c.write_text("HTTP/1.1 ${t.status} \r\n${t.headers.map(h => "${h.name}: ${h.value}\r\n").join("")}connection: close\r\n${if events { "" } else { "content-length: ${t.body.bytes().len()}\r\n" }}\r\n") ?> { Ok(_) => {}, Err(_) => return }
+  if events && method == "GET" {
+    while mode("changes") != "now" { sleep(20); if mode("changes") == "" { return } }
+    Mode.delete("changes")
   }
-  if t.status >= 300 { yield Body { text: t.body } }
-  yield Over { rest: if t.status < 300 { t.body } else { "" } }
-}
-fn fake_request(method: String, url: String, headers: Header[], body: String): Answered_ {
-  noted_ask(method, url, headers, body)
-  const t = sign_in_says(url.after(SERVER), body)
-  return { status: t.status, reason: "", headers: t.headers, body: t.body, whole: true }
+  c.write_text(if events { "data: ${t.body}\n\n" } else { t.body }) ?> { Ok(_) => {}, Err(_) => {} }
 }
 const SSE = [Header { name: "content-type", value: "text/event-stream" }]
 fn mcp_says(method_: String, token: String, v: Json): Told_ {
@@ -112,8 +109,9 @@ fn end_test() { stop(); Mode.delete("changes"); sleep(50) }
 fn view(name: String): ServerView? = Servers.get(name).map(s => view_of_server(s, map()))
 
 test "a server is approved, connected and called" {
-  with http-client::events = (method, url, headers, body) => fake_events(method.or("POST"), url, headers.or([]), body.or(""))
-  with http-client::request = (method, url, headers, body) => fake_request(method.or("POST"), url, headers.or([]), body.or(""))
+  const l = Door_.listen()?
+  using d = l then d.close()
+  fake_server(l) with { wait: false }
   begin_test()
   Mode.set("changes", "wait")
   Vault.set("KEY", "hush")
@@ -149,8 +147,9 @@ test "a server is approved, connected and called" {
   end_test()
 }
 test "a busy server is tried again, and a mistake is none" {
-  with http-client::events = (method, url, headers, body) => fake_events(method.or("POST"), url, headers.or([]), body.or(""))
-  with http-client::request = (method, url, headers, body) => fake_request(method.or("POST"), url, headers.or([]), body.or(""))
+  const l = Door_.listen()?
+  using d = l then d.close()
+  fake_server(l) with { wait: false }
   begin_test()
   Mode.set("busy", "1")
   const entry: Json = { url: "${SERVER}/mcp" }
@@ -167,8 +166,9 @@ test "a busy server is tried again, and a mistake is none" {
   end_test()
 }
 test "a person signs in and out" {
-  with http-client::events = (method, url, headers, body) => fake_events(method.or("POST"), url, headers.or([]), body.or(""))
-  with http-client::request = (method, url, headers, body) => fake_request(method.or("POST"), url, headers.or([]), body.or(""))
+  const l = Door_.listen()?
+  using d = l then d.close()
+  fake_server(l) with { wait: false }
   begin_test()
   Mode.set("token", "t1")
   Mode.set("sign-in", "1")
@@ -177,7 +177,7 @@ test "a person signs in and out" {
   own("mcp-client::servers::approve", { server: "fake" })
   expect wait_for("fake", NeedsLogin) && view("fake")?.auth == "oauth"
   const begun_ = own("mcp-client::login::start", { server: "fake" })
-  const at = web_of(word_of(begun_, "authorize_url"))?
+  const at = word_of(begun_, "authorize_url").url()?
   expect first_pair(at, "client_id") == Some("c1") && first_pair(at, "redirect_uri") == Some("https://me.example/mcp-client/oauth/callback") && first_pair(at, "code_challenge_method") == Some("S256")
   const state = first_pair(at, "state")?
   const query: Json = { code: "abc", state, iss: SERVER }
@@ -193,8 +193,9 @@ test "a person signs in and out" {
   end_test()
 }
 test "a worker manages its own sign-in" {
-  with http-client::events = (method, url, headers, body) => fake_events(method.or("POST"), url, headers.or([]), body.or(""))
-  with http-client::request = (method, url, headers, body) => fake_request(method.or("POST"), url, headers.or([]), body.or(""))
+  const l = Door_.listen()?
+  using d = l then d.close()
+  fake_server(l) with { wait: false }
   begin_test()
   Mode.set("token", "t1")
   Mode.set("sign-in", "1")
@@ -210,7 +211,7 @@ test "a worker manages its own sign-in" {
   Mode.set("caller", "ide")
   own("mcp-client::servers::approve", { server: "ide-a", fingerprint: print_ })
   expect wait_for("ide-a", NeedsLogin)
-  const at = web_of(word_of(own("mcp-client::login::start", { server: "ide-a" }), "authorize_url"))?
+  const at = word_of(own("mcp-client::login::start", { server: "ide-a" }), "authorize_url").url()?
   const query: Json = { code: "abc", state: first_pair(at, "state")?, iss: SERVER }
   // Only our own route may finish it.
   expect word_of(own("mcp-client::oauth-callback", { query_params: query }), "body").contains("could not be completed")

@@ -272,7 +272,7 @@ fn follow_links(mut c: CrawlWalk, plan: CrawlPlan, got: Crawled, p: Fetched) {
 }
 fn may_follow(plan: CrawlPlan, link: String): Bool {
   const u = web_url(link) ?> { Some(u) => u, None => return false }
-  const host = authority(u).lower()
+  const host = u.authority().lower()
   const near = if plan.domains.len() > 0 {
     plan.domains.any(d => if plan.wide { host == d || host.ends_with(".${d}") } else { is_same_host(host, d) })
   } else {

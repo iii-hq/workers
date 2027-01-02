@@ -7,7 +7,7 @@ IPv4 address, and short or octal forms of an IP. The address that was checked is
 
 ## What differs
 
-- Requests go out through `http-client`, which looks at every address of a host and then dials one of these. What is
+- Every address of a host is looked at, and then one of these is dialed. What is
   refused is told by who is at the address (`private`, `this_machine`, `special`), and not by the name of its block.
 - No proxy of the environment is used (`HTTPS_PROXY` and its like). A proxy looks a name up again, so the check of its address
   would mean nothing. The Rust worker goes through one.

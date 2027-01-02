@@ -22,7 +22,7 @@ set_ = lambda key, value: {"scope": "a", "key": key, "value": value}
 get = lambda key: {"scope": "a", "key": key}
 invoke = lambda f, data=None, **more: ["bridge.invoke", {"function_id": f, "data": data, **more}]
 C = {
-    "both": ["state"], "iii": ["iii:http-client"], "ready": ["bridge.invoke", {"function_id": "state::get", "data": get("b")}], "before": before, "vary": ["stacktrace"],
+    "both": ["state"], "ready": ["bridge.invoke", {"function_id": "state::get", "data": get("b")}], "before": before, "vary": ["stacktrace"],
     "cases": {
         "what there is": [{"sleep": 2500}, about("bridge."), about("far::"), about("near::", True), about("no::", True)],
         "invoke": [invoke("state::set", set_("x", {"é": [1, None, 2.5]})), there("state::get", get("x")), invoke("state::get", get("x")), invoke("no::one"), invoke("state::set", {"scope": "a"}), ["bridge.invoke", {}], ["bridge.invoke", {"function_id": "state::get"}], invoke("state::set", set_("big", "a" * 100000)), lambda m, _: len(json.dumps(m.call(*invoke("state::get", get("big")))))],

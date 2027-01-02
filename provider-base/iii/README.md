@@ -14,7 +14,7 @@ writer of the router. One call answers a chat, and no token passes through the p
 - `refuse`, `on_refused`: a chat that a provider ends itself, and the event of each one that a service refused
 - `place_of`: where the router's configuration says that the provider is
 
-All requests go through `http-client`.
+It sends all requests of the providers. `PROVIDER_HOSTS` can name the machines that they may go to.
 
 ## Tests
 

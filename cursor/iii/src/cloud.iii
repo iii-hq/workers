@@ -1,5 +1,3 @@
-import { Piece } from http-client
-
 // A turn through the Bridge, and what else only the Bridge knows.
 
 fn agent_options(r: SessionRecord, name: String?): Json throws CursorTrouble {
@@ -229,7 +227,7 @@ fn take_end(r: SessionRecord, mut g: Gathered, run: Json) throws CursorTrouble {
 }
 fn wait_for_run(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int, run_id: String): Json throws CursorTrouble {
   const body = small_enough(b, { runId: run_id }, "Connect request")?
-  const said = http-client::events({ url: url_for(b, AGENTS, "WaitLiveRun"), headers: headers_of(b, "application/json"), body, raw: true, local_only: true, quiet_ms: RENEW }) ?> { Ok(said) => said, Err(e) => throw broken(e.message) }
+  const said = asked(b, "WaitLiveRun", "application/json", body.bytes(), RENEW)?
   const until = uptime() + LONG_TURN
   while !begun(said)? { if uptime() < until { renew(mut r, claim, mut renewed) } else { throw broken("it did not answer in time") } }
   let all = "".bytes()

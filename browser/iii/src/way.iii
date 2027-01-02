@@ -1,0 +1,77 @@
+// The way out for pages that no browser loads, and for the gate. An agent names the URL, and this machine stands in networks that
+// the agent does not, so every address of the host is looked at first, and one of these is dialed.
+
+resource Anywhere = web("*")
+
+fn reaches(loopback: Bool): Reach[] = if loopback { [Everybody, ThisMachine] } else { [Everybody] }
+
+enum Parsed {
+  HttpUrl { url: Url }
+  /// With the scheme in small letters.
+  OtherScheme { scheme: String }
+  NotUrl
+}
+/// Reads a URL, or a reference that stands in the page `base`.
+fn parsed(raw: String, base: Url? = None): Parsed {
+  const scheme = raw.trim().find_match(r"^(?<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*):").map(m => m.scheme.lower()).filter(s => s != "http" && s != "https")
+  scheme ?> { Some(scheme) => { return OtherScheme { scheme } }, None => {} }
+  return (base ?> { Some(b) => b.join(raw), None => raw.url() }) ?> { Some(url) => HttpUrl { url }, None => NotUrl }
+}
+fn web_url(raw: String, base: Url? = None): Url? = parsed(raw, base) ?> { HttpUrl { url } => Some(url), _ => None }
+/// What a request asks the machine for.
+fn target_of(u: Url): String = "${u.path}${u.query.map(q => "?${q}").or("")}"
+
+enum NotDialed {
+  BlockedHost "blocked_host" { why: String } says "${why}"
+  /// Another try can find it.
+  DnsFailed "dns_failed" { why: String } says "${why}"
+}
+/// An address to dial for this URL. Every address of the host is looked at, and one that is out of reach refuses them all.
+fn checked_address(u: Url, loopback: Bool): String throws NotDialed {
+  const all = Anywhere.addresses(u.text()) ?> { Ok(a) => a, Err(e) => throw unknown(u, e.message) }
+  all.find(a => !reaches(loopback).contains(a.reach())) ?> { Some(a) => throw out_of_reach(u, a.text(), a.reach()), None => {} }
+  return all.first().map(a => a.text()) ?> { Some(a) => a, None => throw unknown(u, "no addresses") }
+}
+fn unknown(u: Url, why: String): NotDialed = DnsFailed { why: "dns lookup failed for ${u.host}: ${why}" }
+fn out_of_reach(u: Url, address: String, reach: Reach): NotDialed {
+  const hint = if reach == ThisMachine { " (set allow_loopback=true in the browser worker config if loopback is intentional in this environment)" } else { "" }
+  return BlockedHost { why: "${if u.host.ip() == None { "${u.host} resolves to ${address} (${reach}); refusing to dial" } else { "address ${address} is in ${reach}" }}${hint}" }
+}
+
+type Asking = { method: String, url: Url, headers: Header[], body: String? }
+/// An answer, cut to what may be read of it.
+type Got = { status: Int, headers: Header[], body: Bytes, cut: Bool }
+fn header(g: Got, name: String): String? = g.headers.header(name)
+/// A content type without what follows its name.
+fn media_type(content_type: String?): String = content_type.or("").before(";").trim().lower()
+fn is_html(kind: String): Bool = kind == "text/html" || kind == "application/xhtml+xml"
+
+enum NoWay {
+  TooLate says "the time is over"
+  /// It could not be sent, or its answer broke off.
+  Unsent { why: String } says "${why}"
+}
+/// What the caller says of these is not what counts.
+const OWN_HEADERS = ["host", "content-length", "transfer-encoding", "connection"]
+/// Sends it past any proxy, which would look the name up again, and reads up to `most` bytes of the answer.
+fn ask(r: Asking, within: Int, most: Int): Got throws NoWay | NotDialed {
+  const body = if r.method == "GET" || r.method == "HEAD" { "".bytes() } else { r.body.or("").bytes() }
+  const a = Anywhere.fetch(r.url.text(), r.method, r.headers.filter(h => !OWN_HEADERS.contains(h.name.lower())), body, within, only: reaches(loopback_allowed()), direct: true, most_bytes: most, in_part: true) ?> {
+    Ok(a) => a
+    Err(OutOfReach { address, reach }) => throw out_of_reach(r.url, address, reach)
+    Err(NoAddress { why }) => throw unknown(r.url, why)
+    Err(TooSlow { ms: _ }) => throw TooLate
+    Err(InvalidHeader { name: _ }) => throw Unsent { why: "builder error" }
+    // As the original says it, with the reason behind it.
+    Err(e) => throw Unsent { why: "error sending request for url (${Url { ..r.url, user: "", password: "" }.text()}): ${e.message}" }
+  }
+  if !a.whole && a.body.len() < most { throw Unsent { why: "the answer broke off after ${a.body.len()} bytes" } }
+  return { status: a.status, headers: a.headers, body: a.body, cut: !a.whole }
+}
+
+fn said_of(url: String, loopback: Bool): String = web_url(url) ?> { None => "no url", Some(u) => checked_address(u, loopback) ?> { Ok(a) => a, Err(e) => e.message } }
+test "what is said of an address that is not dialed" {
+  expect said_of("http://127.0.0.1/", false) == "address 127.0.0.1 is in this_machine (set allow_loopback=true in the browser worker config if loopback is intentional in this environment)"
+  expect said_of("http://[fe80::1]/", true) == "address fe80::1 is in special" && said_of("http://0xa.1/", true) == "address 10.0.0.1 is in private" && said_of("http://127.1/", true) == "127.0.0.1"
+  expect parsed(" MAILTO:a@b") == OtherScheme { scheme: "mailto" } && web_url("ftp://a.example/") == None && web_url("../c?d", web_url("http://a.example/b/x/y")).map(u => u.text()) == Some("http://a.example/b/c?d")
+}

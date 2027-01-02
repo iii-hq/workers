@@ -10,7 +10,6 @@ scripts:
   start: ./build/devin
 dependencies:
   agent-base: "latest"
-  http-client: "latest"
   configuration: "latest"
   # Runs the CLI.
   programs: "latest"

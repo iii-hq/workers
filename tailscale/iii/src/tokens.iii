@@ -1,7 +1,5 @@
 // Credentials: where the token for the admin API comes from, and that none of them leaves this worker.
 
-import { request } from http-client
-
 /// `secret://NAME` or `env://NAME`, in the one way to write it.
 fn reference_of(raw: String): String? {
   const m = raw.trim().find_match(r"^(?i:(?<store>secret|env))://(?<name>[A-Za-z_][A-Za-z0-9_.-]{0,127})$")?
@@ -74,11 +72,11 @@ fn token_of_client(s: ApiSettings, secret: String): NewToken throws Failed {
   const scopes: Param[] = if s.scopes == "" { [] } else { [{ name: "scope", value: s.scopes }] }
   const form = params_text([Param { name: "grant_type", value: "client_credentials" }, { name: "client_id", value: s.client_id }, { name: "client_secret", value: secret }].concat(scopes))
   const url = api_url(s.root, "/oauth/token", [])
-  const t = request(method: "POST", url: url.text(), headers: [{ name: "content-type", value: "application/x-www-form-urlencoded" }], body: form, timeout_ms: s.timeout) ?> {
+  const t = Admin.fetch(url.text(), "POST", [{ name: "content-type", value: "application/x-www-form-urlencoded" }], form.bytes(), s.timeout) ?> {
     Ok(t) => t
     Err(e) => throw Failed { why: "unavailable: the OAuth token endpoint did not answer: ${e.message}" }
   }
-  const body = t.body.json().or(null)
+  const body = t.text().json().or(null)
   if t.status < 200 || t.status >= 300 {
     const detail = scrubbed(text_at(body, "message").or(text_at(body, "error").or("")).replace(secret, WITHHELD))
     throw Failed { why: "unauthorized: the OAuth client `${s.client_id}` was refused (${"${t.status} ${t.reason}".trim()})${if detail == "" { "" } else { ": ${detail}" }}" }

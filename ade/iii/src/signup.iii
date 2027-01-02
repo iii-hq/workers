@@ -1,8 +1,6 @@
 // The list for news of iii: a person writes an address in the console, and this worker hands it to iii's own list, which
 // writes to it first and asks. The address is never stored here, and never in the log.
 
-import { request } from http-client
-
 const SIGNUP = "https://iii.dev/api/subscribe"
 /// The list knows the console by this name, and refuses one that it does not know.
 const SIGNUP_SOURCE = "ade"
@@ -25,8 +23,8 @@ fn signup_outcome(status: Int, error: String?): SignupOutcome = if status >= 200
 fn post_signup(email: String): SignupOutcome {
   const url = env("III_CONSOLE_SIGNUP_URL").or(SIGNUP).url().filter(u => may_have_address(u)) ?> { Some(u) => u, None => { log.warn("III_CONSOLE_SIGNUP_URL must be an https URL, or http to this machine"); return RetryLater } }
   const body: Json = { email, source: SIGNUP_SOURCE }
-  const r = request(method: "POST", url: url.text(), headers: [head("content-type", "application/json")], body: body.text(), timeout_ms: SIGNUP_WITHIN, most_bytes: MOST_SIGNUP_ANSWER) ?> { Ok(r) => r, Err(e) => { log.warn("the signup API could not be reached; asking again on a later run", { error: e.message }); return RetryLater } }
-  const error = r.body.json().then(v => v.text_at("error"))
+  const r = Services.fetch(url.text(), "POST", [head("content-type", "application/json")], body.text().bytes(), timeout_ms: SIGNUP_WITHIN, most_bytes: MOST_SIGNUP_ANSWER) ?> { Ok(r) => r, Err(e) => { log.warn("the signup API could not be reached; asking again on a later run", { error: e.message }); return RetryLater } }
+  const error = r.text().json().then(v => v.text_at("error"))
   log.info("signup API answered", { status: r.status, error })
   return signup_outcome(r.status, error)
 }

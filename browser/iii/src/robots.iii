@@ -52,7 +52,7 @@ fn robots_allow(r: Robots, path: String): Bool {
 }
 /// Patterns and paths can write one letter in several ways.
 fn one_spelling(text: String): String = text.replace_match(r"%[0-9a-fA-F]{2}|[^\x00-\x7f]+", m => {
-  if !m.text.starts_with("%") { return percent(m.text) }
+  if !m.text.starts_with("%") { return m.text.url_encode() }
   const code = m.text.slice(1, 3).int_of(16).or(0)
   const plain = if code < 128 { code.char() } else { "" }
   return if plain.matches(r"^[A-Za-z0-9\-._~]$") { plain } else { m.text.upper() }

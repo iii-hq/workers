@@ -76,7 +76,7 @@ fn load_build(b: ProvidedBuild, to: String) throws InstallError {
     const same = at.scheme == home.scheme && at.host == home.host && at.port == home.port
     const headers = if same { b.headers.or(map()).entries().map(h => "header = ${curl_text("${h.key}: ${h.value}")}") } else { [] }
     const args = ["-sS", "-K", "-", "-A", "iii-browser-worker", "--connect-timeout", "30", "--proto", "=http,https", "--max-filesize", "${MOST_ARCHIVE}", "--speed-limit", "1", "--speed-time", "60", "-o", to, "-w", "%{stderr}\n%{http_code} %{redirect_url}\n"]
-    const r = told_program("curl", args.concat(if is_this_machine(at) { ["--noproxy", "*"] } else { [] }), Some("url = ${curl_text(url_text(at))}\n${headers.join("\n")}\n"), max(end - uptime(), 1))
+    const r = told_program("curl", args.concat(if is_this_machine(at) { ["--noproxy", "*"] } else { [] }), Some("url = ${curl_text(at.text())}\n${headers.join("\n")}\n"), max(end - uptime(), 1))
     r.how ?> {
       Some("exit status: 0") => {}
       None => throw stopped("the build ${b.id} took more than ${DOWNLOAD_TIME / 1000} s to download")

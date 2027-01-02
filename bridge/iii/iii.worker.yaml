@@ -11,4 +11,3 @@ scripts:
 dependencies:
   configuration: "latest"
   # Holds the socket to the other engine.
-  http-client: "latest"

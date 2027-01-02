@@ -1,7 +1,7 @@
 // GET, POST, PUT, PATCH and DELETE to iii cloud at `cloud_url`, and to nobody else. The API key or session goes in no log and no
 // error.
 
-import { fetch, Header } from http-client
+resource Cloud = web(setting "cloud_url", "https://cloud.iii.dev")
 
 /// The credential in use, so that not every call asks the vault.
 resource Cred = memory<Credential>() aside
@@ -31,8 +31,8 @@ fn ask(req: Req, token: String?, within: Int = WITHIN): Answer throws No {
   const key = if req.verb == Get { None } else { Some(req.idempotency_key.or_else(() => uuid())) }
   const given = [named("authorization", token.map(t => "Bearer ${t}")), named("if-match", req.if_match), named("idempotency-key", key), named("content-type", req.body.map(_ => "application/json"))].compact()
   const query = if req.query.is_empty() { "" } else { "?${params_text(req.query)}" }
-  const a = fetch("${req.verb}", "${base}/api/v1${sent_path(req.path)}${query}", [Header { name: "user-agent", value: AGENT_NAME }, { name: "accept", value: "*/*" }].concat(given), body: req.body.map(b => b.text().bytes()), timeout_ms: within, most_bytes: MOST_ANSWER) with { timeout: within + 5000 } ?> { Ok(a) => a, Err(e) => throw unreachable(e.message) }
-  if !a.whole { throw if a.body.len() >= MOST_ANSWER { cloud_fault(TOO_LONG) } else { unreachable("the answer broke off") } }
+  const a = Cloud.fetch("${base}/api/v1${sent_path(req.path)}${query}", "${req.verb}", [Header { name: "user-agent", value: AGENT_NAME }, { name: "accept", value: "*/*" }].concat(given), body: req.body.map(b => b.text()).or("").bytes(), timeout_ms: within, most_bytes: MOST_ANSWER) ?> { Ok(a) => a, Err(e) => throw unreachable(e.message) }
+  if !a.whole { throw cloud_fault(TOO_LONG) }
   return { status: a.status, body: read_body(a.status, a.body) }
 }
 fn named(name: String, value: String?): Header? = value.map(v => Header { name, value: v })

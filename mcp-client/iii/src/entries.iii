@@ -8,7 +8,7 @@ enum Auth {
 }
 type Named = { name: String, value: Word }
 enum Way {
-  Web_ { url: Word, headers: Named[], auth: Auth }
+  OverWeb { url: Word, headers: Named[], auth: Auth }
   Program { command: String, args: Word[], env: Named[], cwd: String? }
 }
 type Entry = { name: String, disabled: Bool, way: Way }
@@ -231,7 +231,7 @@ fn unknown_in(o: Json, web: Bool?): Issue[] {
 
 fn words_at(o: Json, key: String): Named[] = present(o, key).then(m => fields(m)).or(map()).entries().map(e => Named { name: e.key, value: word_in(e.value.string().or("")) })
 fn entry_of(name: String, o: Json, web: Bool): Entry? {
-  const way = if web { Web_ { url: word_in(o.text_at("url")?), headers: words_at(o, "headers"), auth: auth_of(present(o, "auth"))? } } else {
+  const way = if web { OverWeb { url: word_in(o.text_at("url")?), headers: words_at(o, "headers"), auth: auth_of(present(o, "auth"))? } } else {
     Program { command: o.text_at("command")?, args: present(o, "args").then(a => strings(a)).or([]).map(a => word_in(a)), env: words_at(o, "env"), cwd: o.text_at("cwd") }
   }
   return Some({ name, disabled: o.get("disabled").then(d => d.bool()).or(false), way })
@@ -251,7 +251,7 @@ fn ref_at(a: Json, key: String): String? = a.text_at(key).then(s => ref_in(s))
 
 fn refs_of(e: Entry): String[] {
   const words = e.way ?> {
-    Web_ { url, headers, auth } => [url].concat(headers.map(h => h.value)).concat(secret_of(auth).map(s => Word { text: s, kept: true }) ?> { Some(w) => [w], None => [] })
+    OverWeb { url, headers, auth } => [url].concat(headers.map(h => h.value)).concat(secret_of(auth).map(s => Word { text: s, kept: true }) ?> { Some(w) => [w], None => [] })
     Program { command: _, args, env: e, cwd: _ } => args.concat(e.map(x => x.value))
   }
   return words.filter(w => w.kept).map(w => w.text).unique()
@@ -263,13 +263,13 @@ fn secret_of(a: Auth): String? = a ?> {
   Oauth { scopes: _, client_id: _, client_secret, client_metadata_url: _, authorize_params: _ } => client_secret
 }
 fn target_of(e: Entry): String = e.way ?> {
-  Web_ { url, headers: _, auth: _ } => url.text
+  OverWeb { url, headers: _, auth: _ } => url.text
   Program { command, args, env: _, cwd: _ } => [command].concat(args.map(a => a.text)).map(w => shell_word(w)).join(" ")
 }
 fn is_program(e: Entry): Bool = e.way ?> { Program { command: _, args: _, env: _, cwd: _ } => true, _ => false }
 fn auth_kind(e: Entry): String = e.way ?> {
   Program { command: _, args: _, env: _, cwd: _ } => "none"
-  Web_ { url: _, headers, auth } => auth ?> {
+  OverWeb { url: _, headers, auth } => auth ?> {
     Bearer { token: _ } => "bearer"
     Credentials { token_url: _, client_id: _, client_secret: _, scope: _ } => "client_credentials"
     Oauth { scopes: _, client_id: _, client_secret: _, client_metadata_url: _, authorize_params: _ } => "oauth"
@@ -302,7 +302,7 @@ fn effects_of(e: Entry): Effects = e.way ?> {
     const set_ = vars.map(v => "${shell_word(v.name)}=${shell_word(v.value.text)} ").join("")
     Effects { runs: Some(Some("${cd}${set_}${target_of(e)}")), sends: args.concat(vars.map(v => v.value)).filter(w => w.kept).map(w => SendEffect { ref: w.text, host: "process" }).unique_sends() }
   }
-  Web_ { url, headers, auth } => {
+  OverWeb { url, headers, auth } => {
     const host = if url.kept { url.text } else { shown_host(url.text) }
     const first = [url].concat(headers.map(h => h.value)).filter(w => w.kept).map(w => SendEffect { ref: w.text, host })
     const own = secret_of(auth).map(s => SendEffect { ref: s, host: auth ?> { Credentials { token_url, client_id: _, client_secret: _, scope: _ } => shown_host(token_url), _ => host } })

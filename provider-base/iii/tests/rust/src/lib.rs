@@ -19,7 +19,7 @@ pub mod register {
             command.env("PROVIDER_ANTHROPIC_CAPTURE_DIR", dir);
         }
         // Nothing of a test leaves this machine.
-        command.env("HTTP_CLIENT_REACHES", "127.0.0.1");
+        command.env("PROVIDER_HOSTS", "http://127.0.0.1:*, http://localhost:*");
         for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
             command.env_remove(name).env_remove(name.to_lowercase());
         }
@@ -50,10 +50,7 @@ pub mod register {
         Ok(())
     }
     pub fn start_all(iii: &IIIClient, provider: &str) {
-        start_these(
-            iii,
-            &["http-client", "provider-base", "tokenizer", provider],
-        );
+        start_these(iii, &["provider-base", "tokenizer", provider]);
     }
     pub fn start_these(iii: &IIIClient, workers: &[&str]) {
         for worker in workers {

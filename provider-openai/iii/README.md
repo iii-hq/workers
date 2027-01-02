@@ -10,7 +10,7 @@ see `provider-base/iii/tests/rust`.
 
 ## What differs
 
-- It connects to nothing itself. `HTTP_CLIENT_REACHES` of `http-client` can name the machines that all providers may reach.
+- It connects to nothing itself. `PROVIDER_HOSTS` of `provider-base` can name the machines that all providers may reach.
 - Redirects are not followed, and the service is asked with HTTP/1.1.
 - `provider-base` keeps the pictures, in `data/provider-openai/images` of `III_COMPOSE_DIR`, and `image-resize` makes their previews. Without it, `inline: "preview"` says in its line that there is none.
 - The size of a picture is read from its first bytes. The rest of it is not looked at.

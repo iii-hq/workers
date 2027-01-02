@@ -1,7 +1,7 @@
-// The connection to the other engine, as a worker of it. `http-client` holds the socket: here is what the two engines say on it.
+// The connection to the other engine, as a worker of it. Here is what the two engines say on it.
 
-import { socket, tell, cancel } from http-client
-import { Heard } from http-client
+/// The other engine. The settings can name another one while the bridge runs, so the hosts are not taken from there.
+resource There = web(env "BRIDGE_HOSTS", "*")
 
 /// How long after the end of a connection the next one begins, and how long the other engine may say nothing.
 const AGAIN_AFTER = 2000
@@ -9,7 +9,7 @@ const QUIET_MOST = 60000
 const VERSION = "0.2.5"
 
 /// The socket that is open, and whether the bridge still wants one.
-resource Link = memory<String>() aside
+resource Link = memory<WebSocket>() aside
 resource Wanted = memory<Bool>() aside
 /// The functions that the other engine has from here.
 resource Offered = memory<Bool>() aside
@@ -32,32 +32,30 @@ fn keep_link() {
 }
 /// One connection, from its begin to its end. Gives why it ended.
 fn hold(name: String, url: String): String {
-  const id = uuid()
-  using l = id then lost(l)
+  const s = There.socket(url) ?> { Ok(s) => s, Err(Refused { status }) => { return "it answers with HTTP ${status}" }, Err(e) => { return e.message } }
+  using l = s then { lost(l); l.close() }
+  begin(name, s)
   let asked = false
-  for h in socket(url: url, id: id, quiet_ms: QUIET_MOST) {
+  for h in s.heard(QUIET_MOST) {
     h ?> {
-      Opened => begin(name, id)
-      Text { text } => { asked = false; text.json() ?> { Some(v) => heard_frame(id, v), None => {} } }
+      Text { text } => { asked = false; text.json() ?> { Some(v) => heard_frame(s, v), None => {} } }
       // One that says nothing for long is asked whether it is there.
-      Quiet_ { ms: _ } => { if asked { return "it does not answer" }; asked = true; say(id, { type: "ping" }) }
-      Refused { status, body: _ } => { return "it answers with HTTP ${status}" }
+      Silence { ms: _ } => { if asked { return "it does not answer" }; asked = true; say_json(s, { type: "ping" }) }
       Closed { code: _, why } => { return why }
-      NotAsked { code: _, why } => { return why }
-      Broke { why } => { return why }
+      CutOff { why } => { return why }
       _ => {}
     }
   }
   return "it is over"
 }
-fn lost(link: String) { if Link.get("") == Some(link) { Link.delete(""); opened().clear() } }
-fn say(link: String, v: Json): Bool = tell(id: link, text: v.text()) ?> { Ok(r) => r.told, Err(_) => false }
-fn begin(name: String, id: String) {
+fn lost(link: WebSocket) { if Link.get("") == Some(link) { Link.delete(""); opened().clear() } }
+fn say_json(link: WebSocket, v: Json): Bool = link.say(v.text())
+fn begin(name: String, s: WebSocket) {
   const me: Json = { runtime: "iii", version: VERSION, name }
-  say(id, { type: "invokefunction", function_id: "engine::workers::register", action: { type: "void" }, data: in_namespace(me) })
-  for f in Offered.keys() { say(id, registration(f)) }
-  Link.set("", id)
-  opened().put(id)
+  say_json(s, { type: "invokefunction", function_id: "engine::workers::register", action: { type: "void" }, data: in_namespace(me) })
+  for f in Offered.keys() { say_json(s, registration(f)) }
+  Link.set("", s)
+  opened().put(true)
   log.info("connected to the other engine")
 }
 fn registration(id: String): Json {
@@ -67,39 +65,40 @@ fn registration(id: String): Json {
 /// A call goes to the namespace of its worker.
 fn in_namespace(v: Json): Json = env("III_NAMESPACE").filter(n => n != "") ?> { Some(n) => v.over({ namespace: n }), None => v }
 
-fn heard_frame(link: String, v: Json) {
+fn heard_frame(link: WebSocket, v: Json) {
   v.text_at("type").or("") ?> {
     "invocationresult" => { const id = v.text_at("invocation_id").or(""); if Waiting.get(id) != None { answer_box(id).put(v) } }
     "invokefunction" => { answer_call(link, v) with { wait: false } }
     "registrationrejected" => log.error("the other engine refused what this bridge registers", { code: v.get("code"), function_id: v.get("function_id") })
-    "ping" => { say(link, { type: "pong" }) }
+    "ping" => { say_json(link, { type: "pong" }) }
     _ => {}
   }
 }
 /// Somebody there calls one of the functions that are offered there.
-fn answer_call(link: String, v: Json) {
+fn answer_call(link: WebSocket, v: Json) {
   const function_id = v.text_at("function_id").or("")
   const out = exposed(function_id, v.get("data").or(null), v.text_at("traceparent"))
-  v.text_at("invocation_id") ?> { Some(id) => { say(link, out.over({ type: "invocationresult", invocation_id: id, function_id })) }, None => {} }
+  v.text_at("invocation_id") ?> { Some(id) => { say_json(link, out.over({ type: "invocationresult", invocation_id: id, function_id })) }, None => {} }
 }
 /// One more function there, now and at each connection from now on.
 fn offer_there(id: String) {
   if Offered.get(id) != None { return }
   Offered.set(id, true)
-  Link.get("") ?> { Some(l) => { say(l, registration(id)) }, None => {} }
+  Link.get("") ?> { Some(l) => { say_json(l, registration(id)) }, None => {} }
 }
 /// Ends this connection. The next one goes where the settings say then.
-fn cut() { Link.get("") ?> { Some(l) => { lost(l); cancel(l) ?> { Ok(_) => {}, Err(_) => {} } }, None => {} } }
+fn cut() { Link.get("") ?> { Some(l) => { lost(l); l.close() }, None => {} } }
 
 /// Waits for the connection as long as for the answer: the other engine may come back in the meantime.
-fn linked(until: Int): String throws LinkError {
-  Link.get("") ?> { Some(l) => { return l }, None => {} }
-  const l = opened().take(max(until - uptime(), 0)) ?> { Some(l) => l, None => throw TimedOut }
-  // For the next one who waits.
-  opened().put(l)
-  return l
+fn linked(until: Int): WebSocket throws LinkError {
+  while true {
+    Link.get("") ?> { Some(l) => { return l }, None => {} }
+    if opened().take(max(until - uptime(), 0)) == None { throw TimedOut }
+    // For the next one who waits.
+    if Link.get("") != None { opened().put(true) }
+  }
 }
-fn opened(): Mailbox<String> = mailbox("the other engine")
+fn opened(): Mailbox<Bool> = mailbox("the other engine")
 fn answer_box(id: String): Mailbox<Json> = mailbox("answer ${id}")
 /// Calls a function of the other engine, and gives its whole answer: `result` or `error`.
 fn call_there(function_id: String, data: Json, within: Int): Json throws LinkError {
@@ -108,11 +107,11 @@ fn call_there(function_id: String, data: Json, within: Int): Json throws LinkErr
   const id = uuid()
   Waiting.set(id, true)
   using over = id then { Waiting.delete(over); answer_box(over).clear() }
-  if !say(link, in_namespace({ type: "invokefunction", invocation_id: id, function_id, data })) { throw NotThere { why: "iii is not connected" } }
+  if !say_json(link, in_namespace({ type: "invokefunction", invocation_id: id, function_id, data })) { throw NotThere { why: "iii is not connected" } }
   return answer_box(id).take(max(until - uptime(), 0)) ?> { Some(a) => a, None => throw TimedOut }
 }
 /// Calls it and does not wait. What nobody can hear now is not kept for later.
 fn tell_there(function_id: String, data: Json) throws LinkError {
   const link = linked(uptime() + DEFAULT_TIMEOUT)?
-  if !say(link, in_namespace({ type: "invokefunction", function_id, data, action: { type: "void" } })) { throw NotThere { why: "iii is not connected" } }
+  if !say_json(link, in_namespace({ type: "invokefunction", function_id, data, action: { type: "void" } })) { throw NotThere { why: "iii is not connected" } }
 }

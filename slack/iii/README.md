@@ -14,7 +14,7 @@ iiic test .
   on to Slack. `slack::call` takes every method with every argument.
 - The answers of Slack are typed as JSON, and not as `ok` with more fields beside it.
 - A WebSocket for other settings closes within a second.
-- What goes to Slack goes through the `http-client` worker, with the proxy of its environment. Where a token may go is decided
+- The worker reaches Slack's hosts only, through the proxy of its environment if there is one. `SLACK_HOSTS` names others. Where a token may go is decided
   here: to Slack's addresses, and to a stand-in on this machine only with `SLACK_ALLOW_LOOPBACK_API=1`.
 - Slack does not hear the id of the worker that called. The Rust worker sends it along as `_caller_worker_id`.
 - `tests/beside.py` compares both on a stand-in for Slack: `scripts/beside/calls.py slack`.

@@ -179,7 +179,7 @@ fn check_build(b: ProvidedBuild) throws Refusal {
   const inside = b.executable.len() <= 256 && !b.executable.matches(r"[\\:\x00-\x1f\x7f]") && b.executable.split("/").all(p => p != "" && p != "." && p != "..")
   if !inside { throw not_valid("build", "build.executable must be a relative path inside the archive") }
 }
-fn is_this_machine(u: Web): Bool = u.host.lower() == "localhost" || u.host.matches(r"^127\.[0-9]+\.[0-9]+\.[0-9]+$") || u.host == "[::1]"
+fn is_this_machine(u: Url): Bool = u.host.lower() == "localhost" || u.host.matches(r"^127\.[0-9]+\.[0-9]+\.[0-9]+$") || u.host == "[::1]"
 fn read_switch(arg: String): Switch throws Refusal {
   const m = arg.find_match(r"^--(?<name>[a-z0-9][a-z0-9\-]*)(?:=(?<value>[^\x00-\x1f\x7f]*))?$").filter(_m => arg.len() <= 1024) ?> { Some(m) => m, None => throw not_valid("args", "args.add holds something that is not a `--switch` or `--switch=value`") }
   const name = m.name

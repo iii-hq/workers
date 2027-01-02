@@ -1,7 +1,7 @@
 // Google's fonts, the only addresses that this worker ever fetches. A style is kept in `assets/fonts/` as it came, and of the files
 // that it names only those whose letters the page has.
 
-import { fetch } from http-client
+resource Google = web("fonts.googleapis.com, fonts.gstatic.com")
 
 const FONTS = "assets/fonts"
 const MOST_STYLE = 1048576
@@ -61,9 +61,9 @@ fn serves(f: Face, letters: Int[]): Bool = f.letters.is_empty() || f.letters.any
 fn fetch_font(address: String, most: Int): Bytes throws Refusal {
   const known = [font_style(address), font_file(address)].compact().first() ?> { Some(a) => a, None => throw Bad { why: "${address} is not one of Google's fonts" } }
   const host = known.slice(8, known.len()).before("/")
-  const a = fetch("GET", known, [{ name: "user-agent", value: BROWSER }, { name: "accept", value: "*/*" }], timeout_ms: FONT_WITHIN, most_bytes: most) with { timeout: FONT_WITHIN + 5000 } ?> {
+  const a = Google.fetch(known, headers: [{ name: "user-agent", value: BROWSER }, { name: "accept", value: "*/*" }], timeout_ms: FONT_WITHIN, most_bytes: most) ?> {
     Ok(a) => a
-    Err(HttpClientTimeout) => throw Offline { why: "${host} did not answer in time" }
+    Err(TooSlow { ms: _ }) => throw Offline { why: "${host} did not answer in time" }
     Err(e) => throw Offline { why: "${host} can't be reached: ${e.message}" }
   }
   if a.status == 400 || a.status == 404 { throw NotFound { why: "Google has no such font" } }

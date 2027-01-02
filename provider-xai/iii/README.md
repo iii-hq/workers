@@ -9,5 +9,5 @@ The integration tests of the Rust worker run against this one: see `provider-bas
 
 ## What differs
 
-- It connects to nothing itself. `HTTP_CLIENT_REACHES` of `http-client` can name the machines that all providers may reach.
+- It connects to nothing itself. `PROVIDER_HOSTS` of `provider-base` can name the machines that all providers may reach.
 - Redirects are not followed, and the service is asked with HTTP/1.1.

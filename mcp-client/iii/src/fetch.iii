@@ -1,7 +1,7 @@
-// What this worker asks of a server, and of who signs in for it, through `http-client`. What comes back is from outside, so
+// What this worker asks of a server, and of who signs in for it. What comes back is from outside, so
 // all of it has an end.
 
-import { events, request, cancel, Header, Piece } from http-client
+resource Remotes = web(env "III_MCP_CLIENT_HOSTS", "*")
 
 /// The most that a server may say in one event, or in an answer that is none.
 const ANSWER_MOST = 16777216
@@ -20,40 +20,45 @@ enum FetchError {
   TooLong { most: Int } says "HTTP response body exceeded the maximum size of ${most} bytes"
   SessionOver says "the session was closed"
 }
-fn box_of(id: String): Mailbox<Piece> = mailbox("http ${id}")
-/// What is asked now, with the connection to a server that it belongs to.
-resource Asking = memory<String>() aside
+fn box_of(id: String): Mailbox<WebPiece> = mailbox("http ${id}")
+/// What is asked now: the connection to a server that it belongs to, and the request once it was sent.
+type Asked = { of: String, r: WebRequest? }
+resource Asking = memory<Asked>() aside
 /// Connections to servers that are over, for what would ask again for one.
 resource Closed = memory<Bool>() aside
 fn is_closed(id: String): Bool = id != "" && Closed.get(id) != None
 fn close_all(of: String) {
   Closed.set(of, true)
-  for id in Asking.keys() { if Asking.get(id) == Some(of) { box_of(id).put(CutOff { why: CLOSED }); cancel(id) } }
+  for id in Asking.keys() { Asking.get(id).filter(a => a.of == of) ?> { Some(a) => { box_of(id).put(CutOff { why: CLOSED }); end_asked(a) }, None => {} } }
+}
+fn end_asked(a: Asked) { a.r ?> { Some(r) => { r.stop() }, None => {} }
 }
 
 /// Asks, and gives how the answer starts. `until`: on the clock of `uptime`.
 fn fetch(g: Going, until: Int): Coming throws FetchError {
   const id = uuid()
-  Asking.set(id, g.of)
+  Asking.set(id, { of: g.of })
   hear_answer(id, g) with { wait: false }
   while true {
     next_piece(id, until) ?> {
       Ok(Started { status, reason: _, headers }) => { return { id, status, headers } }
-      Ok(Unasked { code: _, why }) => { Asking.delete(id); throw NoWay { why } }
       Ok(_) => {}
       Err(e) => { let_go(id); throw e }
     }
   }
 }
 fn hear_answer(id: String, g: Going) {
-  const said = events({ id, method: g.method, url: g.url.text(), headers: g.headers, body: g.body, quiet_ms: QUIET, most_bytes: ANSWER_MOST })
+  const r = Remotes.ask(g.url.text(), g.method, g.headers, g.body.bytes()) ?> { Ok(r) => r, Err(e) => { box_of(id).put(CutOff { why: e.message }); return } }
+  if Asking.get(id) == None { r.stop(); return }
+  Asking.set(id, { of: g.of, r: Some(r) })
+  const said = r.events(QUIET, ANSWER_MOST)
   while true {
     const p = said.next() ?> { Ok(Some(p)) => p, Ok(None) => { return }, Err(e) => CutOff { why: e.message } }
     const over = p ?> { CutOff { why: _ } => true, _ => false }
     if box_of(id).put(p) < 0 || over { return }
   }
 }
-fn next_piece(id: String, until: Int): Piece throws FetchError {
+fn next_piece(id: String, until: Int): WebPiece throws FetchError {
   const p = box_of(id).take(max(until - uptime(), 0)) ?> { Some(p) => p, None => throw TooSlow }
   p ?> {
     CutOff { why } => { if why.starts_with("it is longer than") { throw TooLong { most: ANSWER_MOST } }; if why == CLOSED { throw SessionOver }; throw NoWay { why } }
@@ -62,10 +67,10 @@ fn next_piece(id: String, until: Int): Piece throws FetchError {
 }
 /// Nobody wants the rest of it.
 fn let_go(id: String) {
-  if Asking.get(id) == None { return }
+  const a = Asking.get(id) ?> { Some(a) => a, None => { return } }
   Asking.delete(id)
   box_of(id).close()
-  cancel(id)
+  end_asked(a)
 }
 /// The same, but what is about to end by itself may do so: then its connection serves the next call.
 fn let_end(id: String) {
@@ -93,12 +98,14 @@ fn body_of(r: Coming, until: Int): String throws FetchError {
 /// A whole answer of somebody whose address came from outside. `only`: what it may lead to.
 type Page = { status: Int, headers: Header[], body: String }
 fn page_from(method: String, url: Url, headers: Header[], body: String, only: Reach[]?, most: Int, within: Int): Page throws FetchError {
-  const r = request({ method, url: url.text(), headers, body, only, most_bytes: most, timeout_ms: within }) with { timeout: within + 5000 } ?> {
+  const r = Remotes.fetch(url.text(), method, headers, body.bytes(), within, most, only: only) ?> {
     Ok(r) => r
-    Err(e) => if e.code == "http-client/kept" { throw Kept { host: url.host } } else if ["http-client/timeout", "TIMEOUT"].contains(e.code) { throw TooSlow } else { throw NoWay { why: e.message } }
+    Err(OutOfReach { address: _, reach: _ }) => throw Kept { host: url.host }
+    Err(WebError.TooSlow { ms: _ }) => throw FetchError.TooSlow
+    Err(e) => throw NoWay { why: e.message }
   }
   if !r.whole { throw TooLong { most } }
-  return { status: r.status, headers: r.headers, body: r.body }
+  return { status: r.status, headers: r.headers, body: r.text() }
 }
 
 fn pair(name: String, value: String): Param = { name, value }

@@ -1,4 +1,5 @@
-import { Header, Piece } from http-client
+/// The bridge program is on this machine, at a port that it chooses: see `loopback_url`.
+resource Loopback = web("http://127.0.0.1:*, http://localhost:*, http://[::1]:*")
 
 // `cursor-sdk-bridge`: a program that says where it listens on this machine, and takes Connect calls there as JSON.
 
@@ -108,10 +109,10 @@ fn url_for(b: Bridge, service: String, method: String): String = "${b.url}/sdk.v
 
 fn unary(b: Bridge, service: String, method: String, ask: Json): Json throws CursorTrouble = call_bridge(b, service, method, ask, config.rpc_timeout_ms)
 fn call_bridge(b: Bridge, service: String, method: String, ask: Json, within: Int): Json throws CursorTrouble {
-  const a = http-client::request({ method: "POST", url: url_for(b, service, method), headers: headers_of(b, "application/json"), body: small_enough(b, ask, "Connect request")?, timeout_ms: max(within, 1), local_only: true, most_bytes: b.most }) ?> { Ok(a) => a, Err(e) => throw broken(e.message) }
-  if a.status < 200 || a.status >= 300 { throw refused(a.status, a.reason, a.body) }
+  const a = Loopback.fetch(url_for(b, service, method), "POST", headers_of(b, "application/json"), small_enough(b, ask, "Connect request")?.bytes(), max(within, 1), b.most, only: [ThisMachine]) ?> { Ok(a) => a, Err(e) => throw broken(e.message) }
+  if a.status < 200 || a.status >= 300 { throw refused(a.status, a.reason, a.text()) }
   if !a.whole { throw LineBroke { why: "Connect response exceeds ${b.most} bytes" } }
-  return object_of(a.body)?
+  return object_of(a.text())?
 }
 fn small_enough(b: Bridge, ask: Json, what: String): String throws CursorTrouble {
   const body = ask.text()
@@ -135,17 +136,18 @@ fn object_of(s: String): Json throws CursorTrouble {
 
 /// What came of a stream and is no whole frame yet.
 type Frames = { most: Int, rest: Bytes, over: Bool }
+fn asked(b: Bridge, method: String, kind: String, body: Bytes, quiet_ms: Int): Stream<WebPiece> throws CursorTrouble = Loopback.ask(url_for(b, AGENTS, method), "POST", headers_of(b, kind), body, only: [ThisMachine]) ?> { Ok(r) => r.pieces(quiet_ms), Err(e) => throw broken(e.message) }
 /// Frames that come one after the other, for `next_frame`.
-fn stream_of(b: Bridge, method: String, ask: Json): Stream<Piece> throws CursorTrouble {
+fn stream_of(b: Bridge, method: String, ask: Json): Stream<WebPiece> throws CursorTrouble {
   const body = small_enough(b, ask, "Connect request frame")?.bytes()
-  return http-client::events({ url: url_for(b, AGENTS, method), headers: headers_of(b, "application/connect+json"), body_bytes: front_of(body.len()).concat(body), raw: true, local_only: true, quiet_ms: config.rpc_timeout_ms }) ?> { Ok(said) => said, Err(e) => throw broken(e.message) }
+  return asked(b, method, "application/connect+json", front_of(body.len()).concat(body), config.rpc_timeout_ms)?
 }
-fn frames_of(said: Stream<Piece>, b: Bridge): Frames throws CursorTrouble {
+fn frames_of(said: Stream<WebPiece>, b: Bridge): Frames throws CursorTrouble {
   if !begun(said)? { throw broken("it did not answer in time") }
   return { most: b.most, rest: "".bytes(), over: false }
 }
 /// Waits until the answer starts, and throws when that is a refusal. False when nothing came for a while, and then it can be asked again.
-fn begun(said: Stream<Piece>): Bool throws CursorTrouble {
+fn begun(said: Stream<WebPiece>): Bool throws CursorTrouble {
   let status = 0
   let reason = ""
   while true {
@@ -157,7 +159,7 @@ fn begun(said: Stream<Piece>): Bool throws CursorTrouble {
       }
       Ok(Some(Silence { ms })) => { if status == 0 { return false } }
       Ok(Some(Body { text })) => throw refused(status, reason, text)
-      Ok(Some(Unasked { why })) | Ok(Some(CutOff { why })) => throw broken(why)
+      Ok(Some(CutOff { why })) => throw broken(why)
       Ok(Some(_)) => {}
       Ok(None) => throw broken("there was no answer")
       Err(e) => throw broken(e.message)
@@ -165,7 +167,7 @@ fn begun(said: Stream<Piece>): Bool throws CursorTrouble {
   }
 }
 /// None after the last one.
-fn next_frame(said: Stream<Piece>, mut f: Frames): Json? throws CursorTrouble {
+fn next_frame(said: Stream<WebPiece>, mut f: Frames): Json? throws CursorTrouble {
   if f.over { return None }
   while true {
     if f.rest.len() >= 5 {

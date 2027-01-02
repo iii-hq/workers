@@ -1,31 +1,32 @@
-// One call to the identity worker of another engine. `http-client` holds the socket, which ends with the call. Nothing of this
+// One call to the identity worker of another engine. The socket ends with the call. Nothing of this
 // machine goes there: no name, no namespace, no traces, and never `III_TOKEN`.
 
-import { socket, tell, cancel, Heard, Header } from http-client
+resource Teams = web(env "III_IDENTITY_TEAM_HOSTS", "*")
 
 const REGISTER_MS = 10000
 
 fn call_server(url: String, bearer: String, id: String, what: Json): Json throws IdentityError {
   const host = host_of(url)
-  const link = uuid()
-  using l = link then { cancel(l) ?> { Ok(_) => {}, Err(_) => {} } }
   const me: Json = { runtime: "iii", name: "identity-client-${uuid().replace("-", "")}", description: "Another machine's identity, asking about this team." }
   let until = uptime() + REGISTER_MS
   let asked = false
   // `bearer` opens the door in front of the engine, if there is one.
-  for h in socket(url: url, id: link, headers: [{ name: "authorization", value: "Bearer ${bearer}" }], quiet_ms: 500, timeout_ms: REGISTER_MS) {
+  const link = Teams.socket(url, [{ name: "authorization", value: "Bearer ${bearer}" }], REGISTER_MS) ?> { Ok(s) => s, Err(_) => throw Unavailable { why: not_reached(host) } }
+  using l = link then l.close()
+  say_json(link, { type: "invokefunction", function_id: "engine::workers::register", action: { type: "void" }, data: me })
+  for h in link.heard(500) {
     if uptime() > until { break }
     const v = h ?> {
-      Opened => { say(link, { type: "invokefunction", function_id: "engine::workers::register", action: { type: "void" }, data: me }); continue }
       Text { text } => text.json().or(null)
       Data { data: _ } => continue
-      Quiet_ { ms: _ } => continue
+      Silence { ms: _ } => continue
+      Ping { data: _ } | Pong { data: _ } => continue
       _ => break
     }
     v.text_at("type").or("") ?> {
-      "ping" => { say(link, { type: "pong" }) }
+      "ping" => { say_json(link, { type: "pong" }) }
       "workerregistered" => {
-        if !say(link, { type: "invokefunction", invocation_id: uuid(), function_id: id, data: what }) { break }
+        if !say_json(link, { type: "invokefunction", invocation_id: uuid(), function_id: id, data: what }) { break }
         asked = true
         until = uptime() + ASK_MS
       }
@@ -36,9 +37,10 @@ fn call_server(url: String, bearer: String, id: String, what: Json): Json throws
       _ => {}
     }
   }
-  throw Unavailable { why: if asked { "${host} did not answer" } else { "cannot reach ${host}, or it did not let this machine in" } }
+  throw Unavailable { why: if asked { "${host} did not answer" } else { not_reached(host) } }
 }
-fn say(link: String, v: Json): Bool = tell(id: link, text: v.text()) ?> { Ok(r) => r.told, Err(_) => false }
+fn not_reached(host: String): String = "cannot reach ${host}, or it did not let this machine in"
+fn say_json(link: WebSocket, v: Json): Bool = link.say(v.text())
 /// What the other engine or its identity worker says went wrong, with its own code.
 fn said_there(host: String, e: Json): IdentityError {
   const code = e.get("code").then(c => c.string()).or("")

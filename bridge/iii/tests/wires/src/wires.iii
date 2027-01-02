@@ -1,23 +1,30 @@
 // An engine that is none: it says back what it is asked, and calls what it is offered.
 resource TestHeard = memory<Json>() aside
-fn test_said(id: String): Mailbox<Json> = mailbox("said ${id}")
-fn test_engine(id: String): Stream<Heard> {
-  yield Opened
+/// Where the settings say that the other engine is.
+resource TestDoor = port("49134")
+/// Takes one connection after the other. The function `end` ends one.
+fn test_engine(l: Listener) {
   while true {
-    const v = test_said(id).take(3600000) ?> { Some(v) if v.text_at("function_id") != Some("end") => v, _ => { yield Closed { code: 1000, why: "" }; return } }
-    const back: Json = { type: "invocationresult", invocation_id: v.get("invocation_id") }
-    v.text_at("function_id") ?> {
-      Some("echo") => { yield Text { text: back.over({ result: v.get("data").or(null) }).text() } }
-      Some("bad") => { yield Text { text: back.over({ error: { code: "NO", message: "no" } }).text() } }
-      _ => {}
-    }
-    if v.text_at("type") == Some("registerfunction") { yield Text { text: "{\"type\":\"invokefunction\",\"invocation_id\":\"1\",\"function_id\":\"${v.text_at("id").or("")}\",\"data\":7}" } }
-    if v.text_at("type") == Some("invocationresult") { TestHeard.set("", v) }
+    const c = l.accept(60000) ?> { Ok(c) => c, Err(_) => return }
+    const head = c.read_until("\r\n\r\n".bytes(), within: 2000) ?> { Ok(b) => b.lossy(), Err(_) => return }
+    const key = head.lines().find(h => h.starts_with("sec-websocket-key:")).map(h => h.after(":").trim()).or("")
+    c.write_text("HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\nsec-websocket-accept: ${web_socket_key(key)}\r\n\r\n") ?> { Ok(_) => {}, Err(_) => {} }
+    const s = c.web_socket()
+    for h in s.heard() { h ?> { Text { text } => { if !test_answers(s, text.json().or(null)) { break } }, _ => {} } }
+    s.close()
   }
 }
-fn test_tell(id: String, text: String): { told: Bool } {
-  test_said(id).put(text.json().or(null))
-  return { told: true }
+fn test_answers(s: WebSocket, v: Json): Bool {
+  const back: Json = { type: "invocationresult", invocation_id: v.get("invocation_id") }
+  v.text_at("function_id") ?> {
+    Some("end") => { return false }
+    Some("echo") => { say_json(s, back.over({ result: v.get("data").or(null) })) }
+    Some("bad") => { say_json(s, back.over({ error: { code: "NO", message: "no" } })) }
+    _ => {}
+  }
+  if v.text_at("type") == Some("registerfunction") { say_json(s, { type: "invokefunction", invocation_id: "1", function_id: v.text_at("id").or(""), data: 7 }) }
+  if v.text_at("type") == Some("invocationresult") { TestHeard.set("", v) }
+  return true
 }
 /// A message may be later than any time that a call has, so it is asked again.
 fn test_ask(id: String, data: Json): String {
@@ -25,9 +32,9 @@ fn test_ask(id: String, data: Json): String {
   return "never"
 }
 test "calls go over, and come back" {
-  with http-client::socket = (id) => test_engine(id)
-  with http-client::tell = (id, text) => test_tell(id, text.or(""))
-  with http-client::cancel = () => { cancelled: true }
+  const l = TestDoor.listen()?
+  using d = l then d.close()
+  test_engine(l) with { wait: false }
   InForce.set("", config_in({ expose: [{ local_function: "other::f", remote_function: "gone" }] })?)
   offer_there("not-there")
   keep_link() with { wait: false }

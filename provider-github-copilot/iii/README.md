@@ -9,7 +9,7 @@ The integration tests of the Rust worker run against this one: see `provider-bas
 
 ## What differs
 
-- It connects to nothing itself. `HTTP_CLIENT_REACHES` of `http-client` can name the machines that all providers may reach.
+- It connects to nothing itself. `PROVIDER_HOSTS` of `provider-base` can name the machines that all providers may reach.
 - Redirects are not followed, and the service is asked with HTTP/1.1.
 - A reply of GitHub without a code is not quoted in the error, only the names of its fields are.
 - It may read the whole folder `HOME`, for the sign-in of an editor, and writes nothing there.

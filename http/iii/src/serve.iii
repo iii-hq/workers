@@ -10,7 +10,6 @@ const HEADERS_MOST = 100
 const STEP = 60000
 const WRITE_PART = 65536
 
-type Header = { name: String, value: String }
 /// How a request starts. `length`: of its body, and -1 when it comes in chunks. `waits`: the other side sends the body when
 /// it is told to go on. `keep`: another request can follow on this connection.
 type Asked = { method: String, target: String, path: String, query: String?, headers: Header[], minor: Int, length: Int, waits: Bool, keep: Bool }

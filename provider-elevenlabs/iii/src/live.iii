@@ -1,8 +1,7 @@
 // Speech written while it is said, on ElevenLabs' realtime WebSocket. The sound goes on as it comes, and its end asks for the
 // final text. All the sound that is sent is billed, silence too, so what is sent is the caller's to choose.
 
-import { live, Heard } from provider-base
-import { tell, cancel } from http-client
+import { live, tell, hang_up, Heard } from provider-base
 
 const RATES = [8000, 16000, 22050, 24000, 44100, 48000]
 /// To the first thing that they say.
@@ -77,7 +76,7 @@ export fn transcribe_live(
   const a = live_ask(model, sample_rate, language)?
   const id = uuid()
   const theirs = live({ provider: PROVIDER, route: live_route(a), own: own(), id }) ?> { Ok(s) => s, Err(e) => throw if e.code == "provider/not_configured" { no_key() } else { bad("upstream", e.message) } }
-  using line = spawn hold(theirs, box) then { cancel(id); theirs.close(); line.join() }
+  using line = spawn hold(theirs, box) then { hang_up(id); theirs.close(); line.join() }
   const room: Mailbox<Int> = mailbox()
   using ears = spawn listen(audio, bytes_of(a, KEPT * 1000), room, box) then { room.put(bytes_of(a, WHOLE_CALL)); audio.close(); ears.join() }
   let w = Written { settled: [], sure: 0, sure_to: 0, owed: [], sent: 0 }
@@ -290,11 +289,11 @@ fn converse(id: String, a: LiveAsk, box: Mailbox<News>, room: Mailbox<Int>, show
 }
 /// The kind of what they say and its text; the end of the line is an error.
 fn event_of(it: Heard): Event throws Refusal = it ?> {
-  Text { text } => event_in(text)?
-  Refused { status, body } => throw upstream(status, body)
-  NotAsked { code, why } => throw if code == "http-client/invalid_header" { bad("auth_expired", "the key has characters no key has") } else { invalid(why) }
-  Closed => throw late("the service closed before the end")
-  Broke { why } => throw bad("upstream", said(why))
+  Words { text } => event_in(text)?
+  NoLine { status, body } => throw upstream(status, body)
+  BadKey => throw bad("auth_expired", "the key has characters no key has")
+  Ended => throw late("the service closed before the end")
+  Cut { why } => throw bad("upstream", said(why))
   _ => { kind: "", text: "" }
 }
 

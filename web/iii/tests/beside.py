@@ -55,7 +55,7 @@ KNOWN = [*[named(t, "&amp;", "&") for t in (f"GuideHome ToolsSet up\n{SET_UP}fir
  {"original": "error decoding response body", "iii": "the answer broke off after 4 bytes"},
  {"original": "error sending request for url (http://127.0.0.1:1/)", "iii": "error sending request for url (http://127.0.0.1:1/): 127.0.0.1:1 can not be reached: Connection refused"}]
 C = {
- "both": ["test:reader"], "iii": ["iii:http-client"], "ready": ["web::fetch", {"url": "x"}], "vary": ["date", "server"],
+ "both": ["test:reader"], "ready": ["web::fetch", {"url": "x"}], "vary": ["date", "server"],
  "cases": {
   "plain requests": [get("/echo"), get("/echo?a=1&b=ü#f", method="post", json={"a": [1]}), get("/echo", method="PUT", body="x", headers={"X-A": "1", "Content-Type": "text/x"}), get("/echo", method="DELETE"), get("/echo", method="HEAD"), get("/echo", method="OPTIONS"), get("/echo", method="GET", body="x"),
    get("/text"), get("/text", response_format="base64"), get("/json", response_format="json"), get("/text", response_format="json"), get("/text", max_bytes=3), get("/text", max_bytes=10), get("/text", max_bytes=12), get("/empty"), get("/twice"), get("/chunks"), get("/none"), get(f"{S.replace('//', '//me:p%40ss@')}/echo")],

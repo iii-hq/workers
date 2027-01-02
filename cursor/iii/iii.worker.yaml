@@ -17,4 +17,3 @@ dependencies:
   # Runs cursor-agent and cursor-sdk-bridge.
   programs: "latest"
   # Asks the Bridge, on this machine.
-  http-client: "latest"

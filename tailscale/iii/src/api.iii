@@ -1,6 +1,6 @@
 // The tailnet admin API: one request with a token, renewed once when it is refused, and its answer without credentials.
 
-import { fetch, Header } from http-client
+resource Admin = web(env "TAILSCALE_API_HOSTS", "api.tailscale.com")
 
 type ApiCall = { method: String, path: String, query: Param[], body: Json?, status_is_enough: Bool }
 fn reading(path: String): ApiCall = { method: "GET", path, query: [], body: None, status_is_enough: false }
@@ -21,7 +21,7 @@ fn api_once(s: ApiSettings, r: ApiCall, token: String): ApiAnswer throws Failed 
   const url = api_url(s.root, r.path, r.query)
   let headers = [Header { name: "authorization", value: "Bearer ${token}" }]
   if r.body != None { headers.push({ name: "content-type", value: "application/json" }) }
-  const a = fetch(method: r.method, url: url.text(), headers: headers, body: r.body.map(b => b.text().bytes()), timeout_ms: s.timeout) ?> {
+  const a = Admin.fetch(url.text(), r.method, headers, r.body.map(b => b.text()).or("").bytes(), s.timeout, in_part: true) ?> {
     Ok(a) => a
     Err(e) => throw Failed { why: "unavailable: the Tailscale admin API did not answer: ${e.message}" }
   }

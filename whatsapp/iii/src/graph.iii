@@ -1,6 +1,6 @@
 // Meta's Graph API: one request, one connection, no redirect, and never a second try.
 
-import { fetch, Header } from http-client
+resource Graph = web(env "WHATSAPP_CLOUD_HOSTS", "graph.facebook.com")
 const GRAPH = "https://graph.facebook.com"
 const MOST_ANSWER = 2097152
 const AGENT = "iii-whatsapp-cloud/0.1"
@@ -30,13 +30,12 @@ fn ask(r: Running, a: Ask): Json throws WaError {
   const url = "${GRAPH}/${r.cloud.api_version}/${a.path}".url() ?> { Some(u) => u, None => throw bad("Invalid Cloud API request") }
   const kind = if a.form != None { a.form.map(f => f.content_type) } else { a.body.map(b => "application/json") }
   const headers = [Header { name: "authorization", value: "Bearer ${r.cloud.access_token}" }, Header { name: "user-agent", value: AGENT }].concat(kind.map(k => [Header { name: "content-type", value: k }]).or([]))
-  const body = a.form ?> { Some(f) => Some(f.body), None => a.body.map(b => "${b}".bytes()) }
-  const got = fetch(method: "${a.verb}", url: url.with_params(a.query).text(), headers: headers, body: body, timeout_ms: patience(r), most_bytes: MOST_ANSWER) ?> {
+  const body = a.form ?> { Some(f) => f.body, None => a.body.map(b => "${b}".bytes()).or("".bytes()) }
+  const got = Graph.fetch(url.with_params(a.query).text(), "${a.verb}", headers, body, timeout_ms: patience(r), most_bytes: MOST_ANSWER) ?> {
     Ok(g) => g
     Err(_) => throw answer_lost(a.verb, "Cloud API request failed or timed out")
   }
-  if !got.whole && got.body.len() >= MOST_ANSWER { throw answer_lost(a.verb, "Cloud API response exceeds the size limit") }
-  if !got.whole { throw answer_lost(a.verb, "Could not read Cloud API response") }
+  if !got.whole { throw answer_lost(a.verb, "Cloud API response exceeds the size limit") }
   return judged(a.verb, got.status, got.body.text().then(t => t.json()).filter(v => v.is_object()))
 }
 /// Meta's words may hold a credential in any spelling, so only its numbers are told.

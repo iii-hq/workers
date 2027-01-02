@@ -12,7 +12,7 @@ A judge says where its service is, in `Service`, and hands over what goes there 
 form, the judge has functions that read its answers, and names them in `read` and `read_models`. `renew` names one that gets
 another key. So no judge has code for requests, retries, limits, redaction or error texts.
 
-Only four requests of all judges are on their way at one time. They go through `http-client`, and a cancelled one ends there at once.
+Only four requests of all judges are on their way at one time. `JUDGE_HOSTS` can name the machines that they may go to, and a cancelled one ends there at once.
 A judge asks for its secret itself, since the secrets worker looks at who asks.
 
 ## Tests

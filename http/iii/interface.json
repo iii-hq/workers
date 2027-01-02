@@ -8,7 +8,7 @@
     "src/door.iii": "sha256:89bd06d69c77c823851db229355f0c74a0dcfb9bc9cca2de8f166e9b8fadfdbd",
     "src/middleware.iii": "sha256:dde4c332bb9b10a29dfa4a6df8975a8417c582bd6985a33d13e2fe91c81b26e8",
     "src/routes.iii": "sha256:f572b91539b697db6f07b21fa9739c1a12fe64348f9c11465650456d9fb3a65a",
-    "src/serve.iii": "sha256:521b4d04de96ca918966214af6d216e62a3a5c42d5f347d953653bded8b0e2af",
+    "src/serve.iii": "sha256:2679d4a58c77f5c6cc3b9896a7e90383a4378006d09e9be77fbe374f09ecfe28",
     "src/settings.iii": "sha256:0ca4237c10d5130cdc8fe9faee22ab5cec81e8e1555e0aedf6b749d8b14afa05",
     "src/sockets.iii": "sha256:e6f5a190dd6dd1025c1494bf003a86357abca4b012144a66270b908ab518a773"
   },

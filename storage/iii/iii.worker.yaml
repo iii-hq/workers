@@ -11,7 +11,6 @@ scripts:
 dependencies:
   # The storage configuration entry lives in the configuration worker.
   configuration: "latest"
-  http-client: "latest"
   # Bucket credentials are referenced as secret://NAME (encrypted vault) or
   # env://NAME and resolved through it.
   secrets: "latest"

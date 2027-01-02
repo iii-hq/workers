@@ -202,7 +202,7 @@ fn python_json(v: Json): String throws Never {
   return "{${v.read<Map<String, Json>>().or(map()).entries().map(e => { const key: Json = e.key; return "${key.text()}: ${python_json(e.value)}" }).join(", ")}}"
 }
 fn form_text(pairs: Header[]): String = pairs.map(p => "${form_part(p.name)}=${form_part(p.value)}").join("&")
-fn form_part(t: String): String = t.replace_match(r"[^A-Za-z0-9*\-._ ]+", m => percent(m.text)).replace(" ", "+")
+fn form_part(t: String): String = t.replace_match(r"[^A-Za-z0-9*\-._ ]+", m => m.text.url_encode()).replace(" ", "+")
 
 // ── one page
 
@@ -235,25 +235,24 @@ fn http_try(url: String, plan: HttpPlan, end: Int): Fetched throws Unfetched | B
   let by_host: Map<String, Map<String, String>> = map()
   for hop in 0..plan.hops + 1 {
     if uptime() >= end { throw Flake { why: "exceeded the total budget while following redirects (hop ${hop}) fetching ${url}" } }
-    const ip = checked_address(at, loopback_allowed()) ?> { Ok(ip) => ip, Err(BlockedHost { why }) => throw Final { why }, Err(e) => throw Flake { why: e.message } }
     // Other origins never see what the caller gave for this one.
     const home = at.scheme == origin.scheme && at.host == origin.host && at.port == origin.port
     const sent_to = if hop == 0 && plan.params.len() > 0 { { ..at, query: Some(at.query.filter(q => q != "").map(q => "${q}&${form_text(plan.params)}").or(form_text(plan.params))) } } else { at }
     const headers = hop_headers(plan, sent_to, home, by_host.get(at.host).or(map()), body)
-    const got = ask({ method, url: sent_to, headers, body: body.map(b => b.text) }, ip, if plan.strict { max(min(plan.timeout, end - uptime()), 1) } else { plan.timeout }, MOST_BODY) ?> {
+    const got = ask({ method, url: sent_to, headers, body: body.map(b => b.text) }, if plan.strict { max(min(plan.timeout, end - uptime()), 1) } else { plan.timeout }, MOST_BODY) ?> {
       Ok(g) => g
-      Err(NoAnswer) => throw Flake { why: "timeout after ${time_text(plan.timeout)} fetching ${url_text(at)}" }
-      Err(Unreachable { why }) => throw Flake { why: "transport error fetching ${url_text(at)}: ${unsent(sent_to, why)}" }
-      Err(Disconnected { why }) => throw Flake { why: "transport error fetching ${url_text(at)}: ${unsent(sent_to, why)}" }
-      Err(e) => throw Flake { why: "transport error fetching ${url_text(at)}: ${e.message}" }
+      Err(TooLate) => throw Flake { why: "timeout after ${time_text(plan.timeout)} fetching ${at.text()}" }
+      Err(BlockedHost { why }) => throw Final { why }
+      Err(DnsFailed { why }) => throw Flake { why }
+      Err(Unsent { why }) => throw Flake { why: "transport error fetching ${at.text()}: ${why}" }
     }
-    const told = got.head.headers.filter(h => h.name == "set-cookie").map(h => h.value)
+    const told = got.headers.filter(h => h.name == "set-cookie").map(h => h.value)
     plan.jar ?> { Some(jar) => keep_cookies(jar, sent_to, told), None => {} }
     let here = by_host.get(at.host).or(map())
     for c in told { c.before(";").split_once("=") ?> { Some(p) => { here.set(p.before.trim(), p.after.trim()); cookies.set(p.before.trim(), p.after.trim()) }, None => {} } }
     by_host.set(at.host, here)
-    const status = got.head.status
-    const leads = if plan.follow && status >= 300 && status < 400 { header(got.head, "location") } else { None }
+    const status = got.status
+    const leads = if plan.follow && status >= 300 && status < 400 { header(got, "location") } else { None }
     const to = leads ?> { Some(l) => l, None => { return page_of(got, sent_to, cookies) } }
     if status >= 301 && status <= 303 {
       if method == "POST" { method = "GET" }
@@ -264,18 +263,18 @@ fn http_try(url: String, plan: HttpPlan, end: Int): Fetched throws Unfetched | B
       OtherScheme { scheme } => throw Final { why: "scheme not allowed: ${scheme}: (only http: and https: are permitted)" }
       NotUrl => throw Flake { why: "bad redirect target ${to}: invalid URL" }
     }
-    if plan.robots.map(r => !hop_allowed(r, next)).or(false) { throw Final { why: "${NOT_LED}${url_text(next)}" } }
+    if plan.robots.map(r => !hop_allowed(r, next)).or(false) { throw Final { why: "${NOT_LED}${next.text()}" } }
     at = next
   }
   throw Flake { why: "too many redirects (>${plan.hops}) starting at ${url}" }
 }
-fn target_url(url: String): Web throws Unfetched = parsed(url) ?> {
+fn target_url(url: String): Url throws Unfetched = parsed(url) ?> {
   HttpUrl { url: u } => u
   OtherScheme { scheme } => throw Final { why: "scheme not allowed: ${scheme}: (only http: and https: are permitted)" }
   NotUrl => throw Final { why: "url is not a valid absolute URL" }
 }
 const SECRET_HEADERS = ["authorization", "cookie", "proxy-authorization", "www-authenticate"]
-fn hop_headers(plan: HttpPlan, at: Web, home: Bool, set_here: Map<String, String>, body: { text: String, kind: String }?): Header[] {
+fn hop_headers(plan: HttpPlan, at: Url, home: Bool, set_here: Map<String, String>, body: { text: String, kind: String }?): Header[] {
   let out = plan.headers.filter(h => home || !SECRET_HEADERS.contains(h.name.lower()))
   let jar: Map<String, String> = plan.jar.map(j => cookies_for(j, at)).or(map())
   if home { for c in plan.cookies.entries() { jar.set(c.key, c.value) } }
@@ -286,22 +285,22 @@ fn hop_headers(plan: HttpPlan, at: Web, home: Bool, set_here: Map<String, String
   body ?> { Some(b) if !out.any(h => h.name.lower() == "content-type") => out.push({ name: "content-type", value: b.kind }), _ => {} }
   return out
 }
-fn page_of(got: Got, at: Web, cookies: Map<String, String>): Fetched throws Unfetched | BrowserError {
-  const url = url_text({ ..at, user: "", password: "" })
+fn page_of(got: Got, at: Url, cookies: Map<String, String>): Fetched throws Unfetched | BrowserError {
+  const url = Url { ..at, user: "", password: "" }.text()
   if got.cut {
-    const size = header(got.head, "content-length").then(n => n.int()).filter(n => n > MOST_BODY)
-    throw Flake { why: size ?> { Some(n) => "response body is ${n} bytes, over the ${MOST_BODY}-byte cap (${url_text(at)})", None => "response body exceeded the ${MOST_BODY}-byte cap while streaming (${url_text(at)})" } }
+    const size = header(got, "content-length").then(n => n.int()).filter(n => n > MOST_BODY)
+    throw Flake { why: size ?> { Some(n) => "response body is ${n} bytes, over the ${MOST_BODY}-byte cap (${at.text()})", None => "response body exceeded the ${MOST_BODY}-byte cap while streaming (${at.text()})" } }
   }
   let headers: Map<String, String> = map()
-  for h in got.head.headers { headers.set(h.name, headers.get(h.name) ?> { Some(v) => "${v}, ${h.value}", None => h.value }) }
-  const kind = header(got.head, "content-type")
+  for h in got.headers { headers.set(h.name, headers.get(h.name) ?> { Some(v) => "${v}, ${h.value}", None => h.value }) }
+  const kind = header(got, "content-type")
   const encoding = charset_in(kind) ?> { Some(c) => Some(c), None => if kind == None || is_html(media_type(kind)) { meta_charset(got.body) } else { None } }
-  return { status: Some(got.head.status), url, headers, cookies, encoding, html: decoded_body(got.body, encoding), raw: if has_signature(got.body) { Some(got.body) } else { None }, document: None, caught: false }
+  return { status: Some(got.status), url, headers, cookies, encoding, html: decoded_body(got.body, encoding), raw: if has_signature(got.body) { Some(got.body) } else { None }, document: None, caught: false }
 }
 /// The robots.txt of an address, and the part of the address that its rules are about.
-fn robots_place(u: Web): { file: String, path: String } = { file: "${u.scheme}://${authority(u)}/robots.txt", path: target_of(u) }
+fn robots_place(u: Url): { file: String, path: String } = { file: "${u.scheme}://${u.authority()}/robots.txt", path: target_of(u) }
 /// Only when the robots.txt of the origin was read, and allows it.
-fn hop_allowed(rules: Map<String, Robots>, to: Web): Bool {
+fn hop_allowed(rules: Map<String, Robots>, to: Url): Bool {
   const p = robots_place(to)
   return rules.get(p.file).map(r => robots_allow(r, p.path)).or(false)
 }

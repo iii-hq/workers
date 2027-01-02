@@ -1,6 +1,6 @@
-// What the stores and their neighbors are asked. `http-client` sends it.
+// What the stores and their neighbors are asked.
 
-import { fetch, Header } from http-client
+resource Stores = web(env "STORAGE_HOSTS", "*")
 
 fn url_of(text: String): Url? = text.trim().url().filter(u => u.scheme == "https" || u.scheme == "http")
 
@@ -17,14 +17,12 @@ enum Unanswered {
 /// `within`: milliseconds for all of it. `most`: a body that is longer is left there, and then the answer has none. `direct`: past
 /// the proxy of the environment.
 fn ask(method: String, url: Url, headers: Header[], body: Bytes, within: Int, most: Int? = None, direct: Bool = false): Answer throws Unanswered {
-  const until = uptime() + within
-  const a = fetch(method, url.text(), headers, body: Some(body).filter(b => b.len() > 0), timeout_ms: within, most_bytes: most, direct) with { timeout: within + 5000 } ?> {
+  const a = Stores.fetch(url.text(), method, headers, body, within, most, direct: direct) ?> {
     Ok(a) => a
-    Err(HttpClientTimeout) => throw Late { place: url.authority() }
+    Err(TooSlow { ms: _ }) => throw Late { place: url.authority() }
     Err(e) => throw Away { place: url.authority(), why: e.message }
   }
   const head = Head { status: a.status, headers: a.headers }
   if a.whole { return { head, body: a.body } }
-  if most.map(m => a.body.len() >= m).or(false) { return { head, body: "".bytes() } }
-  if uptime() >= until { throw Late { place: url.authority() } } else { throw Away { place: url.authority(), why: "it ended in the middle of its answer" } }
+  return { head, body: "".bytes() }
 }

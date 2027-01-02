@@ -4,7 +4,7 @@
 type JarCookie = { name: String, value: String, domain: String, exact: Bool, path: String, secure: Bool, until: Int? }
 resource Jars = memory<JarCookie[]>() aside
 
-fn keep_cookies(jar: String, from: Web, told: String[]) {
+fn keep_cookies(jar: String, from: Url, told: String[]) {
   for t in told { cookie_told(from, t) ?> { Some(c) => keep_cookie(jar, c), None => {} } }
 }
 fn keep_cookie(jar: String, c: JarCookie) {
@@ -12,12 +12,12 @@ fn keep_cookie(jar: String, c: JarCookie) {
   Jars.set(jar, if c.until.map(u => u <= now()).or(false) { others } else { others.concat([c]) })
 }
 /// None when the server may not set it.
-fn cookie_told(from: Web, text: String): JarCookie? {
+fn cookie_told(from: Url, text: String): JarCookie? {
   const parts = text.split(";")
   const own = parts[0].split_once("=")?
   if own.before.trim() == "" { return None }
   const rest = parts.skip(1).map(p => { name: p.before("=").trim().lower(), value: p.after("=").trim() })
-  const host = bare_host(from).lower()
+  const host = from.host
   const domain = rest.filter(r => r.name == "domain").last().map(r => r.value.lower().replace_match(r"^\.", "")).filter(d => d != "")
   if domain.map(d => !under_domain(host, d)).or(false) { return None }
   const secure = rest.any(r => r.name == "secure")
@@ -26,11 +26,11 @@ fn cookie_told(from: Web, text: String): JarCookie? {
   const path = rest.filter(r => r.name == "path").last().map(r => r.value).filter(p => p.starts_with("/")).or(folder)
   const age = rest.filter(r => r.name == "max-age").last().then(r => r.value.int())
   const until = age ?> { Some(s) => Some(if s <= 0 { 0 } else { now() + min(s, 1000000000) * 1000 }), None => rest.filter(r => r.name == "expires").last().then(r => http_time(r.value)) }
-  return { name: own.before.trim(), value: own.after.trim(), domain: domain.or(host), exact: domain == None || domain == Some(host) && ip_of(host) != None, path, secure, until }
+  return { name: own.before.trim(), value: own.after.trim(), domain: domain.or(host), exact: domain == None || domain == Some(host) && host.ip() != None, path, secure, until }
 }
-fn under_domain(host: String, domain: String): Bool = host == domain || host.ends_with(".${domain}") && ip_of(host) == None
-fn cookies_for(jar: String, to: Web): Map<String, String> {
-  const host = bare_host(to).lower()
+fn under_domain(host: String, domain: String): Bool = host == domain || host.ends_with(".${domain}") && host.ip() == None
+fn cookies_for(jar: String, to: Url): Map<String, String> {
+  const host = to.host
   const at = Jars.get(jar).or([]).filter(c => {
     const near = if c.exact { host == c.domain } else { under_domain(host, c.domain) }
     const inside = to.path == c.path || to.path.starts_with(if c.path.ends_with("/") { c.path } else { "${c.path}/" })

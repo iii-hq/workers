@@ -94,7 +94,7 @@ def leaves(m, said): until(lambda: not sockets.get(name(m))); return asked(m, sa
 def event(id, **e): return {"type": "events_api", "envelope_id": id, "payload": {"team_id": "T1", "event_id": "E" + id, "event": {"type": "message", "channel": "D1", "channel_type": "im", "user": "U1", "ts": "5." + id, **e}}}
 def down(f, **more): return ["slack::files::download", {"file": f, **more}]
 C = {
- "both": ["state"], "env": {"SLACK_BOT_TOKEN": "xoxb-bot", "SLACK_ALLOW_LOOPBACK_API": "1"}, "iii": ["iii:http-client"], "ready": ["slack::config-status", {}],
+ "both": ["state"], "env": {"SLACK_BOT_TOKEN": "xoxb-bot", "SLACK_ALLOW_LOOPBACK_API": "1", "SLACK_HOSTS": "http://127.0.0.1:*"}, "ready": ["slack::config-status", {}],
  "settings": {"bot_token": "xoxb-bot", "user_token": "xoxp-me", "api_base_url": FAKE + "HERE/api", "timeout_ms": 2000},
  "cases": {
   "calls": [["slack::chat::post-message", {"channel": "C1", "text": "hé \"you\""}], ["slack::conversations::list", {"limit": 5, "types": "public_channel"}], ["slack::auth::test", {"use_user_token": True}], ["slack::call", {"method": "team.info", "params": {"a": [1, {"b": None}]}}], asked],

@@ -1,4 +1,4 @@
-// The way to another engine, for a page whose connection this worker passes on. What is asked over HTTP goes through `http-client`.
+// The way to another engine, for a page whose connection this worker passes on.
 
 /// Where this worker goes outside. A proxy that the environment names, a registry of one's own and another cloud have to be
 /// among them.

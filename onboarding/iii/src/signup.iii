@@ -1,8 +1,8 @@
 // Product updates: an address goes to iii's own list, which writes to it first and asks. The address is never stored here, and never
 // in the log.
 
-import { fetch } from http-client
-
+/// The list, and nobody else.
+resource List = web(env "III_LEARN_III_SIGNUP_URL", "https://iii.dev")
 const SIGNUP = "https://iii.dev/api/subscribe"
 /// The list knows the console by this name, and refuses one that it doesn't know.
 const SIGNUP_SOURCE = "ade"
@@ -37,7 +37,7 @@ fn error_in(body: String): String? = body.json().then(j => j.get("error")).then(
 fn post_signup(email: String): Outcome {
   const address = signup_address(own_signup_url()) ?> { Some(a) => a, None => { return RetryLater } }
   const body: Json = { email, source: SIGNUP_SOURCE }
-  const said = fetch("POST", address.text(), [{ name: "content-type", value: "application/json" }], body: Some(body.text().bytes()), timeout_ms: SIGNUP_WITHIN, most_bytes: MOST_ANSWER) with { timeout: SIGNUP_WITHIN + 5000 } ?> { Ok(a) => Said { status: a.status, error: a.body.text().then(t => error_in(t)) }, Err(e) => { log.error("the signup API could not be reached", { why: e.message }); return RetryLater } }
+  const said = List.fetch(address.text(), "POST", [{ name: "content-type", value: "application/json" }], body: body.text().bytes(), timeout_ms: SIGNUP_WITHIN, most_bytes: MOST_ANSWER) ?> { Ok(a) => Said { status: a.status, error: a.body.text().then(t => error_in(t)) }, Err(e) => { log.error("the signup API could not be reached", { why: e.message }); return RetryLater } }
   log.info("signup API answered", { status: said.status, error: said.error })
   return outcome_of(said.status, said.error)
 }

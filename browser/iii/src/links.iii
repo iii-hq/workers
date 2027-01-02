@@ -2,7 +2,7 @@
 
 /// The address that `href` has in the page `base`, without `#…`. None when it is not on the web.
 fn link_in(base: String, href: String): String? = web_url(base).then(b => link_from(b, href))
-fn link_from(base: Web, href: String): String? = web_url(href, base).map(u => url_text({ ..u, fragment: None }))
+fn link_from(base: Url, href: String): String? = web_url(href, base).map(u => { ..u, fragment: None }.text())
 
 const LONGEST_BASE = 2048
 /// What the links of a page count from: its first `<base href>`, or its own address.
@@ -32,7 +32,7 @@ fn links_of(d: Doc, base: String): String[] {
 // ── sites
 
 /// The host, with its port when it is not the usual one.
-fn site_of(url: String): String? = web_url(url).map(u => authority(u).lower())
+fn site_of(url: String): String? = web_url(url).map(u => u.authority().lower())
 fn without_www(host: String): String = host.replace_match(r"^www\.", "")
 /// One of them is the other, or is under it.
 fn is_same_site(a: String, b: String): Bool {

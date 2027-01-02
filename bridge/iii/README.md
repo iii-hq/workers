@@ -10,7 +10,7 @@ iiic test tests/wires --orders=1               # the bridge and an engine that i
 python3 ../../scripts/beside/calls.py bridge   # two engines, with this bridge and with the one in Rust between them
 ```
 
-The `http-client` worker holds the socket to the other engine. `src/link.iii` is what the two engines say on it.
+`src/link.iii` holds the socket to the other engine. `BRIDGE_HOSTS` can name the engines that it may reach, which is every one without it.
 
 What differs:
 

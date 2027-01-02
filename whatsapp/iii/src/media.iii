@@ -1,6 +1,6 @@
 // Files of the Cloud API. Nothing is converted or renamed: a file is what its name, its type and its first bytes say, all three.
 
-import { fetch, Header } from http-client
+resource MediaHosts = web("lookaside.fbsbx.com, mmg.whatsapp.net, *.fbcdn.net")
 
 enum MediaKind { ImageMedia "image", AudioMedia "audio", VideoMedia "video", StickerMedia "sticker", DocumentMedia "document" }
 type Caption = String where it.char_count() <= 1024
@@ -321,10 +321,10 @@ fn download_url(raw: String): Url throws WaError {
 fn guarded(r: Running, u: Url, most: Int, mimes: String[], incomplete: String): Bytes throws WaError {
   const failed = NoDownload { why: "Cloud API download failed or timed out; no automatic retry was made" }
   const headers = [Header { name: "authorization", value: "Bearer ${r.cloud.access_token}" }, Header { name: "user-agent", value: AGENT }]
-  const got = fetch(url: u.text(), headers: headers, timeout_ms: patience(r), only: [Everybody], direct: true, most_bytes: max(most, 0)) ?> { Ok(g) => g, Err(_) => throw failed }
+  const got = MediaHosts.fetch(u.text(), headers: headers, timeout_ms: patience(r), most_bytes: max(most, 0), only: [Everybody], direct: true, in_part: true) ?> { Ok(g) => g, Err(_) => throw failed }
   if got.status != 200 { throw NoDownload { why: "Cloud API download was not successful; the URL may have expired. No redirect or automatic retry was made" } }
-  if most < 1 || value_in(got.headers, "content-length").then(n => n.int()).or(0) > most { throw TooLarge { why: "Download exceeds the configured byte limit" } }
-  if !mimes.contains(value_in(got.headers, "content-type").or("").before(";").trim().lower()) { throw BadMedia { why: "Downloaded content type does not match the expected media type" } }
+  if most < 1 || got.header("content-length").then(n => n.int()).or(0) > most { throw TooLarge { why: "Download exceeds the configured byte limit" } }
+  if !mimes.contains(got.header("content-type").or("").before(";").trim().lower()) { throw BadMedia { why: "Downloaded content type does not match the expected media type" } }
   if !got.whole && got.body.len() >= most { throw TooLarge { why: "Download exceeds the configured byte limit" } }
   if !got.whole { throw BadAnswer { why: incomplete } }
   return got.body

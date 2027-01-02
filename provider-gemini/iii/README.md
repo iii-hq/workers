@@ -15,7 +15,7 @@ Nothing is missing.
 
 What differs:
 
-- The machines that it may reach are set at `http-client`, with `HTTP_CLIENT_REACHES`.
+- The machines that it may reach are set at `provider-base`, with `PROVIDER_HOSTS`.
 - The texts of a broken connection are its own, and not those of the Rust HTTP library.
 - It has no `--manifest` and no `--config`, and it follows no redirects.
 

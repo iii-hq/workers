@@ -1,7 +1,7 @@
-// The way out. An agent names the URL, and this machine stands in networks that the agent does not, so each URL goes through
-// `http-client` with the kinds of address that it may lead to. That looks at every address of the host, and dials one of these.
+// The way out. An agent names the URL, and this machine stands in networks that the agent does not, so each URL is asked
+// with the kinds of address that it may lead to: every address of the host is looked at, and one of these is dialed.
 
-import { fetch as sent, addresses, Header } from http-client
+resource Anywhere = web("*")
 
 fn allowed(): Reach[] = if config.allow_loopback { [Everybody, ThisMachine] } else { [Everybody] }
 
@@ -11,8 +11,8 @@ fn web_url(raw: String, base: Url? = None): Url? = (base ?> { Some(b) => b.join(
 fn other_scheme(raw: String): String? = raw.trim().find_match(r"^(?<scheme>[a-zA-Z][a-zA-Z0-9+.\-]*):").map(m => m.scheme.lower()).filter(s => s != "https" && s != "http")
 
 /// Why this URL may not be asked, or None when it may.
-fn refused(u: Url): String? = addresses(u.text()) ?> {
-  Ok(all) => all.find(a => !allowed().contains(a.reach)).map(a => out_of_reach(u, a.address, a.reach))
+fn refused(u: Url): String? = Anywhere.addresses(u.text()) ?> {
+  Ok(all) => all.find(a => !allowed().contains(a.reach())).map(a => out_of_reach(u, a.text(), a.reach()))
   Err(e) => Some(unknown(u, e.message))
 }
 fn out_of_reach(u: Url, address: String, reach: Reach): String {
@@ -24,7 +24,7 @@ fn unknown(u: Url, why: String): String = "dns lookup failed for ${u.host}: ${wh
 type Request = { method: String, url: Url, headers: Header[], body: String? }
 /// An answer, cut to what may be read of it.
 type Got = { status: Int, headers: Header[], body: Bytes, cut: Bool }
-fn header(g: Got, name: String): String? = g.headers.find(h => h.name == name).map(h => h.value)
+fn header(g: Got, name: String): String? = g.headers.header(name)
 /// How much of an answer is read: of HTML, of an image, and of everything else.
 type Caps = { html: Int, image: Int, other: Int }
 /// A content type without what follows its name.
@@ -42,14 +42,14 @@ const OWN_HEADERS = ["host", "content-length", "transfer-encoding", "connection"
 /// Sends it, past any proxy: a proxy would look the name up again.
 fn ask(r: Request, within: Int, most: Caps): Got throws NoWay {
   const until = uptime() + within
-  const body = if r.method == "GET" || r.method == "HEAD" { None } else { r.body.map(b => b.bytes()) }
+  const body = if r.method == "GET" || r.method == "HEAD" { "".bytes() } else { r.body.or("").bytes() }
   const limit = max(most.html, max(most.image, most.other))
-  const a = sent(r.method, r.url.text(), r.headers.filter(h => !OWN_HEADERS.contains(h.name.lower())), body, timeout_ms: within, only: allowed(), direct: true, most_bytes: limit) ?> {
+  const a = Anywhere.fetch(r.url.text(), r.method, r.headers.filter(h => !OWN_HEADERS.contains(h.name.lower())), body, within, only: allowed(), direct: true, most_bytes: limit, in_part: true) ?> {
     Ok(a) => a
-    Err(HttpClientKept { address, reach }) => throw Blocked { why: out_of_reach(r.url, address, reach) }
-    Err(HttpClientNoAddress { why }) => throw Blocked { why: unknown(r.url, why) }
-    Err(HttpClientTimeout) => throw TooLate
-    Err(HttpClientInvalidHeader) => throw Unsent { why: "builder error" }
+    Err(OutOfReach { address, reach }) => throw Blocked { why: out_of_reach(r.url, address, reach) }
+    Err(NoAddress { why }) => throw Blocked { why: unknown(r.url, why) }
+    Err(TooSlow { ms: _ }) => throw TooLate
+    Err(InvalidHeader { name: _ }) => throw Unsent { why: "builder error" }
     Err(e) => throw Unsent { why: "error sending request for url (${{ ..r.url, user: "", password: "" }.text()}): ${e.message}" }
   }
   if !a.whole && a.body.len() < limit { if uptime() >= until { throw TooLate } else { throw Unsent { why: "the answer broke off after ${a.body.len()} bytes" } } }
@@ -58,10 +58,7 @@ fn ask(r: Request, within: Int, most: Caps): Got throws NoWay {
   return { status: a.status, headers: a.headers, body: if a.body.len() > own { a.body.slice(0, own) } else { a.body }, cut: !a.whole || a.body.len() > own }
 }
 
-/// `http-client::addresses` for the tests: of a URL that has its address written in it.
-fn stands_in(url: String): { address: String, reach: Reach }[] = [url.url().then(u => u.host.ip()).map(i => { address: i.text(), reach: i.reach() })].compact()
 test "what may be asked" {
-  with addresses = (url) => stands_in(url)
   for c in [{ url: "http://[fe80::1]/", why: "address fe80::1 is in special" }, { url: "http://0xa.1/", why: "address 10.0.0.1 is in private" }] { expect web_url(c.url).then(u => refused(u)) == Some(c.why) }
   expect web_url("http://127.1/").then(u => refused(u)) == None
   expect web_url("ftp://a.example/") == None && other_scheme(" MAILTO:a@b") == Some("mailto") && other_scheme("http://x") == None && other_scheme("a/b:c") == None

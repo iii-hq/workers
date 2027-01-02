@@ -1,7 +1,5 @@
 // Socket Mode: this worker asks Slack for a WebSocket and hears the events there, so it needs no address of its own.
 
-import { socket, tell, cancel } from http-client
-
 /// What a connection is for. One whose settings have moved on would bring the events of another workspace. None while nothing
 /// asks for one.
 fn socket_for(c: Config): String? {
@@ -38,17 +36,15 @@ fn keep_listening() {
 }
 /// One connection, until Slack or the settings end it.
 fn listen_once(key: String) throws Failed {
-  const link = uuid()
-  using l = link then { cancel(l) ?> { Ok(_) => {}, Err(_) => {} } }
-  let doing = "connect"
+  const s = Slack.socket(socket_url(address_of_socket(key)), within: 15000) ?> { Ok(s) => s, Err(Refused { status }) => throw Failed { why: "socket connect: HTTP ${status}" }, Err(e) => throw Failed { why: "socket connect: ${e.message}" } }
+  using link = s then link.close()
+  log.info("socket mode connected")
   // A second, so that new settings count soon.
-  for h in socket(url: socket_url(address_of_socket(key)), id: link, quiet_ms: 1000, timeout_ms: 15000) {
+  for h in s.heard(1000) {
     const text = h ?> {
-      Opened => { log.info("socket mode connected"); doing = "read"; continue }
       Text { text: t } => t
       Closed { code: _, why: _ } => { return }
-      Refused { status: n, body: _ } => throw Failed { why: "socket connect: HTTP ${n}" }
-      Broke { why } | NotAsked { code: _, why } => throw Failed { why: "socket ${doing}: ${why}" }
+      CutOff { why } => throw Failed { why: "socket read: ${why}" }
       _ => if is_wanted(key) { continue } else { return }
     }
     const f = object_of(text) ?> { Some(f) => f, None => { log.warn("a socket frame that is no JSON"); continue } }
@@ -59,7 +55,7 @@ fn listen_once(key: String) throws Failed {
     // Without an answer Slack sends it again, to the connection that the settings ask for now.
     if !is_wanted(key) { log.info("socket mode frame left unacknowledged: this connection is being replaced"); return }
     const yes: Json = { envelope_id: id }
-    if !(tell(id: link, text: yes.text()) ?> { Ok(r) => r.told, Err(_) => false }) { log.warn("socket ack failed"); return }
+    if !s.say(yes.text()) { log.warn("socket ack failed"); return }
     const payload = f.get("payload").or(null)
     if kind == "events_api" { hear_in_turn(thread_of(payload), payload) with { wait: false } }
     // Not in line with the messages: a decision can take a while.

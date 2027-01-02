@@ -9,7 +9,7 @@ iiic test .     # its own tests: they start no program and no engine
 ```
 
 `run.iii` has a turn, `acp.iii` the Cursor CLI, `bridge.iii` and `cloud.iii` the SDK Bridge, `gather.iii` what a turn says,
-`provider.iii` the provider of the router. No SDK is needed: `http-client` asks the Bridge over plain HTTP on this machine. The side-by-side
+`provider.iii` the provider of the router. No SDK is needed: the Bridge is asked over plain HTTP on this machine. The side-by-side
 test in `../../agent-base/iii/tests/agents` gives the same turns to both workers, over the CLI, the Bridge and the cloud.
 
 What differs:

@@ -16,7 +16,7 @@ def play(kind, out):
     db.execute(f"CREATE TABLE sessions ({','.join(n)})"); db.execute("INSERT INTO sessions VALUES (3, NULL, 1, 2, 0, 0.5, 0, 'table')"); db.commit(); db.close()
     try:
         m.native("state"); m.start("probe", [here + "/probe/build/probe"])
-        if kind == "iii": m.native("ide"); m.in_iii("programs", "agent-base", "http-client", agent)
+        if kind == "iii": m.native("ide"); m.in_iii("programs", "agent-base", agent)
         else: m.start(agent, ORIGINALS.get(agent, [bins + "/" + agent, "--url", m.url]))
         m.wait_for(agent, "probe::turn", {"agent": called, "request": {"session_id": "none"}, "do": "status"})
         if settings: m.settings(agent, settings)

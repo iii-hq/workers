@@ -1,21 +1,21 @@
-// The registry of `registry_url`, asked through `http-client`.
+// The registry of `registry_url`.
 
-import { fetch, Header } from http-client
+resource Registry = web(setting "registry_url", "https://api.workers.iii.dev")
 
 const USER_AGENT = "iii-directory/1.5.4"
 /// A bundle with every skill of a worker is far below it.
 const MOST_ANSWER = 67108864
 
 type Said = { status: Int, body: String }
-enum WebError { NoRegistry { why: String } says "the registry can not be reached: ${why}" }
+enum RegistryError { NoRegistry { why: String } says "the registry can not be reached: ${why}" }
 
 /// Asks for a path below `registry_url`, with an answer of any status. A body makes it a POST.
-fn ask_registry(path: String, params: Param[], body: Json? = None): Said throws WebError {
+fn ask_registry(path: String, params: Param[], body: Json? = None): Said throws RegistryError {
   const base = registry_base().url() ?> { Some(u) => u, None => throw NoRegistry { why: "registry_url is no address" } }
   const url = base.at("${base.path.replace_match("/$", "")}${path}").with_params(params).text()
   const headers = [Header { name: "user-agent", value: USER_AGENT }].concat(if body == None { [] } else { [{ name: "content-type", value: "application/json" }] })
   const within = int(config.download_timeout_ms)
-  const a = fetch(if body == None { "GET" } else { "POST" }, url, headers, body: body.map(b => b.text().bytes()), timeout_ms: within, most_bytes: MOST_ANSWER) with { timeout: within + 5000 } ?> { Ok(a) => a, Err(e) => throw NoRegistry { why: e.message } }
-  if !a.whole { throw NoRegistry { why: if a.body.len() < MOST_ANSWER { "the answer broke off" } else { "the answer is too long" } } }
+  const a = Registry.fetch(url, if body == None { "GET" } else { "POST" }, headers, body.map(b => b.text().bytes()).or("".bytes()), timeout_ms: within, most_bytes: MOST_ANSWER) ?> { Ok(a) => a, Err(e) => throw NoRegistry { why: e.message } }
+  if !a.whole { throw NoRegistry { why: "the answer is too long" } }
   return { status: a.status, body: a.body.text() ?> { Some(t) => t, None => throw NoRegistry { why: "the answer is no text" } } }
 }

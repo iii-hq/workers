@@ -192,7 +192,6 @@ fn said_why(reply: Json): Why? {
 }
 
 test "a reader's reply as an answer" {
-  with addresses = (url) => stands_in(url)
   const wide: Json = { ok: true, status: 200, body: "0123456789", next_offset: 5, reader: { kind: "article", other: 1, warnings: ["w", 2] }, headers: { "set-cookie": "x" } }
   const a = taken(wide, 200, uptime() + 1000).or({})
   expect a.body == Some("0123456789") && a.bytes_truncated == Some(true) && a.next_offset == Some(Some(5)) && a.headers.or(map()).len() == 0

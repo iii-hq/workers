@@ -1,6 +1,6 @@
 // Signing in to ChatGPT with a code that the person types on a page, and renewing that. Nothing of it is kept here.
 
-import { request } from http-client
+resource SignIn = web("auth.openai.com")
 
 const ISSUER = "https://auth.openai.com"
 const CLIENT = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -20,12 +20,12 @@ fn ends_session(f: Failing): Bool = f.final && ["invalid_grant", "revoked", "tok
 type Reply = { status: Int, after: Int?, body: String }
 fn posted_to(path: String, form: Bool, body: String): Reply throws OauthError {
   const type = if form { "application/x-www-form-urlencoded" } else { "application/json" }
-  const said = request({ method: "POST", url: "${ISSUER}${path}", headers: [{ name: "content-type", value: type }], body, timeout_ms: OAUTH_PATIENCE }) ?> {
+  const said = SignIn.fetch("${ISSUER}${path}", "POST", [{ name: "content-type", value: type }], body.bytes(), OAUTH_PATIENCE) ?> {
     Ok(s) => s
-    Err(e) if e.code == "http-client/timeout" => throw failing("request_timeout", "The OpenAI sign-in request timed out.", false)
+    Err(TooSlow { ms: _ }) => throw failing("request_timeout", "The OpenAI sign-in request timed out.", false)
     Err(_) => throw failing("network_error", "Could not reach the OpenAI sign-in service.", false)
   }
-  return { status: said.status, after: said.headers.find(h => h.name == "retry-after").then(h => seconds_until(h.value)), body: said.body }
+  return { status: said.status, after: said.header("retry-after").then(v => seconds_until(v)), body: said.text() }
 }
 /// `Retry-After` is a number of seconds, or a time such as `Wed, 21 Oct 2015 07:28:00 GMT`.
 fn seconds_until(v: String): Int? {

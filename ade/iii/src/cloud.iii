@@ -2,7 +2,8 @@
 // it never has it: this worker keeps it, and relays. It is in `~/.iii/ade/cloud-session.json`, one for each person on this
 // machine.
 
-import { request, fetch } from http-client
+/// iii and its cloud, and the registries of workers.
+resource Services = web(env "ADE_HOSTS", "iii.dev, *.iii.dev, iii.cloud, *.iii.cloud")
 
 const CLOUD_URL = "https://cloud.iii.dev"
 /// A page of another site can not send it without asking first, and nobody answers that.
@@ -75,8 +76,8 @@ fn cloud_call(method: String, path: String, body: Json?, token: String?): Json t
   token ?> { Some(t) => headers.push(head("authorization", "Bearer ${t}")), None => {} }
   if method != "GET" { headers.push(head("idempotency-key", uuid())) }
   if method == "POST" { headers.push(head("content-type", "application/json")) }
-  const r = request(method: method, url: "${cloud_base()}/api/v1/${path}", headers: headers, body: if method == "POST" { body.or({}).text() } else { "" }, timeout_ms: CLOUD_WITHIN, most_bytes: MOST_CLOUD) ?> { Ok(r) => r, Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
-  const v = r.body.json().or(null)
+  const r = Services.fetch("${cloud_base()}/api/v1/${path}", method, headers, (if method == "POST" { body.or({}).text() } else { "" }).bytes(), timeout_ms: CLOUD_WITHIN, most_bytes: MOST_CLOUD) ?> { Ok(r) => r, Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
+  const v = r.text().json().or(null)
   if r.status >= 200 && r.status < 300 { return v }
   if r.status == 401 && token != None { forget(token) }
   throw cloud_failure(r.status, v)
@@ -277,7 +278,7 @@ fn computer_console(a: Asked, team: String, id: String, path: String): Page thro
   const base = at.console.url() ?> { Some(u) => u, None => throw failure(502, "BAD_ADDRESS", "iii Cloud gave no console address.") }
   if !may_have_session(at.console, "https", "http") { throw failure(502, "BAD_ADDRESS", "The console isn't on https.") }
   const url = Url { ..base, path: "/${path.split("/").map(s => s.url_encode()).join("/")}", query: a.query.filter(q => q != ""), fragment: None }
-  const r = fetch(url: url.text(), headers: [head("authorization", "Bearer ${token}")], timeout_ms: CLOUD_WITHIN, most_bytes: MOST_CLOUD) ?> { Ok(r) if r.whole => r, Ok(_) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: the answer broke off"), Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
+  const r = Services.fetch(url.text(), headers: [head("authorization", "Bearer ${token}")], timeout_ms: CLOUD_WITHIN, most_bytes: MOST_CLOUD) ?> { Ok(r) if r.whole => r, Ok(_) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: the answer is too long"), Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
   if r.status == 401 { throw failure(401, "COMPUTER_REFUSED", "The computer refused this session.") }
   const kind = head("content-type", value_in(r.headers, "content-type").or("application/octet-stream"))
   return { status: r.status, headers: [kind, head("cache-control", "no-cache")].concat(if path.starts_with("ui-files/") { FRAMED } else { [] }), body: r.body }

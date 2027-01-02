@@ -1,6 +1,7 @@
 // The calls to Slack's Web API. The token is read anew for each one, so one that was changed counts at once.
 
-import { request, Header } from http-client
+/// Slack, and its files.
+resource Slack = web(env "SLACK_HOSTS", "slack.com, *.slack.com, *.slack-edge.com, slack-gov.com, *.slack-gov.com")
 
 /// Slack reads the arguments of these only from a form: it refuses JSON, or leaves out what it says.
 const AS_FORM = [
@@ -45,14 +46,14 @@ fn bearer(token: String): Header = { name: "authorization", value: "Bearer ${tok
 /// Calls a method. What Slack refuses is an error with Slack's own word for it.
 fn slack_with(x: Credentials, method: String, params: Json): Json throws Failed {
   const as_form = AS_FORM.contains(method)
-  const a = request(
-    method: "POST",
-    url: "${x.root}/${method}",
+  const a = Slack.fetch(
+    "${x.root}/${method}",
+    "POST",
     headers: [bearer(x.token), { name: "content-type", value: if as_form { "application/x-www-form-urlencoded" } else { "application/json; charset=utf-8" } }],
-    body: if as_form { form(params) } else { params.text() },
+    body: (if as_form { form(params) } else { params.text() }).bytes(),
     timeout_ms: max(x.within, 1000),
   ) ?> { Ok(a) => a, Err(e) => throw Failed { why: "slack http ${method}: ${e.message}" } }
-  const said = a.body.json() ?> {
+  const said = a.text().json() ?> {
     Some(j) => j
     None => throw Failed { why: if is_good(a.status) { "slack json ${method}: the answer is no JSON" } else { "slack ${method} failed: HTTP ${a.status}" } }
   }

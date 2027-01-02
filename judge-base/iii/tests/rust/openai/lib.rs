@@ -5,7 +5,9 @@ use std::process::Child;
 use std::sync::{Arc, Mutex};
 
 use iii_sdk::{IIIClient, RegisterFunction};
-use judge_contract::{CancelRequest, CancelResponse, EvaluateRequest, EvaluateResponse, ModelsRequest, ModelsResponse};
+use judge_contract::{
+    CancelRequest, CancelResponse, EvaluateRequest, EvaluateResponse, ModelsRequest, ModelsResponse,
+};
 use mesh::Mesh;
 use serde_json::{Value, json};
 
@@ -33,7 +35,10 @@ pub struct CodexSource {
 }
 impl CodexSource {
     pub fn new(fetch: codex::Fetch) -> Self {
-        Self { real: real::CodexSource::new(fetch.clone()), fetch }
+        Self {
+            real: real::CodexSource::new(fetch.clone()),
+            fetch,
+        }
     }
 }
 impl std::ops::Deref for CodexSource {
@@ -60,23 +65,43 @@ impl std::fmt::Debug for DecisionsClient {
 }
 impl DecisionsClient {
     pub fn with_endpoint(api_key: Option<String>, endpoint: String) -> Self {
-        Self { running: Arc::default(), endpoint, boot_key: api_key, key: None, codex: None, limits: ExecutionLimits::default(), caller: "local".into() }
+        Self {
+            running: Arc::default(),
+            endpoint,
+            boot_key: api_key,
+            key: None,
+            codex: None,
+            limits: ExecutionLimits::default(),
+            caller: "local".into(),
+        }
     }
     pub fn with_api_key(&self, configured: Option<&str>) -> Self {
-        Self { key: configured.map(Into::into), ..self.clone() }
+        Self {
+            key: configured.map(Into::into),
+            ..self.clone()
+        }
     }
     pub fn with_codex(&self, source: Arc<CodexSource>) -> Self {
-        Self { codex: Some(source), ..self.clone() }
+        Self {
+            codex: Some(source),
+            ..self.clone()
+        }
     }
     pub fn with_limits(&self, limits: ExecutionLimits) -> Self {
-        Self { limits, ..self.clone() }
+        Self {
+            limits,
+            ..self.clone()
+        }
     }
     /// The worker has one way to try again, and no setting for it.
     pub fn with_retry(&self, _retry: RetryPolicy) -> Self {
         self.clone()
     }
     pub fn with_caller_id(&self, caller_id: Option<&str>) -> Self {
-        Self { caller: caller_id.unwrap_or_default().into(), ..self.clone() }
+        Self {
+            caller: caller_id.unwrap_or_default().into(),
+            ..self.clone()
+        }
     }
     fn machine(&self) -> String {
         self.endpoint.trim_end_matches("/v1/decisions").into()
@@ -99,24 +124,47 @@ impl DecisionsClient {
             let mesh = r.mesh.as_ref().unwrap();
             if let Some(source) = &self.codex {
                 let fetch = source.fetch.clone();
-                mesh.client.register_function("provider::openai-codex::auth::token", RegisterFunction::new_async(move |v: Value| {
-                    let token = fetch(v["rejected_token"].as_str().map(Into::into));
-                    async move { token.await.map(|t| json!({"access_token": t})).map_err(iii_sdk::errors::Error::Runtime) }
-                }));
+                mesh.client.register_function(
+                    "provider::openai-codex::auth::token",
+                    RegisterFunction::new_async(move |v: Value| {
+                        let token = fetch(v["rejected_token"].as_str().map(Into::into));
+                        async move {
+                            token
+                                .await
+                                .map(|t| json!({"access_token": t}))
+                                .map_err(iii_sdk::errors::Error::Runtime)
+                        }
+                    }),
+                );
             }
             let file = std::env::temp_dir().join(format!("{}.yaml", mesh.namespace));
             std::fs::write(&file, settings.to_string()).unwrap();
-            let env = [("JUDGE_OPENAI_URL", self.machine()), ("OPENAI_API_KEY", self.boot_key.clone().unwrap_or_default())];
-            let p = mesh.worker("judge-openai", &env, &["--config".into(), file.display().to_string()], "judge-openai::configuration-id");
+            let env = [
+                ("JUDGE_OPENAI_URL", self.machine()),
+                ("OPENAI_API_KEY", self.boot_key.clone().unwrap_or_default()),
+            ];
+            let p = mesh.worker(
+                "judge-openai",
+                &env,
+                &["--config".into(), file.display().to_string()],
+                "judge-openai::configuration-id",
+            );
             r.judge = Some((settings, p));
         }
         let r = &mut *r;
-        r.callers.entry(self.caller.clone()).or_insert_with(|| r.mesh.as_ref().unwrap().connect()).clone()
+        r.callers
+            .entry(self.caller.clone())
+            .or_insert_with(|| r.mesh.as_ref().unwrap().connect())
+            .clone()
     }
     async fn ask<T: serde::de::DeserializeOwned>(&self, function: &str, request: Value) -> T {
         serde_json::from_value(mesh::call(&self.ready(), function, request).await).unwrap()
     }
-    pub async fn evaluate(&self, request: EvaluateRequest, default_model: &str) -> EvaluateResponse {
+    pub async fn evaluate(
+        &self,
+        request: EvaluateRequest,
+        default_model: &str,
+    ) -> EvaluateResponse {
         let mut request = serde_json::to_value(&request).unwrap();
         if request["model"].is_null() {
             request["model"] = json!(default_model);
@@ -124,14 +172,32 @@ impl DecisionsClient {
         self.ask("judge-openai::evaluate", request).await
     }
     pub async fn list_models(&self, request: ModelsRequest) -> ModelsResponse {
-        self.ask("judge-openai::models::list", serde_json::to_value(&request).unwrap()).await
+        self.ask(
+            "judge-openai::models::list",
+            serde_json::to_value(&request).unwrap(),
+        )
+        .await
     }
     pub fn cancel(&self, request: CancelRequest) -> CancelResponse {
-        serde_json::from_value(mesh::call_now(&self.ready(), "judge-openai::cancel", json!({"request_id": request.request_id})).unwrap()).unwrap()
+        serde_json::from_value(
+            mesh::call_now(
+                &self.ready(),
+                "judge-openai::cancel",
+                json!({"request_id": request.request_id}),
+            )
+            .unwrap(),
+        )
+        .unwrap()
     }
 }
 
 pub fn register(iii: &IIIClient, _config: SharedConfig, client: DecisionsClient) {
-    let env = [("JUDGE_OPENAI_URL", client.machine()), ("OPENAI_API_KEY", client.boot_key.clone().unwrap_or_default())];
+    let env = [
+        ("JUDGE_OPENAI_URL", client.machine()),
+        (
+            "OPENAI_API_KEY",
+            client.boot_key.clone().unwrap_or_default(),
+        ),
+    ];
     mesh::replace(iii, "judge-openai", &env);
 }

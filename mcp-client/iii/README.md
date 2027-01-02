@@ -18,8 +18,8 @@ What differs:
   variables. Without a `cwd` one starts in the folder of the shell worker.
 - **`HOME`, `LD_*`, `NODE_OPTIONS` and the like in the `env` of an entry** keep a program from starting: the shell worker refuses
   them (`S210`), and the state of the server says so. The Rust worker starts the program itself and passes them on. `PATH` works.
-- **Requests go through the `http-client` worker.** It keeps connections for the next request, checks where an address leads
-  when the connection stands and before anything is sent on it, and can be held to some machines with `HTTP_CLIENT_REACHES`.
+- **Where a request goes** is checked when the connection stands and before anything is sent on it. `III_MCP_CLIENT_HOSTS` can name
+  the machines that it may go to.
 - `mcpServers` has no default in the settings form. Nothing stored is no server, as before.
 - When a call to one of this worker's functions has wrong input, the reason is told in the words of iii.
 

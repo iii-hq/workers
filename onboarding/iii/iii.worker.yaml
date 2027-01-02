@@ -7,7 +7,6 @@ tags: [onboarding, learn-iii, tour, console, ui, docs]
 description: Guided console tour — step content, per-operator progress in state, and an injected page that spotlights the console element each step talks about.
 functions: learn-iii
 dependencies:
-  http-client: "latest"
   # The ADE worker is published as `ade`; `console` is still an alias.
   ade: "latest"
   state: "latest"

@@ -46,7 +46,7 @@ fn login_start(name: String): LoginStart throws Unable {
   if !is_approved(s.key, s.checked.fingerprint) { throw Unable { why: "approve `${name}` before signing in" } }
   if auth_kind(entry) == "none" && s.challenge == None { throw Unable { why: "`${name}` did not ask for sign-in" } }
   const resolved = resolve_all(refs_of(entry)) ?> { Ok(r) => r, Err(NotResolved { error }) => throw Unable { why: error.message } }
-  const way = entry.way ?> { Web_ { url, headers: _, auth } => WebWay { url, auth }, _ => throw Unable { why: "`${name}` does not use sign-in" } }
+  const way = entry.way ?> { OverWeb { url, headers: _, auth } => WebWay { url, auth }, _ => throw Unable { why: "`${name}` does not use sign-in" } }
   const url = url_in(way.url, resolved) ?> { Ok(u) => u, Err(e) => throw Unable { why: e.message } }
   const back = redirect_uri()
   const plain = keeper_for(name, url)

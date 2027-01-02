@@ -1,7 +1,5 @@
 // Files: up to Slack, and down from it. The token of a download goes to the one machine that it is for.
 
-import { request, fetch, Header } from http-client
-
 /// Upload a file to Slack and optionally share it to a channel.
 export fn files_upload as "files::upload"(
   filename: String,
@@ -30,11 +28,15 @@ export fn files_upload as "files::upload"(
   const place = slack_with(x, "files.getUploadURLExternal", { filename, length: bytes.len() })
   const to = place.text_at("upload_url") ?> { Some(u) => u, None => throw Failed { why: "files.upload: missing upload_url" } }
   const file_id = place.text_at("file_id") ?> { Some(id) => id, None => throw Failed { why: "files.upload: missing file_id" } }
-  const a = request(method: "POST", url: to, form: [{ name: "file", file: Some(filename), data: Some(bytes.base64()) }], timeout_ms: 1.hours()) ?> { Ok(a) => a, Err(e) => throw Failed { why: "files.upload post: ${e.message}" } }
+  const mark = "iii-${uuid()}"
+  const a = Slack.fetch(to, "POST", [{ name: "content-type", value: "multipart/form-data; boundary=${mark}" }], file_form(mark, filename, bytes), timeout_ms: 1.hours()) ?> { Ok(a) => a, Err(e) => throw Failed { why: "files.upload post: ${e.message}" } }
   if !is_good(a.status) { throw Failed { why: "files.upload: upload returned HTTP ${"${a.status} ${a.reason}".trim()}" } }
   slack_with(x, "files.completeUploadExternal", { files: [{ id: file_id, title }], channel_id, initial_comment, thread_ts })
   return { ok: true, file_id }
 }
+
+/// As browsers write it: a name can't end the line it is in.
+fn file_form(mark: String, name: String, file: Bytes): Bytes = "--${mark}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${name.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")}\"\r\n\r\n".bytes().concat(file).concat("\r\n--${mark}--\r\n".bytes())
 
 const MOST_REDIRECTS = 5
 fn no_file(why: String): Failed = Failed { why: "files.download: ${why}" }
@@ -89,7 +91,7 @@ fn file_at(f: Found, key: String, most: Int): Bytes throws Failed {
   let at = first
   let kept = true
   for i in 0..MOST_REDIRECTS + 1 {
-    const a = fetch(url: at.text(), headers: if kept { [bearer(f.x.token)] } else { [] }, timeout_ms: within, most_bytes: most) ?> { Ok(a) => a, Err(e) => throw no_file(e.message) }
+    const a = Slack.fetch(at.text(), headers: if kept { [bearer(f.x.token)] } else { [] }, timeout_ms: within, most_bytes: most) ?> { Ok(a) => a, Err(e) => throw no_file(e.message) }
     const said_ = "HTTP ${a.status} ${a.reason}".trim()
     if a.status < 300 || a.status >= 400 {
       const size = value_of(a.headers, "content-length").then(n => n.int()).or(0)

@@ -87,15 +87,21 @@ fn written_to(partial: File, m: ModelSpec, f: ModelFile): { bytes: Int, sha256: 
     const got = poured(body.reader.stream(), partial, m, f)
     const a = answer.join() ?> { Ok(a) => a, Err(e) => throw Said { why: "GET ${f.url}: ${e.message}" } }
     if is_good(a.status) { return got }
-    const next = a.headers.find(h => h.name == "location").filter(_ => a.status >= 300 && a.status < 400) ?> { Some(h) => h.value, None => throw Said { why: "GET ${f.url}: ${"${a.status} ${a.reason}".trim()}" } }
-    at = u.join(next).map(t => t.text()).or(next)
-    // A file that is checked by its hash could come without TLS, but who listens would see what is asked for.
-    if u.scheme == "https" && !at.lower().starts_with("https://") { throw Said { why: "GET ${f.url}: sent on to an address without https" } }
+    at = sent_on(f, u, a)
   }
   throw Said { why: "GET ${f.url}: sent on too often" }
 }
-fn got_into(u: Url, to: Sink<Bytes>): { status: Int, reason: String, headers: Header[] } throws VoiceError {
-  const a = request("GET", u.text(), [{ name: "user-agent", value: "iii-voice" }], timeout_ms: LONGEST, into: to) with { timeout: LONGEST } ?> { Ok(a) => a, Err(e) => throw Said { why: e.message } }
+type Gone = { status: Int, reason: String, headers: Header[] }
+/// Where an answer that is no file leads.
+fn sent_on(f: ModelFile, u: Url, a: Gone): String throws VoiceError {
+  const next = a.headers.header("location").filter(_ => a.status >= 300 && a.status < 400) ?> { Some(to) => to, None => throw Said { why: "GET ${f.url}: ${"${a.status} ${a.reason}".trim()}" } }
+  const at = u.join(next).map(t => t.text()).or(next)
+  // A file that is checked by its hash could come without TLS, but who listens would see what is asked for.
+  if u.scheme == "https" && !at.lower().starts_with("https://") { throw Said { why: "GET ${f.url}: sent on to an address without https" } }
+  return at
+}
+fn got_into(u: Url, to: Sink<Bytes>): Gone throws VoiceError {
+  const a = Services.fetch(u.text(), headers: [{ name: "user-agent", value: "iii-voice" }], timeout_ms: LONGEST, into: to) ?> { Ok(a) => a, Err(e) => throw Said { why: e.message } }
   return { status: a.status, reason: a.reason, headers: a.headers }
 }
 /// Writes the pieces as they come, and tells of each megabyte. One that is longer than the file is left there.
@@ -130,27 +136,29 @@ test "every model has its files, each with a checksum" {
   expect catalog().all(m => m.files.len() > 0 && m.files.all(f => f.sha256.matches("^[0-9a-f]{64}$") && f.size_bytes > 0))
   expect catalog().filter(m => m.id == "piper-pt-br-faber-medium").len() == 1
 }
-/// A store that sends on to another machine.
-fn stands_in(url: String, to: Sink<Bytes>?): { status: Int, reason: String, headers: Header[], body: String, whole: Bool } {
-  using out = to then { out.map(o => o.close()) }
-  if url.starts_with("https://a.example/") { return { status: 302, reason: "Found", headers: [{ name: "location", value: if url.ends_with("plain") { "http://b.example/x" } else { "https://b.example/x" } }], body: "", whole: true } }
-  if url.ends_with("/none") { return { status: 404, reason: "Not Found", headers: [], body: "no", whole: true } }
-  out.map(o => { o.send_bytes("one ".bytes()); o.send_bytes("two".bytes()) })
-  return { status: 200, reason: "OK", headers: [], body: "", whole: true }
+fn pieces_into(to: Sink<Bytes>) {
+  using out = to then out.close()
+  out.send_bytes("one ".bytes())
+  out.send_bytes("two".bytes())
 }
-/// What came, or why not. An order in which two minutes pass first is as good as any.
-fn comes(to: File, f: ModelFile, url: String, want: String): Bool {
-  const said = written_to(to, catalog()[0], { ..f, url }) ?> { Ok(g) => "${g.bytes} ${to.read_text()}", Err(e) => e.message }
-  return said == want || said.ends_with("nothing came in time")
-}
-test "a file comes in pieces, from where its address leads" {
-  with request = (url, into) => stands_in(url, into)
-  const f = ModelFile { ..catalog()[0].files[0], size_bytes: 7 }
+test "a file comes in pieces" {
+  const m = catalog()[0]
   const dir = file_at(config.models_dir).at("t")
   dir.make_folder()
-  expect comes(dir.at("p"), f, "https://a.example/x", "7 one two")
-  expect comes(dir.at("r"), f, "https://a.example/plain", "GET https://a.example/plain: sent on to an address without https")
-  expect comes(dir.at("s"), f, "https://b.example/none", "GET https://b.example/none: 404 Not Found")
+  const body: Channel<Bytes> = channel()
+  spawn pieces_into(body.writer)
+  // An order in which two minutes pass first is as good as any.
+  const said = poured(body.reader.stream(), dir.at("p"), m, { ..m.files[0], size_bytes: 7 }) ?> { Ok(g) => "${g.bytes} ${dir.at("p").read_text()}", Err(e) => e.message }
+  expect said == "7 one two" || said.ends_with("nothing came in time")
+}
+fn to(at: String): Gone = { status: 302, reason: "Found", headers: [{ name: "location", value: at }] }
+test "a file comes from where its address leads" {
+  const f = ModelFile { ..catalog()[0].files[0], url: "https://a.example/x" }
+  const u = f.url.url()?
+  expect sent_on(f, u, to("https://b.example/x")) == "https://b.example/x"
+  expect sent_on(f, u, to("/y")) == "https://a.example/y"
+  expect sent_on(f, u, to("http://b.example/x")) throws Said
+  expect sent_on(f, u, { status: 404, reason: "Not Found", headers: [] }) throws Said
 }
 test "the size of a download as a person reads it" {
   expect said(43649301) == "44 MB"

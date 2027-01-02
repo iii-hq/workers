@@ -10,4 +10,3 @@ scripts:
   start: ./build/web
 dependencies:
   configuration: "latest"
-  http-client: "latest"

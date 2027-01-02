@@ -3,6 +3,8 @@
 
 /// Any free port, and only this machine reaches it.
 resource Gate = port("127.0.0.1:0")
+/// Every machine, since an agent names it. Only what `checked_address` gave is dialed.
+resource PlainMachines = tcp("*")
 const MOST_HEAD = 65536
 
 fn open_gate(): Listener throws BrowserError {
@@ -41,7 +43,7 @@ fn passed(c: Connection, loopback: Bool) throws GateError {
     NotUrl => throw Denied { status: "400 Bad Request", why: "url is not a valid absolute URL" }
   }
   const ip = checked_address(to, loopback) ?> { Ok(ip) => ip, Err(e) => throw Denied { status: "403 Forbidden", why: e.message } }
-  const far = PlainMachines.connect(dialed(ip, to.port), within: 60000) ?> { Ok(f) => f, Err(Unreachable { why }) => throw Denied { status: "502 Bad Gateway", why: "connecting to ${bare_host(to)}: ${why}" }, Err(e) => throw Denied { status: "502 Bad Gateway", why: "connecting to ${bare_host(to)}: ${e.message}" } }
+  const far = PlainMachines.connect("${if ip.contains(":") { "[${ip}]" } else { ip }}:${to.port}", within: 60000) ?> { Ok(f) => f, Err(Unreachable { why }) => throw Denied { status: "502 Bad Gateway", why: "connecting to ${to.host}: ${why}" }, Err(e) => throw Denied { status: "502 Bad Gateway", why: "connecting to ${to.host}: ${e.message}" } }
   const start = if tunnel { "HTTP/1.1 200 Connection Established\r\n\r\n" } else { forwarded(first[0], to, text) }
   (if tunnel { c } else { far }).write_text(start) ?> { Ok(_) => {}, Err(e) => { far.close(); throw Denied { status: "502 Bad Gateway", why: e.message } } }
   const up = spawn poured(c, far)
@@ -50,7 +52,7 @@ fn passed(c: Connection, loopback: Bool) throws GateError {
   far.close()
 }
 /// The connection was checked for one host, so only one request may go over it.
-fn forwarded(method: String, to: Web, head: String): String {
+fn forwarded(method: String, to: Url, head: String): String {
   const kept = head.split("\r\n").skip(1).filter(l => l != "" && !["connection", "proxy-connection", "keep-alive"].contains(l.before(":").trim().lower()))
   return ["${method} ${target_of(to)} HTTP/1.1"].concat(kept).concat(["Connection: close", "", ""]).join("\r\n")
 }

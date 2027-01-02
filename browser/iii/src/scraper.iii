@@ -237,7 +237,7 @@ fn is_listed(host: String, all: Set<String>): Bool {
 fn scrape_paused(p: ScrapePage, request: String, e: Json): ScrapePage {
   const url = words(e.get("request").or({}), "url")
   const kind = words(e, "resourceType")
-  const host = web_url(url).map(u => bare_host(u)).or("")
+  const host = web_url(url).map(u => u.host).or("")
   // Robots is about pages: only the documents of the main frame are asked about.
   const barred = kind == "Document" && words(e, "frameId") == p.frame && p.plan.robots.map(r => web_url(url).map(u => !hop_allowed(r, u)).or(false)).or(false)
   const stop = barred || p.plan.disable_resources && HEAVY.contains(kind) || is_listed(host, p.plan.blocked) || p.plan.block_ads && is_listed(host, AD_DOMAINS)

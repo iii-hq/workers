@@ -85,7 +85,7 @@ def before(m):
     said = m.call("configuration::register", {"id": "iii-directory", "name": "x", "description": "x", "schema": {"type": "object"}, "initial_value": m.settled})
     if "erred" in said: print("no settings:", said)
 C = {
- "iii": ["iii:http-client"], "ready": d("skills::list"), "most": 1, "vary": ["latency_ms", "plan_id", "modified_at", "created_at", "updated_at", "installed_at", "expires_at", "applied_at", "checked_at"],
+ "ready": d("skills::list"), "most": 1, "vary": ["latency_ms", "plan_id", "modified_at", "created_at", "updated_at", "installed_at", "expires_at", "applied_at", "checked_at"],
  "before": before, "known": [{"original": None, "iii": "(nothing)"}, *[{"original": f"engine::functions::info proxy: {a}Function 'nobody::here' is not registered.", "iii": f"engine::functions::info proxy: {b}Function 'nobody::here' is not registered."} for a, b in [("remote error (NOT_FOUND): ", "")]]],
  "files": {"local/own/SKILL.md": md("own", "# Own\n\nMine.", description="My own"), "skills/shared/guide.md": "# Guide\n\nFirst words.\n\nMore.\n", ".all/far/SKILL.md": md("far", "Far away."), "agents/boss.md": md("Boss", "You lead.", description="Leads", model="a/b", functions="[x::*, y::z]"), "global/aide.md": md("Aide", "You help.")},
  "cases": {

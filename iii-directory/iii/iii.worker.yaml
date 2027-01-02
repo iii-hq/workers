@@ -11,6 +11,5 @@ scripts:
   start: ./build/iii-directory
 dependencies:
   configuration: "latest"
-  http-client: "latest"
   # It runs `git clone` for `directory::skills::download_from_repo`.
   shell: "latest"

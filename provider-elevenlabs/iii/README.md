@@ -3,8 +3,8 @@
 The `provider-elevenlabs` worker written in the iii language: the same functions, requests to ElevenLabs, limits and errors as
 the Rust worker in the folder above, which stays the one that is released.
 
-It has only what is ElevenLabs' own. The key, the address and the router come through `provider-base`, and HTTP and the live
-WebSocket through `http-client`, so no other worker needs to reach the network for it.
+It has only what is ElevenLabs' own. The key, the address and the router come through `provider-base`, and so do HTTP and the live
+WebSocket, so no other worker needs to reach the network for it.
 
 ```bash
 iiic build .

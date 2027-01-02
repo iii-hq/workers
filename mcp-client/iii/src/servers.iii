@@ -187,7 +187,7 @@ fn connect_server(name: String, run: Int) throws NotUp {
   progress(name, run, AtSecret)
   const resolved = resolved_for(name, run, entry) ?> { Some(r) => r, None => throw NotUp { wait: None } }
   const live = entry.way ?> {
-    Web_ { url, headers, auth } => web_up({ name, run, key: s.key, entry, url, headers, auth, resolved })?
+    OverWeb { url, headers, auth } => web_up({ name, run, key: s.key, entry, url, headers, auth, resolved })?
     Program { command, args, env: vars, cwd } => program_up(name, run, command, args, vars, cwd, resolved)?
   }
   take_server(name, run, entry, live)?
@@ -335,7 +335,7 @@ fn transport_text(e: McpError): String = e ?> {
 /// The secret that an operator would have to change.
 fn credential_of(e: Entry): String? = e.way ?> {
   Program { command: _, args: _, env: _, cwd: _ } => None
-  Web_ { url: _, headers, auth } => auth ?> {
+  OverWeb { url: _, headers, auth } => auth ?> {
     Bearer { token } => Some(token)
     Credentials { token_url: _, client_id: _, client_secret, scope: _ } => Some(client_secret)
     _ => headers.find(h => h.value.kept).map(h => h.value.text)
@@ -600,7 +600,7 @@ fn recover(name: String, seen: String): String throws NotRecovered {
 fn reopened(s: Server, entry: Entry): String? {
   const resolved = resolved_for(s.name, s.run, entry)?
   const done = entry.way ?> {
-    Web_ { url, headers, auth } => {
+    OverWeb { url, headers, auth } => {
       const a = Attempt { name: s.name, run: s.run, key: s.key, entry, url, headers, auth, resolved }
       const token: String? = auth ?> {
         Credentials { token_url, client_id, client_secret, scope } => {

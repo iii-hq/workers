@@ -1,7 +1,7 @@
 // Who is signed in. GitHub gives a token that lasts, and for that one a bearer that lasts about 25 minutes and says which
 // address answers.
 
-import { request, Header } from http-client
+resource GitHub = web("github.com, api.github.com")
 
 const SCOPE = "provider-github-copilot"
 
@@ -63,11 +63,11 @@ fn ticket_for(s: Signed): Ticket throws NoTicket = s ?> {
 }
 fn is_fresh(t: Ticket): Bool = t.expires_at == 0 || t.expires_at > now() / 1000 + EARLY
 fn exchanged(oauth: String): Ticket throws NoTicket {
-  const said = request({ url: EXCHANGE, headers: as_github(oauth) }) ?> { Ok(s) => s, Err(e) => throw NotNow { why: "token exchange failed: ${e.message}" } }
+  const said = GitHub.fetch(EXCHANGE, headers: as_github(oauth)) ?> { Ok(s) => s, Err(e) => throw NotNow { why: "token exchange failed: ${e.message}" } }
   const code = said.status
-  if code == 401 || code == 403 { throw NotAllowed { why: "copilot token exchange rejected (http ${code}): ${said.body.take(200)}" } }
+  if code == 401 || code == 403 { throw NotAllowed { why: "copilot token exchange rejected (http ${code}): ${said.text().take(200)}" } }
   if code != 200 { throw NotNow { why: "copilot token exchange http ${code}" } }
-  const t = json_of(said.body).then(ticket_in) ?> { Some(t) => t, None => throw NotNow { why: "token exchange reply not json" } }
+  const t = json_of(said.text()).then(ticket_in) ?> { Some(t) => t, None => throw NotNow { why: "token exchange reply not json" } }
   LastTicket.set("", t)
   return t
 }
@@ -106,7 +106,7 @@ fn who_is(oauth: String): AuthState {
   const copilot = spawn looked_up("https://api.github.com/copilot_internal/user", oauth)
   return state_from(user.join(), copilot.join())
 }
-fn looked_up(url: String, oauth: String): Json = request({ url, headers: as_github(oauth), timeout_ms: LOOK_PATIENCE }) ?> { Ok(s) => if s.status == 200 { json_of(s.body).or(null) } else { null }, Err(_) => null }
+fn looked_up(url: String, oauth: String): Json = GitHub.fetch(url, headers: as_github(oauth), timeout_ms: LOOK_PATIENCE) ?> { Ok(s) => if s.status == 200 { json_of(s.text()).or(null) } else { null }, Err(_) => null }
 fn state_from(user: Json, copilot: Json): AuthState = {
   signed_in: true,
   login: [text_at(user, "login"), text_at(copilot, "login")].compact().first(),

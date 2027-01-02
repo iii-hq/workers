@@ -9,7 +9,7 @@
     "src/gate.iii": "sha256:393596dc7c3b5c10631a2e9ad2385a5874d2db824800d957a338af803eb9140d",
     "src/gate_test.iii": "sha256:18ff6c4b264b3eaa693ea99600c658890d209d74abd62ca48892a1f1023cf9cf",
     "src/rules.iii": "sha256:a137c1cebf7d22a987bd6f4b52b901b0d0ded3cdaa2b15e31922d945dc183039",
-    "src/serve.iii": "sha256:521b4d04de96ca918966214af6d216e62a3a5c42d5f347d953653bded8b0e2af",
+    "src/serve.iii": "sha256:2679d4a58c77f5c6cc3b9896a7e90383a4378006d09e9be77fbe374f09ecfe28",
     "src/session.iii": "sha256:187f94d781519a0949ef4ec2b7a8b72af8fbada37066812a9c56bd127273ff4f",
     "src/settings.iii": "sha256:d9bdbbb5ca424f05060974c646be98f269a15c0cd76ce35429efac6f2e4fa9a8",
     "src/sockets.iii": "sha256:e6f5a190dd6dd1025c1494bf003a86357abca4b012144a66270b908ab518a773"

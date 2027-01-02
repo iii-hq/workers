@@ -5,8 +5,7 @@
 // link is open is billed, silence too, so it closes with the caller: at the end of its stream, when that is given up, and
 // when nobody reads what comes out.
 
-import { live } from provider-base
-import { tell, cancel } from http-client
+import { live, tell, hang_up } from provider-base
 
 const TALKER = "gpt-live-1.2"
 const VOICE = "marin"
@@ -70,7 +69,7 @@ export fn talk(
   using o = output then o.close()
   const s = session_of({ model, voice, instructions, history: history.or([]), rate: sample_rate.or(24000) })
   const id = new_talk()
-  using socket = id then cancel(socket)
+  using line = id then hang_up(line)
   // However it ends, the caller is not heard any longer.
   using heard = spawn hear(id, input) then { Talks.delete(id); input.close(); heard.join() }
   const reason = converse(id, s, output)
@@ -118,7 +117,7 @@ fn say(id: String, what: Json): Bool = tell({ id, text: what.text() }).told
 fn goodbye(id: String, failed: String?) {
   const t = Talks.get(id).filter(t => t.closing == None && t.closed == None) ?> { Some(t) => t, None => { return } }
   Talks.set(id, Talking { ..t, closing: Some(uptime()), failed })
-  if !say(id, { type: "session.close", event_id: "close" }) { cancel(id) }
+  if !say(id, { type: "session.close", event_id: "close" }) { hang_up(id) }
 }
 const NOBODY_HEARS = "provider/cancelled: nobody hears the talk"
 fn is_late(t: Talking, start: Int): Bool = uptime() >= t.closing.map(at => at + GOODBYE).or(start + if t.began { WHOLE } else { SOON })
@@ -130,9 +129,9 @@ fn converse(id: String, s: Session, out: Sink<ToCaller>): String throws TalkErro
     p ?> {
       // Nothing that the person says leaves before they accept the session.
       Opened => { say(id, { type: "session.start", event_id: "start", session: s.start }) }
-      Text { text } => { on_message(id, json_of(text).or(null), out)? }
-      Refused { status, body } => throw refusal_of(Some(status), json_of(body).then(b => b.get("error")).or(null))
-      Quiet_ => {}
+      Words { text } => { on_message(id, json_of(text).or(null), out)? }
+      NoLine { status, body } => throw refusal_of(Some(status), json_of(body).then(b => b.get("error")).or(null))
+      Waiting => {}
       _ => break
     }
     const t = Talks.get(id).or(fresh())
