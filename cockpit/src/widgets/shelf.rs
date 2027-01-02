@@ -159,11 +159,15 @@ impl Widget {
         let mut places = self.places.clone();
         let has = |place| self.places.contains(&place);
         let drawn = has(Place::Message) || has(Place::Page);
-        let for_context = has(Place::Context) || self.no_room.is_some();
-        if !drawn && (for_context || self.dashboard.is_none()) {
+        if !drawn && (self.for_context() || self.dashboard.is_none()) {
             places.insert(0, Place::Message);
         }
         places
+    }
+
+    /// Its agent wrote it for the Context, also where it made way there.
+    fn for_context(&self) -> bool {
+        self.places.contains(&Place::Context) || self.no_room.is_some()
     }
 
     /// It is in the Context of its conversation.
@@ -174,10 +178,9 @@ impl Widget {
 
     /// Why one that its agent wrote for the Context isn't there, for the agent.
     pub fn out_of_context(&self) -> Option<&'static str> {
-        let wrote = self.places.contains(&Place::Context) || self.no_room.is_some();
         match (self.context.shown, self.no_room) {
             (Some(true), _) => None,
-            (Some(false), _) => wrote.then_some(
+            (Some(false), _) => self.for_context().then_some(
                 "the person took it out of the Context, and it stays out. Don't put another in its place.",
             ),
             (None, Some(NoRoom::Persons)) => Some(
@@ -200,7 +203,7 @@ impl Widget {
     /// It isn't in the Context by its agent's word any more.
     fn makes_way(&mut self, why: NoRoom) {
         // To an agent that never wrote it for the Context there is nothing to say.
-        self.no_room = self.places.contains(&Place::Context).then_some(why);
+        self.no_room = self.for_context().then_some(why);
         self.places.retain(|place| *place != Place::Context);
         if self.places.is_empty() {
             self.places.push(Place::Message);

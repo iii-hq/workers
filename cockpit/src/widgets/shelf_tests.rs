@@ -548,6 +548,43 @@ fn what_made_way_is_in_the_conversation_wherever_else_it_was_for() {
     }
 }
 
+/// Prevents: one that isn't in its conversation, and of which its agent is told nothing,
+/// for the person put it back and it made way again.
+#[test]
+fn what_made_way_twice_is_told_as_after_the_first_time() {
+    let (_folder, shelf) = shelf();
+    let draft = Draft {
+        places: vec![Place::Context, Place::Dashboard],
+        ..draft("s1", "one()")
+    };
+    let its = shelf.write(draft).unwrap().widget.id;
+    let kept = HashMap::from([(its.clone(), Saw::default())]);
+    shelf.keep(&kept).unwrap();
+    let told = || {
+        let its = shelf.get(&its).unwrap();
+        (its.told_places(), its.out_of_context())
+    };
+    (0..IN_CONTEXT).for_each(|_| drop(for_context(&shelf, "s1")));
+    let first = told();
+    assert_eq!(first.0, [Place::Message, Place::Dashboard]);
+    assert!(first.1.is_some());
+    put_there(&shelf, &its);
+    assert_eq!(told().1, None);
+    there(&shelf)
+        .iter()
+        .for_each(|id| drop(put_there(&shelf, id)));
+    let next = for_context(&shelf, "s1").widget.id;
+    assert_eq!(put_there(&shelf, &next), Some(its.clone()));
+    assert_eq!(told(), first);
+    // Written again for the Dashboard alone, it is for the Context no more.
+    let alone = Draft {
+        places: vec![Place::Dashboard],
+        ..again(&shelf.get(&its).unwrap(), "two()")
+    };
+    shelf.write(alone).unwrap();
+    assert_eq!(told(), (vec![Place::Dashboard], None));
+}
+
 /// Prevents: more than eight for good, of what was written before there was a most
 /// or where one that made way isn't on the disk.
 #[test]
