@@ -51,7 +51,8 @@ iii app's Chat.
   the engine closed its connection, and filled the log with warnings. A database
   now has one history write at a time, at most ten a second: the queries that
   run meanwhile are stored together by the next one. A warning about history is
-  logged at most every 30 seconds, with how many were left out.
+  logged at most every 30 seconds, and says how many entries were not recorded
+  since the last one.
 - `database::testConnection` says `tls` and not `tcp` when a MySQL server's
   certificate is refused, and `tls` with what to do when a server takes only TLS
   connections. That one was a wrong password on Postgres and a missing database

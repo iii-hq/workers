@@ -329,29 +329,28 @@ const WARN_INTERVAL: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct WarnLimit {
     last: Option<Instant>,
-    suppressed: u64,
+    count: u64,
 }
 
 impl WarnLimit {
-    /// How many were suppressed since the last line, when one may be logged.
-    fn admit(&mut self, now: Instant) -> Option<u64> {
+    /// Counts `n` more. When a line may be logged, what it stands for: these
+    /// and the ones left out since the last line.
+    fn admit(&mut self, now: Instant, n: u64) -> Option<u64> {
+        self.count += n;
         if self.last.is_some_and(|last| now - last < WARN_INTERVAL) {
-            self.suppressed += 1;
             return None;
         }
         self.last = Some(now);
-        Some(std::mem::take(&mut self.suppressed))
+        Some(std::mem::take(&mut self.count))
     }
 }
 
 static UNREADABLE: LazyLock<Mutex<WarnLimit>> = LazyLock::new(Default::default);
 static NOT_RECORDED: LazyLock<Mutex<WarnLimit>> = LazyLock::new(Default::default);
 
-fn warn_limited(limit: &Mutex<WarnLimit>, error: &str, message: &str) {
-    let admitted = limit.lock().ok().and_then(|mut l| l.admit(Instant::now()));
-    if let Some(suppressed) = admitted {
-        tracing::warn!(error, suppressed, "{message}");
-    }
+fn admitted(limit: &Mutex<WarnLimit>, n: usize) -> Option<u64> {
+    let mut limit = limit.lock().ok()?;
+    limit.admit(Instant::now(), n as u64)
 }
 
 /// Record one run, when history is on. Fire and forget: the query path only
@@ -416,7 +415,9 @@ async fn write_batch(
             Ok(items) => items,
             Err(e) => {
                 mark_reset_pending(db);
-                warn_limited(&UNREADABLE, &e, "history unreadable; next write resets it");
+                if let Some(times) = admitted(&UNREADABLE, 1) {
+                    tracing::warn!(error = %e, times, "history unreadable; next write resets it");
+                }
                 Vec::new()
             }
         }
@@ -429,7 +430,11 @@ async fn write_batch(
     trim_to_caps(&mut items, max_entries, max_bytes);
     match state_set(iii, &key, Value::Array(items)).await {
         Ok(()) => clear_reset_pending(db),
-        Err(e) => warn_limited(&NOT_RECORDED, &e, "history not recorded"),
+        Err(e) => {
+            if let Some(entries) = admitted(&NOT_RECORDED, batch.len()) {
+                tracing::warn!(error = %e, entries, "history not recorded");
+            }
+        }
     }
 }
 
@@ -700,12 +705,12 @@ mod tests {
     fn warnings_are_one_per_interval_and_say_how_many_were_left_out() {
         let start = Instant::now();
         let mut limit = WarnLimit::default();
-        assert_eq!(limit.admit(start), Some(0), "the first is logged");
+        assert_eq!(limit.admit(start, 5), Some(5), "the first is logged");
         for _ in 0..1_000 {
-            assert_eq!(limit.admit(start + WARN_INTERVAL / 2), None);
+            assert_eq!(limit.admit(start + WARN_INTERVAL / 2, 2), None);
         }
-        assert_eq!(limit.admit(start + WARN_INTERVAL), Some(1_000));
-        assert_eq!(limit.admit(start + WARN_INTERVAL), None);
+        assert_eq!(limit.admit(start + WARN_INTERVAL, 3), Some(2_003));
+        assert_eq!(limit.admit(start + WARN_INTERVAL, 1), None);
     }
 
     // Each test has its own database name: the writers are process-wide.
@@ -774,8 +779,12 @@ mod tests {
     async fn a_state_worker_that_is_down_costs_few_warnings_and_calls() {
         let log = tempfile::NamedTempFile::new().unwrap();
         let sink = Arc::new(log.reopen().unwrap());
-        let _guard =
-            tracing::subscriber::set_default(tracing_subscriber::fmt().with_writer(sink).finish());
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(sink)
+                .finish(),
+        );
         let db = "history-down-test";
         let (app, state) = recording(db, 5, true).await;
         run(&app, db, "select 0").await;
@@ -791,6 +800,10 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let log = std::fs::read_to_string(log.path()).unwrap();
         assert_eq!(log.matches("history not recorded").count(), 1);
+        assert!(
+            log.contains("entries=1"),
+            "the line counts its batch: {log}"
+        );
         assert_eq!(log.matches("history unreadable").count(), 1);
         assert_eq!(state.count("state::set"), 2);
     }
