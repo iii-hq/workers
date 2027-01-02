@@ -106,10 +106,10 @@ class Mesh:
         for k, v in more.items(): s[{"env": "environment"}.get(k, k)] = v
     def seal(self, *workers): self.sealed |= set(workers)
     def stand_in(self, name, answers, observes={}): self.without(name); self.stands[name] = answers, observes
-    def service(self, handler):
-        """Serves HTTP at `m.host`, and gives the port."""
+    def service(self, handler, host=None):
+        """Serves HTTP at `m.host`, and gives the port. `host`: for a worker that asks this machine only by 127.0.0.1, which a seal closes."""
         class Server(http.server.ThreadingHTTPServer): daemon_threads = True; request_queue_size = 256
-        s = Server((self.host, 0), handler); threading.Thread(target=s.serve_forever, daemon=True).start(); self.outside.append(s.server_address[1]); return s.server_address[1]
+        s = Server((host or self.host, 0), handler); threading.Thread(target=s.serve_forever, daemon=True).start(); self.outside.append(s.server_address[1]); return s.server_address[1]
     def run(self, command, **more):
         """A program beside the mesh, which ends with it."""
         p = subprocess.Popen(command, env=env | more, start_new_session=True, stdout=open(f"{self.root}/beside.log", "a"), stderr=subprocess.STDOUT); self.programs.append(p); return p
@@ -170,6 +170,9 @@ class Mesh:
                 if self.up.poll() is not None: break
             else: raise AssertionError("the mesh does not start: " + open(self.log).read()[-4000:])
             assert self.up.poll() is None, open(self.log).read()[-4000:]
+            for _ in range(100): # Compose waits for a worker, and not for what it serves
+                if isinstance(self.call("engine::functions::info", function_id="load::halt"), dict): break
+                time.sleep(.1)
             why = self.settled(); assert why is True, f"not ready: {why}\n{self.logs()}"; self.before(); return self
         except BaseException: self.__exit__(1); raise
     def rust(self): return not self.held and os.path.exists(f"{rust_bin}/{self.worker}")

@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "judge",
   "source": {
-    "iii.worker.yaml": "sha256:413642a05c7702c8f0e7c5e99276c77d6fa01a9f28711432b1065f057256f5ca",
+    "iii.worker.yaml": "sha256:df43e2c3f2879430542649065f2ac92f771dcb6f4aa2a79fb349563a940e8f4b",
     "src/hook.iii": "sha256:7eefc4fb15432cf13f2cb91fbca77fd949630d05294616992fc1e4ee129205cf",
     "src/hub.iii": "sha256:9c9811407776e784c91b786ad03a90eee25d904dcc49a8aff546e7afaaa483f5",
     "src/mentions.iii": "sha256:effee9647c753b5ddc9a9bf95d9c4d436776644061a959e8827aee3b6117258c",
