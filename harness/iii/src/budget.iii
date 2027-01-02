@@ -116,9 +116,11 @@ fn load_budget(scope: String, key: String): BudgetState? throws HarnessError {
   if v == null { return None }
   return v.read<BudgetState>() ?> { Some(s) => Some(s), None => throw State { why: "budget ledger parse: ${v.misread<BudgetState>().or("unreadable")}" } }
 }
+/// A limit as it is stored: null says that there is none.
+fn stored_limit(n: Int?): Json = n ?> { Some(x) => x, None => null }
 fn save_budget(scope: String, s: BudgetState) throws HarnessError {
   const kept: Json = s
-  state_set(scope, s.root_session_id, kept.over({ max_total_tokens: s.max_total_tokens.map(n => Json::from(n)).or(null), max_cost_microusd: s.max_cost_microusd.map(n => Json::from(n)).or(null) }))
+  state_set(scope, s.root_session_id, kept.over({ max_total_tokens: stored_limit(s.max_total_tokens), max_cost_microusd: stored_limit(s.max_cost_microusd) }))
 }
 fn missing_budget(key: String): HarnessError = State { why: "shared budget ledger ${key} is missing" }
 /// Makes the ledger, or checks that the one there has the same limits.
