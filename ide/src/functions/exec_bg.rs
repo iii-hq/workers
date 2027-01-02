@@ -6,15 +6,20 @@ use crate::background::{self, Background, Owner, StreamWriter};
 use crate::calls::{CallFwd, IiiCallFwd};
 use crate::config::ShellConfig;
 use crate::exec::error::ExecError;
-use crate::exec::host::{build_command, parse_argv};
-use crate::exec::policy::{ExecOverrides, build_overrides, scope_root_for_target};
+use crate::exec::host::{parse_argv, start};
+use crate::exec::policy::{ExecOverrides, overrides_by};
 use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
+use crate::exec::within::within;
 use crate::functions::types::{ExecBgRequest, ExecBgResponse};
 use crate::jobs::{self, JobHandle, JobRecord, JobStatus, StoppedBy};
 use crate::target::Target;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
+
+/// How long a look at the folder of a host job, and then its start, may take. The
+/// call answers at once and has no limit of its own.
+const START_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long a host job outlives its command, and then a kill, while something
 /// still holds its output. A process-group kill closes the pipes at once; this
@@ -98,20 +103,11 @@ pub async fn handle(
     // gating). exec_bg returns its spawn-time failures as plain strings (its
     // documented contract), so we stringify the S-code into the message — the
     // agent still sees the code (e.g. "S215") and the self-correcting text.
-    // `scope_root` only scopes the host working directory: drop it for a sandbox
-    // target so the harness-injected session dir does not surface as a host cwd
-    // override and trip the host-only rejection below (see `scope_root_for_target`).
-    let scope_root =
-        scope_root_for_target(&req.target, crate::fs::scope_anchor(req.fs_scope.as_ref()));
-    let mut overrides = build_overrides(
-        req.cwd.as_deref(),
-        req.env.as_ref(),
-        scope_root,
-        crate::fs::scope_grants(req.fs_scope.as_ref()),
-        crate::fs::scope_boundary(req.fs_scope.as_ref()),
-        &cfg,
-    )
-    .map_err(|e| format!("{}: {}", e.code, e.message))?;
+    let deadline = Instant::now() + START_LIMIT;
+    let (cwd, env, scope) = (req.cwd.take(), req.env.take(), req.fs_scope.take());
+    let mut overrides = overrides_by(deadline, &req.target, cwd, env, scope, &cfg)
+        .await
+        .map_err(|e| format!("{}: {}", e.code, e.message))?;
     let owner = owner_of(&mut req);
     // stdin needs no gating (opaque input bytes); host-only via is_empty().
     overrides.stdin = req.stdin;
@@ -176,14 +172,17 @@ pub(crate) async fn spawn_host_job(
 ) -> Result<ExecBgResponse, String> {
     let chosen = job_id.is_some();
     let id = resolve_job_id(job_id)?;
-    let mut cmd = build_command(&argv, &cfg, &overrides)?;
     // Without one of its own it starts in the worker's.
-    let cwd = match cmd.as_std().get_current_dir() {
-        Some(dir) => Some(dir.to_path_buf()),
-        None => std::env::current_dir().ok(),
+    let dir = overrides.cwd.clone().or(cfg.working_dir.clone());
+    let cwd = match dir.or_else(|| std::env::current_dir().ok()) {
+        // Where a link leads now, not later.
+        Some(dir) => {
+            let what = format!("folder {}", dir.display());
+            let real = move || dir.canonicalize().unwrap_or(dir);
+            Some(within(Instant::now() + START_LIMIT, what, (), real).await?)
+        }
+        None => None,
     };
-    // Where a link leads now, not later.
-    let cwd = cwd.map(|dir| dir.canonicalize().unwrap_or(dir));
     let record = JobRecord {
         id: id.clone(),
         argv: argv.clone(),
@@ -199,9 +198,11 @@ pub(crate) async fn spawn_host_job(
     };
     let background = background_of(owner, chosen, &record);
     // Reserve before spawning: a rejected duplicate must never execute the
-    // command, even briefly. The registry lock covers check, spawn and insert.
-    let (_, running_guard) = jobs::try_create(&id, cfg.max_concurrent_jobs, || {
-        let mut child = cmd.spawn().map_err(|e| format!("spawn: {e}"))?;
+    // command, even briefly. The registry lock covers check, spawn and insert, so
+    // every other job waits for a spawn that stands still, until its limit.
+    let (_, running_guard) = jobs::try_create(&id, cfg.max_concurrent_jobs, async {
+        let deadline = Instant::now() + START_LIMIT;
+        let mut child = start(&argv, &cfg, &overrides, deadline).await?;
         crate::exec::host::pump_stdin(&mut child, &overrides.stdin);
         let host_pid = child.id();
         Ok(JobHandle {

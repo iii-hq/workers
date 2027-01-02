@@ -508,6 +508,14 @@
   longer answers, kept the call open for good. It now returns
   `timed_out: true` after about 5 s, and says so in `stderr` when the command
   itself is the process that still runs.
+- **A folder on a drive that no longer answers doesn't hold a command's call
+  open.** `shell::exec` looked at the folder and started the command in it
+  without a limit, so the call never returned. Each of the two now gets the
+  call's `timeout_ms`, at least 1 s, and then the call fails with `S216` and
+  names the folder. A command whose folder answers later doesn't run then.
+  `shell::exec_bg` gives each 10 s: a start that stood still also held up every
+  other call about jobs. Once a folder has not answered for 30 s, more calls for
+  it fail at once until it does.
 - **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
   `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
   it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the

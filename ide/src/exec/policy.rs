@@ -25,9 +25,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 use crate::config::ShellConfig;
 use crate::exec::error::ExecError;
+use crate::exec::within::within;
+use crate::fs::FsScope;
 use crate::target::Target;
 
 /// Environment keys that an agent may NEVER set per-call — unconditionally,
@@ -455,6 +459,40 @@ pub fn build_overrides(
         stdin: None,
         write_roots,
     })
+}
+
+/// [`build_overrides`] for a call on `target`, by `deadline`: its folder can be
+/// on a drive that no longer answers, and then a look at it never ends.
+///
+/// `scope` only scopes the host working directory: its root is dropped for a
+/// sandbox target (see [`scope_root_for_target`]).
+pub(crate) async fn overrides_by(
+    deadline: Instant,
+    target: &Target,
+    cwd: Option<String>,
+    env: Option<BTreeMap<String, String>>,
+    scope: Option<FsScope>,
+    cfg: &Arc<ShellConfig>,
+) -> Result<ExecOverrides, ExecError> {
+    let root = scope_root_for_target(target, crate::fs::scope_anchor(scope.as_ref()));
+    let root = root.map(str::to_string);
+    let what = match (&root, &cwd) {
+        (Some(root), Some(cwd)) => format!("folder {}", Path::new(root).join(cwd).display()),
+        (Some(folder), None) | (None, Some(folder)) => format!("folder {folder}"),
+        (None, None) => "the folders commands may run in".to_string(),
+    };
+    let (cfg, uses) = (cfg.clone(), scope.clone());
+    let checked = within(deadline, what, uses, move || {
+        build_overrides(
+            cwd.as_deref(),
+            env.as_ref(),
+            root.as_deref(),
+            crate::fs::scope_grants(scope.as_ref()),
+            crate::fs::scope_boundary(scope.as_ref()),
+            &cfg,
+        )
+    });
+    checked.await.map_err(|e| ExecError::new("S216", e))?
 }
 
 /// The `scope_root` that actually applies to a given exec `target`.

@@ -282,18 +282,18 @@ pub async fn try_reserve_and_insert(
     Ok(insert_reserved(&mut guard, handle))
 }
 
-/// Check ID and capacity before starting a host process. The synchronous
-/// factory runs under the registry lock, so another caller cannot reserve
-/// the same ID between the check and insertion. A spawn error inserts
-/// nothing and leaves the running gauge unchanged.
+/// Check ID and capacity before starting a host process. `create` runs under
+/// the registry lock, so another caller cannot reserve the same ID between the
+/// check and insertion. A spawn error inserts nothing and leaves the running
+/// gauge unchanged.
 pub(crate) async fn try_create(
     id: &str,
     max: usize,
-    create: impl FnOnce() -> Result<JobHandle, String>,
+    create: impl Future<Output = Result<JobHandle, String>>,
 ) -> Result<(String, RunningJobGuard), String> {
     let mut guard = JOBS.map.lock().await;
     check_available(&guard, id, max)?;
-    let handle = create()?;
+    let handle = create.await?;
     debug_assert_eq!(handle.record.id, id);
     Ok(insert_reserved(&mut guard, handle))
 }

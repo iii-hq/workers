@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use crate::config::ShellConfig;
 use crate::exec::policy::ExecOverrides;
+use crate::exec::within::{deadline_of, within};
 use crate::exec::{ExecCallResult, ExecOutcome, backend::ExecBackend, error::ExecError};
 use crate::quiet_git;
 
@@ -157,6 +158,62 @@ pub fn build_command(
         crate::exec::confine::apply(&mut cmd, roots)?;
     }
     Ok(cmd)
+}
+
+/// Start the command by `deadline`, or not at all. Its folder or its program
+/// can be on a drive that no longer answers, and then starting it never ends.
+pub(crate) async fn start(
+    argv: &[String],
+    cfg: &ShellConfig,
+    overrides: &ExecOverrides,
+    deadline: Instant,
+) -> Result<Child, String> {
+    // Name the program: a bare "spawn: No such file or directory" hides
+    // WHAT was missing (verify-wake-fix-3: a reviewer probing `python`).
+    let program = argv.first().cloned().unwrap_or("<empty argv>".into());
+    let folder = overrides.cwd.as_ref().or(cfg.working_dir.as_ref());
+    let what = match folder {
+        Some(folder) => format!("starting {program:?} in {}", folder.display()),
+        None => format!("starting {program:?}"),
+    };
+    let (argv, cfg, overrides) = (argv.to_vec(), cfg.clone(), overrides.clone());
+    let uses = overrides.write_roots.clone();
+    let started = within(deadline, what, uses, move || {
+        let cmd = build_command(&argv, &cfg, &overrides)?;
+        spawn_before(cmd, deadline).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!("spawn {program:?}: {e} — program not found; is it installed and on PATH?")
+            } else {
+                format!("spawn {program:?}: {e}")
+            }
+        })
+    });
+    started.await?
+}
+
+/// Spawn `cmd`. When its folder answers only after `deadline`, nobody waits for
+/// it any more, and it doesn't run then. When its program does, it is killed as
+/// it starts.
+fn spawn_before(mut cmd: Command, deadline: Instant) -> std::io::Result<Child> {
+    #[cfg(unix)]
+    // SAFETY: the hook runs in the forked child, in its folder already, before
+    // exec. It only reads the clock, which is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            if Instant::now() < deadline {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT))
+            }
+        });
+    }
+    let child = cmd.spawn()?;
+    if Instant::now() >= deadline {
+        // Dropping the child would kill it alone.
+        kill_process_group(child.id());
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    Ok(child)
 }
 
 /// SIGKILL an entire process group by its leader pid. The caller MUST still own
@@ -435,7 +492,7 @@ pub(crate) fn stop_signal(_pid: u32) -> Option<i32> {
 /// with writing stdout cannot deadlock against our stdout/stderr drains
 /// (each side would otherwise block on a full pipe). Best-effort: a child that
 /// exited before consuming its input just makes the write fail, which we ignore.
-pub(crate) fn pump_stdin(child: &mut tokio::process::Child, stdin: &Option<String>) {
+pub(crate) fn pump_stdin(child: &mut Child, stdin: &Option<String>) {
     if let Some(data) = stdin
         && let Some(mut sin) = child.stdin.take()
     {
@@ -495,18 +552,8 @@ async fn run_with_idle(
     overrides: &ExecOverrides,
     idle: Duration,
 ) -> Result<ExecOutcome, String> {
-    let started = std::time::Instant::now();
-    let mut cmd = build_command(argv, cfg, overrides)?;
-    let mut child = cmd.spawn().map_err(|e| {
-        // Name the program: a bare "spawn: No such file or directory" hides
-        // WHAT was missing (verify-wake-fix-3: a reviewer probing `python`).
-        let program = argv.first().map(String::as_str).unwrap_or("<empty argv>");
-        if e.kind() == std::io::ErrorKind::NotFound {
-            format!("spawn {program:?}: {e} — program not found; is it installed and on PATH?")
-        } else {
-            format!("spawn {program:?}: {e}")
-        }
-    })?;
+    let started = Instant::now();
+    let mut child = start(argv, cfg, overrides, deadline_of(timeout_ms)).await?;
     pump_stdin(&mut child, &overrides.stdin);
 
     let stdout_reader = child.stdout.take().ok_or("no stdout pipe")?;
@@ -517,7 +564,7 @@ async fn run_with_idle(
 
     // Dropping `exited_tx` tells the readers the direct child is gone.
     let (exited_tx, exited) = tokio::sync::watch::channel(());
-    let deadline = tokio::time::Instant::from_std(started) + timeout;
+    let deadline = tokio::time::Instant::now() + timeout;
     let stdout_task = tokio::spawn(read_bounded(
         stdout_reader,
         limit,
@@ -853,6 +900,35 @@ mod tests {
         // It ended at the kill: nobody waited out the grace, nor says so.
         assert_eq!(out.stderr, "");
         assert!(out.duration_ms < 5_000, "{} ms", out.duration_ms);
+    }
+
+    /// Its drive answers after the deadline (here a hook that waits): by then
+    /// nobody waits for the command, so it does not run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_could_only_start_late_does_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let spawn = |within_ms: u64| {
+            let mut cmd = Command::new("touch");
+            cmd.arg(&ran);
+            // SAFETY: sleeping is async-signal-safe.
+            unsafe {
+                cmd.pre_exec(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    Ok(())
+                });
+            }
+            spawn_before(cmd, Instant::now() + Duration::from_millis(within_ms))
+        };
+
+        let error = spawn(100).unwrap_err();
+        // The hook's own error: the program was never reached.
+        assert_eq!(error.raw_os_error(), Some(libc::ETIMEDOUT));
+        assert!(!ran.exists());
+
+        assert!(spawn(60_000).unwrap().wait().await.unwrap().success());
+        assert!(ran.exists());
     }
 
     /// No test can make a process that survives SIGKILL, so this stands for
