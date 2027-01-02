@@ -348,6 +348,9 @@ rules:
   # Re-runs a failed turn on another Claude Code account: the person's
   # call from the limit card (chat-projects phase 4).
   - '!harness::retry'
+  # What a chat does at its usage limit (wait, or not) is the person's call;
+  # the change event is delivered by iii.
+  - '!harness::usage-limits::*'
   - '!harness::compact'
   - '!harness::run'
   - '!harness::turn'
