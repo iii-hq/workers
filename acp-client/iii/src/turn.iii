@@ -46,6 +46,7 @@ type Turn = {
   idle_ms: Int,
   /// How many sign-ins the agent had when the process of this turn started.
   sign_ins: Int,
+  pictures: Pictures,
 }
 
 /// The process is back where others find it before the report goes out, so that the next turn has it.
@@ -70,7 +71,7 @@ fn turn_alone(e: Entry, req: TurnAsked, row: ChatRow): Json? {
   Lives.get(session).filter(l => l.key != e.key) ?> { Some(l) => stop_live(l), None => {} }
   let t: Turn = {
     e, req, row, m: mapper(req.turn_id), w: writer(session, req.turn_id, harness_id(e)), context: None, last_progress: None, stale: false, requests: 0, unshown: 0,
-    question: None, cancelling: false, held_notice: None, early: None, said_before: 0, placed: nowhere(), fallback: None, failure: None, idle_ms: settings_now().turn_idle_ms, sign_ins: sign_ins_of(e.key),
+    question: None, cancelling: false, held_notice: None, early: None, said_before: 0, placed: nowhere(), fallback: None, failure: None, idle_ms: settings_now().turn_idle_ms, sign_ins: sign_ins_of(e.key), pictures: no_pictures_yet(),
   }
   let live = Lives.get(session)
   let error: FailureSaid? = None
@@ -86,6 +87,7 @@ fn turn_alone(e: Entry, req: TurnAsked, row: ChatRow): Json? {
   for ev in Events.get(event_key(session, req.turn_id)).or([]) { refuse_event(ev); if ev == TurnIsStale { go_stale(mut t) } }
   Events.delete(event_key(session, req.turn_id))
   const report = end_turn(mut t, stop, error)
+  drop_pictures(session, t.pictures.ids.filter(i => !t.m.shown.contains(i))) with { wait: false }
   settle_task(session, req.turn_id, report, t.m.reply)
   Convs.get(session).filter(c => c.turn_id == Some(req.turn_id)) ?> { Some(c) => Convs.set(session, { ..c, running: false }), None => {} }
   live ?> { Some(l) => { if Lines.get(l.line) != None { park(l, t.m) } }, None => {} }

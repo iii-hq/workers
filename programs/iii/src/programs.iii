@@ -211,7 +211,7 @@ export fn run(
   const errors = v.text_at("stderr").or("")
   const is_there = is_plain(a) || errors.starts_with(HERE)
   if !is_there && ending.code == Some(127) { throw NotFound { why: "no program `${program}`" } }
-  return { well: ending.code == Some(0), code: ending.code, how: how_of(ending), timed_out: v.bool_at("timed_out").or(false), output: v.text_at("stdout").or(""), errors: if is_plain(a) { errors } else { errors.after("${HERE}\n") } }
+  return { well: ending.code == Some(0), code: ending.code, how: how_of(ending), timed_out: v.bool_at("timed_out").or(false), cut: v.bool_at("stdout_truncated").or(false), output: v.text_at("stdout").or(""), errors: if is_plain(a) { errors } else { errors.after("${HERE}\n") } }
 }
 type Ran = {
   /// Whether it ended by itself, with 0.
@@ -219,6 +219,8 @@ type Ran = {
   code: Int?,
   how: String,
   timed_out: Bool,
+  /// It wrote more output than an answer holds, 1 MiB mostly: `open` gives all of it.
+  cut: Bool,
   output: String,
   errors: String,
 }

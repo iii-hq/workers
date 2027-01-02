@@ -289,7 +289,9 @@ fn dispatch(mut t: Turn, mut l: Live, m: Inbound) {
     "config_option_update" | "current_mode_update" | "available_commands_update" => options_moved(mut l, u, true)
     "session_info_update" => pass_name(t.req.session_id, u)
     _ => {
-      if has_call(l.between, u) { put(mut l.writer, mapped(mut l.between, u)) } else { write_all(mut t, mapped(mut t.m, u)) }
+      if has_call(l.between, u) { put(mut l.writer, mapped(mut l.between, u)) } else if has_pictures(u) && !is_settled(t.m, u) {
+        with_pictures(mut t, u) ?> { Ok(p) => write_all(mut t, mapped(mut t.m, p, true)), Err(_) => write_all(mut t, mapped(mut t.m, u)) }
+      } else { write_all(mut t, mapped(mut t.m, u)) }
     }
   }
 }

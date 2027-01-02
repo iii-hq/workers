@@ -1,5 +1,6 @@
 // What an agent says in a turn, as the writes that the harness expects, in the order in which they must land: a call, then its
-// result, then what the agent says next. No picture of an agent is written here: each is a line that names it.
+// result, then what the agent says next. A picture is written only from an update
+// that `with_pictures` made, whatever keys the agent puts on one. Elsewhere it is a line that names it.
 
 const MAX_RESULT_BYTES = 262144
 const TRUNCATED = "\n… [truncated]"
@@ -67,27 +68,32 @@ type Mapper = {
   held: Held[],
   notices: Int,
   compactions: Map<String, Compaction>,
+  /// The pictures that a message or a result shows.
+  shown: String[],
 }
-fn mapper(turn_id: String): Mapper = { turn_id, n: 0, open: None, calls: [], plan: None, reply: "", reply_n: 0, held: [], notices: 0, compactions: map() }
+fn mapper(turn_id: String): Mapper = { turn_id, n: 0, open: None, calls: [], plan: None, reply: "", reply_n: 0, held: [], notices: 0, compactions: map(), shown: [] }
 
 fn text_block(t: String): Json {
   const j: Json = { type: "text", text: t }
   return j
 }
 fn has_call(m: Mapper, u: Json): Bool = u.text_at("toolCallId") ?> { Some(id) => m.calls.any(c => c.id == id), None => false }
+/// Whether it is about a call that has its result.
+fn is_settled(m: Mapper, u: Json): Bool = (u.text_at("sessionUpdate") ?> { Some("tool_call") | Some("tool_call_update") => true, _ => false }) && m.calls.any(c => c.done && Some(c.id) == u.text_at("toolCallId"))
 fn has_running(m: Mapper): Bool = m.calls.any(c => !c.done)
 /// How many notices the agent itself caused: only when that grows did it say something.
 fn said(m: Mapper): Int = m.notices + m.compactions.values().filter(c => c.written).len()
 
-/// One update, as the agent sent it. Kinds that are no transcript write nothing.
-fn mapped(mut m: Mapper, u: Json): Write[] = u.text_at("sessionUpdate").or("") ?> {
+/// One update, as the agent sent it, or `prepared` by `with_pictures`. Kinds that are no transcript write nothing.
+fn mapped(mut m: Mapper, u: Json, prepared: Bool = false): Write[] = u.text_at("sessionUpdate").or("") ?> {
   "agent_message_chunk" => {
     const c = u.get("content").or(null)
+    if prepared && is(c, "type", "image") { return picture_chunk(mut m, c) }
     const line = if is(c, "type", "text") { c.text_at("text") } else { unresolved(c) }
     line ?> { Some(t) => chunk(mut m, t, "text"), None => [] }
   }
   "agent_thought_chunk" => u.get("content").or(null).text_at("text") ?> { Some(t) => chunk(mut m, t, "thinking"), None => [] }
-  "tool_call" | "tool_call_update" => tool_call(mut m, u)
+  "tool_call" | "tool_call_update" => tool_call(mut m, u, prepared)
   "plan" => plan(mut m, u)
   "notice" => agent_notice(mut m, u)
   "compaction_update" => compaction(mut m, u)
@@ -95,16 +101,13 @@ fn mapped(mut m: Mapper, u: Json): Write[] = u.text_at("sessionUpdate").or("") ?
 }
 /// The line in place of something that is no text.
 fn unresolved(c: Json): String? = c.text_at("type").or("") ?> {
-  "image" => {
-    const uri = c.text_at("uri").or("")
-    Some(not_shown(if base_name(uri) != "" { base_name(uri) } else { filled(c, "mimeType").or("image") }))
-  }
+  "image" => Some(not_shown(image_name(c)))
   "resource" => {
     const r = c.get("resource").or(null)
     const mime = r.text_at("mimeType").or("")
     const uri = r.text_at("uri").or("")
-    const picture = mime.starts_with("image/") || mime == "" && uri.lower().matches("\\.(png|jpe?g|gif|webp)$")
-    if r.text_at("blob") != None && picture { Some(not_shown(if base_name(uri) != "" { base_name(uri) } else { mime })) } else { None }
+    const picture = mime.starts_with("image/") || mime == "" && kind_of_name(uri) != None
+    if r.text_at("blob") != None && picture { Some(not_shown(file_of(uri).or(mime))) } else { None }
   }
   "resource_link" => Some(markdown_link(c.text_at("name").or(""), c.text_at("uri").or("")))
   _ => None
@@ -131,20 +134,27 @@ fn chunk(mut m: Mapper, t: String, kind: String): Write[] {
   }
   return out
 }
+fn picture_chunk(mut m: Mapper, block: Json): Write[] {
+  // One that is kept nowhere goes with its bytes each time.
+  if block.text_at("attachment_id") == None && weight([block]) + m.open.map(o => weight(light(o.blocks))).or(0) > MOST_INLINE { return chunk(mut m, not_shown(block.text_at("mime").or("image")), "text") }
+  const before = if open_calls(m) { close_reply(mut m, STOP_CALLS) } else { [] }
+  m.shown = m.shown.concat(kept_ids([block]))
+  return before.concat([edit(mut m, m.open.map(o => o.blocks).or([]).concat([block]), None)])
+}
 /// The open message takes these blocks, and one more call. Opens one first when none is.
 fn edit(mut m: Mapper, blocks: Json[], call_id: String?): Write {
   const before = m.open
   if before == None { m.n += 1 }
   const old = before.or({ entry_id: "e_${m.turn_id}_${m.n}_assistant", blocks: [], calls: [] })
   m.open = Some({ ..old, blocks, calls: call_id ?> { Some(c) => old.calls.concat([c]), None => old.calls } })
-  return if before == None { OpenReply { entry_id: old.entry_id, content: blocks } } else { Streamed { entry_id: old.entry_id, content: blocks } }
+  return if before == None { OpenReply { entry_id: old.entry_id, content: light(blocks) } } else { Streamed { entry_id: old.entry_id, content: light(blocks) } }
 }
 /// Closes the open message. One with a call that runs is kept, as that block can still change.
 fn close_reply(mut m: Mapper, stop: String): Write[] {
   const o = m.open ?> { Some(o) => o, None => { return [] } }
   m.open = None
   if o.calls.any(id => m.calls.any(c => c.id == id && !c.done)) { m.held = m.held.concat([{ message: o, stop }]) }
-  return [CloseReply { entry_id: o.entry_id, content: o.blocks, stop }]
+  return [CloseReply { entry_id: o.entry_id, content: whole(o.blocks), stop }]
 }
 /// Between turns, or before the person's words: the open message ends, and its calls go on.
 fn close_open(mut m: Mapper): Write[] = close_reply(mut m, if open_calls(m) { STOP_CALLS } else { STOP_END })
@@ -187,12 +197,12 @@ fn rewrite_call(mut m: Mapper, id: String, function_id: String?, arguments: Map<
   const blocks = h.message.blocks.map(b => if is_call(b, id) { block } else { b })
   const entry = h.message.entry_id
   m.held = m.held.map(x => if x.message.entry_id == entry { Held { ..x, message: { ..x.message, blocks } } } else { x })
-  return [Rewritten { entry_id: entry, content: blocks, stop: h.stop }]
+  return [Rewritten { entry_id: entry, content: whole(blocks), stop: h.stop }]
 }
 
 /// `tool_call` and `tool_call_update` alike: an id that is new is a new call, a known one is merged, and a last status adds the
 /// result. What comes while it runs goes in its `progress` argument, so that the card shows it.
-fn tool_call(mut m: Mapper, u: Json): Write[] {
+fn tool_call(mut m: Mapper, u: Json, prepared: Bool): Write[] {
   const id = u.text_at("toolCallId") ?> { Some(i) => i, None => { return [] } }
   const known = m.calls.find(c => c.id == id)
   let out: Write[] = []
@@ -213,7 +223,7 @@ fn tool_call(mut m: Mapper, u: Json): Write[] {
     out = rewrite_call(mut m, id, function_id, arguments)
   }
   let c = m.calls.find(c => c.id == id) ?> { Some(c) => c, None => { return out } }
-  const given = present(u, "content").map(v => no_pictures(v))
+  const given = present(u, "content").map(v => if prepared { v } else { no_pictures(v) })
   if !c.done { given ?> { Some(v) => { c.content = Some(v) }, None => {} }; present(u, "rawOutput") ?> { Some(v) => { c.raw_output = Some(v) }, None => {} } }
   const meta = u.get("_meta").or(null)
   const data = meta.get("terminal_output").or(null).text_at("data")
@@ -228,10 +238,16 @@ fn tool_call(mut m: Mapper, u: Json): Write[] {
   if c.done && c.exited { c.terminal = None }
   const status = u.text_at("status").or("")
   const ends = !c.done && ["completed", "failed"].contains(status)
-  if ends { c.fallback = !has_text(c.content) && c.terminal.map(t => shown(t)).or("") == "" }
+  const images = c.content.map(v => v.items()).or([]).filter(i => is_image_item(i)).map(i => i.get("content").or(null))
+  if ends { c.fallback = images.is_empty() && !has_text(c.content) && c.terminal.map(t => shown(t)).or("") == "" }
   const now_ = c
   m.calls = m.calls.map(x => if x.id == id { now_ } else { x })
-  if ends { return out.concat(add_result(mut m, id, [text_block(capped_text(result_text(now_)))], null, status == "failed")) }
+  if ends {
+    const text = result_text(now_, images.map(i => i.text_at("data")).compact().filter(d => d != ""))
+    const content = whole((if text == None && !images.is_empty() { [] } else { [text_block(capped_text(text.or("(no output)")))] }).concat(images))
+    m.shown = m.shown.concat(kept_ids(content))
+    return out.concat(add_result(mut m, id, content, null, status == "failed"))
+  }
   if now_.done { return out }
   // Content without text must not blank the output that shows already.
   const progress = if lines.map(l => any_text(l)).or(false) { lines.map(l => l.join("\n")) } else if now_.terminal != None && (data != None || lines != None) && !has_text(now_.content) { now_.terminal.map(t => shown(t)) } else { lines.map(l => l.join("\n")) }
@@ -248,13 +264,13 @@ fn no_pictures(content: Json): Json {
 }
 fn no_picture(i: Json): Json {
   const c = i.get("content").or(null)
-  return if is(i, "type", "content") && is(c, "type", "image") { i.and("content", text_block(unresolved(c).or(""))) } else { i }
+  return if is_image_item(i) { i.and("content", text_block(unresolved(c).or(""))) } else { i }
 }
-fn result_text(c: AgentCall): String {
+fn result_text(c: AgentCall, pictures: String[]): String? {
   const lines = c.content.map(v => content_lines(v)).or([])
   const terminal = c.terminal.map(t => shown(t)).filter(t => t != "")
-  if !lines.is_empty() && (terminal == None || any_text(lines)) { return lines.join("\n") }
-  return terminal ?> { Some(t) => t, None => c.raw_output.map(r => r.text()).or("(no output)") }
+  if !lines.is_empty() && (terminal == None || any_text(lines)) { return Some(lines.join("\n")) }
+  return terminal ?> { Some(t) => Some(t), None => c.raw_output.map(r => blanked(r, pictures, false).text()) }
 }
 fn has_text(content: Json?): Bool = content.map(c => any_text(content_lines(c))).or(false)
 fn any_text(lines: String[]): Bool = lines.any(l => l.trim() != "")

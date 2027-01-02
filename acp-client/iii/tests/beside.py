@@ -55,6 +55,19 @@ case("not signed in", "x", {"answers": {"session/new": {"error": {"code": -32000
 case("a list of agents", "y", {"prompts": [{"updates": [msg("ok")]}]}, {"sleep": 6000}, ["acp-client::agents::list", {}], ["acp-client::agents::check", {"agent": "y"}], ["acp-y::harness::turn", {"session_id": "y"}], ["acp-y::harness::describe", {"a": 1}])
 case("pieces in between", "z", {"prompts": [{"updates": [msg("ok")], "later": [msg("and more")], "later_delay_ms": 300}]}, turn("z"), is_over("z"), {"sleep": 1500}, turn("z", 2), is_over("z", 2))
 
+# Pictures: in a message, behind a link, and from a tool. `GIF` is one whose bytes are text, so that a file can hold it.
+import base64
+PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01").decode(); GIF = "GIF89a and more"
+def says_it(**content): return {"sessionUpdate": "agent_message_chunk", "content": content}
+def image(data=PNG, **more): return {"type": "image", "mimeType": "image/png", "data": data, **more}
+def shows(path, name, **more): return says_it(type="resource_link", uri=f"file://HERE/home/pics/{path}", name=name, **more)
+def of_tool(*items, status="in_progress", **more): return update("c1", status=status, content=[{"type": "content", "content": i} for i in items], **more)
+files |= {"pics/a b.gif": GIF, "pics/snap": GIF, "pics/big.gif": "GIF89a" + "x" * 11534336, "pics/some.gif": "GIF89a" + "x" * 1500000, "pics/notes.txt": "hello", "pics/fake.gif": "a text", "pics/key": "a key"}
+one("pictures", "pa", [msg("Before "), says_it(**image()), msg("after"), says_it(type="resource", resource={"uri": "file:///x/shot.png", "mimeType": "image/png", "blob": PNG}), says_it(type="resource", resource={"uri": "file:///x.md", "mimeType": "text/markdown", "text": "# x"}), says_it(**image(base64.b64encode(b"<svg/>").decode(), mimeType="image/svg+xml")), says_it(type="image", mime="image/png", data="PHN2Zy8+"), says_it(type="image", data=PNG), msg("end")])
+one("links to pictures", "pb", [shows("a%20b.gif", "a b"), shows("snap", "snap"), shows("big.gif", "big"), shows("notes.txt", "notes [1]"), shows("fake.gif", "fake"), shows("key", "key", mimeType="image/png"), shows("none.gif", "none"), says_it(type="resource_link", uri="https://example.test/a (1).png", name=""), says_it(type="image", data="", uri="file://HERE/home/pics/snap"), says_it(type="image", mimeType="image/png", data="", uri="HERE/home/pics/key"), shows("notes.txt", "n", mimeType="image/png")])
+one("a large picture", "pc", [shows("some.gif", "some")])
+one("pictures of a tool", "pd", [called("c1", "Screenshot", "other"), of_tool(image()), of_tool({"type": "text", "text": "Two"}, image(), image("nothing", mimeType="image/bmp"), status="completed", rawOutput=[{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}}]), of_tool(image()), called("c2", "Read", "read"), update("c2", status="completed", content=[{"type": "content", "content": image()}], rawOutput={"image": {"type": "image", "data": PNG}, "b": PNG, "c": 1}), called("c3", "Read", "read"), update("c3", status="completed", content=[{"type": "content", "content": image()}])])
+
 # Signing in. The account is a file that the fake agent makes, or the command in a terminal.
 DEVICE = {"id": "device", "name": "Device code", "description": "Open a page"}
 def link(url, message="Sign in and enter this code: ABCD-EFGH"): return {"method": "elicitation/create", "params": {"mode": "url", "elicitationId": "e1", "requestId": 2, "url": url, "message": message}}

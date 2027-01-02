@@ -1,0 +1,222 @@
+// The pictures that an agent shows: in its message, behind a link to a file of this machine, or in what a tool gave back. Each is kept
+// by the session manager and written where it came. One that cannot be shown is a line that names it, and any other link stays one.
+//
+// A file is a picture only when its own bytes are one. Its name, and the type that the agent gives it, never make it one: with them an
+// agent could show any file that it can name, and nobody would be asked.
+
+/// What the apps attach at most.
+const MOST_PICTURE = 11534336
+const PUT_MS = 30000
+/// What one written message holds with the bytes of its pictures. The write and the event that follows it are one frame each.
+const MOST_INLINE = 12582912
+
+type Pictures = {
+  count: Int,
+  /// What the session manager keeps for this turn.
+  ids: String[],
+}
+fn no_pictures_yet(): Pictures = { count: 0, ids: [] }
+/// `kind`: the ending of its file, such as `png`.
+type Picture = { kind: String, data: String }
+enum LocalFile { IsPicture { picture: Picture }, IsTooBig, IsOther }
+
+/// The kind of a picture that the apps draw, by its first bytes in hex.
+fn kind_by(start: String): String? = opens_as(start) ?> {
+  Some(k) => Some(k)
+  None => if start.matches("^.{8}66747970(68656963|68656978|68657663|68657678|6865696d|68656973|6d696631|6d736631)") { Some("heic") } else { None }
+}
+fn kind_of_type(mime: String): String? = Some(ending_for(mime)).filter(k => k != "bin")
+fn kind_of_name(name: String): String? = ending_of(name).or("") ?> { "png" => Some("png"), "jpg" | "jpeg" => Some("jpg"), "gif" => Some("gif"), "webp" => Some("webp"), "heic" | "heif" => Some("heic"), _ => None }
+fn type_of_kind(kind: String): String = if kind == "jpg" { "image/jpeg" } else { "image/${kind}" }
+
+fn is_image_item(i: Json): Bool = is(i, "type", "content") && is(i.get("content").or(null), "type", "image")
+/// Whether there is something in an update to look at here.
+fn has_pictures(u: Json): Bool = u.text_at("sessionUpdate").or("") ?> {
+  "agent_message_chunk" => ["image", "resource", "resource_link"].contains(u.get("content").or(null).text_at("type").or(""))
+  "tool_call" | "tool_call_update" => list_at(u, "content").any(i => is_image_item(i))
+  _ => false
+}
+enum Halted { Halted }
+/// The update with its pictures as blocks of the session manager, or with the lines in their place. Fails when the turn is to stop.
+fn with_pictures(mut t: Turn, u: Json): Json throws Halted {
+  const c = u.get("content").or(null)
+  if u.text_at("sessionUpdate") == Some("agent_message_chunk") {
+    const shown_ = c.text_at("type").or("") ?> {
+      "image" => image_shown(mut t, c)
+      "resource" => resource_shown(mut t, c.get("resource").or(null)).or(c)
+      _ => link_shown(mut t, c)
+    }
+    return u.and("content", shown_)
+  }
+  let all: Json[] = []
+  for i in c.items() { all.push(if is_image_item(i) { i.and("content", image_shown(mut t, i.get("content").or(null))) } else { i }) }
+  return u.and("content", all)
+}
+/// One without bytes is read from the file that it names.
+fn image_shown(mut t: Turn, c: Json): Json throws Halted {
+  const what = image_name(c)
+  const data = c.text_at("data").or("")
+  if data != "" { return inline_shown(mut t, data, c.text_at("mimeType").or(""), what) }
+  const path = local_path(c.text_at("uri").or("")) ?> { Some(p) => p, None => { return text_block(not_shown(what)) } }
+  return read_local(path) ?> { IsPicture { picture } => keep_picture(mut t, picture), _ => text_block(not_shown(what)) }
+}
+fn inline_shown(mut t: Turn, data: String, mime: String, what: String): Json throws Halted {
+  // Only without a type do the bytes tell: one that says that it is something else, such as SVG, is not shown.
+  const kind = if mime == "" { kind_by(data.slice(0, min(data.len(), 32) / 4 * 4).from_base64().map(b => b.hex()).or("")) } else { kind_of_type(mime) }
+  const k = kind.filter(_ => data.trim_end().replace_match("=+$", m => "").len() * 3 / 4 <= MOST_PICTURE) ?> { Some(k) => k, None => { return text_block(not_shown(what)) } }
+  return keep_picture(mut t, { kind: k, data })
+}
+fn resource_shown(mut t: Turn, r: Json): Json? throws Halted {
+  const blob = r.text_at("blob")?
+  const uri = r.text_at("uri").or("")
+  const mime = r.text_at("mimeType").or("")
+  const named = if mime == "" { kind_of_name(uri) } else { None }
+  if !mime.starts_with("image/") && named == None { return None }
+  return Some(inline_shown(mut t, blob, named.map(k => type_of_kind(k)).or(mime), file_of(uri).or(mime)))
+}
+/// A link to a picture on this machine shows it. Nothing is fetched from elsewhere.
+fn link_shown(mut t: Turn, c: Json): Json throws Halted {
+  const uri = c.text_at("uri").or("")
+  const name = c.text_at("name").or("")
+  const mime = c.text_at("mimeType").or("")
+  const link = text_block(markdown_link(name, uri))
+  const path = local_path(uri) ?> { Some(p) => p, None => { return link } }
+  // One that says that it is something else is not even opened.
+  const other_name = ending_of(base_name(path)).filter(e => e != "") != None && kind_of_name(path) == None
+  if other_name || (mime != "" && kind_of_type(mime) == None) { return link }
+  return read_local(path) ?> {
+    IsPicture { picture } => keep_picture(mut t, picture)
+    IsTooBig => text_block(not_shown(if name.trim() == "" { file_of(uri).or(uri) } else { name.trim() }))
+    IsOther => link
+  }
+}
+
+/// A name such as `-x` cannot come here, as every path starts with `/`. What is no plain file, such as a pipe, is never opened.
+const START_OF = "[ -f \"$1\" ] || exit 3; head -c 16 \"$1\" | od -An -v -tx1 | tr -d ' \\n'; echo; wc -c < \"$1\""
+const ALL_OF = "[ -f \"$1\" ] || exit 3; head -c \"$2\" \"$1\" | base64 | tr -d '\\n'"
+fn read_local(path: String): LocalFile {
+  const seen = file_script(START_OF, [path], "", 15000) ?> { Ok(s) => s.lines(), Err(_) => { return IsOther } }
+  if kind_by(seen.get(0).or("")) == None { return IsOther }
+  if seen.get(1).or("").trim().int().or(0) > MOST_PICTURE { return IsTooBig }
+  const data = long_output(ALL_OF, [path, "${MOST_PICTURE}"]) ?> { Ok(d) => d, Err(_) => { return IsOther } }
+  // It may be another file by now.
+  return kind_by(data.slice(0, min(data.len(), 32) / 4 * 4).from_base64().map(b => b.hex()).or("")) ?> { Some(kind) => IsPicture { picture: { kind, data } }, None => IsOther }
+}
+/// All that a script writes, piece by piece, as one answer could not hold it.
+fn long_output(script: String, args: String[]): String throws NotSaved {
+  const said = programs::open({ name: uuid(), program: "/bin/sh", args: ["-c", script, "sh"].concat(args), pieces: true }) ?> { Ok(s) => s, Err(e) => throw SaveFailed { why: e.message } }
+  let all: String[] = []
+  while true {
+    const s = said.next(within: PUT_MS) ?> { Ok(Some(s)) => s, _ => throw SaveFailed { why: "the shell did not answer" } }
+    s ?> {
+      Piece { data } => all.push(data.lossy())
+      Ended { well } => { if well { return all.join("") } else { throw SaveFailed { why: "the shell could not do it" } } }
+      _ => {}
+    }
+  }
+}
+/// The session manager keeps it. Without its id the block has the bytes alone.
+fn keep_picture(mut t: Turn, p: Picture): Json throws Halted {
+  t.pictures.count += 1
+  const mime = type_of_kind(p.kind)
+  const place = "picture ${t.req.session_id} ${t.req.turn_id} ${t.pictures.count}"
+  put_picture(place, { session_id: t.req.session_id, name: "image-${t.pictures.count}.${p.kind}", mime, data: p.data }) with { wait: false }
+  const kept_: Mailbox<String ?> = mailbox(place)
+  const until = uptime() + PUT_MS
+  let id: String? = None
+  while uptime() < until {
+    kept_.take(50) ?> { Some(i) => { id = i; break }, None => {} }
+    if Events.get(event_key(t.req.session_id, t.req.turn_id)).or([]).any(e => ends_turn(e)) { throw Halted }
+  }
+  const block: Json = { type: "image", mime, data: p.data }
+  id ?> { Some(i) => { t.pictures.ids.push(i) }, None => log.warn("acp-client: a picture of ${t.req.session_id} could not be kept, so it is in its message alone") }
+  return block.and_some("attachment_id", id.map(i => text_json(i)))
+}
+fn ends_turn(e: TurnEvent): Bool = e ?> { Cancel | TurnIsStale => true, Remove { why: _ } => true, _ => false }
+fn put_picture(place: String, input: Json) {
+  const id = ask("session::put-attachment", input, PUT_MS) ?> { Ok(a) => deep(a, "attachment").text_at("attachment_id"), Err(_) => None }
+  const kept_: Mailbox<String ?> = mailbox(place)
+  kept_.put(id)
+}
+/// Those that nothing shows in the end: a tool may send a picture again and again until it is done.
+fn drop_pictures(session: String, ids: String[]) {
+  for id in ids { ask("session::delete-attachment", { session_id: session, attachment_id: id }, 10000) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: a picture that nobody shows could not be deleted: ${e.message}") } }
+}
+
+// ── in a message
+
+/// A picture that is kept goes without its bytes as long as the message grows: readers get it by its id.
+fn light(blocks: Json[]): Json[] = blocks.map(b => if is(b, "type", "image") && b.text_at("attachment_id") != None { b.and("data", "") } else { b })
+fn weight(blocks: Json[]): Int = blocks.map(b => if is(b, "type", "image") { b.text_at("data").or("").len() } else { b.text().len() }).sum()
+/// With the bytes of its pictures, as many as fit. First those that are nowhere else.
+fn whole(blocks: Json[]): Json[] {
+  if !blocks.any(b => is(b, "type", "image")) { return blocks }
+  let used = weight(blocks.filter(b => !is(b, "type", "image")))
+  let out: Json[] = []
+  for b in blocks {
+    const len = b.text_at("data").or("").len()
+    if !is(b, "type", "image") || b.text_at("attachment_id") != None { out.push(b); continue }
+    if used + len > MOST_INLINE { out.push(text_block(not_shown(b.text_at("mime").or("image")))) } else { used += len; out.push(b) }
+  }
+  let all: Json[] = []
+  for b in out {
+    const len = if is(b, "type", "image") && b.text_at("attachment_id") != None { b.text_at("data").or("").len() } else { 0 }
+    used += len
+    if used > MOST_INLINE { used -= len; all.push(b.and("data", "")) } else { all.push(b) }
+  }
+  return all
+}
+fn kept_ids(blocks: Json[]): String[] = blocks.map(b => if is(b, "type", "image") { b.text_at("attachment_id") } else { None }).compact()
+/// What a tool gave back as JSON, without the bytes of its pictures.
+fn blanked(v: Json, known: String[], in_image: Bool): Json throws Never = v ?> {
+  Text(s) => if known.contains(s) || s.starts_with("data:image/") && s.contains(";base64,") { "<image>" } else { v }
+  List(all) => { const out: Json = all.map(x => blanked(x, known, false)); out }
+  Object(all) => {
+    const mimes = ["mimeType", "mime_type", "media_type", "mime"].map(k => all.get(k).then(m => m.string())).compact()
+    const image = is(v, "type", "image")
+    const has_bytes = image || mimes.any(m => m.starts_with("image/")) || in_image && mimes.is_empty() && is(v, "type", "base64")
+    let out = all.map_values(x => blanked(x, known, image))
+    if has_bytes && v.text_at("data").or("") != "" { out.set("data", "<image>") }
+    const o: Json = out
+    o
+  }
+  _ => v
+}
+
+// ── names
+
+/// The file of this machine that a URI names.
+fn local_path(uri: String): String? {
+  if !uri.starts_with("file://") { return if uri.starts_with("/") { Some(uri) } else { None } }
+  const rest = uri.after("file://")
+  const path = if rest.starts_with("localhost") { rest.after("localhost") } else { rest }
+  return if path.starts_with("/") { percent_decoded(path) } else { None }
+}
+fn percent_decoded(t: String): String? = t.replace("+", "%2B").url_decode()
+/// The last part of a path or URI.
+fn file_of(uri: String): String? {
+  const last = uri.split_match("[?#]").first().or("").split("/").last().or("")
+  return if last == "" { None } else { Some(percent_decoded(last).or(last)) }
+}
+fn image_name(c: Json): String = file_of(c.text_at("uri").or("")).or(filled(c, "mimeType").or("image"))
+
+test "which file a link names" {
+  expect local_path("file:///a%20b+c.png") == Some("/a b+c.png") && local_path("file://localhost/x") == Some("/x") && local_path("file://host/x") == None
+  expect local_path("/x.png") == Some("/x.png") && local_path("https://a/b.png") == None && file_of("https://a/b%20c.png?d#e") == Some("b c.png")
+}
+test "what is a picture" {
+  expect kind_by("89504e470d0a1a0a00") == Some("png") && kind_by("000000186674797068656963") == Some("heic") && kind_by("2d2d2d") == None
+  expect kind_of_type("image/jpg; q=1") == Some("jpg") && kind_of_type("image/svg+xml") == None && kind_of_name("a/b.JPEG") == Some("jpg")
+}
+test "the bytes of pictures in a result" {
+  const v: Json = { a: "AAAA", b: { type: "image", data: "x" }, c: { type: "image", source: { type: "base64", data: "y" } }, d: { type: "document", source: { type: "base64", data: "z" } }, e: ["data:image/png;base64,QQ=="], f: { mime_type: "image/png", data: "q" } }
+  expect blanked(v, ["AAAA"], false) == { a: "<image>", b: { type: "image", data: "<image>" }, c: { type: "image", source: { type: "base64", data: "<image>" } }, d: { type: "document", source: { type: "base64", data: "z" } }, e: ["<image>"], f: { mime_type: "image/png", data: "<image>" } }
+}
+test "as many pictures as fit" {
+  const big = "x".repeat(MOST_INLINE - 10)
+  const kept_: Json = { type: "image", mime: "image/png", data: "QUJD", attachment_id: "a" }
+  const alone: Json = { type: "image", mime: "image/png", data: big }
+  const now_ = whole([kept_, alone, alone])
+  expect now_[0] == kept_ && now_[1] == alone && now_[2] == text_block("[image: image/png, not shown]")
+  expect whole([kept_.and("data", "x".repeat(20)), alone])[0].text_at("data") == Some("") && light([kept_])[0].text_at("data") == Some("")
+}

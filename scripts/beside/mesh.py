@@ -12,7 +12,7 @@ def plain(v, vary=()):
         try: return plain({"(text)": json.loads(v)}, vary)
         except ValueError: pass
     if isinstance(v, str): v = re.sub(r"\d{4}-\d\d-\d\dT[-:.0-9]+Z", "WHEN", re.sub(r"tmp-?tmp\w+|/tmp/(tmp|iii-[a-z-]*-)\w+", "TMP", v))
-    if isinstance(v, str): v = re.sub(r"(iii-cursor-(create|send)-|\be_)[0-9a-f]{32}", r"\1KEY", v)
+    if isinstance(v, str): v = re.sub(r"(iii-cursor-(create|send)-|\b[ae]_)[0-9a-f]{32}", r"\1KEY", v)
     return re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "ID", v) if isinstance(v, str) else v
 class Echo(http.server.BaseHTTPRequestHandler):
     """A service that says what it was asked. The end of the path can be the status that it is to give."""
