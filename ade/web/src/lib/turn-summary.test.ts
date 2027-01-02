@@ -48,6 +48,7 @@ describe('changedFilesFromCalls', () => {
         additions: 6,
         deletions: 4,
         kind: 'write',
+        uncertain: false,
       },
       {
         path: '/repo/old.txt',
@@ -55,6 +56,7 @@ describe('changedFilesFromCalls', () => {
         additions: 0,
         deletions: 0,
         kind: 'delete',
+        uncertain: false,
       },
     ])
   })
@@ -75,6 +77,7 @@ describe('changedFilesFromCalls', () => {
         additions: 3,
         deletions: 1,
         kind: 'write',
+        uncertain: false,
       },
     ])
   })
@@ -87,6 +90,130 @@ describe('changedFilesFromCalls', () => {
             files: [{ path: '/a', content: 'x' }],
           }),
           pendingApproval: true,
+        },
+      ]),
+    ).toEqual([])
+  })
+
+  const written = call('shell::fs::write', { path: '/a', content: 'x' })
+  it.each([
+    [
+      'failed',
+      {
+        output: {
+          error: { details: { error: { code: 'S211', message: 'missing' } } },
+        },
+      },
+    ],
+    ['failed without a reason', { output: { error: 'boom' } }],
+    [
+      'was refused',
+      {
+        output: {
+          error: { message: 'Denied', details: { status: 'denied' } },
+        },
+      },
+    ],
+    ['failed, with its result not read', { failed: true }],
+  ])('leaves out the file of a call that %s', (_, over) => {
+    expect(changedFilesFromCalls([{ ...written, ...over }])).toEqual([])
+    // A second try that worked counts once.
+    const files = changedFilesFromCalls([{ ...written, ...over }, written])
+    expect(files).toMatchObject([{ path: '/a', additions: 1 }])
+  })
+
+  const failed = (details: unknown) => ({ output: { error: { details } } })
+  const unknown = failed({
+    error: { code: null, message: 'connection lost' },
+    effect_unknown: true,
+  })
+  it.each([
+    ['still runs', { running: true }],
+    ['lost its connection', unknown],
+    ['was stopped', failed({ error: 'cancelled', effect_unknown: true })],
+    ['was interrupted in an old chat', failed({ error: 'interrupted' })],
+    ['was stopped in an old chat', failed({ error: 'cancelled' })],
+    ['timed out in an old chat', failed({ error: { code: 'TIMEOUT' } })],
+  ])('marks a file uncertain without counts when a call %s', (_, over) => {
+    expect(changedFilesFromCalls([{ ...written, ...over }])).toMatchObject([
+      { path: '/a', uncertain: true, additions: 0, deletions: 0 },
+    ])
+  })
+
+  it('ignores an unsent call and never infers a write from error text', () => {
+    const refused = failed({
+      error: { code: null, message: 'shell::fs::write: invocation timed out' },
+    })
+    expect(
+      changedFilesFromCalls([
+        { ...written, ...refused },
+        { ...written, ...failed({ error: 'not_dispatched' }) },
+        { ...written, ...failed({ error: { code: 'cancelled' } }) },
+        {
+          ...written,
+          ...failed({
+            error: 'cancelled',
+            cancelled_by: 'user',
+            effect_unknown: false,
+          }),
+        },
+        { ...written, functionCallId: 'never-started' },
+      ]),
+    ).toEqual([])
+  })
+
+  it('keeps only confirmed changes in either order, even after a possible delete', () => {
+    const removed = { ...call('shell::fs::rm', { path: '/a' }), ...unknown }
+    const edit = { ...call('shell::fs::sed', { path: '/a' }), ...unknown }
+    for (const calls of [
+      [removed, edit, written],
+      [written, edit, removed],
+    ]) {
+      expect(changedFilesFromCalls(calls)).toMatchObject([
+        { kind: 'write', uncertain: false, additions: 1, deletions: 0 },
+      ])
+    }
+  })
+
+  const answered = (details: unknown) => ({
+    output: { content: [{ type: 'text', text: '' }], details },
+  })
+  it.each([
+    [
+      'coder::create-file',
+      { files: ['/a', '/b'].map((path) => ({ path, content: 'x' })) },
+    ],
+    [
+      'coder::update-file',
+      { files: ['/a', '/b'].map((path) => ({ path, ops: [] })) },
+    ],
+    ['coder::delete-file', { paths: ['/a', '/b'] }],
+  ])('of a batch of %s counts only what went through', (id, input) => {
+    const paths = (results: unknown[]) =>
+      changedFilesFromCalls([
+        { ...call(id, input), ...answered({ results }) },
+      ]).map((file) => file.path)
+    const ok = { success: true }
+    const no = { success: false, error: { code: 'C211', message: 'missing' } }
+    expect(paths([no, ok])).toEqual(['/b'])
+    expect(paths([no, no])).toEqual([])
+    expect(paths([ok, ok])).toEqual(['/a', '/b'])
+  })
+
+  it('leaves out a file that was already gone, or had nothing to replace', () => {
+    expect(
+      changedFilesFromCalls([
+        {
+          ...call('coder::delete-file', { paths: ['/a'] }),
+          ...answered({ results: [{ success: true, removed: false }] }),
+        },
+        {
+          ...call('shell::fs::rm', { path: '/b' }),
+          ...answered({ removed: false }),
+        },
+        {
+          ...call('shell::fs::sed', { path: '/c' }),
+          ...answered({ results: [], total_replacements: 0 }),
         },
       ]),
     ).toEqual([])

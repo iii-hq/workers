@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AskInSideChatContext } from '@/lib/chat-aside'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
+import { changedFilesFromCalls } from '@/lib/turn-summary'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
 import type { AssistantMessage, UserMessage } from '@/types/chat'
@@ -246,6 +247,36 @@ describe('Message in a chat with a side panel', () => {
     const html = render([])
     expect(html).toContain('aria-label="More reply actions"')
     expect(html).toContain('data-reply-footer=""')
+  })
+
+  it('names uncertain changes and counts only confirmed edits, even when folded', () => {
+    const write = (path: string, uncertain: boolean) => ({
+      id: path,
+      role: 'function-call' as const,
+      functionId: 'shell::fs::write',
+      input: { path, content: 'a\nb\nc' },
+      output: uncertain
+        ? { error: { details: { effect_unknown: true } } }
+        : { success: true },
+      createdAt: 0,
+    })
+    const files = changedFilesFromCalls([
+      write('/notes.md', true),
+      write('/done.md', false),
+      write('/other.md', true),
+      write('/last.md', false),
+    ])
+    const host = document.createElement('div')
+    host.innerHTML = renderToStaticMarkup(
+      <Message message={reply} changedFiles={files} />,
+    )
+    const notes = host.querySelector('[data-reply-file="/notes.md"]')
+    expect(notes?.textContent).toContain('may have changed')
+    expect(notes?.querySelector('[data-sign]')).toBeNull()
+    const done = host.querySelector('[data-reply-file="/done.md"]')
+    const folded = host.querySelector('[data-reply-more-files]')
+    expect(done?.textContent).toContain('+3')
+    expect(folded?.textContent).toBe('+2 more+3')
   })
 
   it('marks a reply the side chat holds a quote of', () => {

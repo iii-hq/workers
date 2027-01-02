@@ -13,6 +13,7 @@ export interface ChangedFile {
   additions: number
   deletions: number
   kind: 'write' | 'delete'
+  uncertain: boolean
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -21,9 +22,9 @@ function record(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-/** A call's arguments, with the iii envelope peeled when one wraps them. */
-function callInput(call: FunctionCallMessage): Record<string, unknown> | null {
-  const raw = record(call.input)
+/** An object with the iii envelope peeled when one wraps it. */
+function unwrapped(value: unknown): Record<string, unknown> | null {
+  const raw = record(value)
   if (!raw) return null
   const details = record(raw.details)
   if (details && Array.isArray(raw.content)) return details
@@ -39,44 +40,99 @@ export function fileName(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? path
 }
 
-interface Tally {
-  additions: number
-  deletions: number
-  kind: ChangedFile['kind']
+type Tally = Omit<ChangedFile, 'path' | 'name'>
+
+/** Whether an entry of a result, or the whole of it, says nothing was done. */
+function changedNothing(result: unknown): boolean {
+  const said = record(result)
+  return (
+    said?.success === false ||
+    said?.removed === false ||
+    said?.total_replacements === 0
+  )
+}
+
+/** Older transcripts have only the harness or engine error code. */
+const LEGACY_CUT_OFF = new Set([
+  'invocation_stopped',
+  'invocation_error',
+  'timeout',
+  'engine_restart',
+])
+
+type FileEffect = 'none' | 'uncertain' | 'certain'
+
+function fileEffect(call: FunctionCallMessage): FileEffect {
+  if (call.pendingApproval) return 'none'
+  const output = record(call.output)
+  if (output && 'error' in output) {
+    const details = record(record(output.error)?.details)
+    if (details && 'effect_unknown' in details)
+      return details.effect_unknown === true ? 'uncertain' : 'none'
+    const cause = details?.error
+    if (cause === 'interrupted' || cause === 'cancelled') return 'uncertain'
+    const code = record(cause)?.code ?? cause
+    return typeof code === 'string' && LEGACY_CUT_OFF.has(code.toLowerCase())
+      ? 'uncertain'
+      : 'none'
+  }
+  if (call.failed) return 'none'
+  if (call.running) return 'uncertain'
+  // A stopped turn can leave calls in the reply that never got a result.
+  if (call.functionCallId && !call.resultEntryId && call.output === undefined)
+    return 'none'
+  return 'certain'
 }
 
 /**
- * Files touched by a reply's calls, merged by path, newest-first in order
- * of first appearance. Line counts come from the arguments the agent sent
- * (content inserted, ranges removed), so they are exact for the coder and
- * shell writers and conservative (1/1) for pattern replacements.
+ * Merge by path in order of first appearance. Only confirmed changes
+ * contribute line counts. Pattern replacements count as one line each way.
  */
 export function changedFilesFromCalls(
   calls: readonly FunctionCallMessage[],
 ): ChangedFile[] {
   const byPath = new Map<string, Tally>()
-  const bump = (
-    path: unknown,
-    additions: number,
-    deletions: number,
-    kind: ChangedFile['kind'] = 'write',
-  ) => {
-    if (typeof path !== 'string' || !path.trim()) return
-    const current = byPath.get(path) ?? { additions: 0, deletions: 0, kind }
-    current.additions += additions
-    current.deletions += deletions
-    if (kind === 'delete') current.kind = 'delete'
-    byPath.set(path, current)
-  }
-
   for (const call of calls) {
-    if (call.pendingApproval) continue
-    const input = callInput(call)
-    if (!input) continue
+    const effect = fileEffect(call)
+    if (effect === 'none') continue
+    const input = unwrapped(call.input)
+    const output = unwrapped(call.output)
+    if (!input || changedNothing(output)) continue
+
+    const bump = (
+      path: unknown,
+      additions: number,
+      deletions: number,
+      kind: ChangedFile['kind'] = 'write',
+    ) => {
+      if (typeof path !== 'string' || !path.trim()) return
+      const current = byPath.get(path)
+      if (effect === 'uncertain') {
+        if (!current) {
+          byPath.set(path, {
+            additions: 0,
+            deletions: 0,
+            kind,
+            uncertain: true,
+          })
+        }
+      } else if (!current || current.uncertain) {
+        byPath.set(path, { additions, deletions, kind, uncertain: false })
+      } else {
+        current.additions += additions
+        current.deletions += deletions
+        if (kind === 'delete') current.kind = 'delete'
+      }
+    }
+
+    // A batch answers in the order it was asked.
+    const results = Array.isArray(output?.results) ? output.results : []
+    const wentThrough = (_: unknown, index: number) =>
+      !changedNothing(results[index])
     switch (call.functionId) {
       case 'coder::create-file': {
         const files = Array.isArray(input.files) ? input.files : []
-        for (const file of files) {
+        for (const file of files.filter(wentThrough)) {
           const spec = record(file)
           if (spec) bump(spec.path, lineCount(spec.content), 0)
         }
@@ -84,7 +140,7 @@ export function changedFilesFromCalls(
       }
       case 'coder::update-file': {
         const files = Array.isArray(input.files) ? input.files : []
-        for (const file of files) {
+        for (const file of files.filter(wentThrough)) {
           const spec = record(file)
           if (!spec) continue
           let additions = 0
@@ -119,7 +175,9 @@ export function changedFilesFromCalls(
       }
       case 'coder::delete-file': {
         const paths = Array.isArray(input.paths) ? input.paths : []
-        for (const path of paths) bump(path, 0, 0, 'delete')
+        for (const path of paths.filter(wentThrough)) {
+          bump(path, 0, 0, 'delete')
+        }
         break
       }
       case 'shell::fs::write':

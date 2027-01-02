@@ -776,11 +776,16 @@ pub(crate) async fn invoke_target_classified(
             }
             (result, false)
         }
-        Err(e) => {
-            let outcome_unknown = e.outcome_unknown;
-            (invocation_error_result(e.code, e.message), outcome_unknown)
-        }
+        Err(error) => dispatch_error_result(error),
     }
+}
+
+fn dispatch_error_result(error: crate::clients::engine::DispatchError) -> (ResultData, bool) {
+    let mut result = invocation_error_result(error.code, error.message);
+    if error.outcome_unknown {
+        result.details["effect_unknown"] = json!(true);
+    }
+    (result, error.outcome_unknown)
 }
 
 /// The `engine::functions::info` payloads that look every id of `payload` up
@@ -903,16 +908,24 @@ pub(crate) fn cap_result(mut result: ResultData, max_bytes: usize) -> ResultData
     if total <= max_bytes {
         return result;
     }
+    let mut details = json!({
+        "result_capped": { "original_bytes": total, "max_bytes": max_bytes }
+    });
+    let advice = if result.is_error && result.details["effect_unknown"] == true {
+        details["effect_unknown"] = json!(true);
+        "the call may have run. Check its effect before retrying"
+    } else {
+        "re-call with narrower arguments, or ask for a slice or summary instead"
+    };
     let marker = format!(
-        "<omitted: result was ~{} KB, over the {} KB harness result cap; \
-         re-call with narrower arguments, or ask for a slice or summary instead>",
+        "<omitted: result was ~{} KB, over the {} KB harness result cap; {advice}>",
         total / 1024,
         max_bytes / 1024,
     );
     ResultData {
         content: vec![ContentBlock::text(marker)],
         is_error: result.is_error,
-        details: json!({ "result_capped": { "original_bytes": total, "max_bytes": max_bytes } }),
+        details,
     }
 }
 
@@ -1565,6 +1578,37 @@ mod tests {
     use super::*;
     use crate::types::turn::FunctionPolicy;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn dispatch_errors_record_only_unknown_effects() {
+        use crate::clients::engine::{DispatchError, invocation_outcome_unknown};
+        use iii_sdk::Error;
+
+        let failed = |error: Error| {
+            dispatch_error_result(DispatchError {
+                code: None,
+                message: error.to_string(),
+                outcome_unknown: invocation_outcome_unknown(&error),
+            })
+        };
+        for error in [Error::Timeout, Error::NotConnected] {
+            let message = error.to_string();
+            let (result, unknown) = failed(error);
+            assert!(unknown && result.is_error);
+            assert_eq!(result.content, vec![ContentBlock::text(message.clone())]);
+            assert_eq!(
+                result.details,
+                json!({"error": {"code": null, "message": message}, "effect_unknown": true})
+            );
+        }
+        let known = Error::Handler("invocation timed out".into());
+        let original = invocation_error_result(None, known.to_string());
+        assert_eq!(failed(known), (original, false));
+        let (large, _) = failed(Error::WebSocket("x".repeat(2048)));
+        let capped = cap_result(large, 1024);
+        assert_eq!(capped.details["effect_unknown"], true);
+        assert!(ContentBlock::join_text(&capped.content).contains("Check its effect"));
+    }
 
     #[test]
     fn cap_result_bounds_oversized_results_and_only_those() {

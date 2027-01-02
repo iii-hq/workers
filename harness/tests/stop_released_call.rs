@@ -263,6 +263,7 @@ async fn a_stop_cuts_off_an_approved_call_that_never_returns() {
     let results = stack.results();
     assert_eq!(results.len(), 1, "{results:?}");
     assert_eq!(results[0]["details"]["cancelled_by"], "user");
+    assert_eq!(results[0]["details"]["effect_unknown"], true);
 
     // The step the release queued ends the turn, before any model call.
     let step = serde_json::from_value(json!({ "session_id": "s", "turn_id": turn_id,

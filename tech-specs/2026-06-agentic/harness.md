@@ -285,6 +285,15 @@ that wants every call human-gated instead allows broadly (`allow: ["*"]`) and le
 [approval-gate](approval-gate.md) hook hold or deny per its policy (see
 [Out of scope](#out-of-scope-future-sibling-workers)).
 
+When a dispatched call loses its reply, its `function_result` has `is_error: true` and
+`details.effect_unknown: true`. The target may still be running. Check its work before retrying.
+This includes a timeout, a lost connection, a stop after dispatch and recovery of an interrupted
+call. The marker sits beside `details.error`, which keeps its code and message or the string
+`cancelled` or `interrupted`. A stop before dispatch also keeps `error: "cancelled"` and
+`cancelled_by: "user"`. Only this case records `effect_unknown: false`, so readers can tell it
+apart from older stops that have no marker. Refusals, calls still on hold and other known
+failures have no marker.
+
 Within one turn, a call that already failed twice with the identical error (same `function_id` and
 arguments, same result content) is answered locally with an `is_error` function_result
 (`details.error: "repeated_failure"`): the target and its hooks do not run again, since re-running
