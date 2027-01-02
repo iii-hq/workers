@@ -59,6 +59,7 @@ describe('one set of logos', () => {
         'components/sidebar/thread-row/UserAlertFilledIcon.tsx',
         'components/ui/Annotations.tsx',
         'components/ui/BrandLogo.tsx',
+        'components/ui/DotMatrix.tsx',
         'components/ui/ObserverIcon.tsx',
         'components/ui/SplitBar.tsx',
         'components/ui/Wordmark.tsx',

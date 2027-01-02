@@ -150,3 +150,51 @@ it('saves where a pinned chat was dropped, on the row it left behind', async () 
   await send('dragend', 'chat-1')
   expect(pins()).toEqual(['chat-2', 'chat-1'])
 })
+
+it('reads where the rows are only while rows move, and lets them glide', async () => {
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }))
+  let reads = 0
+  const glided: string[] = []
+  const keyOf = (el: Element) => el.getAttribute('data-flip-key')
+  // A row's place is its number in the list.
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: Element) {
+      const at = [...host.querySelectorAll('[data-flip-key]')].indexOf(this)
+      if (at >= 0) reads += 1
+      const top = Math.max(at, 0) * 40
+      return { top, bottom: top + 40, left: 0, right: 200 } as DOMRect
+    },
+  )
+  const animate = Element.prototype.animate
+  Element.prototype.animate = function (this: Element) {
+    glided.push(keyOf(this) ?? '')
+    return {} as Animation
+  }
+  try {
+    localStorage.setItem(PINNED_CONVERSATIONS_KEY, '["chat-1","chat-2"]')
+    render(chats)
+    const [streaming, ...others] = chats
+    render([{ ...streaming, updatedAt: 2 }, ...others])
+    expect(reads).toBe(0)
+
+    const send = (type: string, id: string) =>
+      act(async () => {
+        const event = new Event(type, { bubbles: true, cancelable: true })
+        Object.assign(event, { dataTransfer: { types: [], setData: () => {} } })
+        host.querySelector(`[aria-label="open ${id}"]`)?.dispatchEvent(event)
+        await new Promise((resolve) => setTimeout(resolve, 30))
+      })
+    await send('dragstart', 'chat-1')
+    expect(reads).toBeGreaterThan(0)
+    expect(glided).toEqual([])
+    await send('dragenter', 'chat-2')
+    expect(glided).toHaveLength(2)
+  } finally {
+    Element.prototype.animate = animate
+    vi.restoreAllMocks()
+  }
+})

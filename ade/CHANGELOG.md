@@ -244,6 +244,13 @@
 - **The browser no longer translates the console.** Chrome and Edge put elements of their own where a
   page's texts were. The console then went white on the next change, for example when a turn ended.
   It now asks them not to translate it. An agent still answers in the language you write in.
+- **The console rests when nothing happens.** The dots beside a working chat and the ring of a "live"
+  dot kept the browser repainting the page for as long as they were on it, which made every click and
+  pointer move slower. They look the same and no longer do. A failed chat's red cross stands still.
+  The live timeline in Traces moves when it has a pixel to move, not for every frame.
+  The chat list measures where its rows are only while rows move.
+  Behind Settings, which covers the window, nothing is drawn any more, so the chat behind it no longer
+  shows through for a moment when the theme changes.
 - **A call that waits for your approval shows the function and the request that will run.** The card
   writes the function id under the title, also when it is collapsed, and marks the agent's description
   with "Agent says:". The function and the request are the approval gate's: where they differ from what

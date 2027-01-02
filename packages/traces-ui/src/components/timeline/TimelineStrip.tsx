@@ -141,6 +141,24 @@ const FREEZE_MARGIN_MS = 1_500
 const FOLLOW_IDLE_MS = 10_000
 /** exponential catch-up time constant — a 30s gap whooshes in well under 1s */
 const CATCH_UP_TAU_MS = 100
+/** Further behind than this the view glides; nearer it follows step by step. */
+const GLIDE_PX = 6
+/** The first step of a glide: more would be seen as a jerk. */
+const FRAME_MS = 16
+
+/** Where each track was put last: one that stays is not written to again. */
+const placed = new WeakMap<HTMLElement, string>()
+function place(el: HTMLElement, shift: string): void {
+  if (placed.get(el) === shift) return
+  placed.set(el, shift)
+  el.style.transform = shift
+}
+
+/** How long the track takes for one pixel of the screen, within reason. */
+export function pixelMs(pxPerMs: number, devicePixelRatio: number): number {
+  const ms = 1 / (pxPerMs * (devicePixelRatio || 1))
+  return Math.min(Math.max(ms, 16), 250)
+}
 /** A root subtree at least this long (or nested, or running) packs before
  *  lone short spans; see `packSubtrees`. */
 const SIGNIFICANT_MS = 500
@@ -718,7 +736,7 @@ function Timeline({
   const pxPerMs = width > 0 ? width / windowMs : 0
 
   // The virtual clock, advanced by the rAF loop.
-  const clockRef = useRef({ viewNow: timeBase, lastWall: 0 })
+  const clockRef = useRef({ viewNow: timeBase, lastWall: 0, gliding: false })
 
   // Snapshot render-derived values for the rAF loop (which has no deps).
   const motionRef = useRef({ width: 0, pxPerMs: 0, timeBase, windowMs })
@@ -802,7 +820,7 @@ function Timeline({
   const applyMotion = useCallback(() => {
     const m = motionRef.current
     const track = trackRef.current
-    if (!track || m.width <= 0) return
+    if (!track || m.width <= 0) return false
 
     const wallNow = Date.now()
     const clock = clockRef.current
@@ -832,7 +850,10 @@ function Timeline({
       setStructureNow(Math.round(desired))
     } else if (gap > 0) {
       // Frame-rate-independent exponential ease toward the target.
-      const k = 1 - Math.exp(-dt / CATCH_UP_TAU_MS)
+      // A glide starts with a frame's step, however long the view stood still.
+      const starts = !clock.gliding && gap * m.pxPerMs > GLIDE_PX
+      const k =
+        1 - Math.exp(-(starts ? Math.min(dt, FRAME_MS) : dt) / CATCH_UP_TAU_MS)
       const next = clock.viewNow + gap * k
       clock.viewNow = desired - next < 1 ? desired : next
     }
@@ -840,13 +861,15 @@ function Timeline({
 
     const viewNow = clock.viewNow
     const shift = `translate3d(${m.width - (viewNow - m.timeBase) * m.pxPerMs}px, 0, 0)`
-    track.style.transform = shift
+    place(track, shift)
     const ruler = rulerTrackRef.current
-    if (ruler) ruler.style.transform = shift
+    if (ruler) place(ruler, shift)
     const nowEdge = (viewNow - m.timeBase) * m.pxPerMs
     for (const { el, left } of liveBarsRef.current.values()) {
       el.style.width = `${Math.max(nowEdge - left, MIN_BAR_WIDTH)}px`
     }
+    clock.gliding = (desired - viewNow) * m.pxPerMs > GLIDE_PX
+    return clock.gliding
   }, [lastActivity])
 
   // Measure the viewport (px-per-ms scale) before first paint.
@@ -864,9 +887,16 @@ function Timeline({
   }, [])
 
   // Re-position after every commit so newly mounted bars never flash at x=0.
-  useLayoutEffect(applyMotion)
+  // What lets go of the view (a bar no longer hovered) starts the glide here.
+  const glideRef = useRef<(() => void) | null>(null)
+  useLayoutEffect(() => {
+    if (applyMotion()) glideRef.current?.()
+  })
 
-  // The continuous loop. Falls back to a 2Hz step under reduced motion.
+  // The loop. Frame by frame only while the view glides to catch up. Else the
+  // track goes about ten pixels a second, or nowhere: a step for each pixel of
+  // the screen looks the same, and a parked view asks for no frame at all.
+  // Falls back to a 2Hz step under reduced motion.
   useEffect(() => {
     const reduced = window.matchMedia(
       '(prefers-reduced-motion: reduce)',
@@ -875,11 +905,29 @@ function Timeline({
       const interval = setInterval(applyMotion, 500)
       return () => clearInterval(interval)
     }
-    let raf = requestAnimationFrame(function loop() {
-      applyMotion()
-      raf = requestAnimationFrame(loop)
-    })
-    return () => cancelAnimationFrame(raf)
+    let raf = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const step = () => {
+      if (applyMotion()) {
+        raf = requestAnimationFrame(step)
+        return
+      }
+      const { pxPerMs } = motionRef.current
+      timer = setTimeout(step, pixelMs(pxPerMs, window.devicePixelRatio))
+    }
+    const stop = () => {
+      cancelAnimationFrame(raf)
+      clearTimeout(timer)
+    }
+    glideRef.current = () => {
+      stop()
+      raf = requestAnimationFrame(step)
+    }
+    step()
+    return () => {
+      glideRef.current = null
+      stop()
+    }
   }, [applyMotion])
 
   // Coarse structural tick: prune, extend ticks, refresh live widths. Reads

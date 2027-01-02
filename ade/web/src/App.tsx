@@ -4,6 +4,7 @@ import {
   Fragment,
   type MutableRefObject,
   type DragEvent as ReactDragEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -647,32 +648,34 @@ export function App({
       }}
     >
       <Sheet>
-        <WorkspaceHeader
-          workspace={workspace}
-          mobilePanelIndex={mobilePanelIndex}
-          onMobilePanelIndexChange={setMobilePanelIndex}
-          onCloseTab={requestCloseTab}
-          settingsOpen={view === 'configuration'}
-          onToggleSettings={toggleSettings}
-          onOpenPalette={() => {
-            setPaletteQuery('')
-            setPaletteOpen(true)
-          }}
-          theme={themePreference}
-          onThemeChange={setThemePreference}
-        />
-        <ConnectionNotice />
-        <WorkspacePanes
-          workspace={workspace}
-          commandsRef={panelCommandsRef}
-          mobilePanelIndex={mobilePanelIndex}
-          onMobilePanelIndexChange={setMobilePanelIndex}
-          onRequestClosePanes={requestClosePanes}
-          onRequestClosePaneTab={requestClosePaneTab}
-          onPaneInteraction={(paneId) => {
-            decisionCaller.current = { tabId: activeTabId, paneId }
-          }}
-        />
+        <BehindSettings covered={view === 'configuration'}>
+          <WorkspaceHeader
+            workspace={workspace}
+            mobilePanelIndex={mobilePanelIndex}
+            onMobilePanelIndexChange={setMobilePanelIndex}
+            onCloseTab={requestCloseTab}
+            settingsOpen={view === 'configuration'}
+            onToggleSettings={toggleSettings}
+            onOpenPalette={() => {
+              setPaletteQuery('')
+              setPaletteOpen(true)
+            }}
+            theme={themePreference}
+            onThemeChange={setThemePreference}
+          />
+          <ConnectionNotice />
+          <WorkspacePanes
+            workspace={workspace}
+            commandsRef={panelCommandsRef}
+            mobilePanelIndex={mobilePanelIndex}
+            onMobilePanelIndexChange={setMobilePanelIndex}
+            onRequestClosePanes={requestClosePanes}
+            onRequestClosePaneTab={requestClosePaneTab}
+            onPaneInteraction={(paneId) => {
+              decisionCaller.current = { tabId: activeTabId, paneId }
+            }}
+          />
+        </BehindSettings>
         <TitleNotice />
         <ExtOverlays />
         <EngineDisconnectOverlay />
@@ -714,6 +717,20 @@ export function App({
         />
       </Sheet>
     </ConversationsProvider>
+  )
+}
+
+/** What Settings covers. Out of sight it keeps its layout, its state and its
+ *  scroll, but is not painted. */
+function BehindSettings({
+  covered,
+  children,
+}: {
+  covered: boolean
+  children: ReactNode
+}) {
+  return (
+    <div className={cn('contents', covered && 'invisible')}>{children}</div>
   )
 }
 
@@ -2084,6 +2101,7 @@ export function ConfigurationOverlay({
     >
       <DialogContent
         showCloseButton={false}
+        scrim={false}
         initialFocus={() =>
           document.querySelector<HTMLElement>('[data-settings-focus-root]') ??
           true

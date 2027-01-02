@@ -1517,17 +1517,41 @@
   }
 }
 
-@keyframes pulse-dot {
-  0% {
-    box-shadow: 0 0 0 0 var(--pulse-dot-color, var(--color-accent));
+/* The rings of the dots and the square below grow and fade as an element of
+   their own. As a shadow each frame repainted the page, for as long as one of
+   them was on it. */
+@layer base {
+  :where(.pulse-dot, .live-dot, .pulse-square) {
+    position: relative;
   }
-  100% {
-    box-shadow: 0 0 0 8px transparent;
+}
+
+@keyframes pulse-ring {
+  from {
+    opacity: var(--ring-from, 1);
+    transform: scale(var(--ring-scale));
+  }
+  to {
+    opacity: 0;
   }
 }
 
 @utility pulse-dot {
-  animation: pulse-dot 1.6s ease-out infinite;
+  --ring-scale: 0.27;
+  &::after {
+    position: absolute;
+    inset: -8px;
+    border-radius: inherit;
+    background: var(--pulse-dot-color, var(--color-accent));
+    pointer-events: none;
+    content: "";
+    animation: pulse-ring 1.6s ease-out infinite;
+  }
+}
+
+/* The ring of an amber dot. */
+@utility pulse-dot-warn {
+  --pulse-dot-color: var(--color-warn);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1548,8 +1572,8 @@
     transition-duration: 0.01ms !important;
   }
 
-  .pulse-dot {
-    animation: none;
+  .pulse-dot::after {
+    content: none;
   }
 }
 
@@ -1568,52 +1592,55 @@
    pulse-dot, for the traces page's "still running" marks (LiveBadge, a
    pending trace row). The ring takes `--live-dot-color` (the traces page
    sets it to the warn amber: running is amber, finished is ok). */
-@keyframes live-dot {
-  0% {
-    box-shadow: 0 0 0 0
-      color-mix(
-        in oklab,
-        var(--live-dot-color, var(--color-ok)) 45%,
-        transparent
-      );
+@keyframes live-ring {
+  from {
+    opacity: 0.45;
+    transform: scale(0.33);
   }
-  70% {
-    box-shadow: 0 0 0 6px transparent;
-  }
-  100% {
-    box-shadow: 0 0 0 6px transparent;
+  70%,
+  to {
+    opacity: 0;
+    transform: scale(1);
   }
 }
 
 @utility live-dot {
-  animation: live-dot 2s var(--motion-ease-exit) infinite;
+  &::after {
+    position: absolute;
+    inset: -6px;
+    border-radius: inherit;
+    background: var(--live-dot-color, var(--color-ok));
+    pointer-events: none;
+    content: "";
+    animation: live-ring 2s var(--motion-ease-exit) infinite;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-dot {
-    animation: none;
+  .live-dot::after {
+    content: none;
   }
 }
 
 /* Square sibling of pulse-dot — same accent, same 1.6s ease-out cadence,
    tuned 6px spread for 28×28 chrome buttons so the expanding ring keeps
    square geometry instead of co-opting the dot vocabulary. */
-@keyframes pulse-square {
-  0% {
-    box-shadow: 0 0 0 0 var(--color-accent);
-  }
-  100% {
-    box-shadow: 0 0 0 6px transparent;
-  }
-}
-
 @utility pulse-square {
-  animation: pulse-square 1.6s ease-out infinite;
+  --ring-scale: 0.7;
+  &::after {
+    position: absolute;
+    inset: -6px;
+    border-radius: inherit;
+    background: var(--color-accent);
+    pointer-events: none;
+    content: "";
+    animation: pulse-ring 1.6s ease-out infinite;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pulse-square {
-    animation: none;
+  .pulse-square::after {
+    content: none;
   }
 }
 

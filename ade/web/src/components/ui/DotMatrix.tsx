@@ -1,13 +1,20 @@
 import type { CSSProperties } from 'react'
 import type { RowActivity } from '@/lib/chat-row-activity'
 import { cn } from '@/lib/utils'
+import {
+  type DotFrames,
+  type DotMode,
+  dotFrames,
+  dotPath,
+  FRAME,
+} from './dot-frames'
 import './dot-matrix.css'
 
 /**
  * A 5×5 LED dot matrix that says what a chat is doing: the dim grid is always
- * there, and the lit dots draw one pattern per state. All motion is CSS
- * (opacity on 25 dots); every pattern has a still frame that reads on its own
- * for reduced motion.
+ * there, and the lit dots draw one pattern per state. A pattern that moves is
+ * one strip of frames (`dot-frames.ts`); every pattern has a still frame that
+ * reads on its own for reduced motion.
  */
 
 const SIZE = 5
@@ -21,10 +28,10 @@ type Tone = 'blue' | 'amber' | 'red' | 'green' | 'grey'
 /**
  * How the lit dots move. `comet`: a bright head runs along `on` in phase
  * order with a fading tail. `breathe`: each dot swells and settles, offset by
- * phase. `flicker`: glitchy, uneven blinks. `draw`: dots light once, in
- * phase order, and stay. `still`: no motion.
+ * phase. `draw`: dots light once, in phase order, and stay. `still`: no
+ * motion.
  */
-type Mode = 'comet' | 'breathe' | 'flicker' | 'draw' | 'still'
+type Mode = DotMode
 
 interface Pattern {
   tone: Tone
@@ -88,9 +95,6 @@ const CALL: Pattern = {
   on: ALL.filter((i) => manhattan(i) <= 2).map((i) => [i, manhattan(i) / 6]),
 }
 
-/** A fixed scramble (not Math.random) so server and client render alike. */
-const scramble = (i: number) => ((i * 37 + 11) % 23) / 23
-
 export const PATTERNS: Record<RowActivity, Pattern> = {
   // A comet orbits the ring, as a spinner does.
   thinking: { tone: 'blue', mode: 'comet', duration: 1100, on: ringPhases },
@@ -144,14 +148,8 @@ export const PATTERNS: Record<RowActivity, Pattern> = {
     on: [],
     lit: HOURGLASS,
   },
-  // A steady ✕ under a glitch of uneven flicker.
-  error: {
-    tone: 'red',
-    mode: 'flicker',
-    duration: 1700,
-    on: ALL.filter((i) => !X_CELLS.includes(i)).map((i) => [i, scramble(i)]),
-    lit: X_CELLS,
-  },
+  // A steady ✕. Nothing goes on in a failed chat, so nothing moves.
+  error: { tone: 'red', mode: 'still', duration: 0, on: [], lit: X_CELLS },
   // A check mark draws itself once, then stays.
   finished: {
     tone: 'green',
@@ -221,12 +219,6 @@ function onShape(activity: RowActivity, shape: readonly number[]): Pattern {
       return { ...base, on: phased }
     case 'breathe':
       return { ...base, on: phased.map(([c, p]) => [c, p * 0.6] as const) }
-    case 'flicker':
-      return {
-        ...base,
-        lit: shape,
-        on: ALL.filter((i) => !shape.includes(i)).map((i) => [i, scramble(i)]),
-      }
     case 'draw':
       return { ...base, on: phased, lit: shape }
     default:
@@ -248,15 +240,43 @@ interface DotMatrixProps {
   title?: string
 }
 
+/** Each pattern is worked out once, however many chats show it. */
+const strips = new WeakMap<Pattern, DotFrames | null>()
+const shaped = new WeakMap<readonly number[], Map<RowActivity, Pattern>>()
+
+function stripOf(pattern: Pattern): DotFrames | null {
+  let strip = strips.get(pattern)
+  if (strip === undefined) {
+    strip = dotFrames(pattern.mode, pattern.duration, pattern.on)
+    strips.set(pattern, strip)
+  }
+  return strip
+}
+
+function patternOf(activity: RowActivity, shape?: readonly number[]): Pattern {
+  if (!shape) return PATTERNS[activity]
+  const known = shaped.get(shape) ?? new Map<RowActivity, Pattern>()
+  shaped.set(shape, known)
+  const pattern = known.get(activity) ?? onShape(activity, shape)
+  known.set(activity, pattern)
+  return pattern
+}
+
+const drawn = (cells: readonly number[]) =>
+  cells.map((cell) => dotPath(cell)).join('')
+
 export function DotMatrix({
   activity,
   shape,
   className,
   title,
 }: DotMatrixProps) {
-  const pattern = shape ? onShape(activity, shape) : PATTERNS[activity]
-  const phases = new Map(pattern.on)
-  const lit = new Set(pattern.lit)
+  const pattern = patternOf(activity, shape)
+  const strip = stripOf(pattern)
+  // `draw` lights its dots in the strip.
+  const lit = pattern.mode === 'draw' ? [] : (pattern.lit ?? [])
+  const once = pattern.mode === 'draw'
+  const steps = strip ? (once ? strip.frames - 1 : strip.frames) : 0
   return (
     <span
       className={cn('dot-matrix', className)}
@@ -270,40 +290,53 @@ export function DotMatrix({
       // An absent base keeps the stylesheet's (React drops undefined).
       style={
         {
-          '--dm-duration': `${pattern.duration}ms`,
           '--dm-base':
             pattern.base === undefined ? undefined : `${pattern.base}`,
         } as CSSProperties
       }
     >
-      {ALL.map((cell) => {
-        const phase = phases.get(cell)
-        const on = phase !== undefined
-        // A negative delay starts each dot mid-cycle, so a dot of phase p
-        // peaks p of the way through the cycle and the pattern is already
-        // moving on the first frame. `draw` lights once, in phase order.
-        const delay =
-          pattern.mode === 'draw'
-            ? (phase ?? 0) * pattern.duration
-            : -(1 - (phase ?? 0)) * pattern.duration
-        const flicker = on && pattern.mode === 'flicker'
-        return (
-          <i
-            key={cell}
-            data-on={on || undefined}
-            data-lit={lit.has(cell) || undefined}
-            // An unlit dot sets neither; a flickering one runs at its own pace.
+      <svg width={16} height={16} viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          className="dot-matrix__grid"
+          d={drawn(ALL.filter((cell) => !lit.includes(cell)))}
+        />
+        {lit.length > 0 ? (
+          <path className="dot-matrix__lit" d={drawn(lit)} />
+        ) : null}
+      </svg>
+      {strip ? (
+        <span className="dot-matrix__window">
+          <span
+            // A new state starts at its first frame.
+            key={activity}
+            className="dot-matrix__strip"
+            data-once={once || undefined}
             style={
               {
-                '--dm-delay': on ? `${Math.round(delay)}ms` : undefined,
-                '--dm-dot-duration': flicker
-                  ? `${Math.round(pattern.duration * (0.7 + (phase ?? 0) * 0.9))}ms`
-                  : undefined,
+                '--dm-end': `${-steps * FRAME}px`,
+                '--dm-duration': `${strip.duration}ms`,
+                '--dm-steps': steps,
               } as CSSProperties
             }
-          />
-        )
-      })}
+          >
+            <svg
+              width={(steps + 1) * FRAME}
+              height={FRAME}
+              viewBox={`0 0 ${(steps + 1) * FRAME} ${FRAME}`}
+              aria-hidden="true"
+            >
+              {strip.paths.map(({ opacity, hot, d }) => (
+                <path
+                  key={`${opacity}${hot}`}
+                  className={hot ? 'dot-matrix__hot' : undefined}
+                  opacity={opacity}
+                  d={d}
+                />
+              ))}
+            </svg>
+          </span>
+        </span>
+      ) : null}
     </span>
   )
 }

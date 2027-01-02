@@ -648,7 +648,8 @@ a.iii-ui-tree-item {
 .activity-status-icon[data-status="done"]
   > [data-activity-status-layer="done"] {
   opacity: 1;
-  visibility: visible;
+  /* Not `visible`: that would show through where the page is hidden. */
+  visibility: inherit;
   filter: blur(0);
   transform: scale(1);
   transition-timing-function: var(--motion-ease-enter);
@@ -687,7 +688,8 @@ a.iii-ui-tree-item {
 .function-call-status-copy[data-status="done"]
   > [data-function-status-text="done"] {
   opacity: 1;
-  visibility: visible;
+  /* Not `visible`: that would show through where the page is hidden. */
+  visibility: inherit;
   filter: blur(0);
   transform: translateY(0);
   pointer-events: auto;
