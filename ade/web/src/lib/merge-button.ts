@@ -3,10 +3,14 @@
 // PullRequestDetailPanel.tsx). Copyright (c) 2026 T3 Tools Inc. MIT License,
 // see ade/NOTICE.
 
+import { methodLabel } from './merge-methods'
+
 /**
  * Which one button a pull request has, how it is merged, and what is said when
  * the service refuses. It takes plain facts, so whoever read them can use it.
  */
+
+export { methodLabel }
 
 export interface MergeFacts {
   state: 'open' | 'draft' | 'merged' | 'closed'
@@ -47,17 +51,6 @@ export function mainButton(facts: MergeFacts): MainButton | null {
     return 'turn-on-auto-merge'
   return facts.canMerge ? 'merge' : null
 }
-
-const METHODS: Record<string, string> = {
-  merge: 'Merge',
-  squash: 'Squash and merge',
-  rebase: 'Rebase and merge',
-  'fast-forward': 'Fast-forward merge',
-}
-
-/** `name`: the service's own, for a way that isn't known here. */
-export const methodLabel = (method: string, name?: string) =>
-  METHODS[method] ?? name ?? method
 
 export const autoMergeLabel = (method?: string | null, name?: string) =>
   method
