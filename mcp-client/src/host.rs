@@ -18,7 +18,7 @@ use crate::functions::{Coalescer, ON_SERVERS_CHANGED};
 pub type CallFuture = Pin<Box<dyn Future<Output = Result<Value, String>> + Send>>;
 pub type Handler = Arc<dyn Fn(Value) -> CallFuture + Send + Sync>;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FunctionDef {
     pub id: String,
     pub description: String,
@@ -175,7 +175,14 @@ impl Host for EngineHost {
     }
 
     async fn registered(&self) -> HashSet<String> {
-        match self.call("engine::functions::list", json!({}), 5_000).await {
+        match self
+            .call(
+                "engine::functions::list",
+                json!({"include_internal": true}),
+                5_000,
+            )
+            .await
+        {
             Ok(list) => mcp_ids(&list),
             Err(error) => {
                 tracing::warn!(%error, "engine::functions::list failed; no function shows as registered");

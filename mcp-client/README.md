@@ -76,6 +76,7 @@ A server name matches `^[a-z0-9][a-z0-9-]{0,23}$`. Each entry is checked on its 
 | `headers` | Header name to value, a literal or a reference. The value of a header whose name looks like a credential (`Authorization`, `Cookie`, or a name with a part such as `KEY`, `TOKEN`, `SECRET`, `PASSWORD` or `AUTH`) must be a reference. `Host`, `Content-Length`, `Content-Type`, `Accept`, `Last-Event-ID` and `Mcp-*` are refused, and `Authorization` cannot be set together with `auth`. |
 | `auth` | `bearer`, `client_credentials` or `oauth`: see Authentication below. Without `auth` the worker sends no credential, and asks for a sign-in if the server wants one. |
 | `disabled` | `true` keeps the entry but connects nothing and registers nothing. |
+| `workers_only` | Optional boolean, default `false`. Set it to `true` when other workers call the server and supply their own descriptions and input fields. |
 
 An entry with `command` instead of `url` runs a local process: see stdio servers below.
 
@@ -99,6 +100,25 @@ An entry with `command` instead of `url` runs a local process: see stdio servers
 A server that leaves `ready` keeps its functions registered. Until it is back, a call answers `` `<server>` MCP unavailable (`<state>`) `` with how long it has been so.
 
 **Fixed limits**, none configurable: 120 s per call, after which the outcome is unknown; 120 KiB per result's `content`, longer text is cut and ends with a hint to narrow the query (a tool with a view or an `outputSchema` may add `structuredContent` and `_meta`, see [Views and typed results](#views-and-typed-results)); reconnect backoff from 1 s, doubling to 60 s.
+
+### Servers for workers only
+
+Set `"workers_only": true` in an HTTP or stdio entry. The worker marks tools,
+prompts, resource functions and instructions as internal. Function IDs still
+include tool and prompt names. Even an exact lookup returns a fixed description,
+an open input object and the standard tool response format. Only boolean tool
+hints accompany the tool name. The worker omits the view reader.
+
+`mcp-client::servers::list` reports `workers_only: true` and leaves out server
+details, titles and skipped entries. Errors use fixed messages with their codes.
+The page labels the server **Workers only** and explains why it has no input form.
+Import preserves the flag and skips an entry with a non-boolean value. Managed
+OAuth entries accept only their fixed template and reject this key.
+
+Changing the flag updates discovery without restarting the connection or signing
+in again. Anyone who can edit the entry can turn it off and publish the server's
+descriptions and schemas again without a new approval. Call permissions, arguments
+and results stay the same. Use access rules to limit who can call the functions.
 
 ## Selecting a console account
 
@@ -392,7 +412,7 @@ References are rewritten into the two forms this worker reads, because the confi
 
 ## Security
 
-- An entry runs only after an operator approved exactly that entry. A changed entry is `unapproved` until `mcp-client::servers::approve`: nothing connects and no secret is read. Turning `disabled` on or off needs no new approval. Approvals live in the vault secret `MCP_CLIENT_APPROVALS`.
+- An entry runs only after an operator approved exactly that entry. A changed entry is `unapproved` until `mcp-client::servers::approve`: nothing connects and no secret is read. Changing `disabled` or `workers_only` needs no new approval. Approvals live in the vault secret `MCP_CLIENT_APPROVALS`.
 - Agents cannot call `mcp-client::*`: the harness, `fp::pipe`, `fp::batch` and `code-runner` refuse the prefix, so an agent cannot approve an entry. This is the protection. An external MCP client reaches these functions only as far as `mcp-server`'s access policy allows: keep `mcp-client::*` out of it.
 - The hole: nothing refuses an agent's `secrets::set` or `configuration::set` outright. Where the approval gate runs, those calls wait for a person in `manual` and `auto` mode, and run unasked in a `full`-mode session or after someone answered "always" for them. Where no gate runs, the harness default allow `*` lets them through. Such an agent can write the approvals secret and an entry, and the approval gate's own rules. It can also give itself any secret this worker reads, a stored sign-in session among them. It can change the value behind a reference in an approved entry: a `url` reference decides where the entry's credentials go, and an `args` or `env` reference decides what runs. Such a change takes effect at once, with no new approval and no warning.
 - A change to `MCP_CLIENT_APPROVALS` that the worker did not make puts every server back to `unapproved` and logs a warning. This lasts until the worker restarts: at start it trusts what is stored.

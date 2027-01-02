@@ -192,6 +192,8 @@ pub struct ServersList {
 pub struct ServerView {
     /// True for an entry from the console configuration.
     pub manual: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workers_only: bool,
     pub name: String,
     /// `http` or `stdio`.
     pub transport: String,
@@ -463,6 +465,7 @@ fn client_config() -> ClientConfig {
 }
 
 mod bound;
+mod discovery;
 
 type Session = RunningService<RoleClient, Notifier>;
 
@@ -868,6 +871,8 @@ struct Server {
     worker_cwd: PathBuf,
     status: watch::Sender<Status>,
     registry: Registry,
+    /// Original definitions for dispatch and for changing discovery on a live connection.
+    listing: tokio::sync::Mutex<discovery::Listing>,
     info: Mutex<Info>,
     /// Replaced in every error this server stores or a handler returns, and
     /// in every log line of the process.
@@ -961,6 +966,7 @@ impl Server {
             worker_cwd: opts.worker_cwd.clone(),
             status: watch::channel(status).0,
             registry: Registry::new(),
+            listing: Default::default(),
             info: Mutex::default(),
             secrets: ServerSecrets::new(),
             recoveries: Mutex::new(mpsc::unbounded_channel().0),
@@ -1041,21 +1047,41 @@ impl Server {
         *self.task.lock().unwrap() = Some((stop, handle));
     }
 
+    async fn replace_spec(self: &Arc<Self>, spec: Spec) {
+        let changed = self.spec().checked.workers_only != spec.checked.workers_only;
+        {
+            // A replacement may still be connecting while the previous entry's
+            // functions are registered. Only their own entry may publish them.
+            let mut listing = self.listing.lock().await;
+            if spec.checked.entry.as_ref().is_some_and(|e| e.disabled)
+                || (changed && !spec.checked.workers_only && listing.origin != spec.origin())
+            {
+                *listing = discovery::Listing::default();
+                self.registry.clear().await;
+                *self.info.lock().unwrap() = Info::default();
+            }
+            *self.spec.write().unwrap() = Arc::new(spec);
+        }
+        if changed {
+            // This includes any functions retained after a failed or partial listing.
+            if !self.reconcile(WantedSet::new(), &|_| true).await {
+                self.emit(EventKind::Tools);
+            }
+        }
+    }
+
     /// Stops the task and starts it again on `spec`, or on the entry it has,
     /// with a fresh restart budget. The registry stays and the next listing
-    /// reconciles it; only a disabled entry loses its functions.
+    /// reconciles it unless the entry is disabled or a new configuration
+    /// would publish a previously workers-only listing.
     async fn restart(self: &Arc<Self>, spec: Option<Spec>) {
         self.halt().await;
         self.facts.lock().unwrap().policy.reset();
         if let Some(spec) = spec {
             *self.challenge.lock().unwrap() = None;
-            *self.spec.write().unwrap() = Arc::new(spec);
+            self.replace_spec(spec).await;
         }
         let (state, stage, error) = first_status(&self.spec().checked);
-        if state == State::Disabled {
-            self.registry.clear().await;
-            *self.info.lock().unwrap() = Info::default();
-        }
         self.set(state, stage, error);
         if state == State::Connecting {
             self.spawn();
@@ -1765,7 +1791,16 @@ impl Server {
             prompts: !caps["prompts"].is_null(),
         };
         {
+            // Only retain failed prompt/template listings across reconnects
+            // to the same entry. A new entry starts with its own tools.
+            let mut listing = self.listing.lock().await;
             let mut info = self.info.lock().unwrap();
+            let origin = spec.origin();
+            if listing.origin != origin {
+                listing.origin = origin;
+                listing.functions.clear();
+                *info = Info::default();
+            }
             let server_info = &handshake["serverInfo"];
             info.protocol_version = handshake["protocolVersion"].as_str().map(String::from);
             info.server_info = server_info.is_object().then(|| ServerInfoView {
@@ -2305,10 +2340,21 @@ impl Server {
         wanted: WantedSet,
         untouched: &(dyn Fn(&str) -> bool + Sync),
     ) -> bool {
+        // Serialize partial listings with changes to the discovery setting.
+        let mut listing = self.listing.lock().await;
+        let functions = &mut listing.functions;
+        functions.retain(|id, _| untouched(id));
+        functions.extend(wanted);
+        let published = if self.spec().checked.workers_only {
+            discovery::for_workers(&self.name, functions)
+        } else {
+            functions.clone()
+        };
         let plan = self
             .registry
-            .apply(&*self.host, wanted, untouched, &|w| self.handler_for(w))
+            .apply(&*self.host, published, &|_| false, &|w| self.handler_for(w))
             .await;
+        drop(listing);
         for id in &plan.lost_read_only {
             tracing::warn!(
                 "`{id}` is no longer marked read-only by its server; an approval-gate allow rule for it stays in force until someone updates the rules"
@@ -2343,21 +2389,14 @@ impl Server {
         // Weak: the host holds the handler, and the server holds the host.
         let server = Arc::downgrade(self);
         let name = self.name.clone();
-        let target = wanted.target.clone();
-        let declared: Arc<BTreeSet<String>> = Arc::new(
-            wanted.def.request_format["properties"]
-                .as_object()
-                .map(|p| p.keys().cloned().collect())
-                .unwrap_or_default(),
-        );
+        let id = wanted.def.id.clone();
         Arc::new(move |payload| {
-            let (server, name, target) = (server.upgrade(), name.clone(), target.clone());
-            let declared = declared.clone();
+            let (server, name, id) = (server.upgrade(), name.clone(), id.clone());
             Box::pin(async move {
                 let Some(server) = server else {
                     return Err(format!("`{name}` MCP server was removed"));
                 };
-                let out = server.call(&target, &declared, payload).await;
+                let out = server.call(&id, payload).await;
                 out.map_err(|e| scrub(&e, &server.secrets.values()))
             })
         })
@@ -2425,22 +2464,32 @@ impl Server {
         CallFailure::Unavailable { state, for_secs }
     }
 
-    /// `declared`: the properties of the function's request schema.
-    async fn call(
-        &self,
-        target: &Target,
-        declared: &BTreeSet<String>,
-        payload: Value,
-    ) -> Result<Value, String> {
-        let state = self.status.borrow().state;
-        if state == State::NeedsLogin {
-            return Err(failure_text(&self.name, &CallFailure::LoginRequired));
-        }
-        let conn = self.peer.read().unwrap().clone();
-        let (State::Ready, Some(conn)) = (state, conn) else {
-            return Err(failure_text(&self.name, &self.unavailable()));
+    async fn call(&self, id: &str, payload: Value) -> Result<Value, String> {
+        // A replacement can be partway through listing its tools and prompts.
+        // Until it is ready, a missing definition does not mean removal.
+        let (conn, target, declared) = {
+            let listing = self.listing.lock().await;
+            let state = self.status.borrow().state;
+            if state == State::NeedsLogin {
+                return Err(failure_text(&self.name, &CallFailure::LoginRequired));
+            }
+            let conn = self.peer.read().unwrap().clone();
+            let (State::Ready, Some(conn)) = (state, conn) else {
+                return Err(failure_text(&self.name, &self.unavailable()));
+            };
+            // A re-list can change arguments or result handling without
+            // changing the published definition.
+            let wanted = listing
+                .functions
+                .get(id)
+                .ok_or_else(|| format!("`{id}` was removed"))?;
+            let declared = wanted.def.request_format["properties"]
+                .as_object()
+                .map(|p| p.keys().cloned().collect())
+                .unwrap_or_default();
+            (conn, wanted.target.clone(), declared)
         };
-        let args = strip_args(payload, declared);
+        let args = strip_args(payload, &declared);
         let ctx = BlockCtx {
             server: &self.name,
             read_registered: self.registry.target(&read_id(&self.name)).await.is_some(),
@@ -2449,7 +2498,7 @@ impl Server {
         };
         let (list, call) = (self.timings.list, self.timings.call);
         // One call sends one request: a list page never follows `next_cursor`.
-        match target {
+        match &target {
             Target::Instructions => {
                 let text = self.info.lock().unwrap().instructions.clone();
                 let block = json!({"type": "text", "text": text});
@@ -2567,7 +2616,8 @@ impl Server {
                 }
             })
             .collect();
-        ServerView {
+        let view = ServerView {
+            workers_only: spec.checked.workers_only,
             manual: self.storage_key == self.name,
             name: self.name.clone(),
             transport: transport.into(),
@@ -2625,6 +2675,11 @@ impl Server {
                     last_exit: f.last_exit.clone(),
                 }
             }),
+        };
+        if view.workers_only {
+            view.for_workers()
+        } else {
+            view
         }
     }
 }
@@ -2827,13 +2882,17 @@ impl Manager {
             self.promote(&key(&name), &fingerprint(&value)).await;
             match servers.get(&name) {
                 Some(s) => {
-                    // Started for the entry as it was; disabling keeps the session.
-                    self.logins.cancel(&name);
                     let checked = check_entry(&name, &value, self.opts.stdio_enabled);
                     let spec = Spec {
                         raw: value,
                         checked,
                     };
+                    if s.spec().only_discovery_changed(&spec) {
+                        s.replace_spec(spec).await;
+                        continue;
+                    }
+                    // Started for the entry as it was; disabling keeps the session.
+                    self.logins.cancel(&name);
                     let s = s.clone();
                     restarts.push(async move { s.restart(Some(spec)).await });
                 }

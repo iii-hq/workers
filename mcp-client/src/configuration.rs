@@ -35,7 +35,15 @@ pub fn entry_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "mcpServers": { "type": "object", "additionalProperties": { "type": "object" } }
+            "mcpServers": { "type": "object", "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "workers_only": {
+                        "type": "boolean", "default": false,
+                        "description": "Register internal functions for workers without publishing server descriptions or schemas."
+                    }
+                }
+            } }
         }
     })
 }
@@ -170,15 +178,13 @@ mod tests {
 
     #[test]
     fn the_entry_schema_is_loose_and_the_default_is_the_empty_map() {
-        assert_eq!(
-            entry_schema(),
-            json!({
-                "type": "object",
-                "properties": {
-                    "mcpServers": { "type": "object", "additionalProperties": { "type": "object" } }
-                }
-            })
-        );
+        let schema = entry_schema();
+        let entry = &schema["properties"]["mcpServers"]["additionalProperties"];
+        assert_eq!(entry["type"], "object");
+        assert!(entry.get("additionalProperties").is_none());
+        let flag = &entry["properties"]["workers_only"];
+        assert_eq!(flag["type"], "boolean");
+        assert_eq!(flag["default"], false);
         assert_eq!(default_value(), json!({ "mcpServers": {} }));
     }
 

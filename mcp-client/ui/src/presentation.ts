@@ -112,9 +112,18 @@ export function entryError(name: string, message: string): string {
 }
 
 export function presentServer(server: Server, now: number): RowPresentation {
+  const row = connectionStatus(server, now)
+  return server.workers_only ? { ...row, description: `Workers only · ${row.description}` } : row
+}
+
+function connectionStatus(server: Server, now: number): RowPresentation {
   const quiet = { pulse: false, action: null, panel: null }
   if (server.manual === false)
-    return { ...quiet, dot: server.state === 'ready' ? 'ok' : 'warn', description: `Managed · ${STATE_WORD[server.state]}` }
+    return {
+      ...quiet,
+      dot: server.state === 'ready' ? 'ok' : 'warn',
+      description: `Managed · ${STATE_WORD[server.state]}`,
+    }
   // The worker's own text heads the panel; `next` says what happens or what to do.
   const alert = (
     description: string,
@@ -459,7 +468,8 @@ const CHIP = { read: null, write: 'Writes', destructive: 'Destructive' } as cons
 
 /** Column 2's rows, from the classification of access.ts; the description is the engine's. */
 export function functionRows(server: Server, functions: EngineFunction[]): FunctionRow[] {
-  const described = new Map(functions.map((fn) => [fn.function_id, fn.description ?? '']))
+  // A failed engine refresh can leave descriptions from before a settings change.
+  const described = new Map((server.workers_only ? [] : functions).map((fn) => [fn.function_id, fn.description ?? '']))
   const unregistered = new Set(
     [...server.tools, ...server.resource_functions, ...server.prompts]
       .filter((fn) => !fn.registered)

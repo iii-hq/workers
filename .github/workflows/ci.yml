@@ -425,9 +425,11 @@ jobs:
       # (tests/support/engine.rs). provider-claude-code: so does its test of
       # who receives an install's status (src/register.rs). cockpit: a widget
       # from the agent that writes it to the finger that touches it
-      # (tests/widgets/whole.rs). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, cockpit)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'cockpit'
+      # (tests/widgets/whole.rs). mcp-client: discovery and calls for
+      # workers-only servers (tests/workers_only_engine.rs).
+      # Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, cockpit, mcp-client)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'cockpit' || matrix.worker == 'mcp-client'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}

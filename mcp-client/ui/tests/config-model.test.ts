@@ -34,6 +34,12 @@ const LITERAL = 'abc999'
 const HIDDEN = '<hidden: store it as a secret>'
 
 describe('draftFromEntry and entryFromDraft', () => {
+  it('keeps workers_only in the form and the portable copy', () => {
+    const entry = { type: 'stdio', command: 'example', workers_only: true }
+    expect(rt('docs', entry)).toEqual(entry)
+    expect(servers(copyAsJson({ docs: entry })).docs).toEqual(entry)
+  })
+
   it('keeps an oauth field the form does not show, such as authorize_params', () => {
     const entry = {
       type: 'http',
