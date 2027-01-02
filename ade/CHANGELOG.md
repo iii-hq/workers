@@ -91,6 +91,18 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A chat whose folder is gone stays where it is.** Opening it, or sending in it, used to move it to
+  the default folder, and the next message then worked there. Now nothing is sent, the text stays in
+  the composer, and a notice above it offers "Check again", "Choose folder" and "Go on without a
+  project". A side chat, which stays in its chat's folder, only has "Check again". A folder that is back is noticed at the next message. A new chat still starts in the
+  default folder when the one it was given is gone, and now says so. Messages that were already
+  queued are the harness's and still run.
+- **A chat whose worktree was cleaned up gets it back.** Its next message makes the worktree again, in
+  the same place and on its branch, and so does "Bring it back", which the notice above the composer
+  has in place of "Check again".
+  "Try again" after a usage limit does the same. With a harness that has `harness::move-to-worktree`
+  it goes on in the folder the chat has then; an older one goes on in the folder of the turn that failed.
+  Getting a worktree back needs an `ide` worker with `shell::worktree::restore`.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.

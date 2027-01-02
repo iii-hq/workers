@@ -2062,6 +2062,10 @@ export interface ConversationsApi {
   setHarness: (id: string, harness: string, model?: ModelId | null) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
+  /** Whether the folder a chat shows is stored, once that is known. After a
+      write that failed it is written again first; a title that was lost with
+      that write is not. */
+  folderStored?: (id: string) => Promise<boolean>
   /**
    * Seed a draft's working dir with the stack default: patches state only
    * while the chat is still a draft with no dir (an explicit pick or a
@@ -4536,6 +4540,8 @@ export function useConversations(
   )
   /** Each session's last metadata write, so the next one waits for it. */
   const metaWriteChainRef = useRef(new Map<string, Promise<void>>())
+  /** Sessions whose last metadata write failed. */
+  const metaUnstoredRef = useRef(new Set<string>())
 
   /* Every edit of one tick lands as ONE write, built after the last of them:
      a model pick also sets that model's effort (two setters, one handler),
@@ -4582,10 +4588,14 @@ export function useConversations(
                 ...(title ? { title } : {}),
                 metadata: full,
               })
-          await Promise.resolve(written).catch((err) => {
-            if (import.meta.env.DEV)
-              console.warn('[conversations] set_meta failed', err)
-          })
+          await Promise.resolve(written).then(
+            () => metaUnstoredRef.current.delete(id),
+            (err) => {
+              metaUnstoredRef.current.add(id)
+              if (import.meta.env.DEV)
+                console.warn('[conversations] set_meta failed', err)
+            },
+          )
         })
         chains.set(id, write)
         void write.then(() => {
@@ -4594,6 +4604,23 @@ export function useConversations(
       })
     },
     [serverEnabled],
+  )
+
+  const folderStored = useCallback(
+    async (id: string) => {
+      const unstored = metaUnstoredRef.current
+      const written = async () => {
+        // The write of this tick's edits begins in the next microtask.
+        await Promise.resolve()
+        await metaWriteChainRef.current.get(id)
+        return !unstored.has(id)
+      }
+      if (await written()) return true
+      // Once more: the write is built from the chat as it is now.
+      writeMeta(id)
+      return written()
+    },
+    [writeMeta],
   )
 
   /* Metadata setters edit through here. The live mirror moves now instead of
@@ -5782,6 +5809,7 @@ export function useConversations(
     setSkills,
     setHarness,
     setWorkingDir,
+    folderStored,
     prefillWorkingDir,
     chooseNoProject,
     appendMessage,
