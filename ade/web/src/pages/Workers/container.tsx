@@ -303,6 +303,7 @@ export function ContainerView({
               className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('down')}
+              data-iii-must-show="stop"
             >
               <Square data-icon="inline-start" />
               Stop

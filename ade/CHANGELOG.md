@@ -34,6 +34,13 @@
   itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
 - Enter that finishes a word in an input method (Japanese, Chinese, Korean) no longer runs the
   palette's first result.
+- **Shared parts have names a style can use.** A button, a menu's row, a dialog or a card says what it
+  is (`data-iii-part="menu.item"`), so a style changes it without knowing how it is built. What a
+  person has to see to approve, to answer or to stop carries a mark of its own. New tokens for the
+  height of rows, the space between groups, the line between rows and how the chosen one is marked.
+  Their defaults are today's values, so only two things look different: the chosen row in the Workers
+  page's list is a little stronger, and in the searches of Settings and the Workers page it steps up
+  once more when the arrow keys reach it.
 - A double click on inline code in a reply marks all of it, a command or a branch, not one word of it.
 - **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
   status above the title and the harness that runs it beside it. After a handoff the earlier ones

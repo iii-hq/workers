@@ -494,7 +494,8 @@ function NavItem({
         title={title}
         aria-current={selected ? 'page' : undefined}
         data-active={selected || undefined}
-        className={cn(ROW_BASE, 'h-9 text-sm pointer-coarse:h-11')}
+        data-iii-part="nav.item"
+        className={cn(ROW_BASE, 'h-row-lg text-sm pointer-coarse:h-11')}
       >
         <PageIcon icon={Icon} selected={selected} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -565,12 +566,13 @@ function ResultRow({
         onChoose()
       }}
       data-active={selected || undefined}
+      data-iii-part="nav.item"
       className={cn(
         ROW_BASE,
         'cursor-default',
         field
-          ? 'h-8 pl-8.5 text-sm pointer-coarse:h-10'
-          : 'h-9 text-sm pointer-coarse:h-11',
+          ? 'h-row-md pl-8.5 text-sm pointer-coarse:h-10'
+          : 'h-row-lg text-sm pointer-coarse:h-11',
         active &&
           !selected &&
           'bg-sidebar-accent/60 text-sidebar-accent-foreground',
@@ -599,7 +601,10 @@ function Highlight({ text, query }: { text: string; query: string }) {
   for (const [start, end] of ranges) {
     if (start > at) parts.push(text.slice(at, start))
     parts.push(
-      <mark key={start} className="bg-transparent font-medium text-foreground">
+      <mark
+        key={start}
+        className="bg-transparent font-medium text-foreground group-data-active/row:ink-selected-foreground"
+      >
         {text.slice(start, end)}
       </mark>,
     )

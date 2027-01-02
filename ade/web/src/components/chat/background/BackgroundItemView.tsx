@@ -203,6 +203,7 @@ function ViewBody({
     <Button
       variant="secondary"
       size="sm"
+      data-iii-must-show="stop"
       data-background-action="stop"
       data-background-stopping={stopping ? '' : undefined}
       aria-disabled={stopping || undefined}

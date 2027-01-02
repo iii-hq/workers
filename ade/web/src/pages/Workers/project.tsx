@@ -299,6 +299,7 @@ export function ProjectView({
             className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('down')}
+            data-iii-must-show="stop"
           >
             <Square data-icon="inline-start" />
             Stop all
@@ -564,6 +565,7 @@ export function ProjectView({
                   Stopping the daemon takes down every project it supervises.
                 </p>
                 <Button
+                  data-iii-must-show="stop"
                   variant="destructive"
                   className="wk-press shrink-0"
                   disabled={busy}

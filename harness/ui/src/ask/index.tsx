@@ -327,6 +327,7 @@ function QuestionFields({
         </p>
         {canSkip ? (
           <Button
+            data-iii-must-show="question"
             type="button"
             variant="ghost"
             size="sm"
@@ -339,13 +340,14 @@ function QuestionFields({
           </Button>
         ) : null}
       </div>
-      <div className="harness-ui-ask-options">
+      <div className="harness-ui-ask-options" data-iii-must-show="question">
         {question.options.map((option, index) => {
           const checked = selection.picked.includes(option.label)
           const descriptionId = option.description ? `${baseId}-d${index}` : undefined
           return (
             <div key={option.label} className="harness-ui-ask-option">
               <Checkbox
+                data-iii-must-show="question"
                 className="harness-ui-ask-choice"
                 label={<OptionLabel label={option.label} recommended={option.recommended} />}
                 checked={checked}
@@ -368,6 +370,7 @@ function QuestionFields({
         {textOnly ? (
           <div className="harness-ui-ask-option" data-other>
             <Input
+              data-iii-must-show="question"
               className="harness-ui-ask-other-input"
               value={selection.other ?? ''}
               disabled={locked}
@@ -389,6 +392,7 @@ function QuestionFields({
             data-other-off={(otherShown || otherChecked) && !otherChecked ? '' : undefined}
           >
             <Checkbox
+              data-iii-must-show="question"
               className="harness-ui-ask-choice"
               label="Something else"
               checked={otherChecked}
@@ -399,6 +403,7 @@ function QuestionFields({
             <div className="harness-ui-ask-other">
               {otherShown || otherChecked ? (
                 <Input
+                  data-iii-must-show="question"
                   id={otherId}
                   className="harness-ui-ask-other-input"
                   value={otherChecked ? (selection.other ?? draft) : draft}
@@ -636,6 +641,8 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   return (
     <form
       className="harness-ui-ask"
+      // Also while it can only be answered in the chat.
+      data-iii-must-show={settled ? undefined : 'question'}
       aria-label="Questions from the agent"
       aria-busy={sending || undefined}
       noValidate
@@ -685,12 +692,19 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
         ) : interactive ? (
           <>
             {readFailed ? (
-              <Button type="button" variant="secondary" size="sm" onClick={() => void recheckSettlement()}>
+              <Button
+                data-iii-must-show="question"
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => void recheckSettlement()}
+              >
                 Retry
               </Button>
             ) : null}
             {allowDismiss ? (
               <Button
+                data-iii-must-show="question"
                 type="button"
                 variant="ghost"
                 size="sm"
@@ -702,6 +716,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               </Button>
             ) : null}
             <Button
+              data-iii-must-show="question"
               type="submit"
               variant="primary"
               size="sm"

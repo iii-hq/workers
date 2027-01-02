@@ -222,6 +222,26 @@
    Worker sheets read them with var() (the public inventory in
    packages/console-ui/token-names.mjs), and Tailwind would otherwise drop
    the ones it inlines, e.g. --shadow-floating in light mode. */
+:root {
+  /* More on how the chosen one is marked (`--color-selected*` in the theme
+     below). `initial` means that every part keeps its own: a chosen row in
+     a navigation column gets medium weight, one in a list stays as it was.
+     A value counts for all of them. */
+  --selected-weight: initial;
+  --selected-ink: initial;
+  /* The text of everything beside it that can be chosen: rows, entries, tabs
+     and segments. What can't be chosen now stays paler. */
+  --row-ink: initial;
+  /* How wide the content of a page may get. `initial` leaves every page its
+     own width: its sheet says `max-width: var(--page-width, 1040px)`. */
+  --page-width: initial;
+  /* How wide the bar at the start of a chosen row is (lists, trees and
+     navigation). */
+  --selected-bar: 0px;
+  /* `hidden` takes the tick beside a chosen entry away. */
+  --selected-tick: initial;
+}
+
 @theme static {
   /* The three design-system families (defined on :root above): Inter for
      humans, Geist Mono for machines, Georgia where prose asks for serif. */
@@ -325,6 +345,20 @@
   --color-dialog-surface: var(--popover);
   --color-dialog-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
   --color-control-edge: var(--input);
+  /* The line between two rows of a table, a settings list or a phone sheet,
+     and between two groups of a menu: `transparent` leaves the space to separate them. */
+  --color-row-line: var(--border);
+
+  /* ── The chosen one ───────────────────────────────────────────────────
+     How a row, tab, chip or segment shows that it is the chosen one. Its
+     own tokens rather than `surface-selected`, which an open menu's button
+     and a pressed toggle use as well. The weight, the ink, the bar and the
+     tick are the `--selected-*` properties below. */
+  --color-selected: var(--color-surface-selected);
+  --color-selected-hover: var(--color-surface-active);
+  --color-selected-edge: var(--border);
+  /* The line under a chosen tab and the bar at the start of a chosen row. */
+  --color-selected-line: var(--color-ink);
 
   /* The console's accent is a FILL (live state, gauges, primary actions,
      with `accent-fg` type on it): the design-system `primary`. shadcn's own
@@ -668,6 +702,23 @@
   --spacing-control-md: 2rem;
   --spacing-control-lg: 2.25rem;
   --spacing-control-touch: 2.75rem;
+
+  /* ── Row heights ──────────────────────────────────────────────────────
+     How tall a row in a list is, apart from the controls inside it. A row's
+     own padding follows, so a lower value really gives lower rows; a row
+     never gets lower than its text. `h-row-md`, `min-h-row-lg`; worker CSS
+     as `var(--spacing-row-lg)`.
+       sm 28    menus, trees, small navigation
+       md 32    navigation columns
+       lg 36    lists, selects
+       xl 48    settings (on phones they keep their own, taller rows) */
+  --spacing-row-sm: 1.75rem;
+  --spacing-row-md: 2rem;
+  --spacing-row-lg: 2.25rem;
+  --spacing-row-xl: 3rem;
+  /* Between two rows of a list, and between two groups of rows. */
+  --spacing-row-gap: 0.25rem;
+  --spacing-group-gap: 0.25rem;
 
   --spacing-gutter: 24px;
   --spacing-section-x: 36px;
@@ -1063,11 +1114,12 @@
 
 .configuration-surface .iii-ui-settings-row + .iii-ui-settings-row,
 .configuration-surface .iii-ui-settings-list[data-dividers="all"] > * + * {
-  border-top-color: var(--border);
+  border-top-color: var(--color-row-line);
 }
 
 .configuration-surface .iii-ui-settings-row__inner {
-  min-height: 4.5rem;
+  /* 72px: half as tall again as a settings row elsewhere. */
+  min-height: calc(var(--spacing-row-xl) * 1.5);
   gap: 1.5rem;
   padding: 1.25rem 0;
 }
@@ -1119,7 +1171,7 @@
   .iii-ui-settings-list[data-dividers="all"]
   > *
   + * {
-  border-top-color: var(--border);
+  border-top-color: var(--color-row-line);
 }
 
 [data-theme="dark"] .configuration-surface .iii-ui-segmented {
@@ -1524,6 +1576,38 @@
   100% {
     box-shadow: 0 0 0 8px transparent;
   }
+}
+
+/* The text of a row one can choose, and of the chosen one: a style's
+   `--row-ink` or `--selected-ink`, else the colour named after it
+   (`ink-row-muted-foreground`), else whatever the row inherits. */
+@utility ink-row {
+  color: var(--row-ink, inherit);
+}
+
+/* A menu's or a select's entry: the chosen one points `--row-ink` and this
+   at the `--selected-*` tokens, so a caller's own class wins on it too. */
+@utility weight-row {
+  font-weight: var(--row-weight, inherit);
+}
+
+/* The first of two lines in a navigation row: medium at rest, and the weight a
+   style gives the chosen one. */
+@utility weight-nav-title {
+  font-weight: var(--font-weight-medium);
+
+  [data-active] > * > &,
+  [data-active] > & {
+    font-weight: var(--selected-weight, var(--font-weight-medium));
+  }
+}
+
+@utility ink-row-* {
+  color: var(--row-ink, --value(--color-*));
+}
+
+@utility ink-selected-* {
+  color: var(--selected-ink, --value(--color-*));
 }
 
 @utility pulse-dot {

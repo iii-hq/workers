@@ -5,6 +5,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/shadcn/collapsible'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 interface CollapsibleCardContextValue {
@@ -78,6 +79,7 @@ export const CollapsibleCard = React.forwardRef<
             if (controlledOpen === undefined) setUncontrolledOpen(next)
             onOpenChange?.(next)
           }}
+          {...part('card')}
           {...props}
           className={cn(uiClasses.card, uiClasses.collapsibleCard, className)}
           data-slot="card"

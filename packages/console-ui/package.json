@@ -24,6 +24,10 @@
       "types": "./token-names.d.mts",
       "default": "./token-names.mjs"
     },
+    "./part-names": {
+      "types": "./part-names.d.mts",
+      "default": "./part-names.mjs"
+    },
     "./ui-classes": {
       "types": "./ui-classes.d.mts",
       "default": "./ui-classes.mjs"
@@ -65,6 +69,8 @@
     "component-names.d.mts",
     "token-names.mjs",
     "token-names.d.mts",
+    "part-names.mjs",
+    "part-names.d.mts",
     "ui-classes.mjs",
     "ui-classes.d.mts",
     "configuration.mjs",

@@ -95,6 +95,8 @@ aliases below.
 | `surface-hover` | `accent` (the shadcn hover tint) | Hover on rows, items, ghost controls |
 | `surface-selected` | `accent` | Selected row, card, tab, chip, segment |
 | `surface-active` | `secondary` | Pressed / strong active |
+| `selected` / `selected-hover` / `selected-edge` / `selected-line` | `surface-selected` / `surface-active` / `border` / `foreground` | The chosen row, tab, chip or segment: its fill, the fill under the pointer, its frame, the line under a tab. An open menu's button and a pressed toggle stay on `surface-selected` |
+| `row-line` | `border` | Between two rows of a table, a settings list or a phone sheet, and between two groups of a menu |
 | `card-highlight` | `muted` | Borderless inset inside a card; never a state |
 | `popover-surface` / `dialog-surface` | `popover` / `background` | Menus, selects, tooltips / dialogs |
 
@@ -123,8 +125,50 @@ aliases below.
 
 `warn` and `ok` point at the palette's `--warning` and `--success`, defined beside `--destructive`
 in both theme blocks. Navigation rows (chats, workers, settings) share one recipe,
-`components/ui/nav-row.ts`: the shadcn sidebar menu button's `sidebar-accent` wash on hover and
-on the row marked `data-active`.
+`components/ui/nav-row.ts`: the `surface-hover` wash on hover and the `selected` fill on the row
+marked `data-active`.
+
+### Rows and the chosen one
+
+A row's height is a token apart from the controls in it: `row-sm` 28 px (menus, trees), `row-md`
+32 (navigation, the console's `Select`), `row-lg` 36 (lists, `ShadcnSelect`, Settings' navigation),
+`row-xl` 48 (settings rows; the Settings page is half as tall again), as `h-row-md` or
+`var(--spacing-row-md)`. Its padding follows. Rows on a phone and rows of two lines keep their own. `--spacing-row-gap` is the space
+between two rows of a list, `--spacing-group-gap` the one between two groups (in a
+menu above and below the line).
+
+The chosen one is marked by more than its fill:
+
+| Token | Without a style | Read by |
+| --- | --- | --- |
+| `--selected-weight` | unset, every part keeps its own | lists, trees, navigation, tabs, chips, segments, menus, selects, a phone sheet's options |
+| `--selected-ink` | unset, every part keeps its own | the same |
+| `--row-ink` (the others, not chosen) | unset, every part keeps its own | the same without chips |
+| `--selected-bar` (width of a bar at the row's start) | `0px` | lists, trees, navigation |
+| `--selected-tick` (`hidden` takes it away) | unset | menus, selects, a phone sheet's options; never an entry that is on or off by itself |
+
+The row under the pointer or the arrow keys has `--color-surface-hover`, as a hovered button does.
+Not everything follows: the filled tabs and the joined segmented control keep their raised fill,
+and the tabs' own grey for the others. Read an unset one with a fallback: `font-weight: var(--selected-weight, inherit)`. A place that
+points `--color-surface-selected` somewhere else for its own part of a page sets `--color-selected`
+there too.
+
+### The width of a page
+
+`PageMain` is the whole column with its bars and its scrolling, and sets no width. What a page shows
+in it, a list or a form, gets one in the page's own sheet: `max-width: var(--page-width, 1040px)`.
+The number is the page's own; `--page-width` is unset until somebody wants all pages wider or
+narrower. A board, a split view, a dialog or a line of text doesn't read it. A page
+whose text is meant to be read may leave its number as it is, without the token, if long lines make
+it worse: that's the page's decision.
+
+### Names of parts
+
+The shared parts write what they are as `data-iii-part`: `button`, `menu.item`, `dialog.backdrop`,
+`status-panel`. The list is `packages/console-ui/part-names.mjs`; names are only added. A style
+uses them, never a class, a tag or where something is nested; `chosenSelector` beside the list
+finds the chosen one of any part. `data-iii-must-show` (`approval`,
+`question`, `stop`) marks what a person has to see to decide or to stop something.
 
 ### Glyph tones
 

@@ -2,6 +2,7 @@ import { mergeProps } from '@base-ui/react/merge-props'
 import { useRender } from '@base-ui/react/use-render'
 import * as React from 'react'
 import { buttonVariants as shadcnButtonVariants } from '@/components/shadcn/button'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 /*
@@ -100,7 +101,12 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       ref,
       render,
       props: mergeProps<'button'>(
-        { className: cn(buttonVariants({ variant, size }), className) },
+        {
+          className: cn(buttonVariants({ variant, size }), className),
+          ...part('button'),
+          'data-variant': VARIANT[variant ?? 'primary'],
+          'data-size': SIZE[size ?? 'md'],
+        } as React.ComponentProps<'button'>,
         props,
         {
           ...(render ? {} : { children }),
