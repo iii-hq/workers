@@ -83,8 +83,10 @@ for row in "${agents[@]}"; do
   fi
   if [[ $agent == kilo ]]; then
     mkdir -p "$home/.config/kilo"
+    # Kilo adds the first line by itself, so that the rest can be compared as it is.
     cat > "$home/.config/kilo/kilo.json" <<JSON
 {
+  "\$schema": "https://app.kilo.ai/config.json",
   "permission": {"bash": "allow", "edit": "allow"},
   "agent": {
     "code": {"permission": {"bash": "allow", "edit": "allow"}},
