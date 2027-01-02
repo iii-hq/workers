@@ -100,8 +100,9 @@ pub const STOP_DESC: &str =
     "Request cancellation of an in-flight turn (cascades to spawned children).";
 
 pub const STATUS_ID: &str = "harness::status";
-pub const STATUS_DESC: &str = "Read a session's current turn. Returns a lean summary by default; pass verbose: true for the \
-     full runtime report and untruncated result.";
+pub const STATUS_DESC: &str = "Read a session's current turn. While `waits_for` is there, the session isn't \
+     finished, also when its turn `completed`. Returns a lean summary by default; pass verbose: true \
+     for the full runtime report and untruncated result.";
 pub const CONTEXT_POLICY_ID: &str = "harness::context-policy";
 pub const CONTEXT_POLICY_DESC: &str = "Return the Harness context-pruning policy for a destination model without making a model request.";
 

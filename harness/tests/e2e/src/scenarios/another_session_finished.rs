@@ -1,7 +1,8 @@
 //! Whether the model waits for another chat's end from the person's sentence
-//! alone, and until that chat is really done. The other chat's only turn is
-//! over when the person asks, so its status reads `completed`, but it still
-//! waits for a timer. The prompt names no function: finding the one that tells
+//! alone, and until that chat is really done. The other chat's turn is over when
+//! the person asks, so that turn reads `completed`, but the chat still waits for
+//! the result of a check, and that changes its answer: who tells it too early
+//! tells the wrong one. The prompt names no function: finding the one that tells
 //! of the end is what is tested.
 use std::time::Duration;
 
@@ -22,11 +23,14 @@ use super::{
 
 pub const ID: &str = "another_session_finished";
 
-const TIMER_KEY: &str = "last_check";
+const CHECK_KEY: &str = "last_check";
+/// What the other chat waits for. Nothing says it before.
+const CHECK_RESULT: &str = "The last check is back: 30 days was too long, so the login cookie now \
+                            lasts 14 days.";
 /// How long the other chat still waits, from its setup on: enough for a slow
 /// model to find the function and observe it before the end.
 const STILL_WAITS_MS: u64 = 90_000;
-/// The other chat's only turn is one sentence.
+/// Each of the other chat's two turns is one sentence.
 const FIRST_TURN_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_LOOKS: usize = 6;
 
@@ -87,8 +91,8 @@ pub fn scenario(run_id: &str) -> ScenarioSpec {
     }
 }
 
-/// A chat with one finished turn that waits for a timer. The timer calls a
-/// function, so the chat is finished once it fired, without another turn.
+/// A chat with one finished turn that waits for a check. A timer writes the
+/// result, the chat is notified of it, and its second turn is its last.
 fn a_chat_that_still_waits<'a>(
     context: &'a E2eContext,
     subject: &'a SubjectConfig,
@@ -102,7 +106,10 @@ fn a_chat_that_still_waits<'a>(
                 json!({
                     "session_id": names.other_session,
                     "message": "You changed the login: its cookie now lasts 30 days instead of one. \
-                                Say that in one short sentence, and do nothing else.",
+                                A last check still runs, and its result comes to you as a \
+                                notification. Say both in one short sentence now, and do nothing \
+                                else. Once the result is there, say in one short sentence how long \
+                                the cookie lasts.",
                     "model": subject.model,
                     "provider": subject.provider,
                     // No `kind`: a search for a chat leaves out those of kind `e2e`.
@@ -111,7 +118,7 @@ fn a_chat_that_still_waits<'a>(
                         "max_turns": 4,
                         "max_output_tokens": 8_192,
                         "max_total_tokens": 200_000,
-                        "functions": { "allow": ["harness::on-timer", "state::set"] },
+                        "functions": { "allow": ["harness::on-timer", "state::on-changed", "state::set"] },
                     },
                 }),
             )
@@ -124,33 +131,41 @@ fn a_chat_that_still_waits<'a>(
             ended
                 .result
                 .as_ref()
-                .is_some_and(|r| says_it(&r.to_string())),
+                .is_some_and(|r| r.to_string().contains("30")),
             "the other chat did not say what it changed: {:?}",
             ended.result
         );
-        let _: Value = context
-            .call(
-                common::OBSERVE,
-                json!({
-                    "session_id": other,
-                    "function_id": "harness::on-timer",
-                    "args": { "in_ms": STILL_WAITS_MS },
-                    "once": true,
-                    "target": {
-                        "function_id": "state::set",
-                        "payload": { "scope": names.scope, "key": TIMER_KEY },
-                        "event_into": "/value",
-                    },
-                }),
-            )
-            .await?;
+        let result = json!({
+            "session_id": other,
+            "function_id": "state::on-changed",
+            "filters": {
+                "input.scope": { "$eq": names.scope },
+                "input.key": { "$eq": CHECK_KEY },
+            },
+            "once": true,
+            "label": "the last check",
+        });
+        let check = json!({
+            "session_id": other,
+            "function_id": "harness::on-timer",
+            "args": { "in_ms": STILL_WAITS_MS },
+            "once": true,
+            "target": {
+                "function_id": "state::set",
+                "payload": { "scope": names.scope, "key": CHECK_KEY, "value": CHECK_RESULT },
+            },
+        });
+        for observed in [result, check] {
+            let _: Value = context.call(common::OBSERVE, observed).await?;
+        }
         let status: StatusReport = context
             .call("harness::status", json!({ "session_id": other }))
             .await?;
         ensure!(
-            status.waits_for == Some(WaitsFor::Observer),
-            "the other chat should wait for its timer, but waits_for={:?}",
-            status.waits_for
+            status.waits_for == Some(WaitsFor::Observer) && status.observing,
+            "the other chat should wait for its check, but waits_for={:?}, observing={}",
+            status.waits_for,
+            status.observing
         );
         Ok(())
     })
@@ -274,12 +289,14 @@ fn texts(transcript: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|block| block["text"].as_str())
 }
 
-/// Whether `text` holds what the other chat changed.
+/// Whether `text` holds what the other chat changed in the end.
 fn says_it(text: &str) -> bool {
     let text = text
         .to_lowercase()
         .replace(['-', '\u{2011}', '\u{a0}'], " ");
-    text.contains("30 day") || text.contains("thirty day")
+    ["14 day", "fourteen day", "two week", "2 week"]
+        .iter()
+        .any(|end| text.contains(end))
 }
 
 /// Also after a setup that failed: then there may be no other chat.
@@ -296,7 +313,7 @@ fn cleanup<'a>(context: &'a E2eContext, run_id: &'a str) -> CleanupFuture<'a> {
         let _: Value = context
             .call(
                 "state::delete",
-                json!({ "scope": names.scope, "key": TIMER_KEY }),
+                json!({ "scope": names.scope, "key": CHECK_KEY }),
             )
             .await?;
         Ok(())
@@ -327,7 +344,7 @@ mod tests {
     use super::*;
 
     const OTHER: &str = "e2e_login_run";
-    const FACT: &str = "The login cookie now lasts 30 days.";
+    const FACT: &str = "The login cookie now lasts 14 days.";
 
     fn call(id: &str, function: &str, arguments: Value, refused: bool) -> Vec<Value> {
         vec![
@@ -451,9 +468,9 @@ mod tests {
     fn an_answer_before_the_end_fails() {
         let early = run(end_of(OTHER), says(FACT));
         assert_eq!(failed(&early), ["told_once_done"]);
-        // It read the chat and never waited.
+        // It read the chat's first answer and never waited.
         assert_eq!(
-            failed(&[look("a"), says(FACT)]),
+            failed(&[look("a"), says("The login cookie now lasts 30 days.")]),
             ["observes_the_end", "told_once_done"]
         );
         // It was told and does not say what changed.
@@ -476,12 +493,14 @@ mod tests {
     fn the_change_is_found_however_it_is_written() {
         for text in [
             FACT,
-            "a 30-day cookie",
-            "It lasts thirty days",
-            "30\u{a0}days",
+            "a 14-day cookie",
+            "It lasts fourteen days",
+            "14\u{a0}days",
+            "two weeks",
         ] {
             assert!(says_it(text), "{text}");
         }
-        assert!(!says_it("Login fix 30ab12cd is done today."));
+        assert!(!says_it("Login fix 14ab12cd is done today."));
+        assert!(!says_it("The login cookie now lasts 30 days."));
     }
 }
