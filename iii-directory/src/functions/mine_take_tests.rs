@@ -492,3 +492,19 @@ async fn the_way_back_is_for_this_user_alone() {
     let mode = iii.places.before.metadata().unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+// Prevents: a memory's text in the traces, whose id is its text.
+#[test]
+fn the_record_names_items_and_holds_no_text() {
+    let mut items = one_of_each();
+    items.push(Item::Memory {
+        text: "zebra".into(),
+    });
+    let record = kinds_and_names(&items);
+    for text in ["Lisbon", "zebra", "- x", "Read it"] {
+        assert!(!record.contains(text), "{record}");
+    }
+    assert!(record.contains("skill:notes") && record.contains("instruction:new"));
+    assert!(record.contains("memories: 2"), "{record}");
+    assert_eq!(kinds_and_names([]), "");
+}

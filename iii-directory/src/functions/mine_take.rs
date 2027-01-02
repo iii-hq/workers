@@ -14,6 +14,8 @@ use std::sync::Arc;
 use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
+use opentelemetry::trace::TraceContextExt;
+use opentelemetry::{Context, KeyValue};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -116,7 +118,8 @@ impl Places {
 }
 
 pub fn register(iii: &Arc<IIIClient>, cfg: &SharedConfig) {
-    let metadata = || json!({ "internal": true, "trace_hidden": true });
+    // Not hidden in the traces: they change what every agent is told.
+    let metadata = || json!({ "internal": true });
     // One at a time: both write the same places and the same way back.
     let one = Arc::new(tokio::sync::Mutex::new(()));
     let (engine, live, lock) = (Arc::new(Engine(iii.clone())), cfg.clone(), one.clone());
@@ -197,7 +200,7 @@ async fn take(
         at: now.timestamp_millis().unsigned_abs(),
         items: Vec::new(),
     };
-    let (mut done, mut left) = (0, Vec::new());
+    let (mut done, mut left, mut not_done) = (0, Vec::new(), Vec::new());
     for item in items {
         let id = item.id();
         let before = here.get(&id).cloned();
@@ -231,6 +234,7 @@ async fn take(
             }
             Err(why) => {
                 left.push(format!("{} {why}.", change.after.named()));
+                not_done.push(change.after.clone());
                 // A skill can have some of its files by now: the way back keeps it.
                 if !matches!(change.after, Item::Skill { .. }) {
                     taken.items.pop();
@@ -239,6 +243,11 @@ async fn take(
         }
         keep(&places.before, &taken)?;
     }
+    on_record(
+        // A skill that was written in part is among both.
+        taken.items.iter().map(|change| &change.after),
+        &not_done,
+    );
     let way_back = (!taken.items.is_empty()).then_some(taken.id);
     Ok(TakeOutput {
         taken: done,
@@ -266,6 +275,7 @@ async fn back(
     }
     let now: BTreeMap<_, _> = now.into_iter().map(|item| (item.id(), item)).collect();
     let mut output = TakeOutput::default();
+    let (mut undone, mut not_undone) = (Vec::new(), Vec::new());
     // The last one first.
     while let Some(change) = taken.items.last().cloned() {
         let place = change.after.id();
@@ -282,14 +292,44 @@ async fn back(
             }
         };
         match done {
-            Ok(()) => output.taken += 1,
-            Err(why) => output.left.push(format!("{} {why}.", change.after.named())),
+            Ok(()) => {
+                output.taken += 1;
+                undone.push(change.after);
+            }
+            Err(why) => {
+                output.left.push(format!("{} {why}.", change.after.named()));
+                not_undone.push(change.after);
+            }
         }
         taken.items.pop();
         keep(&places.before, &taken)?;
     }
+    on_record(&undone, &not_undone);
     let _ = fs::remove_file(&places.before);
     Ok(output)
+}
+
+/// Leaves in the trace of the call which items changed and which did not.
+fn on_record<'a>(
+    changed: impl IntoIterator<Item = &'a Item>,
+    left: impl IntoIterator<Item = &'a Item>,
+) {
+    let context = Context::current();
+    let on_call = |key, items| context.span().set_attribute(KeyValue::new(key, items));
+    on_call("iii_directory.mine.changed", kinds_and_names(changed));
+    on_call("iii_directory.mine.left", kinds_and_names(left));
+}
+
+/// Never a text: of memories, which have no name, only how many.
+fn kinds_and_names<'a>(items: impl IntoIterator<Item = &'a Item>) -> String {
+    let (memories, others): (Vec<_>, Vec<_>) = items
+        .into_iter()
+        .partition(|item| matches!(item, Item::Memory { .. }));
+    let mut names: Vec<_> = others.into_iter().map(Item::id).collect();
+    if !memories.is_empty() {
+        names.push(format!("memories: {}", memories.len()));
+    }
+    names.join(", ")
 }
 
 /// Makes `from`, which is here now, into `to`. Neither has to be there. The

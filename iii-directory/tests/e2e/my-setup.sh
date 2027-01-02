@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# End-to-end test of `directory::mine::list` against a real engine with iii's
+# End-to-end test of `directory::mine::*` against a real engine with iii's
 # released `memory`, `configuration` and `secrets`: who is asked, in which
-# namespace, and what their answers look like. Failures that cannot be made on
+# namespace, what their answers look like, and what they hold after a file was
+# saved, taken over and taken back. Failures that cannot be made on
 # demand are in src/functions/mine_tests.rs.
 #
 #   cargo build && tests/e2e/my-setup.sh       # from iii-directory/
@@ -89,4 +90,47 @@ right "the one changed setting" '[.items[] | select(.kind == "setting") | [.work
 right "secrets by name" "$(names secret) == [\"DEMO_KEY\"]"
 right "still everybody answers" '.unread == []'
 right "no contents" '[tostring | contains("zebra")] == [false]'
+
+# What the workers and the disk hold, by the words in it.
+holds() {
+  jq -n --argjson rules "$(call memory::rule::list '{}')" --argjson memories "$(call memory::list '{}')" \
+    --argjson settings "$(call configuration::get '{"id":"default-memory"}')" \
+    --arg skill "$(cat "$HOME/.agents/skills/mine/SKILL.md" 2>/dev/null)" --arg agent "$(cat "$HOME/.iii/agents/reviewer.md" 2>/dev/null)" \
+    '{rules: ($rules.rules | map({(.name): .content}) | add), memories: ($memories.memories | map(.text) | sort),
+      inject: $settings.value.inject_memories, skill: $skill, agent: $agent}'
+}
+PASSWORD="made up for this test"
+SAVED="$(holds)"
+LIST="$(call directory::mine::save "$(jq -n --argjson list "$LIST" --arg p "$PASSWORD" '{ids: [$list.items[].id], password: $p}')")"
+right "everything comes into the file" '.items == 8 and .left_out == []'
+FILE="$(jq -r .file <<<"$LIST")"
+with_file() { jq -n --arg f "$FILE" --arg p "$PASSWORD" "{file: \$f, password: \$p} + ($1)"; }
+
+# Another iii: one thing changed, the others gone.
+call memory::rule::set '{"name":"keep-it-short","content":"lion","expected":"zebra"}' >/dev/null
+call memory::rule::set '{"name":"learned","content":"","expected":"- zebra"}' >/dev/null
+ONE="$(call memory::list '{}' | jq -r '.memories[] | select(.text == "zebra one") | .id')"
+call memory::delete "$(jq -n --arg id "$ONE" '{id: $id}')" >/dev/null
+call configuration::set "$(jq '{id:"default-memory",value}' "$T/memory.json")" >/dev/null
+rm -r "$HOME/.agents/skills/mine" "$HOME/.iii/agents/reviewer.md"
+BEFORE="$(holds)"
+
+LIST="$(call directory::mine::look "$(with_file '{}')")"
+states() { echo "[.rows[] | select(.state == \"$1\") | .id] | sort"; }
+right "what is missing is new" "($(states new)) == [\"agent:reviewer\", \"learned_instructions\", \"memory:zebra one\", \"setting:memory:inject_memories\", \"skill:mine\"]"
+right "what has other words differs" "($(states differs)) == [\"instruction:keep-it-short\"]"
+right "what is here is the same" "($(states same)) == [\"memory:zebra two\"]"
+LOOKED="$LIST"; LIST="$(jq -n --argjson a "$BEFORE" --argjson b "$(holds)" '$a == $b')"
+right "a look changes nothing" '.'
+
+LIST="$(call directory::mine::take "$(with_file "$(jq '{ids: [.rows[].id], sum}' <<<"$LOOKED")")")"
+right "all six are taken" '.taken == 6 and .left == []'
+BACK="$(jq -c '{id: .way_back}' <<<"$LIST")"
+LIST="$(jq -n --argjson a "$SAVED" --argjson b "$(holds)" '[$a, $b]')"
+right "the workers hold what was saved" '.[0] == .[1]'
+
+LIST="$(call directory::mine::back "$BACK")"
+right "all six are taken back" '.taken == 6 and .left == []'
+LIST="$(jq -n --argjson a "$BEFORE" --argjson b "$(holds)" '[$a, $b]')"
+right "the workers hold what was there before" '.[0] == .[1]'
 exit "$FAILED"

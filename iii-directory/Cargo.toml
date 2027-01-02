@@ -50,7 +50,7 @@ iii-config-client = { path = "../crates/config-client" }
 judge-contract = { path = "../crates/judge-contract" }
 # Caller-supplied session id from OTel baggage keys the search's per-session
 # resend-avoidance memory. Never a security boundary.
-opentelemetry = { version = "0.32", default-features = false }
+opentelemetry = { version = "0.32", default-features = false, features = ["trace"] }
 # Catalog fingerprint hashing for the search index; kit file digests.
 sha2 = "0.10"
 # Kits: semver ranges for kit refs and worker ranges, three-way merge of

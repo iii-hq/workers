@@ -16,7 +16,7 @@ downloads, the prose error contract (`D110` / `D112` / `D210` / `D310` /
 
 `my-setup.sh` stands by itself and does run: a Compose project in a temporary
 folder, with the released `memory`, `configuration` and `secrets`, and
-`directory::mine::list` asked before and after a few made-up things are in them.
+`directory::mine::*` from the list to the way back, with a few made-up things.
 
 ## Prerequisites
 
