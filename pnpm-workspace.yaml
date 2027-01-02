@@ -69,6 +69,8 @@ packages:
   - control-plane/ui
   - stories/ui
   - ios-simulator/ui
+  - devices/ui
+  - android/ui
   - whatsapp/ui
   - tmux/ui
   - mesh/ui

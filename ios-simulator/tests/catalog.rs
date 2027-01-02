@@ -54,6 +54,7 @@ fn device_calls_require_a_udid() {
         "ios-simulator::touch",
         "ios-simulator::watch",
         "ios-simulator::frame",
+        "ios-simulator::control",
     ];
     let specs = catalog();
     for id in needs_udid {
@@ -79,5 +80,23 @@ fn ui_plumbing_is_marked_internal() {
         ) {
             assert!(spec.description.starts_with("Internal:"), "{}", spec.id);
         }
+    }
+}
+
+/// Whoever has control says so with every call that would be refused without.
+#[test]
+fn every_act_takes_the_holders_word() {
+    for spec in catalog() {
+        let schema = serde_json::to_value(&spec.request).unwrap();
+        let properties = &schema["properties"];
+        assert_eq!(
+            properties["holder"].is_object(),
+            properties["udid"].is_object()
+                && !spec.id.contains("media::")
+                && spec.id != "ios-simulator::frame"
+                || spec.id == "ios-simulator::devices::list",
+            "{}",
+            spec.id
+        );
     }
 }

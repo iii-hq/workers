@@ -1,0 +1,36 @@
+[workspace]
+
+[package]
+name = "iii-device-control"
+version = "0.1.0"
+edition = "2024"
+description = "What the workers that drive a screen a person can touch share: who has control of it, and gestures that stop when control changes hands"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished: workers in this repo link it by path, the same way
+# they link crates/console-ui.
+publish = false
+
+[features]
+# Pictures of an Android screen.
+picture = ["dep:image"]
+# An Android screen as text.
+observe = ["dep:quick-xml"]
+# An Android screen as video, and touches on it, through scrcpy's server.
+scrcpy = ["tokio/io-util"]
+
+[dependencies]
+# The same exact pin as every worker: one iii-sdk per build graph.
+iii-sdk = "=0.27.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
+libc = "0.2"
+opentelemetry = { version = "0.32", default-features = false }
+quick-xml = { version = "0.42", optional = true }
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "process", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "io-util", "macros", "test-util"] }

@@ -56,6 +56,27 @@ pub struct WorkerConfig {
     /// Recordings stop by themselves after this many seconds.
     #[schemars(range(min = 5, max = 7200))]
     pub max_recording_seconds: u32,
+    /// Shut a simulator down that an agent started and nobody used or watched
+    /// for so many minutes. One a person started is never shut down. 0 never
+    /// does it.
+    #[schemars(range(max = 10080))]
+    pub idle_shutdown_minutes: u32,
+    /// Other chats' agents wait until the chat that uses a simulator did
+    /// nothing there for so many minutes. 0 lets all of them act at any time.
+    #[schemars(range(max = 1440))]
+    pub chat_hold_minutes: u32,
+    /// Memory (MB) that has to be free before a simulator starts. 0 doesn't
+    /// look.
+    #[schemars(range(max = 65536))]
+    pub memory_per_device_mb: u32,
+    /// Room (GB) that stays free on the disk: below it nothing is created,
+    /// started or recorded. 0 doesn't look.
+    #[schemars(range(max = 1024))]
+    pub min_free_disk_gb: u32,
+    /// Screenshots and recordings together (GB): beyond it no new recording
+    /// starts. Nothing is deleted by itself. 0 has no limit.
+    #[schemars(range(max = 1024))]
+    pub max_media_gb: u32,
 }
 
 impl Default for WorkerConfig {
@@ -72,6 +93,11 @@ impl Default for WorkerConfig {
             stream_max_dimension: 1000,
             stream_quality: 70,
             max_recording_seconds: 600,
+            idle_shutdown_minutes: 30,
+            chat_hold_minutes: 10,
+            memory_per_device_mb: 1_500,
+            min_free_disk_gb: 5,
+            max_media_gb: 5,
         }
     }
 }

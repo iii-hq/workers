@@ -628,12 +628,40 @@ rules:
   - '!computer::journal::keep'
   # ios-simulator: touch/watch/frame feed the console's live iPhone; agents
   # use gesture/screenshot. tenants::list is operator-only (it names every
-  # consumer on a shared Mac). The device surface stays at needs_approval.
+  # consumer on a shared Mac). control is a person's own (an agent holding it
+  # would lock the others out). The device surface stays at needs_approval.
   - '!ios-simulator::touch'
   - '!ios-simulator::watch'
   - '!ios-simulator::frame'
+  - '!ios-simulator::control'
   - '!ios-simulator::tenants::list'
   - '!ios-simulator::on-config-change'
+  # devices: touch, watch and webrtc::* feed the page's live screen,
+  # sources::test and expo::* are the settings' and the page's own. What drives a device
+  # stays at needs_approval, and so must close-any, which deletes what a person or
+  # another chat has on a device, and open-paid, which costs money. Put both into
+  # approval-gate's `always_ask` to be asked in every mode; open-paid starts
+  # nothing without that question.
+  - '!devices::touch'
+  - '!devices::watch'
+  - '!devices::webrtc::settings'
+  - '!devices::webrtc::offer'
+  - '!devices::webrtc::close'
+  - '!devices::sources::test'
+  - '!devices::expo::account'
+  - '!devices::expo::count-again'
+  - '!devices::on-config-change'
+  - '!devices::on-secret-change'
+  # Android video and rotation are for a person using the live view.
+  # Agents can still read the screen and tap by ref.
+  - '!android::touch'
+  - '!android::watch'
+  - '!android::frame'
+  - '!android::video'
+  - '!android::rotate'
+  - '!android::control'
+  - '!android::tenants::list'
+  - '!android::on-config-change'
   # rbac-proxy: internal reload + catalog-cache handlers — the targets of the
   # proxy's own observers, never agent-callable. The handlers already
   # re-fetch/ignore the event payload; these denies are defense-in-depth.

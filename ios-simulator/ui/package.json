@@ -8,7 +8,8 @@
     "watch": "node build.mjs --watch"
   },
   "dependencies": {
-    "@iii-dev/console-ui": "workspace:*"
+    "@iii-dev/console-ui": "workspace:*",
+    "@iii-workers/device-ui": "workspace:*"
   },
   "devDependencies": {
     "@iii-workers/icons": "workspace:*",

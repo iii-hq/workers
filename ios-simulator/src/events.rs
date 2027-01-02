@@ -94,8 +94,13 @@ pub struct DeviceChangedEvent {
     pub state: String,
     /// The state before this change; empty when the simulator is new.
     pub previous_state: String,
-    /// `added`, `removed` or `updated`.
+    /// `added`, `removed`, `updated`; `control` when a person took control of
+    /// it or gave it back; `use` when another chat's agent began to use it.
     pub change: String,
+    /// The chat whose agent uses the device, as `on-activity` tells it. Empty
+    /// while none does.
+    #[serde(default)]
+    pub chats: Vec<String>,
     /// False when the boot came from a surface already showing the
     /// simulator (the console page), so live previews skip it.
     pub preview: bool,
@@ -137,6 +142,12 @@ pub struct ActivityEvent {
     pub udid: String,
     /// The function that drove it; `ios-simulator::open` asks to be shown.
     pub function: String,
+    /// An agent's chat did it, not a person or a script.
+    pub by_a_chat: bool,
+    /// The chats on whose screen it belongs: the agent's, and the one that
+    /// started it. Empty for a person, a script or a chat nobody knows.
+    #[serde(default)]
+    pub chats: Vec<String>,
     pub timestamp: i64,
 }
 
@@ -151,7 +162,9 @@ impl Events {
             ON_DEVICE_CHANGED_FN,
             RegisterFunction::new(|event: DeviceChangedEvent| Ok::<_, Error>(event))
                 .description(
-                    "A simulator was added, removed, booted or shut down (by this worker, Xcode or simctl). \
+                    "A simulator was added, removed, booted or shut down (by this worker, Xcode or simctl), \
+                     a person took control of it or gave it back (`change`: `control`), or a chat \
+                     began to use it (`change`: `use`). \
                      No args; filter on input.tenant and input.udid.",
                 )
                 .private(),

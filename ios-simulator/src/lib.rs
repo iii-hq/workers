@@ -7,7 +7,6 @@ pub mod config;
 pub mod configuration;
 pub mod events;
 pub mod functions;
-pub mod input;
 pub mod manifest;
 pub mod sim;
 pub mod simctl;

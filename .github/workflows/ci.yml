@@ -547,6 +547,33 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_secrets
 
+      # ios-simulator: who waits for whom on one simulator depends on how iii
+      # carries a chat's name and on session::get, so that test takes a real
+      # engine and session-manager. Only `xcrun` is a stand-in, so Linux does.
+      - name: Install pinned iii engine and build session-manager (ios-simulator)
+        if: matrix.worker == 'ios-simulator'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          cargo build --locked --manifest-path ../session-manager/Cargo.toml --bin session-manager
+          sessions_bin="$GITHUB_WORKSPACE/session-manager/target/debug/session-manager"
+          [[ -x "$sessions_bin" ]] || { echo "::error::session-manager is unavailable"; exit 3; }
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_SESSION_MANAGER_BIN=$sessions_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: Two chats on one simulator (ios-simulator)
+        if: matrix.worker == 'ios-simulator'
+        run: cargo test --locked --all-features --test simctl -- --ignored
+
       # The Dashboard, and a page that an agent made kept on it.
       - name: End to end (cockpit)
         if: matrix.worker == 'cockpit'
@@ -1208,7 +1235,7 @@ jobs:
 
       - name: Build the console UI
         working-directory: ios-simulator/ui
-        run: pnpm install --frozen-lockfile && pnpm build
+        run: pnpm install --frozen-lockfile && pnpm build && pnpm --filter @iii-workers/device-ui test
 
       - name: Run clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings

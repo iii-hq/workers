@@ -15,5 +15,11 @@ fn main() {
         std::env::var("TARGET").unwrap()
     );
 
-    ui_build::ensure_console_ui(&["dist/page.js", "dist/styles.css"]);
+    ui_build::ensure_built(&ui_build::Frontend {
+        dir: "ui",
+        assets: &["dist/page.js", "dist/styles.css"],
+        packages: &["packages/console-ui", "packages/device-ui"],
+        extra: &[],
+        skip_env: "SKIP_UI_BUILD",
+    });
 }

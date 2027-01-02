@@ -1,0 +1,29 @@
+{
+  "name": "@iii-workers/device-ui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The page, live preview and chat card for devices a person can touch, bundled by each worker that drives some (ios-simulator, android). Source-only: a worker bundles it into its own page asset under its own name.",
+  "type": "module",
+  "main": "./src/index.tsx",
+  "exports": {
+    ".": "./src/index.tsx",
+    "./styles.css": "./src/styles.css",
+    "./scope": "./scope.mjs"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@iii-dev/console-ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@iii-workers/icons": "workspace:*",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

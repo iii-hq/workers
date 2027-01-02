@@ -18,6 +18,7 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-console-ui = { path = "../crates/console-ui" }
+iii-device-control = { path = "../crates/device-control" }
 # Keeps what is typed in a simulator out of the errors and off the traces.
 iii-quiet-traces = { path = "../crates/quiet-traces" }
 arc-swap = "1"
@@ -34,10 +35,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "test-util"] }
 # A scripted engine for tests/events.rs; both are already in the graph through iii-sdk.
 futures-util = "0.3"
 tokio-tungstenite = "0.28"
+# The turn a call belongs to, as the harness sends it (tests/simctl.rs).
+opentelemetry = { version = "0.32", default-features = false }
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller
