@@ -632,6 +632,13 @@ export function startUiLoader(
   const loaded = new Map<string, Loaded>()
   /** `module` asset hashes by path; never imported at mount. */
   const modules = new Map<string, string>()
+  /**
+   * Imports that failed, by path. A module that threw stays failed at its
+   * address, and before Chrome 156 and Firefox 155 so does one that could not
+   * be fetched, so the next try needs an address of its own. Kept when the
+   * asset goes away: a restarted worker comes back with the same bytes.
+   */
+  const failures = new Map<string, number>()
   let active = true
   let receivedInitialSync = false
   setUiAssetsStatus('loading')
@@ -700,13 +707,13 @@ export function startUiLoader(
    * engine serves. Everything the loader imports or links asks here, so this
    * is where an engine that is not trusted is refused.
    */
-  async function assetHref(path: string, hash?: string): Promise<string> {
+  async function assetHref(
+    path: string,
+    hash?: string,
+    retries?: number,
+  ): Promise<string> {
     if (!mayLoad(path)) throw new Error(`${WORKER_PAGES_OFF.title}: ${path}`)
-    if (!viaEngine) {
-      return hash === undefined
-        ? new URL(`ui/${path}`, base).href
-        : assetUrl(path, hash)
-    }
+    if (!viaEngine) return assetUrl(path, hash, retries)
     const served = await client.call<ServedAsset>(
       SERVE_ASSET_FN,
       { path },
@@ -732,14 +739,25 @@ export function startUiLoader(
     disposeEntry(entry)
   }
 
-  function assetUrl(path: string, hash: string): string {
-    return new URL(`ui/${path}?v=${hash}`, base).href
+  /** `retries` gives each try after a failed one an address of its own. */
+  function assetUrl(path: string, hash?: string, retries = 0): string {
+    const url = new URL(`ui/${path}`, base)
+    if (hash !== undefined) url.searchParams.set('v', hash)
+    if (retries > 0) url.searchParams.set('retry', String(retries))
+    return url.href
   }
 
   /** A module whose push has not arrived yet still resolves unversioned;
    *  the server 404s an unregistered path, so the import rejects. */
-  function importAsset(path: string): Promise<unknown> {
-    return assetHref(path, modules.get(path)).then(importModule)
+  async function importAsset(path: string): Promise<unknown> {
+    try {
+      return await importModule(
+        await assetHref(path, modules.get(path), failures.get(path)),
+      )
+    } catch (err) {
+      failures.set(path, (failures.get(path) ?? 0) + 1)
+      throw err
+    }
   }
 
   async function applyScript(path: string, hash: string) {

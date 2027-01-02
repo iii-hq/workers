@@ -9,10 +9,10 @@
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
- * | `setDescription` | `harness::set-description`  | descriptions by hand; no agent switch         |
+ * | `setDescription` | `harness::set-description`  | no Session descriptions setting               |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
- * | `chatSettings`   | `harness::chat-settings::get` | no Session descriptions setting             |
+ * | `chatSettings`   | `harness::chat-settings::get` | no Auto-compact or Claude Code settings     |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
  * | `limits`         | `harness::usage-limits::list`     | a chat at its usage limit only shows its failure |
@@ -26,6 +26,7 @@
  * | `backgroundHarnesses` | `<harness>::background::list` (and `read`, `stop`, `on-changed`) | no background tray, chips or monitor cards in that harness's chats (chat harnesses H26) |
  * | `optionHarnesses` | `<harness>::harness::options::get` (and `set`, `reset`, `on-changed`) | no mode or option control in that ACP agent's chats |
  * | `sessionPreview` | `acp-client::sessions::preview` | a listed agent's session shows "No preview" |
+ * | `regenerateTitle` | `harness::regenerate-title` | no "Regenerate title" |
  * | `agentSignIn`    | `acp-client::sign_in::start` | no Sign in or Sign out on an ACP agent's row in Settings |
  *
  * `claudeAccounts` is phase 4's whole feature (spec §4.3.6, D144): the engine
@@ -85,6 +86,8 @@ export interface ChatCapabilities {
   sessionPreview: boolean
   /** `acp-client::sign_in::start`: an acp-client that signs its agents in and out from Settings. */
   agentSignIn: boolean
+  /** `harness::regenerate-title`: a harness that writes a chat's title again on request. */
+  regenerateTitle: boolean
   /** `<harness>::harness::adopt`: the harnesses that can continue a session started outside iii. */
   adoptHarnesses: string[]
   /** `<harness>::harness::sessions`: the harnesses whose agents list their own sessions, for the import dialog. */
@@ -135,6 +138,7 @@ export const CAPABILITY_FUNCTIONS = {
   harnessModels: 'harness::harnesses::models',
   sessionPreview: 'acp-client::sessions::preview',
   agentSignIn: 'acp-client::sign_in::start',
+  regenerateTitle: 'harness::regenerate-title',
 } as const satisfies Record<FunctionCapability, string>
 
 export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
@@ -157,6 +161,7 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   harnessModels: false,
   sessionPreview: false,
   agentSignIn: false,
+  regenerateTitle: false,
   adoptHarnesses: [],
   sessionHarnesses: [],
   backgroundHarnesses: [],
@@ -252,6 +257,7 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     harnessModels: ids.has(CAPABILITY_FUNCTIONS.harnessModels),
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
+    regenerateTitle: ids.has(CAPABILITY_FUNCTIONS.regenerateTitle),
     adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
     sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
     backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),
