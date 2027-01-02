@@ -500,6 +500,7 @@ export function BrowserPage({
             session={selected}
             waiting={waiting}
             enabled
+            onScreen={onScreen}
             tabId={tabId}
             actionsRef={sessionActionsRef}
             onSessionsRefresh={refresh}

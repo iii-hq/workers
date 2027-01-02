@@ -114,6 +114,7 @@ import { FindBar, type FindState } from './FindBar'
 import { HistoryPanel } from './HistoryPanel'
 import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
+import { QuestionLayer } from './QuestionLayer'
 import { type LiveFrame, useLiveFrames } from './useLiveFrames'
 import { useLiveStream } from './useLiveStream'
 import { Viewport } from './Viewport'
@@ -195,6 +196,7 @@ interface SessionViewProps {
   /** What waits for a person, over all tabs. */
   waiting: readonly WaitingHandoff[]
   enabled: boolean
+  onScreen: boolean
   /** Stable workspace-tab id — namespaces persisted UI state. */
   tabId: string
   /** Populated with this tab's verbs while mounted, so the page's commands
@@ -212,6 +214,7 @@ export function SessionView({
   session,
   waiting,
   enabled,
+  onScreen,
   tabId,
   actionsRef,
   onSessionsRefresh,
@@ -1525,6 +1528,9 @@ export function SessionView({
                   : 'The agent can drive this tab too: ask it to open a page.'}
               </p>
             </div>
+          ) : null}
+          {enabled && onScreen && !asleep && !session.read_only ? (
+            <QuestionLayer iii={host.iii} sessionId={sessionId} />
           ) : null}
         </div>
 
