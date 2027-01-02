@@ -4,6 +4,8 @@
  */
 import { format, type Mark, marksAt, newLine } from '../../ui/src/format'
 
+export type { Mark }
+
 const PAIRS = { bold: '**', italic: '_', strike: '~~', code: '`' } as const
 type Pair = keyof typeof PAIRS
 const isPair = (mark: Mark): mark is Pair => mark in PAIRS
@@ -18,6 +20,8 @@ export const MARKS: readonly { mark: Mark; label: string }[] = [
   { mark: 'list', label: 'List' },
   { mark: 'link', label: 'Link' },
 ]
+
+export const labelOf = (mark: Mark) => MARKS.find((m) => m.mark === mark)?.label ?? ''
 
 const atEnd = (text: string) => ({ text, from: text.length, to: text.length })
 

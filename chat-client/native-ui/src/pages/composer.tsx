@@ -41,7 +41,7 @@ import { leave } from '../conversation-actions'
 import { draws13 } from '../drawn'
 import { askEmoji, known } from '../emoji'
 import { EmojiSheet } from '../emoji-sheet'
-import { AskCard, fileWidth, Going, GoingThing, HeldTray, MakeIt, Offer, Tray, UnderTray, Words } from '../field'
+import { AskCard, fileWidth, Going, GoingThing, HeldTray, MakeIt, Offer, Signs, Tray, UnderTray, Words } from '../field'
 import { discards, type Field } from '../half-done'
 import { useHeld } from '../held'
 import { looksOf } from '../looks'
@@ -705,17 +705,19 @@ export function Composer(props: {
                 </Scroll>
               </Show>
               <Show when={formatting() && (draws13() || choices().length === 0)}>
-                <Scroll testTag="formatting" axis="horizontal" gap={8} padding={inset(2, 6)}>
-                  <For each={MARKS}>
-                    {({ mark: which, label }) => (
-                      <Chip
-                        testTag={`mark-${which}`}
-                        text={label}
-                        selected={draws13() ? marks().has(which) : isOn(text(), which)}
-                        onPress={() => void mark(which)}
-                      />
-                    )}
-                  </For>
+                <Scroll testTag="formatting" axis="horizontal" gap={draws13() ? 2 : 8} padding={inset(2, 6)}>
+                  <Show when={!draws13()} fallback={<Signs on={marks()} onMark={(which) => void mark(which)} />}>
+                    <For each={MARKS}>
+                      {({ mark: which, label }) => (
+                        <Chip
+                          testTag={`mark-${which}`}
+                          text={label}
+                          selected={isOn(text(), which)}
+                          onPress={() => void mark(which)}
+                        />
+                      )}
+                    </For>
+                  </Show>
                 </Scroll>
               </Show>
               <Row align="center" padding={inset(2, 10)}>

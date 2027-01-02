@@ -10,6 +10,8 @@ const into = async (host: Host, id = 'general') => {
   await host.itemPress('conversations', id)
   await host.tick(20)
 }
+/** A newer app shows the mark as what it makes, with a ground while it is on. */
+const isOn = (host: Host) => (draws13 ? host.prop('mark-bold', 'kind') === 'quiet' : host.prop('mark-bold', 'selected'))
 const field = (host: Host, tag = 'message') =>
   draws13 && (tag === 'message' || tag === 'reply') ? host.field(tag).text : String(host.prop(tag, 'value'))
 const type = async (host: Host, text: string, tag = 'message') => {
@@ -195,6 +197,26 @@ describe('what is offered over the field', () => {
     expect(field(host)).toBe('done :robot-team: ')
   })
 
+  test('emoji, when all of them cannot be had: they are asked for once for each letter', async () => {
+    let asked = 0
+    const { host } = await open(
+      world(),
+      {},
+      {
+        'emoji::all': () => {
+          asked += 1
+          throw new Error('not now')
+        },
+      },
+    )
+    await into(host)
+    await type(host, 'done :r')
+    expect(asked).toBe(1)
+    await type(host, 'done :ro')
+    expect(asked).toBe(2)
+    expect(offered(host)[0]).toBe(':rocket:: ')
+  })
+
   test('commands, with what the first one does', async () => {
     const w = world()
     w.commands.push(command('topic', '/topic', 'Say what this channel is for', 1, false))
@@ -321,14 +343,11 @@ describe('under the words', () => {
     expect(host.findAll('formatting')).toHaveLength(0)
     await press(host, 'format')
     await press(host, 'mark-bold')
-    expect([field(host), host.prop('mark-bold', 'selected')]).toEqual([
-      draws13 ? 'fine :lgtm: ****' : 'fine :lgtm: **',
-      true,
-    ])
+    expect([field(host), isOn(host)]).toEqual([draws13 ? 'fine :lgtm: ****' : 'fine :lgtm: **', true])
     if (draws13) await host.field('message').type('really')
     else await type(host, 'fine :lgtm: **really')
     await press(host, 'mark-bold')
-    expect([field(host).trim(), host.prop('mark-bold', 'selected')]).toEqual(['fine :lgtm: **really**', false])
+    expect([field(host).trim(), isOn(host)]).toEqual(['fine :lgtm: **really**', false])
   })
 
   test('puts a link on the last word, and takes only an address', async () => {

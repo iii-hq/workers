@@ -23,6 +23,7 @@ import {
   Chip,
   Column,
   createSignal,
+  Divider,
   For,
   Icon,
   IconButton,
@@ -55,6 +56,7 @@ import type { Held, PersonRef, Thing } from './api'
 import type { Attached } from './attached'
 import { draws13 } from './drawn'
 import { crossOf, figureOn, groundOf } from './face'
+import { labelOf, type Mark } from './marks'
 import { withNames } from './names'
 import { Bot, dots, Face, isComputer, isWide, tall } from './parts'
 import { emojiFile, fileIcon, largeOn, markdown, size, workerOf } from './rows'
@@ -308,6 +310,71 @@ export const Words = (props: {
       onFiles={props.onFiles}
     />
   </Show>
+)
+
+/** How wide and tall one of the marks is. */
+const SIGN = 34
+/** Those of a letter look as what they make. In the groups they stand in. */
+const SIGNS: readonly (readonly { mark: Mark; letter?: string; icon?: IconName }[])[] = [
+  [
+    { mark: 'bold', letter: '**B**' },
+    { mark: 'italic', letter: '*I*' },
+    { mark: 'strike', letter: '~~S~~' },
+    { mark: 'code', icon: 'code' },
+  ],
+  [
+    { mark: 'list', icon: 'list' },
+    { mark: 'quote', icon: 'message-square-quote' },
+  ],
+  [{ mark: 'link', icon: 'link' }],
+]
+
+/** The marks over the tools, with those that are on where one writes. */
+export const Signs = (props: { on: ReadonlySet<Mark>; onMark: (mark: Mark) => void }) => (
+  <>
+    <For each={SIGNS}>
+      {(group, at) => (
+        <>
+          <Show when={at() > 0}>
+            <Box height={18} padding={[0, 6]} alignSelf="center">
+              <Divider vertical />
+            </Box>
+          </Show>
+          <For each={group}>
+            {({ mark, letter, icon }) => (
+              <Show
+                when={letter}
+                fallback={
+                  <IconButton
+                    testTag={`mark-${mark}`}
+                    icon={icon ?? 'type'}
+                    label={labelOf(mark)}
+                    size={SIGN}
+                    active={props.on.has(mark)}
+                    onPress={() => props.onMark(mark)}
+                  />
+                }
+              >
+                <Card
+                  testTag={`mark-${mark}`}
+                  kind={props.on.has(mark) ? 'quiet' : 'plain'}
+                  a11yLabel={labelOf(mark)}
+                  width={SIGN}
+                  height={SIGN}
+                  padding={[6, 0]}
+                  onPress={() => props.onMark(mark)}
+                >
+                  <Row justify="center">
+                    <Markdown size={15} text={letter ?? ''} />
+                  </Row>
+                </Card>
+              </Show>
+            )}
+          </For>
+        </>
+      )}
+    </For>
+  </>
 )
 
 /** Under the words when they name what there is to choose. */
