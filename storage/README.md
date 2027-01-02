@@ -358,7 +358,9 @@ Literals and `${VAR}` templates that are already stored keep working.
   `https://{account_id}.r2.cloudflarestorage.com`.
 - **local** — implemented directly by the worker. Object bytes and JSON
   metadata are persisted under `data_dir`; no sidecar or external binary is
-  required. `http` is optional: omit it when only the small inline RPCs are
+  required. On Linux and macOS an upload or a delete is answered once the
+  disk has it, so a power cut afterwards does not undo it; a network disk may
+  decide that for itself. `http` is optional: omit it when only the small inline RPCs are
   needed. When enabled, `bind_address` controls the listener and `public_url`
   controls the base URL returned to clients. Set `public_url` whenever clients
   reach the worker through a LAN address, VPN, container port mapping, or
