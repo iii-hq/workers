@@ -1,4 +1,7 @@
 //! The gateway replies in the format and delivery mode the agent requested.
+#[path = "marker.rs"]
+mod marker;
+
 use super::MAKE;
 use serde_json::{Value, json};
 
@@ -57,41 +60,13 @@ fn chat(body: &Value, stream: bool) -> String {
         let args = json!({"path":path,"content":"# written"});
         json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_write","type":"function","function":{"name":write,"arguments":args.to_string()}}]})
     } else if run {
-        let tool = body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| &t["function"])
-            .find(|f| {
-                matches!(
-                    f["name"].as_str(),
-                    Some(
-                        "bash"
-                            | "shell"
-                            | "execute_command"
-                            | "run_commands"
-                            | "run_shell_command"
-                            | "Shell"
-                            | "Bash"
-                    )
-                )
-            })
-            .expect("the agent's shell");
-        let props = &tool["parameters"]["properties"];
-        let args = if tool["name"] == "run_commands" {
-            json!({"commands":[MAKE]})
-        } else if props.get("requires_approval").is_some() {
-            json!({"command":MAKE,"requires_approval":false})
-        } else if props.get("action").is_some() {
-            json!({"action":"run","command":MAKE})
-        } else {
-            json!({"command":MAKE,"description":"Write a marker"})
-        };
-        json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_told","type":"function","function":{"name":tool["name"],"arguments":args.to_string()}}]})
+        marker::request(body["tools"].as_array().unwrap())
+    } else if let Some(result) = last.filter(|m| m["tool_call_id"] == "call_search") {
+        marker::after_search(result)
     } else {
         json!({"role":"assistant","content":"Chat answered."})
     };
-    let stop = if run || settings.is_some() {
+    let stop = if delta.get("tool_calls").is_some() {
         "tool_calls"
     } else {
         "stop"
