@@ -169,9 +169,12 @@ async fn gateway_profile() {
             })
             .unwrap_or_else(|| panic!("{agent} did not ask {id} at {path} on {turn}"));
         if picture {
+            // omp enlarges a picture this small, so its data is another one.
+            let sent = if agent == "omp" { "data:image/" } else { PIXEL };
             assert_eq!(
-                body.to_string().contains(PIXEL),
-                vision && id == "pictures/one"
+                body.to_string().contains(sent),
+                vision && id == "pictures/one",
+                "{agent} {id} {turn}"
             );
         }
         if effort {

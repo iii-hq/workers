@@ -5,10 +5,14 @@ mod marker;
 use super::MAKE;
 use serde_json::{Value, json};
 
+/// The turn itself. The newest Qwen also asks about a chat on the side, with
+/// a tool that only gives the answer its shape.
 pub(super) fn has_tools(body: &Value) -> bool {
+    const SHAPE: &str = "respond_in_schema";
+    let shapes = |tool: &Value| tool["name"] == SHAPE || tool["function"]["name"] == SHAPE;
     body["tools"]
         .as_array()
-        .is_some_and(|tools| !tools.is_empty())
+        .is_some_and(|tools| tools.iter().any(|tool| !shapes(tool)))
 }
 
 pub(super) fn answer(path: &str, body: &Value) -> (&'static str, String) {

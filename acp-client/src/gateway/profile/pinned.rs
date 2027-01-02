@@ -1,6 +1,6 @@
+use super::{AgentCache, Kind, PINNED};
 #[cfg(test)]
-use super::Speaks;
-use super::{AgentCache, Kind, Model, PINNED};
+use super::{Model, Speaks};
 use sha2::{Digest, Sha256};
 
 impl Kind {
