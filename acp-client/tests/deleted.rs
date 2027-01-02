@@ -219,7 +219,15 @@ async fn deletion_removes_only_the_deleted_chats_private_gateway_folders() {
     use std::os::unix::fs::symlink;
 
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("profiles");
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    #[cfg(unix)]
+    let home = {
+        let link = dir.path().join("linked-home");
+        symlink(&home, &link).unwrap();
+        link
+    };
+    let root = home.join("data/acp-client");
     let mut options = support::options(fast_run(), None);
     options.gateway_profiles = Some(root.clone());
     let s = support::boot_with_options(json!({"prompts":[reply()]}), json!({}), json!({}), options)

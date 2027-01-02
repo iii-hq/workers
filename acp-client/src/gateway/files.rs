@@ -5,17 +5,17 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
-pub(super) fn directory(home: &Path, own: Option<&Path>) -> io::Result<()> {
-    let data = iii_worker_paths::project_path("data");
-    for parent in home
-        .ancestors()
-        .skip(1)
-        .take_while(|p| p.starts_with(&data))
-    {
-        if parent.is_symlink() {
+pub(super) fn direct(path: &Path, base: &Path) -> io::Result<()> {
+    for part in path.ancestors().take_while(|p| p.starts_with(base)) {
+        if part.is_symlink() {
             return Err(io::Error::other("The gateway folder needs a direct path."));
         }
     }
+    Ok(())
+}
+
+pub(super) fn directory(home: &Path, own: Option<&Path>) -> io::Result<()> {
+    direct(home, &iii_worker_paths::project_path("data"))?;
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

@@ -26,7 +26,6 @@ dependencies = [
  "portable-pty",
  "process-wrap",
  "reqwest",
- "rustix",
  "schemars",
  "serde",
  "serde_json",

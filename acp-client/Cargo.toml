@@ -64,8 +64,6 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-# Remove a chat's files relative to opened directories, without following links.
-rustix = { version = "1", features = ["fs"] }
 # The terminal an agent's sign-in command runs in.
 portable-pty = "0.9.0"
 
