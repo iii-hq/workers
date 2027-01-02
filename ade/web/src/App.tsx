@@ -2027,8 +2027,11 @@ function PaneScreens({
               className={cn(
                 'flex min-h-0 min-w-0 flex-1 flex-col',
                 // Behind: laid out at full size (so its scroll and layout
-                // hold), never painted or reachable.
-                !shown && 'invisible absolute inset-0',
+                // hold), never painted or reachable. `invisible` is only
+                // inherited, so whatever sets itself to `visible` in there
+                // (the traces' time labels) would show through: opacity
+                // takes the whole page.
+                !shown && 'invisible absolute inset-0 opacity-0',
               )}
             >
               <ScreenBody
