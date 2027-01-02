@@ -18,6 +18,12 @@ fn initialize_params(v: Int): Json {
     clientInfo: client,
   }
 }
+/// The same for a sign-in, which can show links. A link that an agent asks for in a chat could not be shown there.
+fn sign_in_params(v: Int): Json {
+  const caps = if v == 2 { "capabilities" } else { "clientCapabilities" }
+  const all = initialize_params(v)
+  return all.and(caps, deep(all, caps).and("elicitation", { form: {}, url: {} }))
+}
 fn option_params(v: Int, session: String, id: String, kind: String?, value: String): Json {
   const plain: Json = { sessionId: session, configId: id, value }
   if kind == Some("boolean") { return plain.and("type", "boolean").and("value", value == "true") }

@@ -83,6 +83,8 @@ fn apply(given: Json?): String[] {
   read_shell_soon(s.login_shell_path)
   for e in fresh { load_known(e) }
   for e in s.agents.values().filter(e => !e.disabled) { offer_agent(e) }
+  for e in gone { end_sign_ins(Some(e.key), None, WAS_REMOVED) }
+  for e in fresh { end_sign_ins(Some(e.key), Some(fingerprint(e)), WAS_CHANGED) }
   for e in gone { take_back(e.key); stop_agent(e.key, gone_reason(e, s)) }
   for e in fresh { run_probe(e.key, false) with { wait: false } }
   return fresh.map(e => e.key)
@@ -133,10 +135,11 @@ fn load_known(e: Entry) {
 fn store_known(key: String, k: Known) {
   ask("state::set", { scope: AGENT_SCOPE, key, value: in_store(k) }, 10000) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: the probe of ${key} could not be stored: ${e.message}") }
 }
-/// Changes what is known. `outcome`: what a turn found when it opened a session, which is newer than a probe that runs now.
-fn change_known(key: String, outcome: Bool, change: (Known) => Known) {
+/// Changes what is known. Nothing when somebody signed in or out after `since`, as an older process says what was true before. `outcome`: what a turn found when it opened a session, which is newer than a probe that runs now.
+fn change_known(key: String, since: Int, outcome: Bool, change: (Known) => Known) {
   using t = turn("acp write") then t.give()
   const e = enabled(settings_now(), key) ?> { Some(e) => e, None => { return } }
+  if since != sign_ins_of(key) { return }
   const k = change(Knowns.get(key).or(unknown(fingerprint(e))))
   Knowns.set(key, k)
   if outcome { count_outcome(key) }
@@ -152,7 +155,7 @@ fn count_outcome(key: String) {
 /// What an offer of ACP v2 found, for the entry that was started and only when it is something new.
 fn note_refusal(key: String, print_: String, refused: Bool) {
   const news = Knowns.get(key).filter(k => k.fingerprint == print_ && k.v2_refused.or(false) != refused) != None
-  if news { change_known(key, false, k => Known { ..k, v2_refused: refused }) }
+  if news { change_known(key, sign_ins_of(key), false, k => Known { ..k, v2_refused: refused }) }
 }
 
 // ── probes
@@ -247,9 +250,8 @@ fn row_for(e: Entry): AgentRow {
   return {
     agent: e.key, harness: harness_id(e), name: e.name, command: command_line(e), state: s.state, detail: Some(s.detail),
     agent_name: Some(info.map(i => i.title.or(i.name))), agent_version: Some(info.then(i => i.version)), live_sessions: live_sessions(e.key), builtin: e.builtin,
-    // The sign-in of this worker is not there yet, and neither is its sign-out, so nobody is offered them.
-    can_sign_in: false,
-    can_sign_out: false,
+    can_sign_in: s.state == "sign_in" && k.map(k => !usable_ways(k.auth_methods, []).is_empty()).or(false),
+    can_sign_out: s.state == "ready" && k.map(k => signs_out(k)).or(false),
   }
 }
 /// Every configured ACP agent: its state, why it is not ready, the agent's own name and version, and its live sessions. Also the entries that were skipped and why.

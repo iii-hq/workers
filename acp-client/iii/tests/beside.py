@@ -55,8 +55,39 @@ case("not signed in", "x", {"answers": {"session/new": {"error": {"code": -32000
 case("a list of agents", "y", {"prompts": [{"updates": [msg("ok")]}]}, {"sleep": 6000}, ["acp-client::agents::list", {}], ["acp-client::agents::check", {"agent": "y"}], ["acp-y::harness::turn", {"session_id": "y"}], ["acp-y::harness::describe", {"a": 1}])
 case("pieces in between", "z", {"prompts": [{"updates": [msg("ok")], "later": [msg("and more")], "later_delay_ms": 300}]}, turn("z"), is_over("z"), {"sleep": 1500}, turn("z", 2), is_over("z", 2))
 
-# The second version of the protocol.
+# Signing in. The account is a file that the fake agent makes, or the command in a terminal.
+DEVICE = {"id": "device", "name": "Device code", "description": "Open a page"}
+def link(url, message="Sign in and enter this code: ABCD-EFGH"): return {"method": "elicitation/create", "params": {"mode": "url", "elicitationId": "e1", "requestId": 2, "url": url, "message": message}}
+def signs(text, offset=None): return {"until": ["acp-client::sign_in::status", {"id": "LAST", "version": 0} | ({} if offset is None else {"output_offset": offset})], "has": text}
+def sign(f, **more): return [f"acp-client::sign_in::{f}", {"id": "LAST"} | more]
+def signing(name, k, script, *steps, v2=False, has='"state": "sign_in"', **entry):
+    agents[k] = {"name": f"Agent {k}", "command": "BINS/fake-acp-agent", "args": [], "env": {"FAKE_ACP_SCRIPT": f"HERE/home/{k}.json", "FAKE_ACP_LOG": f"HERE/home/{k}.log", "ACCOUNT": f"HERE/home/{k}.account"}} | (V2 if v2 else {}) | entry
+    files[f"{k}.json"] = {"account": f"HERE/home/{k}.account"} | (V2 if v2 else {}) | script
+    describe = [f"acp-{k}::harness::describe", {}]
+    cases[name] = [{"until": describe, "has": has}, describe, ["acp-client::sign_in::start", {"agent": k}], *steps, describe, ["acp-client::sign_out", {"agent": k}], describe, {"file": f"HERE/home/{k}.log"}]
+def says(state): return signs(f'"state": "{state}"')
+END = sign("status", version=0)
 V2 = {"protocol": 2}
+signing("sign in", "sa", {"logout": True}, says("done"), END)
+signing("sign in with a link", "sb", {"ask_before": {"authenticate": link("https://example.com/device")}, "answers": {"authenticate": {"hang": True}}}, signs("ABCD-EFGH"), END, ["acp-client::sign_in::start", {"agent": "sb", "owner": "w"}], ["acp-client::sign_out", {"agent": "sb"}], sign("input", secret_data="x"), sign("start", agent="sb", owner=""), sign("cancel"))
+signing("sign in with a choice", "sc", {"link_methods": [DEVICE]}, says("choose"), END, sign("choose", method="nope"), ["acp-client::sign_in::status", {"id": "nobody", "version": 0}], sign("choose", method="device"), says("done"), END)
+signing("a link that is none", "sd", {"ask_before": {"authenticate": link("file:///etc/passwd")}, "answers": {"authenticate": {"hang": True}}}, says("failed"), END)
+cases["a link that is none"].pop()  # Whether it still reads that nobody opens the link is a matter of time.
+signing("a sign-in that the agent refuses", "se", {"answers": {"authenticate": {"error": {"code": -32603, "message": "the keyring said no"}}}}, says("failed"), END)
+signing("a sign-in without an effect", "sf", {"answers": {"authenticate": {"result": {}}}}, says("failed"), END)
+signing("no way to sign in", "sg", {"auth_methods": [{"id": "key", "name": "Key", "type": "env_var"}]}, says("failed"), END)
+signing("an agent that dies as it signs in", "sh", {"stderr": ["oh no"], "answers": {"authenticate": {"exit": 3}}}, says("failed"), END)
+signing("2: sign in", "si", {"ask_before": {"auth/login": link("https://example.com/device")}}, says("done"), END, v2=True)
+signing("sign out without an effect", "sj", {"logout": True, "answers": {"logout": {"result": {}}}}, says("done"), END)
+def terminal(name, k, login, *steps, opens=True, **script):
+    signing(name, k, {"auth_methods": [{"id": "tty", "name": "Terminal", "type": "terminal", "args": ["--login"], "env": {"GREETING": "hello"}}]} | script, *([says("terminal"), END] if opens else []), *steps, command="/bin/sh", args=["-c", f"case \" $* \" in *' --login '*) {login} ;; *) exec BINS/fake-acp-agent ;; esac", "sh"])
+terminal("sign in in a terminal", "ta", 'echo "$GREETING $TERM $(stty size)"; read -r x; echo "got $x"; : > "$ACCOUNT"', {"sleep": 300}, sign("status", version=0, output_offset=0), sign("input", secret_data="me\r", owner="w"), says("done"), sign("status", version=0, output_offset=0))
+terminal("a command that fails", "tb", "echo no; exit 4", says("failed"), sign("status", version=0, output_offset=0), sign("input", secret_data="x"), opens=False)
+terminal("a size", "tc", "trap 'stty size' WINCH; echo on; while [ ! -e \"$ACCOUNT\" ]; do sleep .05; done", {"sleep": 400}, sign("input", cols=100, rows=30), {"sleep": 400}, sign("input", cols=100, rows=30), {"sleep": 500}, sign("status", version=0, output_offset=0), sign("cancel"), sign("status", version=0, output_offset=0))
+terminal("a command that stays open", "td", "trap 'echo bye; exit 5' TERM; echo in; : > \"$ACCOUNT\"; while :; do sleep .1; done", says("done"), sign("status", version=0, output_offset=0))
+terminal("a command that does nothing", "te", "exit 0", says("failed"), END, opens=False)
+
+# The second version of the protocol.
 def case2(name, k, prompts, *steps, **more): case(name, k, V2 | {"prompts": prompts} | more, *steps, **V2)
 SHELL = [{"sessionUpdate": "terminal_update", "terminalId": "c1", "command": "ls", "cwd": "/tmp"}, update("c1", title="ls", kind="execute", status="in_progress", content=[{"type": "terminal", "terminalId": "c1"}], rawInput={"command": "ls"}), {"sessionUpdate": "terminal_output_chunk", "terminalId": "c1", "data": "YS50eHQNCmIudHh0DQo="}, {"sessionUpdate": "terminal_update", "terminalId": "c1", "exitStatus": {"exitCode": 0, "signal": None}}, update("c1", status="completed"), msg("Listed.")]
 case2("2: a turn", "a2", [{"updates": TALK}], turn("a2"), is_over("a2"), turn("a2", 2), is_over("a2", 2))
@@ -74,5 +105,5 @@ files["work2/.codex/rules/team.rules"] = 'prefix_rule(pattern=["bash"])\n'
 files["bin/codex-acp"] = "#!/bin/sh\nFAKE_ACP_SCRIPT=HERE/home/codex.json FAKE_ACP_LOG=HERE/home/codex.log exec BINS/fake-acp-agent\n"
 
 C = {"both": ["state", "session-manager", "test:harness"], "iii": ["ide", "iii:programs"], "ready": ["acp-client::agents::list", {}], "files": files, "env": {"PATH": "HERE/home/bin:/usr/bin:/bin"}, "settings": {"auto_allow": False, "login_shell_path": False, "agents": agents}, "cases": cases, "apart": True,
-     "vary": ["created_at", "updated_at", "checked_at", "last_probe_at", "at", "probed_at", "pid"], # An error of iii has the code that its type names, and its fields.
-     "known": [{"original": {}, "iii": "(nothing)"}, {"original": 'Error: {"code":"invocation_failed","message":"handler error: Agent s\'s Mode has no value \\"none\\". It offers: default, auto.","stacktrace":null}\n', "iii": 'Error: {"code":"trouble","details":{"why":"Agent s\'s Mode has no value \\"none\\". It offers: default, auto."},"message":"Agent s\'s Mode has no value \\"none\\". It offers: default, auto.","stacktrace":null}\n'}]}
+     "vary": ["created_at", "updated_at", "checked_at", "last_probe_at", "at", "probed_at", "pid"],
+     "known": [{"original": {}, "iii": "(nothing)"}]}

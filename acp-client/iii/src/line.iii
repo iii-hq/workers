@@ -37,14 +37,16 @@ type AgentLine = {
   second: Second?,
   refused_second: Bool,
   dropped: Int,
+  /// It may ask to have a link shown outside of any session.
+  links: Bool,
 }
 resource Lines = memory<AgentLine>() aside
-fn new_line(secrets: String[]): AgentLine = { errors: [], secrets, ended: None, missing: false, next_id: 1, waiting: map(), answers: map(), inbound: [], second: None, refused_second: false, dropped: 0 }
+fn new_line(secrets: String[]): AgentLine = { errors: [], secrets, ended: None, missing: false, next_id: 1, waiting: map(), answers: map(), inbound: [], second: None, refused_second: false, dropped: 0, links: false }
 /// Whether an agent came up, told once: `None`, or why it did not.
 fn up_of(line: String): Mailbox<String ?> = mailbox("agent ${line}")
 /// Runs an agent and hears it until it ends.
 fn run_agent(line: String, a: Launch) {
-  const said = programs::open({ name: line, program: a.command, args: a.args, cwd: a.cwd, env: a.env, keep_env: KEPT, path: a.path, longest_line: MAX_LINE, error_lines: true }) ?> {
+  const said = programs::open({ name: line, program: a.command, args: a.args, cwd: a.cwd, env: a.env, keep_env: if a.links { KEPT.concat(DISPLAY) } else { KEPT }, path: a.path, longest_line: MAX_LINE, error_lines: true }) ?> {
     Ok(said) => said
     Err(e) => {
       const missing = e.code == "PROGRAM_NOT_FOUND"
@@ -154,7 +156,7 @@ fn route_all(mut l: AgentLine, all: Inbound[], mut out: Json[]) {
   for m in all {
     m ?> {
       Request { id, method, params } => {
-        if method == ELICITATION && params.text_at("sessionId") == None { out.push(good_answer(id, { action: "cancel" })) } else if method != PERMISSION && method != ELICITATION { out.push(bad_answer(id, METHOD_NOT_FOUND, "Method not found: ${method}")) } else { l.inbound.push(m) }
+        if method == ELICITATION && params.text_at("sessionId") == None && !(l.links && is(params, "mode", "url")) { out.push(good_answer(id, { action: "cancel" })) } else if method != PERMISSION && method != ELICITATION { out.push(bad_answer(id, METHOD_NOT_FOUND, "Method not found: ${method}")) } else { l.inbound.push(m) }
       }
       _ => l.inbound.push(m)
     }
@@ -173,7 +175,7 @@ fn bad_answer(id: Json, code: Int, message: String): Json {
 
 enum CannotStart { NotStarted { why: String } says "${why}" }
 /// What an agent is started with. `env` is the entry's own, with what this worker adds under it.
-type Launch = { command: String, args: String[], env: Map<String, String>, path: String, cwd: String, secrets: String[] }
+type Launch = { command: String, args: String[], env: Map<String, String>, path: String, cwd: String, secrets: String[], links: Bool }
 /// The variables of an agent: what this worker adds, and the entry's own over them.
 fn launch_of(e: Entry, path: String, cwd: String, url: String?, session: String?, home: Map<String, String>): Launch {
   let env: Map<String, String> = map()
@@ -190,11 +192,11 @@ fn launch_of(e: Entry, path: String, cwd: String, url: String?, session: String?
   const own = env.get("PATH")
   env.delete("PATH")
   const secrets = e.env.values().concat(home.values()).filter(v => v.char_count() >= 8).sorted_by(v => 0 - v.len())
-  return { command: e.command, args: e.args, env, path: own.or(path), cwd, secrets }
+  return { command: e.command, args: e.args, env, path: own.or(path), cwd, secrets, links: false }
 }
 fn open_line(a: Launch): String throws CannotStart {
   const line = uuid()
-  Lines.set(line, new_line(a.secrets))
+  Lines.set(line, { ..new_line(a.secrets), links: a.links })
   run_agent(line, a) with { wait: false }
   up_of(line).take(OPEN_MS).or(Some("the shell worker did not answer")) ?> {
     Some(why) => { stop_line(line); throw NotStarted { why: "could not start `${a.command}`: ${why}" } }

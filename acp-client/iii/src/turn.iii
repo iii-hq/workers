@@ -44,6 +44,8 @@ type Turn = {
   /// What the report says beside the words, when trying again may do.
   failure: Json?,
   idle_ms: Int,
+  /// How many sign-ins the agent had when the process of this turn started.
+  sign_ins: Int,
 }
 
 /// The process is back where others find it before the report goes out, so that the next turn has it.
@@ -68,7 +70,7 @@ fn turn_alone(e: Entry, req: TurnAsked, row: ChatRow): Json? {
   Lives.get(session).filter(l => l.key != e.key) ?> { Some(l) => stop_live(l), None => {} }
   let t: Turn = {
     e, req, row, m: mapper(req.turn_id), w: writer(session, req.turn_id, harness_id(e)), context: None, last_progress: None, stale: false, requests: 0, unshown: 0,
-    question: None, cancelling: false, held_notice: None, early: None, said_before: 0, placed: nowhere(), fallback: None, failure: None, idle_ms: settings_now().turn_idle_ms,
+    question: None, cancelling: false, held_notice: None, early: None, said_before: 0, placed: nowhere(), fallback: None, failure: None, idle_ms: settings_now().turn_idle_ms, sign_ins: sign_ins_of(e.key),
   }
   let live = Lives.get(session)
   let error: FailureSaid? = None
@@ -105,7 +107,7 @@ fn signed_out_words(t: Turn): FailureSaid {
 }
 /// What a turn found is newer than a probe that runs now. Nothing for an entry that changed meanwhile.
 fn outcome(t: Turn, change: (Known) => Known) {
-  if enabled(settings_now(), t.e.key).map(e => fingerprint(e) == fingerprint(t.e)).or(false) { change_known(t.e.key, true, change) }
+  if enabled(settings_now(), t.e.key).map(e => fingerprint(e) == fingerprint(t.e)).or(false) { change_known(t.e.key, t.sign_ins, true, change) }
 }
 fn save(t: Turn) {
   if t.stale { return }
@@ -187,7 +189,7 @@ fn drive(mut t: Turn, mut live: Live?): String throws TurnFailure {
   }
   t.fallback = t.placed.fell_back
   live ?> { Some(l) => { if !fits(t, l, cwd) { stop_live(l); live = None } }, None => {} }
-  if live == None { live = Some(start_agent(mut t, cwd)) }
+  live ?> { Some(l) => { t.sign_ins = l.sign_ins }, None => { live = Some(start_agent(mut t, cwd)) } }
   let l = live ?> { Some(l) => l, None => throw Fell { f: other(CLOSED) } }
   Lives.set(l.session_id, l)
   if l.in_use_due {
@@ -246,12 +248,14 @@ fn fits(t: Turn, l: Live, cwd: String): Bool {
   // A shell that it left running before the limits would go round them, and so would a rule that the person took away since, which it
   // still has.
   const held = !is_held(t) || (l.limited && (!l.lifted || lifted_for(t, cwd) != None))
-  return same && place_ && !is_closed(l.line) && held
+  // After a sign-in or a sign-out it may hold the old account.
+  return same && place_ && !is_closed(l.line) && held && l.sign_ins == sign_ins_of(t.e.key)
 }
 fn start_agent(mut t: Turn, cwd: String): Live throws TurnFailure {
   const path = path_for(t.e, settings_now().login_shell_path) ?> { Ok(p) => p, Err(e) => throw Fell { f: other(e.message) } }
   let home: Map<String, String> = map()
   t.placed.home ?> { Some(h) => home.set(CODEX_HOME, h), None => {} }
+  t.sign_ins = sign_ins_of(t.e.key)
   let v = if t.e.protocol == 2 && Knowns.get(t.e.key).then(k => k.v2_refused) != Some(true) { 2 } else { 1 }
   while true {
     // Before the process starts, as `cwd` can lead elsewhere later. The process starts in that same folder.
@@ -275,7 +279,7 @@ fn start_agent(mut t: Turn, cwd: String): Live throws TurnFailure {
     const owed = iii_ok && !t.row.note_in_system && (if opened.new { t.row.context_owed } else { t.row.adopted })
     const before = "${t.req.turn_id}_before"
     return {
-      line, acp: opened.id, session_id: t.req.session_id, limited: is_held(t), lifted: false, values: opened.values, key: t.e.key, fingerprint: fingerprint(t.e), builtin: t.e.builtin, cwd,
+      line, acp: opened.id, session_id: t.req.session_id, limited: is_held(t), lifted: false, values: opened.values, key: t.e.key, fingerprint: fingerprint(t.e), builtin: t.e.builtin, sign_ins: t.sign_ins, cwd,
       placed: t.placed, in_use_due: true, folder, note_in_system: t.row.note_in_system, note_owed: owed, iii_note: t.row.context_owed && iii_ok,
       between: mapper(before), writer: writer(t.req.session_id, before, harness_id(t.e)), message_id: None, last_word: uptime(), last_heard: uptime(), declined: 0, named: map(), parked: 0,
     }
@@ -442,7 +446,7 @@ fn set_option(mut t: Turn, mut l: Live, method: String, params: Json, chat_optio
 }
 /// The list of the agent's options changed, and not what each chat picked in it.
 fn outcome_list(l: Live, change: (Known) => Known) {
-  if enabled(settings_now(), l.key).map(e => fingerprint(e) == l.fingerprint).or(false) { change_known(l.key, false, k => keeping_values(k, change(k))) }
+  if enabled(settings_now(), l.key).map(e => fingerprint(e) == l.fingerprint).or(false) { change_known(l.key, l.sign_ins, false, k => keeping_values(k, change(k))) }
 }
 /// What the agent sent so far, read as between turns, and no further than the fence when one is given.
 fn read_waiting(mut l: Live, agents_own: Bool, fence: Int?) {

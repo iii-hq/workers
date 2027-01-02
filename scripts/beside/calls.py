@@ -7,7 +7,8 @@ they differ. The cases are in <worker>/iii/tests/beside.json, or are what `C` is
   ready      a call that works once the worker is there
   files, env, settings, known   its home folder, its variables, its settings, and the differences that are meant
   apart      true: no case has to do with another, so eight run at a time
-  cases      by name a list of steps: [function, input], {"sleep": ms}, {"settings": ..}, {"until": [function, input], "has": text}, {"file": name}: the lines of JSON in it
+  cases      by name a list of steps: [function, input], {"sleep": ms}, {"settings": ..}, {"until": [function, input], "has": text}, {"file": name}: the lines of JSON in it.
+             `LAST` in a step is the last `id` that a call answered
 """
 import concurrent.futures, json, os, shutil, sys, time
 from mesh import *
@@ -17,9 +18,7 @@ else: C = json.load(open(tests + "/beside.json"))
 cases = {n: c for n, c in C["cases"].items() if len(sys.argv) < 3 or n in sys.argv[2:]}
 def put(m, v): return json.loads(json.dumps(v).replace("SERVICE", HOST).replace("BINS", bins).replace("HERE", m.d).replace("TESTS", tests))
 def play(kind, out):
-    m = Mesh(kind, C.get("files", {}), {}); m.env |= put(m, C.get("env", {}))
-    for path, what in C.get("files", {}).items():
-        if isinstance(what, str) and "HERE" in what: open(f"{m.d}/home/{path}", "w").write(put(m, [what])[0])
+    m = Mesh(kind, C.get("files", {}), {}, lambda m, what: put(m, [what])[0]); m.env |= put(m, C.get("env", {}))
     try:
         for n in C.get("both", []) + (C.get("iii", []) if kind == "iii" else []): m.in_iii(n[4:]) if n.startswith("iii:") else m.start(n[5:], [f"{tests}/{n[5:]}/build/{n[5:]}"]) if n.startswith("test:") else m.native(n)
         if kind == "iii": m.in_iii(worker)
@@ -27,10 +26,10 @@ def play(kind, out):
         m.wait_for(worker, *put(m, C["ready"]))
         if "settings" in C: m.settings(worker, put(m, C["settings"]))
         def run(name):
-            steps = cases[name]
-            out[name] = []
-            for s in steps:
-                if isinstance(s, list): out[name].append(plain(m.call(*put(m, s)), C.get("vary", [])))
+            out[name] = []; last = "LAST"
+            for s in cases[name]:
+                s = json.loads(json.dumps(s).replace("LAST", last))
+                if isinstance(s, list): said = m.call(*put(m, s)); last = said.get("id", last) if isinstance(said, dict) else last; out[name].append(plain(said, C.get("vary", [])))
                 elif "sleep" in s: time.sleep(s["sleep"] / 1000)
                 elif "file" in s: out[name].append([plain(json.loads(put(m, [l])[0].replace(m.d, "HERE")), C.get("vary", [])) for l in (open(put(m, s["file"])) if os.path.exists(put(m, s["file"])) else [])])
                 elif "settings" in s: m.settings(worker, put(m, C.get("settings", {}) | s["settings"]))

@@ -6,7 +6,8 @@ const RPC_MS = 30000
 
 enum Failed { AsksSignIn, Failed_ { why: String } says "${why}" }
 /// One request, with what went wrong in words.
-fn asked(line: String, method: String, params: Json, within: Int): Json throws Failed = request(line, method, params, within) ?> {
+fn asked(line: String, method: String, params: Json, within: Int): Json throws Failed = answer_in_words(line, method, within, request(line, method, params, within))
+fn answer_in_words(line: String, method: String, within: Int, reply: Reply): Json throws Failed = reply ?> {
   Good { result } => result
   Bad { fault } => if fault.code == AUTH_REQUIRED { throw AsksSignIn } else { throw Failed_ { why: "${method} failed: ${fault_text(fault)}" } }
   Shut => throw Failed_ { why: "${method} failed: ${CLOSED}" }

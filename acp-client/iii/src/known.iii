@@ -274,8 +274,6 @@ fn keeping_values(before: Known, now: Known): Known {
 
 // ── signing in
 
-/// The methods that this worker's sign-in could run. Here only the agent's own command in a terminal is known.
-fn runs_in_terminal(m: Json): Bool = is(m, "type", "terminal") && m.text_at("id").map(i => i != "").or(false)
 fn terminal_sign_in(m: Json, command: String, args: String[]): String? {
   if !is(m, "type", "terminal") { return None }
   const extra = m.get("args") ?> { None => [], Some(a) => all_texts(a)? }
@@ -284,11 +282,16 @@ fn terminal_sign_in(m: Json, command: String, args: String[]): String? {
   const line = all.map(w => shell_word(w)).join(" ")
   if line.char_count() > 300 { return None }
   const note = single_line(m.text_at("description").or(""), 200)
-  return Some("Run `${line}` in a terminal${if note == "" { "" } else { " (${note})" }}")
+  const run = if usable_ways([m], []).is_empty() { "Run" } else { "Sign in from this harness's settings, or run" }
+  return Some("${run} `${line}` in a terminal${if note == "" { "" } else { " (${note})" }}")
 }
 /// What to tell a person who must sign in.
 fn sign_in_detail(k: Known, e: Entry): String {
   k.auth_methods.map(m => terminal_sign_in(m, e.command, e.args)).compact().first() ?> { Some(t) => { return t }, None => {} }
+  usable_ways(k.auth_methods, []).first() ?> {
+    Some(w) => { return "Sign in from this harness's settings (${[w.method.description, w.method.name, w.method.id].map(t => single_line(t, 200)).find(t => t != "").or("")})" }
+    None => {}
+  }
   const m = k.auth_methods.first().or(null)
   return filled(m, "description").or(filled(m, "name").map(n => "Sign in: ${n}").or("Sign in to the agent in a terminal"))
 }

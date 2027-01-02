@@ -17,18 +17,18 @@ fn script(text: String, args: String[], env: Map<String, String>, within: Int): 
 }
 
 /// What the host says of itself: its PATH, home folder, login shell and system.
-type Host = { path: String, home: String, shell: String, mac: Bool }
+type Host = { path: String, home: String, shell: String, mac: Bool, display: String, wayland: String }
 /// The PATH that the login shell printed last, and whether it is being read.
 type PathRead = { host: Host?, from_shell: String, started: Bool }
 resource Paths = memory<PathRead>() aside
 fn path_read(): PathRead = Paths.get("").or({ host: None, from_shell: "", started: false })
-const HOST_SCRIPT = "printf '%s\\n%s\\n%s\\n%s\\n' \"$PATH\" \"$HOME\" \"$SHELL\" \"$(uname -s)\""
+const HOST_SCRIPT = "printf '%s\\n' \"$PATH\" \"$HOME\" \"$SHELL\" \"$(uname -s)\" \"$DISPLAY\" \"$WAYLAND_DISPLAY\""
 fn host(): Host throws Trouble {
   path_read().host ?> { Some(h) => { return h }, None => {} }
   const l = script(HOST_SCRIPT, [], map(), 15000).split("\n")
   const mac = l.get(3) == Some("Darwin")
   const usual = if mac { "/bin/zsh" } else { "/bin/bash" }
-  const h = Host { path: l.get(0).or(""), home: l.get(1).or(""), shell: l.get(2).filter(s => s.starts_with("/")).or(usual), mac }
+  const h = Host { path: l.get(0).or(""), home: l.get(1).or(""), shell: l.get(2).filter(s => s.starts_with("/")).or(usual), mac, display: l.get(4).or(""), wayland: l.get(5).or("") }
   Paths.set("", { ..path_read(), host: h })
   return h
 }
@@ -54,6 +54,9 @@ fn between_marks(out: String): String? {
 
 /// The only variables that an agent takes over from the host. What else one needs goes in the `env` of its entry.
 const KEPT = ["HOME", "LOGNAME", "SHELL", "TERM", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
+/// What a page needs to open on that machine. Only a sign-in gets them.
+const DISPLAY = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "BROWSER"]
+fn has_display(e: Entry): Bool = host() ?> { Ok(h) => h.mac || e.env.get("DISPLAY").or(h.display) != "" || e.env.get("WAYLAND_DISPLAY").or(h.wayland) != "", Err(_) => false }
 
 /// Folders in the order in which a command is looked up: the worker's as they are, and of the others only whole paths.
 fn one_path(first: String, more: String[]): String {

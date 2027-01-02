@@ -1,0 +1,630 @@
+// An agent's own sign-in, run for the app: one at a time for each agent. The agent shows a link, or a command of its own runs in a
+// terminal. Its process is the only one that is told that links can be shown, and that gets the display.
+//
+// The work looks for its end wherever it waits, so a cancel, a changed entry or the time limit stops it there.
+
+const WHOLE_MS = 900000
+/// How long one that is over can still be read.
+const KEPT_MS = 60000
+const STATUS_MS = 25000
+/// A command that stays open is asked about that often: a probe of its agent tells whether it signed in.
+const READY_MS = 5000
+/// How often what a command printed is told at most.
+const PRINTED_MS = 50
+const MOST_SCREEN = 262144
+const MOST_TYPED = 65536
+const MOST_UNREAD = 1048576
+const MOST_OWNER = 64
+
+enum Phase {
+  Starting "starting"
+  Choose "choose"
+  Waits "waiting"
+  /// The method's own command runs in a terminal.
+  Terminal "terminal"
+  Checking "checking"
+  Done "done"
+  Fails "failed"
+  Cancelled "cancelled"
+}
+type Method = { id: String, name: String, description: String }
+/// What the agent wrote, under the key that traces mask.
+type Secret = {
+  url: String?,
+  message: String?,
+  code: String?,
+  /// What the command printed, base64; only `status` gives it.
+  output: String?,
+  /// Where `output` starts in all the command printed.
+  output_start: Int?,
+}
+type SignInState = {
+  id: String,
+  /// The key of the agent's entry.
+  agent: String,
+  state: Phase,
+  /// 1 at the start, one more per change.
+  version: Int,
+  /// Only in `choose`.
+  methods: Method[]?,
+  /// Only in `waiting`: a browser page cannot open on the worker's computer.
+  no_display: Bool?,
+  /// Only in `waiting` and `terminal`: the agent offered more than one way.
+  other_ways: Bool?,
+  /// The terminal's size, from `terminal` to the end.
+  cols: Int?,
+  rows: Int?,
+  /// The window that sets the terminal's size and answers its program's queries: the last one that a `start`, `choose` or `input` named.
+  owner: String?,
+  /// In `waiting` and `failed`, and any output `status` was asked for.
+  secret: Secret?,
+}
+enum SignInError {
+  Over says "This sign-in is over. Start a new one.",
+  NoMethod says "The agent has no such sign-in method.",
+  NoTerminal says "This sign-in has no terminal open.",
+  TooMuch says "That is too much to send at once.",
+  Unread says "The command has not read what was typed before.",
+  BadOwner says "An owner is 1 to 64 bytes.",
+  NotNow { why: String } says "${why}",
+}
+/// How a sign-in ends, from its own work or from outside.
+type End = { phase: Phase, why: String? }
+enum Out { Ends { end: End } }
+
+type Exit = { code: Int? }
+type SignIn = {
+  state: SignInState,
+  /// Of the entry with which it started.
+  fingerprint: String,
+  started: Int,
+  /// Set from outside.
+  end: End?,
+  choice: String?,
+  /// The name of the command's program, while it takes what is typed.
+  program: String?,
+  exit: Exit?,
+  /// The last that the command printed, and where that starts in all of it.
+  screen: Bytes,
+  screen_start: Int,
+  /// Bytes that the command did not read yet.
+  unread: Int,
+}
+resource SignIns = memory<SignIn>() aside
+/// How many sign-ins and sign-outs of each agent ended in a probe. A process from before the last one may hold the old account.
+resource SignInCounts = memory<Int>() aside
+resource SigningOut = memory<Bool>() aside
+
+fn sign_ins_of(key: String): Int = SignInCounts.get(key).or(0)
+fn count_sign_in(key: String) { SignInCounts.set(key, sign_ins_of(key) + 1) }
+fn has_ended(p: Phase): Bool = p == Done || p == Fails || p == Cancelled
+fn running_of(key: String): SignIn? = SignIns.list().find(s => s.state.agent == key && !has_ended(s.state.state))
+fn sign_in_of(id: String): SignIn throws SignInError = SignIns.get(id) ?> { Some(s) => s, None => throw Over }
+fn change_sign_in(id: String, change: (SignIn) => SignIn) { SignIns.get(id) ?> { Some(s) => SignIns.set(id, change(s)), None => {} } }
+fn change_state(id: String, change: (SignInState) => SignInState) {
+  change_sign_in(id, s => SignIn { ..s, state: { ..change(s.state), version: s.state.version + 1 } })
+}
+/// The next phase, with nothing left of the one before but the terminal's size and its owner.
+fn go_to(id: String, phase: Phase, methods: Method[]? = None, no_display: Bool? = None, other_ways: Bool? = None, secret: Secret? = None) {
+  change_state(id, s => SignInState { ..s, state: phase, methods, no_display, other_ways, secret })
+}
+fn phase_of(id: String): Phase = SignIns.get(id).map(s => s.state.state).or(Cancelled)
+fn check_owner(owner: String?): Unit throws SignInError {
+  if owner.map(o => o.len() < 1 || o.len() > MOST_OWNER).or(false) { throw BadOwner }
+}
+fn give_to(id: String, owner: String?) {
+  const s = SignIns.get(id).filter(s => owner != None && !has_ended(s.state.state) && s.state.owner != owner)
+  if s != None { change_state(id, s => SignInState { ..s, owner }) }
+}
+/// Ends the sign-ins that run of this agent, or of all. One that an entry like `keep` started runs on.
+fn end_sign_ins(key: String?, keep: String?, why: String) {
+  for s in SignIns.list() {
+    if key.or(s.state.agent) == s.state.agent && keep != Some(s.fingerprint) { end_sign_in(s.state.id, { phase: Fails, why: Some(why) }) }
+  }
+}
+fn end_sign_in(id: String, end: End) { change_sign_in(id, s => if s.end == None { SignIn { ..s, end: Some(end) } } else { s }) }
+fn wait_over(id: String): SignInState throws SignInError {
+  while true {
+    const s = sign_in_of(id)
+    if has_ended(s.state.state) { return s.state }
+    sleep(LOOK_MS)
+  }
+}
+/// Ends all of them, and waits until each ended.
+fn stop_sign_ins() {
+  end_sign_ins(None, None, WORKER_STOPPED)
+  for id in SignIns.keys() { wait_over(id) ?> { Ok(_) => {}, Err(_) => {} } }
+}
+const WORKER_STOPPED = "acp-client stopped."
+const WAS_CHANGED = "The agent's settings changed. Start again."
+const WAS_REMOVED = "The agent was removed or turned off."
+
+// ── what the app calls
+
+/// Start the agent's own sign-in, or give the one that runs for it: {id, agent, state: starting | choose | waiting | terminal | checking | done | failed | cancelled, version, methods?, no_display?, other_ways?, cols?, rows?, owner?, secret?: {url?, message?, code?, output?, output_start?}}. In terminal the agent's own sign-in command runs in a terminal of cols x rows, whose size and queries the window owner handles (the last one that start, choose or input named); its output (base64, from position output_start) comes only from status. It ends after 15 minutes.
+export fn sign_in_start as "sign_in::start"(
+  /// The key of the agent's entry.
+  agent: String,
+  /// The id of the window that asks, 1 to 64 bytes: the sign-in's terminal is its own from now on (see `input`).
+  owner: String?,
+  ..
+): SignInState throws SignInError | NoAgent | Stops metadata { internal: true } execution { unobservable } {
+  check_owner(owner)
+  if now_is().ending { throw Stopping }
+  const e = entry_of(agent)
+  missing_adapter(e) ?> { Some(why) => { throw NotNow { why } }, None => {} }
+  running_of(agent) ?> {
+    Some(s) => { give_to(s.state.id, owner); return SignIns.get(s.state.id).or(s).state }
+    None => {}
+  }
+  if SigningOut.get(agent) != None { throw NotNow { why: "${e.name} is signing out. Try again in a moment." } }
+  const id = uuid()
+  const state = SignInState { id, agent, state: Starting, version: 1, owner }
+  SignIns.set(id, { state, fingerprint: fingerprint(e), started: uptime(), end: None, choice: None, program: None, exit: None, screen: "".bytes(), screen_start: 0, unread: 0 })
+  run_sign_in(id, e) with { wait: false }
+  return state
+}
+/// Pick the method of a sign-in in state choose; answers its state after that.
+export fn sign_in_choose as "sign_in::choose"(
+  /// The sign-in's id.
+  id: String,
+  /// The id of one of the methods its state lists.
+  method: String,
+  /// The id of the window that asks, 1 to 64 bytes: the sign-in's terminal is its own from now on (see `input`).
+  owner: String?,
+  ..
+): SignInState throws SignInError metadata { internal: true } execution { unobservable } {
+  check_owner(owner)
+  const s = sign_in_of(id)
+  if s.state.state == Choose {
+    if !s.state.methods.or([]).any(m => m.id == method) { throw NoMethod }
+    if s.choice == None { SignIns.set(id, { ..s, choice: Some(method) }) }
+  }
+  give_to(id, owner)
+  while phase_of(id) == Choose { sleep(LOOK_MS) }
+  return sign_in_of(id).state
+}
+/// A sign-in's state once its version is newer than the one given, or there is output after output_offset, or after 25 s. With output_offset, the output after it (from the oldest kept, the last 256 KiB, when it is older) is in secret.output, base64, starting at secret.output_start.
+export fn sign_in_status as "sign_in::status"(
+  /// The sign-in's id.
+  id: String,
+  /// The version of the state the caller holds.
+  version: Int,
+  /// The position after the last byte of output the caller holds; asks for what comes after it.
+  output_offset: Int?,
+  ..
+): SignInState throws SignInError metadata { internal: true } execution { unobservable } {
+  const until = uptime() + STATUS_MS
+  let s = sign_in_of(id)
+  while s.state.version <= version && printed_after(s, output_offset) == None && uptime() < until {
+    sleep(PRINTED_MS)
+    // It is forgotten a while after its end, and says then what it said last.
+    s = SignIns.get(id).or(s)
+  }
+  return printed_after(s, output_offset) ?> {
+    Some(p) => { ..s.state, secret: { ..s.state.secret.or({}), output: p.bytes.base64(), output_start: p.start } }
+    None => s.state
+  }
+}
+/// Type secret_data (UTF-8, at most 65 536 bytes; at most 1 MiB waits for the program to read it) into the terminal of a sign-in in state terminal, set its size with cols (2 to 500) and rows (2 to 300) together, and with owner (1 to 64 bytes) make that window the terminal's owner; the same size again makes the program repaint. Answers its state at once.
+export fn sign_in_input as "sign_in::input"(
+  /// The sign-in's id.
+  id: String,
+  /// What the person typed, at most 65 536 bytes of UTF-8.
+  secret_data: String?,
+  /// The terminal's size: columns and rows, only both together.
+  cols: Int?,
+  rows: Int?,
+  /// The id of the window that asks, 1 to 64 bytes: it owns the terminal from now on, sets its size and answers its program's queries. Not a permission.
+  owner: String?,
+  ..
+): SignInState throws SignInError metadata { internal: true } execution { unobservable } {
+  const s = sign_in_of(id)
+  if has_ended(s.state.state) { throw Over }
+  if s.state.state != Terminal { throw NoTerminal }
+  const typed = secret_data.or("")
+  if typed.len() > MOST_TYPED { throw TooMuch }
+  check_owner(owner)
+  if s.unread + typed.len() > MOST_UNREAD { throw Unread }
+  const program = s.program ?> { Some(p) => p, None => throw NoTerminal }
+  if cols != None && rows != None { set_size(id, program, { cols: cols.or(0).clamp(2, 500), rows: rows.or(0).clamp(2, 300) }) }
+  if typed != "" {
+    change_sign_in(id, s => SignIn { ..s, unread: s.unread + typed.len() })
+    type_into(id, program, typed) with { wait: false }
+  }
+  give_to(id, owner)
+  return s.state
+}
+/// End a sign-in and stop its agent; answers its state once it ended.
+export fn sign_in_cancel as "sign_in::cancel"(
+  /// The sign-in's id.
+  id: String,
+  ..
+): SignInState throws SignInError metadata { internal: true } execution { unobservable } {
+  const s = sign_in_of(id)
+  // One that is being checked signed in already: only what the probe finds ends it.
+  if s.state.state != Checking { end_sign_in(id, CALLED_OFF) }
+  return wait_over(id)
+}
+
+// ── the work
+
+/// What a sign-in started, which every end of it stops.
+type Begun = {
+  line: String?,
+  program: String?,
+  folder: String?,
+  /// The agent was asked, or its command ran, and did not say yet what came of it.
+  unanswered: Bool,
+}
+fn run_sign_in(id: String, e: Entry) {
+  let h = Begun { line: None, program: None, folder: None, unanswered: false }
+  const out: End = sign_in_work(id, e, mut h) ?> { Ok(_) => { phase: Done, why: None }, Err(Ends { end }) => end }
+  // It may have signed in. Before the stop, as a turn that starts meanwhile must not go on with a process from before.
+  if h.unanswered { count_sign_in(e.key) }
+  change_sign_in(id, s => SignIn { ..s, program: None })
+  h.program ?> { Some(p) => end_command(id, p), None => {} }
+  h.line ?> { Some(l) => stop_line(l), None => {} }
+  // The agent may write in it until it stopped.
+  h.folder ?> { Some(f) => drop_temp(f), None => {} }
+  if h.unanswered { run_probe(e.key, true) with { wait: false } }
+  log.info("acp-client: the sign-in of ${e.key} ended")
+  go_to(id, out.phase, secret: out.why.map(w => Secret { message: single_line(w, 300) }))
+  sleep(KEPT_MS)
+  SignIns.delete(id)
+}
+const CALLED_OFF = End { phase: Cancelled, why: None }
+fn failed_in(why: String): Out = Ends { end: { phase: Fails, why: Some(why) } }
+/// In `checking` neither a cancel nor the time limit ends it.
+fn check_end(id: String): Unit throws Out {
+  const s = SignIns.get(id) ?> { Some(s) => s, None => throw Ends { end: CALLED_OFF } }
+  const checks = s.state.state == Checking
+  s.end ?> { Some(end) => { if !(checks && end.phase == Cancelled) { throw Ends { end } } }, None => {} }
+  if !checks && uptime() - s.started >= WHOLE_MS { throw failed_in("The sign-in took longer than 15 minutes.") }
+}
+fn sign_in_work(id: String, e: Entry, mut h: Begun): Unit throws Out {
+  const folder = temp_folder() ?> { Ok(f) => f, Err(why) => throw failed_in("Could not make a temporary folder: ${why.message}") }
+  h.folder = Some(folder)
+  const init = start_for(e, folder, Some(id), mut h)
+  const k = Knowns.get(e.key)
+  const ways = usable_ways(field(init, "authMethods", "auth_methods").or(null).items(), k.map(k => k.auth_methods.map(m => method_id(m)).compact()).or([]))
+  if ways.is_empty() { throw failed_in(joined(["This agent has no sign-in that works from here.", k.then(k => k.detail).or("")], " ")) }
+  const way = if ways.len() == 1 { ways[0] } else { chosen_way(id, ways) }
+  // One that exits without an answer may have signed in, and then the probe tells.
+  const exited = way.login ?> {
+    Some(login) => { by_command(id, e, login, folder, mut h, ways.len() > 1); None }
+    None => by_link(id, e, way.method.id, mut h, ways.len() > 1)
+  }
+  h.unanswered = false
+  if phase_of(id) != Checking { go_to(id, Checking) }
+  const checked: Mailbox<AgentRow ?> = mailbox("signed in ${id}")
+  check_signed_in(e.key, h, checked_name(id)) with { wait: false }
+  h = { line: None, program: None, folder: None, unanswered: false }
+  let row: AgentRow? = None
+  while true {
+    check_end(id)
+    checked.take(100) ?> { Some(r) => { row = r; break }, None => {} }
+  }
+  const r = row ?> { Some(r) => r, None => throw failed_in(if now_is().ending { WORKER_STOPPED } else { WAS_REMOVED }) }
+  if r.state == "ready" { return }
+  throw failed_in(exited.or(if r.state == "sign_in" { "The agent still asks for a sign-in." } else { r.detail.or(None).or("The agent is ${r.state}.") }))
+}
+fn checked_name(id: String): String = "signed in ${id}"
+/// On its own, so that an end from outside does not lose the count or what the probe finds.
+fn check_signed_in(key: String, h: Begun, name: String) {
+  count_sign_in(key)
+  h.line ?> { Some(l) => stop_line(l), None => {} }
+  h.folder ?> { Some(f) => drop_temp(f), None => {} }
+  const _ready = run_probe(key, true)
+  const row: Mailbox<AgentRow ?> = mailbox(name)
+  row.put(enabled(settings_now(), key).filter(_ => !now_is().ending).map(e => row_for(e)))
+}
+fn chosen_way(id: String, ways: Way[]): Way throws Out {
+  go_to(id, Choose, methods: Some(ways.map(w => w.method)))
+  while true {
+    SignIns.get(id).then(s => s.choice).then(c => ways.find(w => w.method.id == c)) ?> { Some(w) => { return w }, None => {} }
+    check_end(id)
+    sleep(LOOK_MS)
+  }
+}
+/// Starts the agent as a probe does, and gives its answer to `initialize`. With a sign-in it says that links can be shown.
+fn start_for(e: Entry, folder: String, sign_in: String?, mut h: Begun): Json throws Out {
+  const path = path_for(e, settings_now().login_shell_path) ?> { Ok(p) => p, Err(why) => throw failed_in(why.message) }
+  let v = e.protocol
+  while true {
+    const a = launch_of(e, path, folder, agents_url(), None, map())
+    const line = open_line({ ..a, links: sign_in != None }) ?> { Ok(l) => l, Err(why) => throw failed_in(why.message) }
+    h.line = Some(line)
+    if no_command(line) { throw failed_in("`${e.command}` was not found on the worker's PATH.") }
+    const id = send_request(line, "initialize", if sign_in == None { initialize_params(v) } else { sign_in_params(v) }, false)
+    const until = uptime() + RPC_MS
+    while true {
+      answer_now(line, id) ?> {
+        Some(a) => {
+          answer_in_words(line, "initialize", RPC_MS, a) ?> {
+            Ok(init) => { return init }
+            Err(AsksSignIn) => throw failed_in(with_errors(line, "initialize asked for a sign-in"))
+            Err(why) => {
+              if refused_second(line) && v == 2 { break }
+              throw failed_in(with_errors(line, why.message))
+            }
+          }
+        }
+        None => { if uptime() >= until { throw failed_in(with_errors(line, no_answer(line, "initialize got no answer in ${RPC_MS / 1000}s"))) } }
+      }
+      sign_in ?> { Some(id) => check_end(id), None => {} }
+      sleep(LOOK_MS)
+    }
+    stop_line(line)
+    h.line = None
+    v = 1
+  }
+}
+/// Asks the agent to sign in, and shows the links that it sends until it answers. Gives why when it exited without an answer.
+fn by_link(id: String, e: Entry, method: String, mut h: Begun, others: Bool): String? throws Out {
+  const no_display = if has_display(e) { None } else { Some(true) }
+  const other_ways = if others { Some(true) } else { None }
+  go_to(id, Waits, no_display: no_display, other_ways: other_ways)
+  const line = h.line.or("")
+  const noise = Lines.get(line).map(l => l.dropped).or(0)
+  h.unanswered = true
+  const asked_ = send_request(line, if speaks(line) == 2 { "auth/login" } else { "authenticate" }, { methodId: method }, false)
+  while true {
+    answer_now(line, asked_) ?> {
+      Some(Good { result: _ }) => { return None }
+      Some(Bad { fault }) => { h.unanswered = false; throw failed_in(fault.message) }
+      Some(_) => { return Some(with_errors(line, "The agent exited")) }
+      None => {}
+    }
+    next_inbound(line) ?> {
+      Some(m) => link_in(m) ?> {
+        Some(l) => {
+          if !l.url.matches("(?i)^https?://") {
+            const _told = respond(line, l.id, { action: "decline" })
+            throw failed_in("The agent sent a link that is not a web address.")
+          }
+          go_to(id, Waits, no_display: no_display, other_ways: other_ways, secret: Some(Secret { url: l.url, code: l.message.then(m => code_in(m)), message: l.message.map(m => single_line(m, 2000)) }))
+          // After the state, as the agent may wait for this before it listens.
+          const _told = respond(line, l.id, { action: "accept" })
+        }
+        None => refuse(line, m)
+      }
+      None => {
+        if Lines.get(line).map(l => l.dropped).or(0) > noise { throw failed_in("The agent wrote output that is not ACP.") }
+        check_end(id)
+        sleep(LOOK_MS)
+      }
+    }
+  }
+}
+type Link = { id: Json, url: String, message: String? }
+fn link_in(m: Inbound): Link? = m ?> {
+  Request { id, method, params } if method == ELICITATION && is(params, "mode", "url") => Some({ id, url: params.text_at("url").or(""), message: params.text_at("message") })
+  _ => None
+}
+/// The one word that is shaped like `ABCD-EFGH`.
+fn code_in(message: String): String? {
+  const all = message.split_match("\\s+").map(w => w.replace_match("^[[:punct:]]+|[[:punct:]]+$", m => "")).filter(w => w.matches("^[A-Z0-9]{3,}(-[A-Z0-9]{3,})+$"))
+  return if all.len() == 1 { Some(all[0]) } else { None }
+}
+
+// ── its terminal
+
+/// Runs the method's own command in place of the agent, until it exits with 0, or until a probe finds the agent ready while it is open.
+fn by_command(id: String, e: Entry, login: Login, folder: String, mut h: Begun, others: Bool): Unit throws Out {
+  h.line ?> { Some(l) => stop_line(l), None => {} }
+  h.line = None
+  const path = path_for(e, settings_now().login_shell_path) ?> { Ok(p) => p, Err(why) => throw failed_in(why.message) }
+  let term: Map<String, String> = map()
+  term.set("TERM", "xterm-256color")
+  const a = launch_of({ ..e, args: e.args.concat(login.args), env: term.merge(e.env).merge(login.env) }, path, folder, agents_url(), None, map())
+  const program = uuid()
+  h.program = Some(program)
+  const size = { cols: 80, rows: 24 }
+  run_command(id, program, a, size) with { wait: false }
+  if up_of(program).take(OPEN_MS) != Some(None) { throw failed_in("The sign-in command did not start.") }
+  h.unanswered = true
+  change_sign_in(id, s => SignIn { ..s, program: Some(program), state: { ..s.state, cols: size.cols, rows: size.rows } })
+  go_to(id, Terminal, other_ways: if others { Some(true) } else { None })
+  // An agent that was ready before would end it at once.
+  const watched = Knowns.get(e.key).map(k => k.status != Ready).or(true)
+  const ready: Mailbox<Bool> = mailbox(ready_name(id))
+  let probes = false
+  let probed = 0
+  let next = uptime() + READY_MS
+  while true {
+    const s = SignIns.get(id) ?> { Some(s) => s, None => throw Ends { end: CALLED_OFF } }
+    s.exit ?> {
+      Some(x) => x.code ?> {
+        Some(0) => { return }
+        Some(n) => { throw failed_in("The sign-in command ended with code ${n}.") }
+        None => { throw failed_in("The sign-in command was stopped.") }
+      }
+      None => {}
+    }
+    check_end(id)
+    const end = s.screen_start + s.screen.len()
+    if watched && !probes && uptime() >= next && end != probed {
+      probed = end
+      probes = true
+      tell_ready(id, e.key) with { wait: false }
+    }
+    ready.take(LOOK_MS) ?> {
+      Some(yes) => {
+        probes = false
+        next = uptime() + READY_MS
+        if yes && SignIns.get(id).then(s => s.exit) == None {
+          change_sign_in(id, s => SignIn { ..s, program: None })
+          go_to(id, Checking)
+          end_command(id, program)
+          return
+        }
+      }
+      None => {}
+    }
+  }
+}
+fn ready_name(id: String): String = "ready ${id}"
+fn tell_ready(id: String, key: String) {
+  const ready: Mailbox<Bool> = mailbox(ready_name(id))
+  ready.put(run_probe(key, false))
+}
+fn run_command(id: String, program: String, a: Launch, size: { cols: Int, rows: Int }) {
+  const said = programs::open({ name: program, program: a.command, args: a.args, cwd: a.cwd, env: a.env, keep_env: KEPT.concat(DISPLAY), path: a.path, terminal: size }) ?> {
+    Ok(said) => said
+    Err(why) => { up_of(program).put(Some(why.message)); return }
+  }
+  while true {
+    const s = said.next() ?> { Ok(Some(s)) => s, _ => GONE }
+    s ?> {
+      Opened { pid: _ } => { up_of(program).put(None) }
+      Piece { data } => { change_sign_in(id, s => on_screen(s, data)) }
+      Ended { code } => { change_sign_in(id, s => SignIn { ..s, exit: Some({ code }), program: None }); return }
+      _ => {}
+    }
+  }
+}
+/// Ends it, and waits for its last words.
+fn end_command(id: String, program: String) {
+  programs::stop({ name: program }) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: a sign-in command could not be stopped: ${e.message}") }
+  const until = uptime() + 1000
+  while uptime() < until && SignIns.get(id).map(s => s.exit == None).or(false) { sleep(LOOK_MS) }
+}
+fn on_screen(s: SignIn, data: Bytes): SignIn {
+  const all = s.screen.concat(data)
+  const over = max(all.len() - MOST_SCREEN, 0)
+  return { ..s, screen: all.slice(over, all.len()), screen_start: s.screen_start + over }
+}
+type Printed = { start: Int, bytes: Bytes }
+/// What came after this place, or all that is kept when the place is none that is kept.
+fn printed_after(s: SignIn, offset: Int?): Printed? {
+  const at = offset?
+  const end = s.screen_start + s.screen.len()
+  const start = if at >= s.screen_start && at <= end { at } else { s.screen_start }
+  return if start < end { Some({ start, bytes: s.screen.slice(start - s.screen_start, s.screen.len()) }) } else { None }
+}
+/// What is typed arrives in its order.
+fn type_into(id: String, program: String, typed: String) {
+  using t = turn("acp types ${program}") then t.give()
+  programs::write({ name: program, text: typed }) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: a sign-in command took no input: ${e.code}") }
+  change_sign_in(id, s => SignIn { ..s, unread: s.unread - typed.len() })
+}
+/// A program is told only of a change, so the same size again is another one for a moment.
+fn set_size(id: String, program: String, size: { cols: Int, rows: Int }) {
+  const s = SignIns.get(id) ?> { Some(s) => s.state, None => { return } }
+  const same = s.cols == Some(size.cols) && s.rows == Some(size.rows)
+  if !same { change_state(id, s => SignInState { ..s, cols: size.cols, rows: size.rows }) }
+  show_size(id, program, same) with { wait: false }
+}
+fn show_size(id: String, program: String, again: Bool) {
+  using t = turn("acp size ${program}") then t.give()
+  const s = SignIns.get(id) ?> { Some(s) => s.state, None => { return } }
+  const cols = s.cols.or(80)
+  const rows = s.rows.or(24)
+  if again { resize_to(program, cols, rows - 1); sleep(50) }
+  resize_to(program, cols, rows)
+}
+fn resize_to(program: String, cols: Int, rows: Int) {
+  programs::resize({ name: program, size: { cols, rows } }) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: a terminal took no size: ${e.message}") }
+}
+
+// ── the ways to sign in
+
+/// A method's own arguments and variables, added to those of the entry.
+type Login = { args: String[], env: Map<String, String> }
+/// `login` is there for a method of the type `terminal`.
+type Way = { method: Method, login: Login? }
+fn method_id(m: Json): String? = m.get("methodId").or(m.get("id").or(null)).string()
+/// The methods that can run from here: no `type`, `agent` or `terminal`, and none that wants a key from us. Those that are not `known`, and so
+/// are there only because links can be shown, come first.
+fn usable_ways(offered: Json[], known: String[]): Way[] {
+  const all = offered.map(m => way_of(m)).compact()
+  return all.filter(w => !known.contains(w.method.id)).concat(all.filter(w => known.contains(w.method.id)))
+}
+fn way_of(m: Json): Way? {
+  if deep(m, "_meta").get("api-key") != None { return None }
+  const kind = m.get("type").or(null)
+  const login = if kind == "terminal" { Some(login_of(m)?) } else { None }
+  if kind != null && kind != "agent" && login == None { return None }
+  const id = method_id(m).filter(i => i != "")?
+  return Some({ method: { id, name: m.text_at("name").or(id), description: m.text_at("description").or("") }, login })
+}
+fn login_of(m: Json): Login? {
+  const args = m.get("args") ?> { None => [], Some(a) => all_texts(a)? }
+  let env: Map<String, String> = map()
+  m.get("env") ?> {
+    None => {}
+    Some(Object(all)) => { for f in all.entries() { env.set(f.key, f.value.string()?) } }
+    // As version 2 writes them: the last one of a name counts.
+    Some(List(all)) => { for v in all { env.set(v.text_at("name")?, v.text_at("value")?) } }
+    _ => { return None }
+  }
+  return Some({ args, env })
+}
+
+// ── signing out
+
+/// Over `auth.logout` in version 1. In version 2 it comes with any method to sign in.
+fn signs_out(k: Known): Bool = k.caps.logout == Some(true) || (k.protocol_version == Some(2) && !k.auth_methods.is_empty())
+/// Sign the agent out over ACP, then probe it; answers its row as acp-client::agents::list does. Refused while a sign-in to it runs.
+export fn sign_out as "sign_out"(
+  /// The key of the agent's entry.
+  agent: String,
+  ..
+): AgentRow throws SignInError | NoAgent | Stops metadata { internal: true } execution { unobservable } {
+  const e = entry_of(agent)
+  missing_adapter(e) ?> { Some(why) => { throw NotNow { why } }, None => {} }
+  using t = turn("acp probe ${agent}") then t.give()
+  // It may have waited.
+  if now_is().ending { throw Stopping }
+  if fingerprint(entry_of(agent)) != fingerprint(e) { throw NotNow { why: WAS_CHANGED } }
+  if running_of(agent) != None { throw NotNow { why: "A sign-in to ${e.name} is running. Cancel it first." } }
+  SigningOut.set(agent, true)
+  using a = agent then { const _gone = SigningOut.delete(a) }
+  const did = log_out(e)
+  if did == DidNot { throw NotNow { why: "${e.name} did not sign out." } }
+  if did == Cannot { throw NotNow { why: "${e.name} cannot sign out from here." } }
+  const ready = probe_now(agent, true)
+  if now_is().ending { throw Stopping }
+  const row = row_for(entry_of(agent))
+  if did == Unsure && row.state != "sign_in" { throw NotNow { why: "${e.name} did not sign out." } }
+  if ready { throw NotNow { why: "${e.name} still answers after the sign-out. It may have another sign-in, such as an API key." } }
+  return row
+}
+enum LoggedOut { LoggedOut, DidNot, Cannot, Unsure }
+fn log_out(e: Entry): LoggedOut {
+  const folder = temp_folder() ?> { Ok(f) => f, Err(_) => { return DidNot } }
+  let h = Begun { line: None, program: None, folder: None, unanswered: false }
+  const init = start_for(e, folder, None, mut h) ?> { Ok(i) => Some(i), Err(_) => None }
+  const line = h.line.or("")
+  const did = init ?> {
+    None => DidNot
+    Some(i) => if !signs_out(took_initialize(unknown(""), i)) { Cannot } else { request(line, if speaks(line) == 2 { "auth/logout" } else { "logout" }, {}, RPC_MS) ?> {
+      Good { result: _ } => LoggedOut::LoggedOut
+      Bad { fault: _ } => DidNot
+      _ => Unsure
+    } }
+  }
+  if did != LoggedOut::LoggedOut && did != Cannot { log.warn("acp-client: ${e.key} did not sign out") }
+  // Before the stop, as above.
+  if did == LoggedOut::LoggedOut || did == Unsure { count_sign_in(e.key) }
+  stop_line(line)
+  drop_temp(folder)
+  return did
+}
+
+test "a code is the one word that is shaped like one" {
+  expect code_in("code ABCD-EFGH.") == Some("ABCD-EFGH") && code_in("(ABC-123-XYZ9)") == Some("ABC-123-XYZ9")
+  expect ["one-time code", "AB-CD", "ABCD-EFGH or WXYZ-2345", "2026-12-15", "no code here", ""].all(t => code_in(t) == None)
+}
+test "the methods that can run from here" {
+  const all: Json[] = [{ id: "a", name: "A" }, { id: "b", type: "agent" }, { id: "c", type: "other" }, { id: "d", _meta: { "api-key": {} } }, { methodId: "t", type: "terminal", args: ["x"], env: [{ name: "K", value: "1" }, { name: "K", value: "2" }] }, { id: "u", type: "terminal", args: [1] }, { id: "" }]
+  const ways = usable_ways(all, ["a"])
+  expect ways.map(w => w.method.id) == ["b", "t", "a"] && ways[1].login.then(l => l.env.get("K")) == Some("2")
+}
+test "what a command printed" {
+  const none = SignIn { state: { id: "i", agent: "a", state: Terminal, version: 1 }, fingerprint: "", started: 0, end: None, choice: None, program: None, exit: None, screen: "".bytes(), screen_start: 0, unread: 0 }
+  const s = on_screen(on_screen(none, "x".repeat(MOST_SCREEN).bytes()), "abc".bytes())
+  expect s.screen_start == 3 && printed_after(s, Some(MOST_SCREEN)) == Some({ start: MOST_SCREEN, bytes: "abc".bytes() })
+  expect printed_after(s, Some(0)).map(p => p.start) == Some(3) && printed_after(s, Some(MOST_SCREEN + 3)) == None && printed_after(s, None) == None
+}

@@ -71,6 +71,8 @@ type Live = {
   key: String,
   fingerprint: String,
   builtin: Bool,
+  /// How many sign-ins its agent had when it started.
+  sign_ins: Int,
   cwd: String,
   placed: Placed,
   in_use_due: Bool,

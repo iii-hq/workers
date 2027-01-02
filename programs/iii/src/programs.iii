@@ -45,7 +45,9 @@ const MOST_WAITING = 64
 const STOP_COUNTS = 60000
 
 /// By the name that the caller gave it.
-type Running = { program_id: String, access_key: String, .. }
+type Running = { program_id: String, access_key: String, in_terminal: InTerminal?, .. }
+/// `leader`: the process that all others in there came from.
+type InTerminal = { file: String, leader: String }
 resource Programs = memory<Running>() aside
 /// Names whose program is to end as soon as it is there.
 resource Stopped = memory<Bool>() aside
@@ -81,6 +83,8 @@ export fn open(
   input: String?,
   /// `piece`s as they come in place of lines.
   pieces: Bool = false,
+  /// Runs it in a terminal of this size, which only its caller sees. What it writes comes as `piece`s, errors and all.
+  terminal: Size?,
   /// Tells its error output too, line by line.
   error_lines: Bool = false,
   /// How many bytes of its error output `ended` tells.
@@ -95,13 +99,13 @@ export fn open(
   const parts = parts_of(name)
   using n = name then close_program(n)
   offer(take_output, output_id(name), given: { name }, about: "Internal: takes what one program writes.", metadata: { internal: true, trace_hidden: true })
-  const a = Asked { program, args, cwd, env, keep_env, path }
+  const a = Asked { program, args, cwd, env, keep_env, path, terminal }
   const answer = call("shell::program::open", asked(a).and("output_function_id", output_id(name))) with { timeout: OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw trouble(e.code, e.message) }
   const p = answer.read<Running>() ?> { Some(p) => p, None => throw NotStarted { why: "the shell worker gave no program" } }
   Programs.set(name, p)
   if Stopped.get(name) != None { end_program(p) }
   const opened = Opened { pid: answer.int_at("pid") }
-  // Under `ONLY_THESE` its error output starts with a word that says that the program is there.
+  // Under `ONLY_THESE` its error output starts with a line that says that the program is there, and in which terminal.
   let word: Bytes? = if is_plain(a) { None } else { Some("".bytes()) }
   let is_open = is_plain(a)
   if is_open { yield opened }
@@ -136,10 +140,12 @@ export fn open(
     word ?> {
       Some(before) => part ?> {
         Err { data } => {
-          const all = before.concat(data)
-          if all.len() < HERE.len() { word = Some(all); continue }
+          const c = cut(before, data)
+          const first = c.lines.first() ?> { Some(l) => l, None => { word = Some(c.rest); continue } }
           word = None
-          part = Err { data: all.slice(HERE.len(), all.len()) }
+          const all = before.concat(data)
+          part = Err { data: all.slice(first.len() + 1, all.len()) }
+          if terminal != None { Programs.set(name, Running { ..p, in_terminal: Some(terminal_in(first.lossy())) }) }
         }
         End { ending } => { if ending.code == Some(127) { throw NotFound { why: "no program `${program}`" } } }
         _ => {}
@@ -149,7 +155,7 @@ export fn open(
     if !is_open { is_open = true; yield opened }
     part ?> {
       Out { data } => {
-        if pieces { yield Piece { data } } else {
+        if pieces || terminal != None { yield Piece { data } } else {
           const c = cut(out, data)
           out = c.rest
           for l in c.lines {
@@ -175,7 +181,8 @@ export fn open(
           if skips_errors { err = "".bytes() }
         }
       }
-      End { ending } => {
+      End { ending: given } => {
+        const ending = if terminal == None { given } else { unmasked(given) }
         if out.len() > 0 { yield line_in(out) }
         if err.len() > 0 { yield ErrorLine { text: err.lossy() } }
         yield Ended { well: ending.code == Some(0), code: ending.code, signal: ending.signal, how: how_of(ending), lost: ending.lost, errors: whole_text(errors) }
@@ -198,13 +205,13 @@ export fn run(
   path: String?,
   timeout_ms: Int = 30000,
 ): Ran execution { unobservable } throws ProgramError {
-  const a = Asked { program, args, cwd, env, keep_env, path }
+  const a = Asked { program, args, cwd, env, keep_env, path, terminal: None }
   const v = call("shell::program::run", asked(a).and("timeout_ms", timeout_ms)) with { timeout: timeout_ms + OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw trouble(e.code, e.message) }
   const ending = Ending { code: v.int_at("exit_code"), signal: v.get("signal"), lost: false }
   const errors = v.text_at("stderr").or("")
   const is_there = is_plain(a) || errors.starts_with(HERE)
   if !is_there && ending.code == Some(127) { throw NotFound { why: "no program `${program}`" } }
-  return { well: ending.code == Some(0), code: ending.code, how: how_of(ending), timed_out: v.bool_at("timed_out").or(false), output: v.text_at("stdout").or(""), errors: if is_plain(a) { errors } else { errors.after(HERE) } }
+  return { well: ending.code == Some(0), code: ending.code, how: how_of(ending), timed_out: v.bool_at("timed_out").or(false), output: v.text_at("stdout").or(""), errors: if is_plain(a) { errors } else { errors.after("${HERE}\n") } }
 }
 type Ran = {
   /// Whether it ended by itself, with 0.
@@ -232,6 +239,27 @@ export fn write(
     }
   }
 }
+/// Gives the terminal of a program another size, which the program is told. False when it is over, or runs in none.
+export fn resize(
+  name: String,
+  size: Size,
+): { resized: Bool } execution { unobservable } {
+  const t = Programs.get(name).then(p => p.in_terminal) ?> { Some(t) => t, None => { return { resized: false } } }
+  return { resized: in_shell(RESIZE, [t.file, "${size.rows}", "${size.cols}"]) }
+}
+fn terminal_in(first: String): InTerminal {
+  const words = first.after(HERE).split(" ")
+  return { file: words[0], leader: words.get(1).or("") }
+}
+fn in_shell(script: String, args: String[]): Bool = call("shell::program::run", { program: "/bin/sh", args: ["-c", script, "sh"].concat(args), timeout_ms: WRITE_WITHIN }) with { timeout: WRITE_WITHIN + OPEN_WITHIN } ?> {
+  Ok(v) => v.int_at("exit_code") == Some(0)
+  Err(e) => {
+    log.debug("a terminal could not be reached", { error: e.message })
+    false
+  }
+}
+type Size = { cols: Int, rows: Int }
+const RESIZE = "stty -F \"$1\" rows \"$2\" cols \"$3\" 2>/dev/null || stty -f \"$1\" rows \"$2\" cols \"$3\""
 /// Ends a program and all that it started, and waits until they are gone: its stream still says how it ended. A stop that comes before its program ends that as soon as it is there.
 export fn stop_program as "stop"(name: String): { stopped: Bool } execution { unobservable } {
   Programs.get(name) ?> { Some(p) => { return { stopped: end_program(p) } }, None => {} }
@@ -247,7 +275,13 @@ fn forget_later(name: String) {
 fn put_in(p: Running, text: String, last: Bool) {
   call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: text.bytes().base64(), end: last }) with { timeout: WRITE_WITHIN }
 }
-fn end_program(p: Running): Bool = call("shell::program::stop", { program_id: p.program_id, access_key: p.access_key }) ?> {
+/// `script` would end without the last words of what runs in its terminal, so that is asked first.
+const END_IN_THERE = "kill -TERM \"-$1\" 2>/dev/null || exit 0; i=0; while [ $i -lt 30 ]; do i=$((i+1)); sleep .1; kill -0 \"-$1\" 2>/dev/null || exit 0; done; kill -KILL \"-$1\""
+fn end_program(p: Running): Bool {
+  const was_there = p.in_terminal.map(t => in_shell(END_IN_THERE, [t.leader])).or(false)
+  return end_whole(p) || was_there
+}
+fn end_whole(p: Running): Bool = call("shell::program::stop", { program_id: p.program_id, access_key: p.access_key }) ?> {
   Ok(v) => v.bool_at("stopped").or(false)
   Err(e) => {
     log.debug("a program could not be stopped", { error: e.message })
@@ -269,19 +303,29 @@ fn trouble(code: String, message: String): ProgramError = code ?> {
   _ => NotStarted { why: message }
 }
 
-type Asked = { program: String, args: String[], cwd: String?, env: Map<String, String>, keep_env: String[]?, path: String? }
-fn is_plain(a: Asked): Bool = a.keep_env == None && a.path == None
+type Asked = { program: String, args: String[], cwd: String?, env: Map<String, String>, keep_env: String[]?, path: String?, terminal: Size? }
+fn is_plain(a: Asked): Bool = a.keep_env == None && a.path == None && a.terminal == None
 fn asked(a: Asked): Json {
   const names = a.keep_env ?> { Some(names) => names.concat(a.env.keys()).join(" "), None => "*" }
-  const q: Json = if is_plain(a) { { program: a.program, args: a.args } } else { { program: "/bin/sh", args: ["-c", ONLY_THESE, "sh", names, a.program].concat(a.args) } }
+  const q: Json = if is_plain(a) { { program: a.program, args: a.args } } else { { program: "/bin/sh", args: started(a, names) } }
   let env = a.env
   a.path ?> { Some(p) => { env.set("III_PROGRAM_PATH", p) }, None => {} }
   return q.and("env", env).also("cwd", a.cwd)
 }
-/// Takes away every variable that is not named, and then becomes the program. The values are never among the arguments, which everybody on
-/// the machine can read.
-const ONLY_THESE = "set -f; iii_k=\" $1 \"; shift; iii_p=$III_PROGRAM_PATH; for iii_n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$iii_k\" in ' * '|*\" $iii_n \"*) ;; *) unset \"$iii_n\" ;; esac; done; unset III_PROGRAM_PATH; if [ -n \"$iii_p\" ]; then PATH=$iii_p; export PATH; fi; command -v \"$1\" >/dev/null 2>&1 || exit 127; echo ${HERE.trim()} >&2; exec \"$@\""
-const HERE = "__iii_here__\n"
+fn started(a: Asked, names: String): String[] = a.terminal ?> {
+  Some(size) => ["-c", IN_TERMINAL, "sh", names, a.program, "stty echo rows ${size.rows} cols ${size.cols}; ${AS_BEFORE} exec ${[a.program].concat(a.args).map(w => quoted(w)).join(" ")}"]
+  None => ["-c", ONLY_THESE, "sh", names, a.program].concat(a.args)
+}
+/// As the shell reads it back.
+fn quoted(w: String): String = "'${w.replace("'", "'\\''")}'"
+/// Takes away every variable that is not named. The values are never among the arguments, which everybody on the machine can read.
+const CLEAN = "set -f; iii_k=\" $1 \"; shift; iii_p=$III_PROGRAM_PATH; for iii_n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$iii_k\" in ' * '|*\" $iii_n \"*) ;; *) unset \"$iii_n\" ;; esac; done; unset III_PROGRAM_PATH; if [ -n \"$iii_p\" ]; then PATH=$iii_p; export PATH; fi; command -v \"$1\" >/dev/null 2>&1 || exit 127"
+/// And then becomes the program.
+const ONLY_THESE = "${CLEAN}; echo ${HERE} >&2; exec \"$@\""
+/// `script` makes the terminal. The one of Linux takes a command as a text for `$SHELL`, and the one of a Mac takes its words.
+const IN_TERMINAL = "${CLEAN}; export III_SHELL=\"$SHELL\" SHELL=/bin/sh; if script --version >/dev/null 2>&1; then exec script -qefc \"$2\" /dev/null 3>&2; else exec script -q /dev/null /bin/sh -c \"$2\" 3>&2; fi"
+const AS_BEFORE = "echo \"${HERE}$(tty) $$\" >&3; exec 3>&-; SHELL=$III_SHELL; unset III_SHELL; [ -n \"$SHELL\" ] || unset SHELL;"
+const HERE = "__iii_here__"
 
 // ── lines
 
@@ -321,4 +365,6 @@ fn how_of(e: Ending): String = if e.lost { "unknown, as the worker that ran it i
   Some(n) => "exit status: ${n}"
   None => e.signal.or(null) ?> { Int(n) => "signal: ${n}${signal_name(n)}", Text(s) => "signal: ${s}", _ => "unknown" }
 } }
+/// `script` tells a signal as a shell does.
+fn unmasked(e: Ending): Ending = e.code ?> { Some(n) => if n > 128 && signal_name(n - 128) != "" { { ..e, code: None, signal: Some(n - 128) } } else { e }, None => e }
 fn signal_name(n: Int): String = n ?> { 1 => " (SIGHUP)", 2 => " (SIGINT)", 6 => " (SIGABRT)", 9 => " (SIGKILL)", 11 => " (SIGSEGV)", 13 => " (SIGPIPE)", 15 => " (SIGTERM)", _ => "" }

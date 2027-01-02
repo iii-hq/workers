@@ -9,6 +9,7 @@ fn boot() {
 /// The rows keep the turns that run, for the sweep of the next start.
 fn stop() {
   Now_.set("", { ..now_is(), ending: true })
+  stop_sign_ins()
   for session in Lives.keys() { Lives.get(session) ?> { Some(l) => stop_live(l), None => {} } }
   for line in Lines.keys() { stop_line(line) }
 }

@@ -44,13 +44,13 @@ class Echo(http.server.BaseHTTPRequestHandler):
 service = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Echo); threading.Thread(target=service.serve_forever, daemon=True).start(); HOST = f"http://127.0.0.1:{service.server_port}"
 class Mesh:
     """An engine, and workers on it. `files`: what is in the home folder."""
-    def __init__(s, kind, files={}, more_env={}):
+    def __init__(s, kind, files={}, more_env={}, placed=lambda m, what: what):
         s.d = tempfile.mkdtemp(); s.ps = []; s.kind = kind; s.env = env | more_env
         with socket.socket() as x: x.bind(("127.0.0.1", 0)); port = x.getsockname()[1]
         s.url = f"ws://127.0.0.1:{port}"
         open(s.d + "/e.yaml", "w").write(f"workers:\n  - name: iii-worker-manager\n    config: {{host: 127.0.0.1, port: {port}}}\n  - name: configuration\n    config: {{adapter: {{name: fs, config: {{directory: {s.d}/conf}}}}}}\n")
         os.makedirs(s.d + "/home")
-        for path, what in files.items(): os.makedirs(os.path.dirname(f"{s.d}/home/{path}"), exist_ok=True); open(f"{s.d}/home/{path}", "w").write(what if isinstance(what, str) else json.dumps(what).replace("SERVICE", HOST)); os.chmod(f"{s.d}/home/{path}", 0o755)
+        for path, what in files.items(): what = placed(s, what); os.makedirs(os.path.dirname(f"{s.d}/home/{path}"), exist_ok=True); open(f"{s.d}/home/{path}", "w").write(what if isinstance(what, str) else json.dumps(what).replace("SERVICE", HOST)); os.chmod(f"{s.d}/home/{path}", 0o755)
         s.start("engine", [iii, "--no-update-check", "--config", "e.yaml"]); time.sleep(1.2)
     def native(s, *names):
         for n in names: s.start(n, [bins + "/" + n, "--url", s.url])
@@ -81,7 +81,12 @@ class Mesh:
             try: p.wait(5)
             except subprocess.TimeoutExpired: p.kill()
     def logs(s): return {n: open(f"{s.d}/{n}").read()[-3000:] for n in os.listdir(s.d) if n.endswith(".log")}
+def reason(e):
+    """What an error says. Its code is the name of a type in iii, and mostly `invocation_failed` in Rust."""
+    try: return json.loads(e.strip().removeprefix("Error: "))["message"].removeprefix("handler error: ")
+    except (ValueError, KeyError, AttributeError): return e
 def differ(a, b, at=""):
+    if at.endswith(".erred"): a, b = reason(a), reason(b)
     if type(a) == type(b) == dict: return [d for k in sorted(a.keys() | b.keys()) for d in differ(a.get(k, "(nothing)"), b.get(k, "(nothing)"), f"{at}.{k}")]
     if type(a) == type(b) == list and len(a) == len(b): return [d for i, (x, y) in enumerate(zip(a, b)) for d in differ(x, y, f"{at}[{i}]")]
     return [] if a == b else [(at, a, b)]
@@ -90,8 +95,9 @@ def both(play):
     outs = {"original": {}, "iii": {}}; ts = [threading.Thread(target=play, args=(k, o)) for k, o in outs.items()]; [t.start() for t in ts]; [t.join() for t in ts]
     return outs["original"], outs["iii"]
 def tell(name, cases, a, b, known):
-    """Says where they differ, and ends with 1 when they do. LOGS=1 and SHOW=1 say more, and MOST is how many differences of a case."""
+    """Says where they differ, and ends with 1 when they do. LOGS=1 and SHOW=1 say more, KEEP is a file for all answers, and MOST is how many differences of a case."""
     if os.environ.get("LOGS"): print(json.dumps([a.pop("(logs)", None), b.pop("(logs)", None)], indent=1).replace("\\n", "\n"))
+    if os.environ.get("KEEP"): json.dump({"original": a, "iii": b}, open(os.environ["KEEP"], "w"))
     bad = 0
     for n in cases:
         d = [x for x in differ(a.get(n), b.get(n)) if not any(x[1:] == (k["original"], k["iii"]) for k in known)]; never = '"never":' in json.dumps(b.get(n)); bad += bool(d or never); print(("DIFFER " if d else "NEVER  " if never else "same   ") + n)
