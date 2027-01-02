@@ -6,8 +6,8 @@
     "src/args.iii": "sha256:41dd6817a8a1765158668fcc1a35ee90bf968308909c4a323862d10b52efbe09",
     "src/events.iii": "sha256:7f84f3786de3aabba0fa91a7454214e71644193b1b78e01a9e1fcac184e06362",
     "src/feeds.iii": "sha256:1d1b11cbdb2683f1ae336540227e43b55b72b8bcd1a0b0c3ef75b5b5673a20a8",
-    "src/run.iii": "sha256:48a20c43c93c8bc1c5e7d901ae7b384d9423081bf6c4d9d039459c56cb50ac61",
-    "src/settings.iii": "sha256:51335658418a164952bb994fc15b73a76e167910df05639bebf92ad81ee55fc4",
+    "src/run.iii": "sha256:fe29bec6ab977738963b3d6c3fd740d18b3ada7a555c1ba7434b9e13a1e98a5c",
+    "src/settings.iii": "sha256:1d26dd582e59f18416903b00f88b0e314830d530185ba281a9e9b902665a96b1",
     "src/turns.iii": "sha256:98fb98c8b60288f5be55ac335a89b1584811ec94b404661cc538eb47c50c709e",
     "context.md": "sha256:96ca197a1f2197f403ad18dd1b523384296aba7819cfe026024b42afefdd5ace"
   },
@@ -24,6 +24,9 @@
   "places": [
     {"name":"codex:Temporary","place":{"folder":null,"env":"TMPDIR","default":"/tmp"},"access":"all"}
   ],
+  "life": {
+    "start": {"effects":[{"kind":"call","function":"agent-base::settle","evidence":"in code"},{"kind":"call","function":"state::list","from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:Owners","place":{"memory":"Owners"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:State","place":{"memory":"State"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"call","function":"state::get","from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"call","function":"state::set","from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:Iii_config","place":{"memory":"Iii_config"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:Open","place":{"memory":"Open"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"write","name":"state:State","place":{"memory":"State"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:Order","place":{"memory":"Order"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"write","name":"state:Order","place":{"memory":"Order"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"write","name":"state:Dirty","place":{"memory":"Dirty"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"call","function":"state::on-changed","from":{"function":"agent-base::settle","grade":"confirmed"}}],"grade":"confirmed","earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":[],"varies":true}}
+  },
   "observes": [
     "configuration::on-updated"
   ]

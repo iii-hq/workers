@@ -4,7 +4,8 @@
 fn said_by(what: String, name: String, args: String[], cwd: String, env: Map<String, String>, input: String): String throws HermesTrouble {
   let out: String[] = []
   const said = programs::open({ name, program: hermes(), args, cwd: folder_of(cwd), env, input }) ?> { Ok(said) => said, Err(e) => throw HermesFailed { why: e.message } }
-  for s in said {
+  while true {
+    const s = said.next() ?> { Ok(Some(s)) => s, Ok(None) => break, Err(_) => throw HermesFailed { why: "${what} exited unknown, as the worker that ran it is gone" } }
     s ?> {
       Line { text } | Broken { text } => { out.push(text) }
       Ended { well, code, how, errors } if !well => throw HermesFailed { why: "${what} exited ${code.map(n => "${n}").or(how)}: ${if errors != "" { errors } else { out.join("\n").trim() }}" }

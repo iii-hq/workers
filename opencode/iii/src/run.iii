@@ -122,7 +122,8 @@ fn opencode_turn(session: String, run: String, prompt: String, r: RunRequest): R
 
 /// Tells what OpenCode writes until its end, also when somebody stops it.
 fn follow(said: Stream<Said>, session: String, mut t: Turned) {
-  for s in said {
+  while true {
+    const s = said.next() ?> { Ok(Some(s)) => s, Ok(None) => { return }, Err(_) => { fail(mut t, "opencode exited with unknown, as the worker that ran it is gone"); return } }
     s ?> {
       Line { text } => {
         const event = text.json() ?> { Some(e) => e, None => continue }

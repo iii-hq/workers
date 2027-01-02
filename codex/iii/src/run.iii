@@ -139,7 +139,8 @@ fn follow(said: Stream<Said>, mut record: SessionRecord): Turned {
   const session = record.session_id
   let t = new_turn(record.model)
   let unreadable = false
-  for s in said {
+  while true {
+    const s = said.next() ?> { Ok(Some(s)) => s, _ => break }
     s ?> {
       Line { text } if !unreadable && !is_stopped(session) && text.trim() != "" => {
         const raw = text.json() ?> {
@@ -168,7 +169,7 @@ fn follow(said: Stream<Said>, mut record: SessionRecord): Turned {
       _ => {}
     }
   }
-  return judged(t, false, "unknown", "")
+  return judged(t, false, "unknown, as the worker that ran it is gone", "")
 }
 /// A program that ends badly without a word about it did not do its work.
 fn judged(t: Turned, well: Bool, how: String, errors: String): Turned {

@@ -3,7 +3,7 @@
   "worker": "hermes",
   "source": {
     "iii.worker.yaml": "sha256:1f088705fbe2c0fe0ffc02a1ee2af6eac4ee2a00877f1a16cb226d8ddb4a14af",
-    "src/cli.iii": "sha256:2d0dddc9e737e301df49bf9dcab81a2f8157e723d63f7d62e8152a7ca0a7568d",
+    "src/cli.iii": "sha256:e9c2a9d91a6bfbf4c338504a803e9179f25b99f850884a3fbaf1660aaaa9ccf8",
     "src/feeds.iii": "sha256:46a32363a75698bc775c774cd73c2c81016b897ff165d5f33a2b64b486d57794",
     "src/run.iii": "sha256:9d282ee785b11934239ae3ef9031a7898206975659fe12ee647ab9cdc4cc9392",
     "src/settings.iii": "sha256:9516fd955c468533410f09c4988908c673380d0d7e2d172f42e05720e298312c",

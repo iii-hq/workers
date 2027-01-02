@@ -114,7 +114,8 @@ fn follow(said: Stream<Said>, session: String, mut transcript: Transcript?): Tur
   let parts: String[] = []
   let length = 0
   let unreadable = false
-  for s in said {
+  while true {
+    const s = said.next() ?> { Ok(Some(s)) => s, _ => break }
     s ?> {
       Line { text } if !unreadable && !is_stopped(session) => {
         tell_raw(session, { type: "stdout", line: text })
@@ -142,7 +143,7 @@ fn follow(said: Stream<Said>, session: String, mut transcript: Transcript?): Tur
       _ => {}
     }
   }
-  return { result: "devin CLI exited with unknown", stop_reason: "error", is_error: true }
+  return { result: "devin CLI exited with unknown, as the worker that ran it is gone", stop_reason: "error", is_error: true }
 }
 
 /// `{"id":"devin-...","url":"..."}`, on the last line that has one of the two.

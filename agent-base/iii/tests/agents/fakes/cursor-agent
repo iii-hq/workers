@@ -25,6 +25,7 @@ for line in sys.stdin:
         if asked.endswith("killed"): import os; os.kill(os.getpid(), 9)
         if asked.endswith("long"): print("x" * 300000, flush=True); continue
         if asked.endswith("refused"): say(id=waiting.pop(), error={"code": 7, "message": "bad token=abc"}); continue
+        if asked.endswith("slow"): time.sleep(3)
         text("let me see", "agent_thought_chunk"); text(" ".join(chosen) + " ")
         if asked.endswith("waits"): continue
         if asked.endswith("asks"): say(id="q", method="session/request_permission", params={}); text(json.loads(sys.stdin.readline())["result"]["outcome"]["outcome"]); say(id="r", method="fs/read", params={}); text(json.loads(sys.stdin.readline())["error"]["message"])

@@ -5,8 +5,8 @@
     "iii.worker.yaml": "sha256:9dadde730b5daaeac771b9bc47e2b9fb769566693117aab9d4aefa2b053b682f",
     "src/api.iii": "sha256:2fb1b30f73c00870ce97e381f0ac7bcc67d26eb71b3654d7502acb9b73373d12",
     "src/feeds.iii": "sha256:af3d4ceed9f8103a51d1bae0c59a8b270c07d40d18e6d1371c0ea590c4fa7fd5",
-    "src/run.iii": "sha256:3bcc250580ab2d7aa91dab010b5193c7306c7a284747d37eb1ff8d76eda8dc0e",
-    "src/settings.iii": "sha256:3f630a18fbee732df9ea5496dd36d9faba7f2cbe273c51d80415dabf5b242c76",
+    "src/run.iii": "sha256:f6fda154749e2cab252eecd6df45982f2ae225ed339c9fd0e3797e591911ce1a",
+    "src/settings.iii": "sha256:945af6d1830e2b17c906deb687cbc972d0d590929e2ea3a8afe02fb53220b201",
     "src/transcript.iii": "sha256:4fede5e251850801a9d544f95d9ae4bbdbadc6ec85de14a5297537c8df2cbe3b",
     "src/turns.iii": "sha256:98fb98c8b60288f5be55ac335a89b1584811ec94b404661cc538eb47c50c709e",
     "context.md": "sha256:96ca197a1f2197f403ad18dd1b523384296aba7819cfe026024b42afefdd5ace"
@@ -31,6 +31,9 @@
     {"name":"devin:Devin","place":{"protocol":"tls","env":"DEVIN_HOSTS","default":"*"},"access":"all"},
     {"name":"devin:Devin","place":{"protocol":"tcp","env":"DEVIN_HOSTS","default":"*"},"access":"all"}
   ],
+  "life": {
+    "start": {"effects":[{"kind":"call","function":"agent-base::settle","evidence":"in code"},{"kind":"call","function":"state::list","from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:Owners","place":{"memory":"Owners"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:State","place":{"memory":"State"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"call","function":"state::get","from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"call","function":"state::set","from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:Iii_config","place":{"memory":"Iii_config"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:Open","place":{"memory":"Open"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"write","name":"state:State","place":{"memory":"State"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"read","name":"state:Order","place":{"memory":"Order"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"write","name":"state:Order","place":{"memory":"Order"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"write","name":"state:Dirty","place":{"memory":"Dirty"},"from":{"function":"agent-base::settle","grade":"confirmed"}},{"kind":"call","function":"state::on-changed","from":{"function":"agent-base::settle","grade":"confirmed"}}],"grade":"confirmed","earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":[],"varies":true}}
+  },
   "observes": [
     "configuration::on-updated"
   ]
