@@ -38,7 +38,7 @@ fn run_step(session_id: String, turn_id: String, step: Int, message_preview: Str
     next(t) ?> {
       Take => { t = take(t)? }
       Generate => { t = think(t)? }
-      HandOver => { t = hand_over(t)? }
+      HandOver => { t = give_turn(t)? }
       Run(calls) => { t = work(t, calls)? }
       Note { call, came } => { t = settle(t, call, came)? }
       Close { call, how } => { t = settle(t, call, closed(how))? }

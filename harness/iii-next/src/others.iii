@@ -63,7 +63,7 @@ fn steered(t: Talk, a: Arrival): Bool {
 fn from_worker(r: Runner): Bool = caller().then(c => c.worker_name) == Some(r.worker)
 
 /// Asks the worker to run the turn. That is done once: a run that died while it asked can not know whether the worker heard it.
-fn hand_over(t: Talk): Talk throws Lost {
+fn give_turn(t: Talk): Talk throws Lost {
   const n = now_as(t, n => if n.stopped { None } else { on_runner(n, r => { ..r, handed: true }) })?
   const r = n.runner ?> { Some(r) if !n.stopped => r, _ => { return n } }
   const plain: Json = { session_id: n.session_id, turn_id: n.turn_id, harness: r.harness }

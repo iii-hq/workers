@@ -1,6 +1,6 @@
 // Conversations that another harness runs. Each scenario is written from the harness README and tech-specs/2026-12-chat-harnesses, and passes
 // on today's harness too:
-//   HARNESS=<today's harness> node tests/others.mjs <engine> <bin dir of the workers> [scenario ..]
+//   HARNESS=<today's harness> node tests/elsewhere.mjs <engine> <bin dir of the workers> [scenario ..]
 import { run, assert, same, has, there, until, text, connect, sleep } from './stack.mjs';
 import { tmux } from './tmux.mjs';
 
