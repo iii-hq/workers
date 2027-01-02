@@ -43,7 +43,9 @@
   to it, so a path such as `/tmp` stays a path. Behind other words it offers what works there, your
   skills and `/model`. It opens with what it already knows, says when nothing
   matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
-  row. A skill that an agent has just written is in the open menu at once. A skill in a draft from
+  row. Enter right behind the last letter takes the whole word, here and in the `@` and `#` menus; on
+  a busy computer some of it stayed in the message.
+  A skill that an agent has just written is in the open menu at once. A skill in a draft from
   before a reload is attached again instead of going out as bare words.
   Each skill says where it comes from: this project, you, a worker or a kit (needs an
   iii-directory whose rows have `source`). `/Compact` works like `/compact`, and `/compact` with
