@@ -30,10 +30,12 @@ export fn provider_resolve as "provider::resolve"(
   id: String = "",
   /// Registration token gating the resolve (optional).
   token: String?,
+  /// The connection of the worker that the caller does this for, as the engine told the caller. The provider is then bound to both by their names, and needs no token.
+  for_worker: String?,
   ..
 ): Resolved metadata { internal: true } throws RouterError execution { unobservable } {
   using t = turn("entry") then t.give()
-  const r = proven(id, token)
+  const r = proven(id, token, for_worker)
   const e = current()
   have_secret_of(e, id)
   const out = resolved(e, r.declaration)
@@ -49,11 +51,13 @@ export fn update_credential as "provider::update_credential"(
   id: String = "",
   /// Registration token gating the write (optional).
   token: String?,
+  /// The connection of the worker that the caller does this for, as the engine told the caller. The provider is then bound to both by their names, and needs no token.
+  for_worker: String?,
   /// The credential object to store (provider-specific shape).
   credential: Json = null,
   ..
 ): { ok: Bool } metadata { internal: true } throws RouterError execution { unobservable } {
-  proven(id, token)
+  proven(id, token, for_worker)
   if !credential.is_object() { throw InvalidRequest { why: "credential object is required" } }
   using t = turn("entry") then t.give()
   const value = with_credential(read_entry(), id, credential)

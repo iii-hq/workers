@@ -1,8 +1,10 @@
 // Pictures that a provider has drawn. The file is what counts: the answer names it, and holds the picture only when asked to.
 
-/// The project, which has the pictures of a worker in `data/<worker>/images`.
-resource Project = folder(env "III_COMPOSE_DIR", ".")
-fn pictures(provider: String): File = Project.at("data/provider-${provider.replace_match("[^a-z0-9-]", "-")}/images")
+/// The pictures of a worker are in `data/<worker>/images`. Each folder is named here, so that nothing beside them in `data` is open.
+resource OpenaiPictures = folder("data/provider-openai/images")
+resource CodexPictures = folder("data/provider-openai-codex/images")
+resource Pictures = folder("data/provider-base/images")
+fn pictures(provider: String): File = provider ?> { "openai" => OpenaiPictures.at("."), "openai-codex" => CodexPictures.at("."), _ => Pictures.at(provider.replace_match("[^a-z0-9-]", "-")) }
 
 const IMAGE_MODELS = ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"]
 const MOST_PROMPT = 32000
@@ -284,8 +286,8 @@ test "a picture is kept, read again, and nothing beside it" {
   const name = p.details.path.split("/").last().or("")
   expect picture_again("p", name, Some("full")).details.path == p.details.path
   expect picture_again("other", p.details.path, Some("full")) throws NotDrawn
-  Project.at("secret.png").write("x".bytes())
-  for path in ["../../../secret.png", "/etc/passwd", "gone.png", ""] { expect picture_again("p", path, Some("full")) throws NotDrawn }
-  pictures("p").at("link.png").link(Project.at("secret.png"))
+  Pictures.at("secret.png").write("x".bytes())
+  for path in ["../secret.png", "/etc/passwd", "gone.png", ""] { expect picture_again("p", path, Some("full")) throws NotDrawn }
+  pictures("p").at("link.png").link(Pictures.at("secret.png"))
   expect picture_again("p", "link.png", Some("full")) throws NotDrawn
 }
