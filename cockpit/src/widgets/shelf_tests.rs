@@ -480,7 +480,7 @@ fn a_new_version_of_what_made_way_goes_by_the_eight_as_a_new_one() {
     assert!(!first.in_context());
     // `places` left out, as they are.
     let quiet = Draft {
-        places: first.places.clone(),
+        places_left: true,
         ..again(&first, "two()")
     };
     let wrote = shelf.write(quiet).unwrap();
@@ -504,6 +504,76 @@ fn a_new_version_of_what_made_way_goes_by_the_eight_as_a_new_one() {
         shelf.get(&wrote.widget.id).unwrap().places,
         [Place::Message]
     );
+}
+
+/// Prevents: one that is back, in the place of another, because it was being written
+/// as it made way.
+#[test]
+fn a_version_that_was_being_written_as_it_made_way_brings_nothing_back() {
+    let (_folder, shelf) = shelf();
+    let first = for_context(&shelf, "s1").widget;
+    let late = Draft {
+        places: first.places.clone(),
+        places_left: true,
+        ..again(&first, "two()")
+    };
+    (0..IN_CONTEXT).for_each(|_| drop(for_context(&shelf, "s1")));
+    let before = there(&shelf);
+    let wrote = shelf.write(late).unwrap();
+    assert!(wrote.out.is_none() && wrote.widget.out_of_context().is_some());
+    assert_eq!(there(&shelf), before);
+}
+
+/// Prevents: a widget that is nowhere in its conversation, for it was written for
+/// the Context and for the Dashboard.
+#[test]
+fn what_made_way_is_in_the_conversation_wherever_else_it_was_for() {
+    for (wrote, left) in [
+        (vec![Place::Context], vec![Place::Message]),
+        (
+            vec![Place::Context, Place::Dashboard],
+            vec![Place::Message, Place::Dashboard],
+        ),
+        (vec![Place::Context, Place::Page], vec![Place::Page]),
+    ] {
+        let (_folder, shelf) = shelf();
+        let draft = Draft {
+            places: wrote,
+            ..draft("s1", "one()")
+        };
+        let first = shelf.write(draft).unwrap().widget;
+        (0..IN_CONTEXT).for_each(|_| drop(for_context(&shelf, "s1")));
+        let first = shelf.get(&first.id).unwrap();
+        assert_eq!(first.told_places(), left);
+    }
+}
+
+/// Prevents: more than eight for good, of what was written before there was a most
+/// or where one that made way isn't on the disk.
+#[test]
+fn a_start_leaves_eight_in_the_context() {
+    let (_folder, shelf) = shelf();
+    for _ in 0..IN_CONTEXT + 2 {
+        for_context(&shelf, "s1");
+    }
+    let its = there(&shelf);
+    let out: Vec<_> = shelf
+        .list(Some("s1"))
+        .into_iter()
+        .map(|one| one.id)
+        .collect();
+    for mut widget in shelf.list(Some("s1")) {
+        widget.places = vec![Place::Message, Place::Context];
+        widget.no_room = None;
+        shelf.note(&widget).unwrap();
+    }
+    for _ in 0..2 {
+        let again = Shelf::open(shelf.folder().to_path_buf()).unwrap();
+        assert_eq!(there(&again), its);
+        for id in &out[IN_CONTEXT..] {
+            assert!(again.get(id).unwrap().out_of_context().is_some());
+        }
+    }
 }
 
 /// Prevents: a push or a new version that brings back what the person took out.

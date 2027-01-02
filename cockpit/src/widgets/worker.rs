@@ -328,6 +328,26 @@ which takes no touch. Unless they asked for a page, write it again with `places:
         })
     }
 
+    /// Who wrote it for the Dashboard may take it to be there.
+    fn not_on_dashboard(&self, widget: &Widget) -> Option<String> {
+        if !widget.places.contains(&Place::Dashboard) || widget.dashboard.is_some() {
+            return None;
+        }
+        let mut says = "only the person puts a widget on the Dashboard, with `Keep` over its page: until they do, \
+this one is in the conversation."
+            .to_string();
+        let catalog = widget.now().catalog;
+        let pages = {
+            let apps = self.apps();
+            apps.is_empty() || apps.values().any(|app| app.draws >= catalog && app.pages)
+        };
+        if pages && !widget.places.contains(&Place::Page) {
+            says += " Only a page can be kept there: if they want this one on their Dashboard, write it again with \
+`places: [\"page\"]`.";
+        }
+        Some(says)
+    }
+
     /// The same, when it is in the Context and none of them has widgets there.
     fn no_context(&self, widget: &Widget) -> Option<&'static str> {
         let apps = self.apps();
@@ -440,6 +460,7 @@ which takes no touch. Unless they asked for a page, write it again with `places:
                 out.title, out.id
             ));
         }
+        warnings.extend(self.not_on_dashboard(&widget));
         let why = widget.out_of_context().or_else(|| self.no_context(&widget));
         warnings.extend(why.map(str::to_string));
         Ok(Written {
@@ -917,6 +938,7 @@ fn draft(writing: Writing, before: Option<&Widget>) -> Res<Draft> {
     let observes = writing
         .observes
         .or_else(|| before.map(|b| b.observes.clone()));
+    let places_left = writing.places.is_none() && before.is_some();
     let mut places = writing
         .places
         .or_else(|| before.map(|b| b.places.clone()))
@@ -938,6 +960,7 @@ fn draft(writing: Writing, before: Option<&Widget>) -> Res<Draft> {
         calls: list("calls", calls, CALLS)?,
         observes: list("observes", observes, OBSERVES)?,
         places,
+        places_left,
     })
 }
 

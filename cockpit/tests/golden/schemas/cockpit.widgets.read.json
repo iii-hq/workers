@@ -74,7 +74,7 @@
             "type": "string"
           },
           {
-            "description": "A cell of the Dashboard.",
+            "description": "On the person's Dashboard: a page, which only they keep there.",
             "enum": [
               "dashboard"
             ],

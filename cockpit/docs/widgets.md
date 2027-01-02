@@ -249,12 +249,18 @@ notification.
 
 `places` says where it was made to be drawn: `message` unless said, `context`,
 `dashboard`, `page`. An answer has `message` beside a `context` without `page`, also
-where its agent didn't write it: an app from before the Context draws nothing else. A page opens beside its conversation, as large as the person
-makes it, and has a card there: a small picture of itself with `Open`. Its blocks
-have a `testTag` each, by which they are spoken of; `warnings` says so when none
-has one. The person points at one, to ask for a change or about it, and their
-message quotes it: `> [what it says](iii://widget/<widget_id>#<testTag>)`, or
-without `#<testTag>` for the whole page.
+where its agent didn't write it: an app from before the Context draws nothing else. So
+has one for `dashboard` alone that isn't there: only the person puts a widget on the
+Dashboard, where it is a page, and `warnings` tells the agent so. Once it is there the
+answers say `dashboard` and no more, and the message that it had stays: an app goes by
+what the writing answered, and not by the list.
+
+A page opens beside its conversation, as large as the person makes it, and has a card
+there: a small picture of itself with `Open`. Its blocks have a `testTag` each, by which
+they are spoken of; `warnings` says so when none has one. The person points at one, to
+ask for a change or about it, and their message quotes it:
+`> [what it says](iii://widget/<widget_id>#<testTag>)`, or without `#<testTag>` for the
+whole page.
 
 `can` says each function of the widget's lists, for the person: `{ function_id,
 does: "reads" | "changes" | "observes", title?, here, new? }`. `here: false`: no

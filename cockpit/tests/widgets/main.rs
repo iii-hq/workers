@@ -5,6 +5,7 @@ mod broker;
 mod dashboard;
 mod feed;
 mod permissions;
+mod places;
 mod pushing;
 mod samples;
 mod schemas;

@@ -59,7 +59,7 @@ pub enum Place {
     Message,
     /// In the pane beside it.
     Context,
-    /// A cell of the Dashboard.
+    /// On the person's Dashboard: a page, which only they keep there.
     Dashboard,
     /// A page of its own.
     Page,
@@ -152,11 +152,13 @@ impl Widget {
     }
 
     /// `places`, as everybody is told them. An app from before the Context draws a
-    /// widget in its conversation or as a page, and one for neither nowhere.
+    /// widget in its conversation or as a page, and one for neither nowhere. One for
+    /// the Dashboard alone is nowhere either, until the person keeps it there.
     pub fn told_places(&self) -> Vec<Place> {
         let mut places = self.places.clone();
         let has = |place| self.places.contains(&place);
-        if has(Place::Context) && !has(Place::Page) && !has(Place::Message) {
+        let drawn = has(Place::Message) || has(Place::Page);
+        if !drawn && (has(Place::Context) || self.dashboard.is_none()) {
             places.insert(0, Place::Message);
         }
         places
@@ -185,6 +187,12 @@ impl Widget {
             ),
             (None, None) => None,
         }
+    }
+
+    fn made_way(&self, why: NoRoom) -> Self {
+        let mut out = self.clone();
+        out.makes_way(why);
+        out
     }
 
     /// It isn't in the Context by its agent's word any more.
@@ -233,6 +241,8 @@ pub struct Draft {
     pub calls: Vec<String>,
     pub observes: Vec<String>,
     pub places: Vec<Place>,
+    /// Nobody said `places`: the ones it has as it is written stay.
+    pub places_left: bool,
 }
 
 /// What the person saw that a widget may do, when they put it on the Dashboard or
@@ -318,6 +328,7 @@ impl Shelf {
             share: SHARE,
         };
         shelf.sweep(now_ms())?;
+        shelf.fit_in_context();
         Ok(shelf)
     }
 
@@ -443,13 +454,12 @@ impl Shelf {
         widget.calls = draft.calls;
         widget.observes = draft.observes;
         let was_there = widget.in_context();
-        let wants = draft.places.contains(&Place::Context);
-        // Left out of the writing, `places` are the ones there are: one that had to
-        // make way is still one that its agent wrote for the Context.
-        if wants || draft.places != widget.places {
+        // Left out, one that had to make way is still one that its agent wrote for
+        // the Context, also when it did after the writing began.
+        if !draft.places_left {
             widget.no_room = None;
+            widget.places = draft.places;
         }
-        widget.places = draft.places;
         let out = match widget.in_context() && !was_there {
             true => room_in_context(&mut widget, &all),
             false => None,
@@ -494,8 +504,26 @@ impl Shelf {
         Ok(Wrote { widget, gone, out })
     }
 
-    /// Keeps that `out` made way in the Context. One that can't be written down is
-    /// there again after the worker starts again, and no harm.
+    /// Eight of each conversation in the Context, also of what was written before
+    /// there was a most, or where one that made way couldn't be written down.
+    fn fit_in_context(&self) {
+        let mut all = self.all();
+        let there = all.values().filter(|widget| widget.in_context());
+        let talks: BTreeSet<String> = there.map(|widget| widget.session_id.clone()).collect();
+        for talk in talks {
+            loop {
+                let there = in_context_of(&talk, &all);
+                if there.len() <= IN_CONTEXT {
+                    break;
+                }
+                let out = first_out(&there, true).map(|out| out.made_way(NoRoom::Newer));
+                self.out_of_context(&mut all, out.as_ref());
+            }
+        }
+    }
+
+    /// Keeps that `out` made way in the Context. One that can't be written down
+    /// makes way again as the worker starts again.
     fn out_of_context(&self, all: &mut HashMap<String, Widget>, out: Option<&Widget>) {
         let Some(out) = out else { return };
         if let Err(refusal) = self.note(out) {
@@ -757,36 +785,43 @@ impl Shelf {
 /// there makes way for nothing but what they put there; then `widget` isn't there
 /// by its agent's word. The one that made way, as it is from now on.
 fn room_in_context(widget: &mut Widget, all: &HashMap<String, Widget>) -> Option<Widget> {
-    let beside = |other: &&Widget| {
-        other.id != widget.id && other.session_id == widget.session_id && other.in_context()
-    };
-    let there: Vec<_> = all.values().filter(beside).collect();
+    let mut there = in_context_of(&widget.session_id, all);
+    there.retain(|other| other.id != widget.id);
     if there.len() < IN_CONTEXT {
         return None;
     }
-    let persons = |one: &Widget| one.context.shown == Some(true);
+    let out = first_out(&there, persons(widget)).map(|out| out.made_way(NoRoom::Newer));
+    if out.is_none() {
+        widget.makes_way(NoRoom::Persons);
+    }
+    out
+}
+
+fn in_context_of<'a>(session_id: &str, all: &'a HashMap<String, Widget>) -> Vec<&'a Widget> {
+    let its = |one: &&Widget| one.session_id == session_id && one.in_context();
+    all.values().filter(its).collect()
+}
+
+/// The person put it in the Context.
+fn persons(one: &Widget) -> bool {
+    one.context.shown == Some(true)
+}
+
+/// Which of `there` makes way: the agent's oldest, and where there is none the
+/// person's, if theirs may.
+fn first_out<'a>(there: &[&'a Widget], theirs_may: bool) -> Option<&'a Widget> {
     // The last of the list, where the newest is the first.
     let oldest = |of_persons: bool| {
-        let some = there.iter().filter(|other| persons(other) == of_persons);
-        some.min_by(|a, b| {
+        let some = there.iter().filter(|one| persons(one) == of_persons);
+        let some = some.min_by(|a, b| {
             a.now()
                 .written_ms
                 .cmp(&b.now().written_ms)
                 .then(b.id.cmp(&a.id))
-        })
+        });
+        some.copied()
     };
-    let out = oldest(false).or_else(|| oldest(true).filter(|_| persons(widget)));
-    match out {
-        Some(out) => {
-            let mut out = Widget::clone(out);
-            out.makes_way(NoRoom::Newer);
-            Some(out)
-        }
-        None => {
-            widget.makes_way(NoRoom::Persons);
-            None
-        }
-    }
+    oldest(false).or_else(|| oldest(true).filter(|_| theirs_may))
 }
 
 pub(super) fn gone(id: &str) -> Refusal {
