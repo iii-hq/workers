@@ -1,0 +1,25 @@
+import type { WheelEvent } from 'react'
+
+/**
+ * Whether a turn of the wheel over a hint is meant for what lies under it. A
+ * hint is drawn outside the list it belongs to, so the wheel can't pass it on.
+ * Not so for a zoom (Ctrl), for text marked in the hint, and for a hint that
+ * scrolls its own content.
+ */
+export function wheelLeaves(event: WheelEvent<HTMLElement>): boolean {
+  if (event.ctrlKey) return false
+  const hint = event.currentTarget
+  const marked = window.getSelection()
+  if (marked && !marked.isCollapsed && hint.contains(marked.anchorNode))
+    return false
+  let node = event.target instanceof Element ? event.target : null
+  while (node && hint.contains(node)) {
+    if (
+      node.scrollHeight > node.clientHeight &&
+      /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)
+    )
+      return false
+    node = node.parentElement
+  }
+  return true
+}

@@ -12,6 +12,7 @@ import {
   useContext,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -77,6 +78,7 @@ import {
   type ParsedMarkdown,
 } from '@/lib/streaming-markdown'
 import { cn } from '@/lib/utils'
+import { wheelLeaves } from '@/lib/wheel-leaves'
 
 interface MarkdownProps {
   children: string
@@ -633,6 +635,7 @@ function MarkdownImage({
 }) {
   const [failed, setFailed] = useState(false)
   const [previewFailed, setPreviewFailed] = useState(false)
+  const preview = useRef<PreviewCard.Root.Actions>(null)
   const [asked, setAsked] = useState<string>()
   const [refused, setRefused] = useState<string>()
   const slot = useContext(PictureButtonSlot)
@@ -725,7 +728,7 @@ function MarkdownImage({
   }
   if (!src) return chip
   return (
-    <PreviewCard.Root>
+    <PreviewCard.Root actionsRef={preview}>
       <PreviewCard.Trigger
         render={<span />}
         className="chat-prose-image-chip-trigger"
@@ -735,6 +738,9 @@ function MarkdownImage({
       <PreviewCard.Portal>
         <PreviewCard.Positioner side="top" sideOffset={8} className="z-50">
           <PreviewCard.Popup
+            onWheel={(event) => {
+              if (wheelLeaves(event)) preview.current?.close()
+            }}
             className={cn(
               NEUTRAL_SURFACE,
               'chat-prose-image-preview rounded-lg bg-popover p-1.5 font-inter text-popover-foreground shadow-md ring-1 ring-popover-edge',

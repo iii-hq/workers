@@ -38,6 +38,7 @@ import {
 import { type JSX, type ReactNode, useContext, useEffect, useRef } from 'react'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { cn } from '@/lib/utils'
+import { wheelLeaves } from '@/lib/wheel-leaves'
 import type { Attachment } from '@/types/chat'
 import { AttachmentChip } from '../AttachmentChip'
 import { ComposerAttachmentsContext } from './attachment-context'
@@ -289,9 +290,10 @@ function AttachmentPreview({
   const src = attachment.type.startsWith('image/')
     ? attachment.dataUrl
     : undefined
+  const actions = useRef<TooltipPrimitive.Root.Actions>(null)
   if (!src) return <>{children}</>
   return (
-    <TooltipPrimitive.Root>
+    <TooltipPrimitive.Root actionsRef={actions}>
       <TooltipPrimitive.Trigger
         delay={120}
         closeDelay={0}
@@ -307,6 +309,9 @@ function AttachmentPreview({
         >
           <TooltipPrimitive.Popup
             data-attachment-preview={attachment.id}
+            onWheel={(event) => {
+              if (wheelLeaves(event)) actions.current?.close()
+            }}
             className={cn(
               NEUTRAL_SURFACE,
               'origin-(--transform-origin) rounded-lg bg-popover p-1.5 shadow-md ring-1 ring-popover-edge data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
