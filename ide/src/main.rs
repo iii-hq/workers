@@ -702,18 +702,18 @@ fn register_scm(iii: &iii_sdk::IIIClient, state: &AppState) {
                 let st = st.clone();
                 telemetry::record_call(functions::repository::REPOSITORY_FN_ID, async move {
                     let cfg = { st.runtime.read().await.config.clone() };
-                    let folder = functions::workspace::WorkspaceValidateRequest { path: req.path };
-                    let folder = functions::workspace::handle_validate(folder, cfg)
-                        .await
-                        .map_err(Error::from)?;
-                    functions::repository::repository(std::path::Path::new(&folder.path)).await
+                    functions::repository::repository(req, cfg).await
                 })
             })
             .description(
                 "Console-only: the repository of the folder `path`, as `owner/name` of its git \
-                 remote `origin`, and the host it is on. Returns { repository, host }, both null \
-                 without one. The remote's address is never returned, because it can hold a \
-                 password. GIT_FAILED: git couldn't be asked.",
+                 remote `origin`, and the host it is on. Returns { repository, host, remotes }, \
+                 the first two null without one; `remotes` has { name, repository, host } of \
+                 every remote. With below: true outside a repository, below holds the remotes \
+                 of nearby checkouts and more tells whether the search was incomplete. \
+                 Addresses stay private. FOLDER_GONE means the folder is gone, GIT_FAILED \
+                 that the lookup failed; a path that can't be used gives the S2xx code of the \
+                 file functions.",
             )
             .metadata(serde_json::json!({ "internal": true })),
         );
