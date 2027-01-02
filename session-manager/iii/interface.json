@@ -12359,7 +12359,7 @@
           }
         },
         {
-          "kind": "write",
+          "kind": "read",
           "name": "session-manager:Iii_config",
           "place": {
             "memory": "Iii_config"
@@ -12370,12 +12370,15 @@
           }
         },
         {
-          "kind": "read",
+          "kind": "write",
           "name": "session-manager:Iii_config",
           "place": {
             "memory": "Iii_config"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "session::on-config-change",
+            "grade": "declared"
+          }
         },
         {
           "kind": "unknown",
@@ -12409,6 +12412,14 @@
         {
           "kind": "call",
           "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "session-manager:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
           "evidence": "in code"
         },
         {

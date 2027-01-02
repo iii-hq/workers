@@ -1,0 +1,59 @@
+// What this worker tells and keeps. The agents of the harness, the console and the acp worker read the same shapes.
+
+enum Block by "type" {
+  Text "text" { text: String }
+  Thinking "thinking" { text: String }
+  FunctionCall "function_call" { id: String, function_id: String, arguments: Json }
+}
+type Usage = { input_tokens: Int, output_tokens: Int, cache_read_tokens: Int?, cache_write_tokens: Int? }
+
+enum Message by "role" {
+  User "user" { content: Block[], timestamp: Int }
+  Assistant "assistant" {
+    content: Block[],
+    stop_reason: String,
+    error_message: String??,
+    usage: Usage??,
+    model: String,
+    /// The worker that ran the turn. `provider` is who served the model.
+    agent: String,
+    provider: String,
+    timestamp: Int,
+  }
+  FunctionResult "function_result" {
+    function_call_id: String,
+    function_id: String,
+    content: Block[],
+    details: Json,
+    is_error: Bool,
+    timestamp: Int,
+  }
+}
+type Outcome = { content: Block[], details: Json }
+enum AgentEvent by "type" {
+  AgentEnd "agent_end" { messages: Message[] }
+  TurnEnd "turn_end" { message: Message, function_results: Message[] }
+  MessageComplete "message_complete" { message: Message }
+  ExecutionStart "function_execution_start" { function_call_id: String, function_id: String, args: Json }
+  ExecutionEnd "function_execution_end" { function_call_id: String, function_id: String, result: Outcome, is_error: Bool, duration_ms: Int }
+}
+
+enum RunState { Working "working", Done "done", Failed "error" }
+/// A session of this worker, in the scope `claude_sessions` under its `session_id`.
+type SessionRecord = {
+  session_id: String,
+  claude_session_id: String??,
+  cwd: String,
+  model: String,
+  status: RunState,
+  turns: Int,
+  total_cost_usd: Float,
+  usage: Usage??,
+  updated_at_ms: Int,
+  /// The turn it started last: what a restart settles it as.
+  turn_id: String?,
+  /// How the last turn ended (`interrupted` after claude::stop).
+  stop_reason: String?,
+  ..
+}
+fn claude_id(r: SessionRecord): String? = r.claude_session_id.or(None).filter(id => id != "")

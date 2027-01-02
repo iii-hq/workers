@@ -1,0 +1,275 @@
+// The tabs: what the tab strip shows, and from what a page is opened again. Regular ones are in `tabs.json` and come back
+// after a restart. Incognito and attached ones are in memory only.
+
+/// The profile, the downloads and `tabs.json`. Chromium writes here too, under `profile`.
+resource Data = folder(setting "data_dir", "./data/browser")
+/// Private folders for what belongs to no profile: downloads of incognito tabs, and files on their way into a page.
+resource Scratch = folder(env "TMPDIR", "/tmp")
+
+type Visit = { url: String, title: String, timestamp: Int }
+/// Back and forward of a tab. Chromium's own are gone with the page.
+type Nav = { urls: String[], index: Int, pending: Int? }
+type Download = {
+  guid: String,
+  file_name: String,
+  url: String,
+  /// `in_progress`, `completed`, or `canceled`.
+  state: String,
+  received_bytes: Int,
+  total_bytes: Int,
+  started_ms: Int,
+}
+type Tab = {
+  id: String,
+  /// Nothing of it is written under `data_dir`, and when nobody uses it, it closes.
+  incognito: Bool,
+  read_only: Bool,
+  /// It is in a browser of the user.
+  attached: Bool,
+  created_ms: Int,
+  /// It closes this long after it opened.
+  ttl_ms: Int?,
+  last_used_ms: Int,
+  /// Counters that never start again, also not when the page is opened anew, so that no name is ever given twice: frames,
+  /// `e` refs, `p` refs, `d` refs, and the lowest `n` ref that a new document gives.
+  frames: Int,
+  refs: Int,
+  picks: Int,
+  nodes: Int,
+  next_element: Int,
+  url: String,
+  title: String,
+  favicon: String,
+  history: Visit[],
+  nav: Nav,
+  downloads: Download[],
+  /// Where Chromium puts its files, each named by its guid. None in a browser of the user.
+  downloads_dir: String?,
+  proxy: Proxy?,
+}
+/// All tabs, in the order of the strip.
+resource Tabs = memory<Tab>() aside
+
+const VISITS = 200
+const STEPS_KEPT = 100
+const DOWNLOADS = 100
+
+fn new_tab(id: String): Tab = {
+  id, incognito: false, read_only: false, attached: false, created_ms: now(), ttl_ms: None, last_used_ms: now(),
+  frames: 0, refs: 0, picks: 0, nodes: 0, next_element: 1,
+  url: "about:blank", title: "", favicon: "", history: [], nav: { urls: [], index: 0, pending: None },
+  downloads: [], downloads_dir: None, proxy: None,
+}
+fn persists(t: Tab): Bool = !t.incognito && !t.attached
+/// Changes a tab, when it is still there.
+fn change_tab(id: String, f: (Tab) => Tab) { Tabs.get(id) ?> { Some(t) => { Tabs.set(id, f(t)) }, None => {} } }
+fn tab_of(id: String): Tab throws BrowserError = Tabs.get(id) ?> { Some(t) => t, None => throw failed("unknown session '${id}'; list tabs with browser::sessions::list") }
+fn touch(id: String) { change_tab(id, t => { ..t, last_used_ms: now() }) }
+
+// ── where it is
+
+fn is_empty_page(url: String): Bool = url == "" || url == "about:blank"
+fn committed(n: Nav, url: String): Nav {
+  if is_empty_page(url) { return { ..n, pending: None } }
+  const target = n.pending.filter(i => n.urls.get(i) == Some(url))
+  target ?> { Some(i) => { return { ..n, index: i, pending: None } }, None => {} }
+  // The same page again, or the page that comes back after a sleep.
+  if n.urls.get(n.index) == Some(url) { return { ..n, pending: None } }
+  let urls = n.urls.take(n.index + 1)
+  urls.push(url)
+  if urls.len() > STEPS_KEPT { urls = urls.skip(1) }
+  return { urls, index: urls.len() - 1, pending: None }
+}
+/// One step back, or forward.
+fn neighbour(n: Nav, back: Bool): { index: Int, url: String }? {
+  const i = if back { n.index - 1 } else { n.index + 1 }
+  if i < 0 { return None }
+  return Some({ index: i, url: n.urls.get(i)? })
+}
+/// A reload is no new visit.
+fn visited(t: Tab, url: String, title: String): Tab {
+  if is_empty_page(url) { return t }
+  let all = t.history
+  const last = all.last()
+  if last.map(v => v.url) == Some(url) {
+    const old = all.pop().or(Visit { url, title, timestamp: 0 })
+    all.push({ url, title: if title == "" { old.title } else { title }, timestamp: now() })
+  } else { all.push({ url, title, timestamp: now() }) }
+  return { ..t, history: all.skip(max(all.len() - VISITS, 0)) }
+}
+fn arrived(t: Tab, url: String): Tab = { ..t, url: if url == "" { t.url } else { url }, nav: committed(t.nav, url) }
+/// All that a navigation changes at once. Whoever tells of it a second time changes nothing.
+fn commit_location(id: String, url: String, title: String?) {
+  change_tab(id, t => visited({ ..arrived(t, url), title: title.or(t.title) }, url, title.or("")))
+}
+/// False when it had this title already.
+fn retitle(id: String, title: String): Bool {
+  const t = Tabs.get(id) ?> { Some(t) => t, None => return false }
+  if t.title == title { return false }
+  let all = t.history
+  all.last() ?> {
+    Some(v) if v.url == t.url => { all.cut(all.len() - 1); all.push({ ..v, title }) }
+    _ => {}
+  }
+  Tabs.set(id, { ..t, title, history: all })
+  return true
+}
+
+const ICON_MOST = 24576
+/// An icon for the strip: a picture in the address itself and not too long. Never another address, for the console would
+/// load it from the machine of who looks, and the site would learn of them.
+fn shown_icon(icon: String): String {
+  const start = icon.take(40).lower()
+  return if icon.len() <= ICON_MOST && (start.starts_with("data:image/") || start.starts_with("data:application/octet-stream")) { icon } else { "" }
+}
+fn set_favicon(id: String, icon: String): Bool {
+  const t = Tabs.get(id) ?> { Some(t) => t, None => return false }
+  const shown = shown_icon(icon)
+  if t.favicon == shown { return false }
+  Tabs.set(id, { ..t, favicon: shown })
+  return true
+}
+
+// ── downloads
+
+fn safe_guid(guid: String): Bool = guid != "" && !guid.matches(r"[/\\]") && !guid.contains("..")
+fn download_began(id: String, guid: String, file_name: String, url: String) {
+  const t = Tabs.get(id) ?> { Some(t) => t, None => return }
+  if t.downloads.any(d => d.guid == guid) { return }
+  let all = t.downloads
+  all.push({ guid, file_name, url, state: "in_progress", received_bytes: 0, total_bytes: 0, started_ms: now() })
+  const over = max(all.len() - DOWNLOADS, 0)
+  Tabs.set(id, { ..t, downloads: all.skip(over) })
+  for d in all.take(over) { remove_download(t, d.guid) }
+}
+/// False when it is the download of another tab.
+fn download_moved(id: String, guid: String, received: Int, total: Int, state: String): Bool {
+  const t = Tabs.get(id) ?> { Some(t) => t, None => return false }
+  if !t.downloads.any(d => d.guid == guid) { return false }
+  Tabs.set(id, { ..t, downloads: t.downloads.map(d => if d.guid == guid { Download { ..d, received_bytes: received, total_bytes: max(total, received), state } } else { d }) })
+  return true
+}
+/// The file of a download, which only this tab can name.
+fn download_file(t: Tab, guid: String): File? {
+  if t.downloads_dir == None || !safe_guid(guid) { return None }
+  return Some(if t.incognito { Scratch.at(private_name(t)).at(guid) } else { Data.at("downloads").at(guid) })
+}
+fn private_name(t: Tab): String = t.downloads_dir.or("").split("/").last().or("")
+fn remove_download(t: Tab, guid: String) {
+  download_file(t, guid) ?> { Some(f) => { const gone = f.remove() ?> { Ok(b) => b, Err(_) => false }; log.debug("a download is taken away", { guid, gone }) }, None => {} }
+}
+fn remove_downloads(t: Tab) {
+  for d in t.downloads { remove_download(t, d.guid) }
+  if t.incognito && t.downloads_dir != None { remove_folder(Scratch.at(private_name(t))) }
+}
+fn remove_folder(f: File) { remove_all(f) ?> { Ok(_) => {}, Err(e) => log.debug("a folder can not be taken away", { path: f.path, error: e.message }) } }
+/// With all that is in it. A link goes itself, and not what it leads to.
+fn remove_all(f: File) throws FileError {
+  const what = f.info()
+  if what.map(i => i.kind) == Some(Folder) { for x in f.list() { remove_all(x) } }
+  const gone = f.remove()
+  if !gone { log.debug("it was gone already", { path: f.path }) }
+}
+/// A new folder that nobody else on this machine can look into.
+fn private_folder(prefix: String, owner: String): File throws FileError {
+  const f = Scratch.at("${prefix}-${owner}-${uuid().replace("-", "")}")
+  f.make_folder()
+  f.allow(448)
+  return f
+}
+
+// ── tabs.json
+
+type KeptNav = { urls: String[], index: Int, .. }
+type KeptTab = {
+  id: String,
+  url: String,
+  title: String,
+  favicon: String?,
+  read_only: Bool?,
+  created_ms: Int,
+  ttl_ms: Int?,
+  history: Visit[]?,
+  nav: KeptNav?,
+  ..
+}
+type KeptTabs = { next_slot: Int, tabs: KeptTab[], .. }
+
+fn kept(t: Tab): KeptTab = {
+  id: t.id, url: t.url, title: t.title, favicon: Some(t.favicon), read_only: Some(t.read_only), created_ms: t.created_ms,
+  ttl_ms: t.ttl_ms, history: Some(t.history), nav: Some({ urls: t.nav.urls, index: t.nav.index }),
+}
+fn of_kept(k: KeptTab): Tab = Tab {
+  ..new_tab(k.id), url: k.url, title: k.title, favicon: shown_icon(k.favicon.or("")), read_only: k.read_only.or(false),
+  created_ms: k.created_ms, ttl_ms: k.ttl_ms, history: k.history.or([]),
+  nav: k.nav.map(n => Nav { urls: n.urls, index: n.index, pending: None }).or({ urls: [], index: 0, pending: None }),
+  downloads_dir: Some(Data.at("downloads").path),
+}
+/// Writes the regular tabs. An older list never comes after a newer one.
+fn save_tabs() {
+  using t = turn("tabs.json") then t.give()
+  const all: KeptTabs = { next_slot: Counts.get("slot").or(0), tabs: Tabs.list().filter(t => persists(t)).map(t => kept(t)) }
+  const json: Json = all
+  put_tabs(json.text()) ?> { Ok(_) => {}, Err(e) => log.warn("saving tabs failed", { error: e.message }) }
+}
+fn put_tabs(text: String) throws FileError {
+  Data.make_folder()
+  Data.at("tabs.json").write_text(text)
+}
+/// The tabs of the last run, asleep.
+fn restore_tabs() {
+  const text = Data.at("tabs.json").read_text() ?> { Ok(s) => s, Err(_) => return }
+  const all: KeptTabs = text.json().then(j => j.read<KeptTabs>()) ?> {
+    Some(k) => k
+    None => {
+      log.warn("tabs.json unreadable; starting empty")
+      return
+    }
+  }
+  let slot = all.next_slot
+  for k in all.tabs {
+    slot = max(slot, k.id.find_match(r"^b(?<n>\d+)$").then(m => m.n.int()).or(0))
+    Tabs.set(k.id, of_kept(k))
+  }
+  Counts.set("slot", slot)
+  log.info("restored tabs", { tabs: all.tabs.len() })
+}
+
+fn steps_of(urls: String[]): Nav = urls.fold(Nav { urls: [], index: 0, pending: None }, (n, u) => committed(n, u))
+test "back and forward" {
+  const n = steps_of(["http://a", "http://b", "about:blank", "http://b", "http://c"])
+  expect n.urls == ["http://a", "http://b", "http://c"]
+  expect neighbour(n, false) == None
+  expect neighbour(n, true) == Some({ index: 1, url: "http://b" })
+  const back = committed({ ..n, pending: Some(1) }, "http://b")
+  expect back.index == 1 && back.urls.len() == 3
+  // Another page than the one that was announced is a new step.
+  expect committed({ ..n, pending: Some(0) }, "http://d").urls == ["http://a", "http://b", "http://c", "http://d"]
+  expect committed(back, "http://e").urls == ["http://a", "http://b", "http://e"]
+}
+test "visits" {
+  const t = visited(visited(new_tab("b1"), "http://a", "A"), "http://a", "")
+  expect t.history.map(v => "${v.url} ${v.title}") == ["http://a A"]
+  expect visited(t, "about:blank", "").history.len() == 1
+}
+test "a folder goes with all in it" {
+  Scratch.at("a").at("b").make_folder()
+  Scratch.at("a").at("b").at("c").write_text("x")
+  remove_folder(Scratch.at("a"))
+  expect !Scratch.at("a").exists()
+}
+test "icons are pictures in the address" {
+  expect shown_icon("DATA:image/png;base64,AA") == "DATA:image/png;base64,AA"
+  expect shown_icon("https://example.com/favicon.ico") == ""
+  expect shown_icon("data:image/png;base64,${"A".repeat(ICON_MOST)}") == ""
+}
+test "tabs come back asleep, and older files have less in them" {
+  Data.make_folder()
+  Data.at("tabs.json").write_text("{\"next_slot\":2,\"tabs\":[{\"id\":\"b7\",\"url\":\"http://a\",\"title\":\"A\",\"created_ms\":5,\"favicon\":\"http://a/i.ico\"}]}")
+  restore_tabs()
+  expect Counts.get("slot") == Some(7)
+  expect tab_of("b7").favicon == ""
+  Tabs.set("i", { ..new_tab("i"), incognito: true })
+  save_tabs()
+  expect Data.at("tabs.json").read_text().json()?.get("tabs")?.items().len() == 1
+}

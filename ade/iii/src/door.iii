@@ -1,0 +1,207 @@
+// The port of the ADE: the console, its sockets, and nothing for a name that is not its own.
+
+/// Where it listens has to be known when the worker is added, so the environment says it, and the settings have to say the same.
+resource Door = port(env "ADE_LISTEN", "127.0.0.1:3113")
+const PORT = 3113
+const VERSION = "1.18.3"
+/// How long a head may take, so that nobody holds a connection by saying nothing.
+const HEAD_WITHIN = 60000
+
+enum DoorError { NotHere "LISTEN_FAILED" { why: String } says "${why}" }
+type Open = { l: Listener, host: String }
+resource Open_ = memory<Open>() aside
+
+fn argument(name: String): String? {
+  const all = args()
+  const i = all.find_index(a => a == name || a.starts_with("${name}="))?
+  return if all[i] == name { all.get(i + 1) } else { Some(all[i].after("=")) }
+}
+fn start() {
+  if argument("--config") != None { throw NotHere { why: "this worker reads no --config file: set the entry `${entry_id()}`" } }
+  const port = argument("--http-port").then(p => p.int()).or(PORT)
+  register_entry(port, DATA_DIR) ?> {
+    Ok(_) => register_dates() ?> { Ok(_) => {}, Err(e) => log.warn("date and time preferences unavailable; using view defaults", { error: e.message }) }
+    Err(e) => log.warn("console configuration registration failed; continuing with the local seed", { error: e.message })
+  }
+  const r = running(port) ?> { Ok(r) => r, Err(e) => { log.warn("console configuration fetch failed; continuing with the local seed", { error: e.message }); running_in(None, port, DATA_DIR)? } }
+  const host = argument("--http-host") ?> { Some(h) => h.trim(), None => r.host.or("127.0.0.1") }
+  if !is_address(host.lower()) { throw NotHere { why: "http_host ${quoted(host)} is not an IP address; use 127.0.0.1, 0.0.0.0 or an interface address" } }
+  move_old_layout() ?> { Ok(_) => {}, Err(e) => log.warn("legacy workspace migration failed; the configuration entry keeps its `workspace` section", { error: e.message }) }
+  apply(r)
+  if !has_console() { log.warn("the built console is missing — `/` and `/assets/*` will return 404. Run `sh build.sh`, or set ADE_WEB_DIR to its folder", { folder: Web_.path }) }
+  const l = open_door(host, r.port)
+  Open_.set("", { l, host })
+  let_in(l) with { wait: false }
+  // A change that came while the door opened.
+  on_config_change()
+  log.info("ade ready — UI on http://${l.address()}/, /ws proxies to ${shown_url(engine_url())}")
+  // `[stdout]` asks iii compose to show this line to who started it.
+  print("[stdout] The ADE is running, open ${local_url(host, l.port())}/ to use it.")
+}
+fn stop() { Open_.get("") ?> { Some(o) => { Open_.delete(""); o.l.close() }, None => {} } }
+
+fn running(port: Int): Running throws SettingsError = running_in(stored()?, port, DATA_DIR)?
+/// Opens the place that the settings ask for, and never another one.
+fn open_door(host: String, number: Int): Listener throws DoorError {
+  const there = "${if host.contains(":") { "[${host}]" } else { host }}:${number}"
+  if Door.at != there { throw NotHere { why: "the settings ask for ${there}, and this worker may listen on ${Door.at}. Set ADE_LISTEN=${there} in its environment and add it again" } }
+  return Door.listen() ?> { Ok(l) => l, Err(e) => throw NotHere { why: "binding TCP listener on ${there}: ${why_of(e)}" } }
+}
+/// What changes while it runs. The port and the folder do not: they are places.
+fn apply(r: Running) {
+  Origins.set("", r.origins.or([]))
+  if r.data_dir != DATA_DIR && r.data_dir != Data.path { log.error("`data_dir` of the settings is not the folder of this worker: set ADE_DATA_DIR to it and add the worker again", { data_dir: r.data_dir, folder: Data.path }) }
+  turn_off(r.off)
+}
+/// Internal: re-apply the ADE HTTP port, data directory and injectable-UI toggles when its configuration entry changes.
+export fn on_config_change as "on-config-change"(): { ok: Bool } metadata { internal: true } {
+  using t = turn("settings") then t.give()
+  const r = running(PORT) ?> { Ok(r) => r, Err(e) => { log.error("console config-change fetch failed; keeping previous state", { error: e.message }); return { ok: true } } }
+  const own = Door.at.split(":").last().then(p => p.int())
+  if Some(r.port) != own { log.error("ADE rebind failed; keeping previous port and listener", { old: own, new: r.port, error: "set ADE_LISTEN and add the worker again" }); return { ok: true } }
+  apply(r)
+  return { ok: true }
+}
+type Change = { id: String, event_type: String, .. }
+configuration::on-updated ~> (e: Change) if e.event_type == "configuration:updated" => { if e.id == entry_id() { on_config_change() } }
+
+/// The address to open from this machine. Who listens everywhere is here too.
+fn local_url(host: String, number: Int): String = "http://${if host == "0.0.0.0" { "127.0.0.1" } else if host == "::" { "[::1]" } else if host.contains(":") { "[${host}]" } else { host }}:${number}"
+
+/// Where this project's ADE listens: url (the base URL to open from this machine, for example http://127.0.0.1:3113; a worker page is <url>/#/worker/<scope>/<page-id>), http_port, engine_url, and version. Read-only; use it instead of assuming port 3113.
+export fn status(): {
+  /// TCP port the worker is serving the UI and `/ws` on.
+  http_port: Int,
+  /// Base URL to open the UI from this machine (e.g. `http://127.0.0.1:3113`), from the bound host and the live port.
+  url: String,
+  /// iii engine WebSocket URL the worker is proxying to.
+  engine_url: String,
+  /// Worker version (matches `Cargo.toml`).
+  version: String,
+} {
+  const o = Open_.get("")
+  const number = o.map(o => o.l.port()).or(PORT)
+  return { http_port: number, url: local_url(o.map(o => o.host).or("127.0.0.1"), number), engine_url: shown_url(engine_url()), version: VERSION }
+}
+
+// ── connections
+
+fn let_in(l: Listener) {
+  while true {
+    const c = l.accept() ?> {
+      Ok(c) => c
+      Err(e) => { if Open_.len() == 0 { return }; log.error("ade accept failed", { code: e.code }); sleep(1000); continue }
+    }
+    serve_connection(c) with { wait: false }
+  }
+}
+fn serve_connection(c: Connection) {
+  using open = c then open.close()
+  while true {
+    const a = next_request(c, HEAD_WITHIN) ?> {
+      Ok(a) => a
+      Err(e) => { if e.code == "NoRequest" || e.code == "HeadTooLarge" { refuse(c, if e.code == "HeadTooLarge" { HeadTooLarge } else { NoRequest { why: e.message } }) }; return }
+    }
+    if !serve(c, a) || !a.keep || Open_.len() == 0 { return }
+  }
+}
+/// False when the connection is of no more use, or was a socket.
+fn serve(c: Connection, a: Asked): Bool execution { in_order } {
+  if !host_allowed(a, allowed_origins()) {
+    log.warn("refused a request for a host name that is not this machine's address, localhost or a host of allowed_origins", { host: header(a, "host"), path: a.path })
+    give(c, a, plain(403, "This ADE does not answer under this host name. If you serve it under this name on purpose, add the page's origin (for example https://console.example) to allowed_origins in the console configuration."))
+    return false
+  }
+  const parts = a.path.split("/").skip(1).map(p => p.url_decode().or(p))
+  if socket_for(c, a, parts) { return false }
+  const way = way_of(a, parts)
+  if way == NoWay_ { give(c, a, not_found()); return a.length == 0 }
+  const methods = methods_of(way, a)
+  if !methods.contains(a.method) { give(c, a, { status: 405, headers: [head("allow", methods.join(","))], body: "".bytes() }); return a.length == 0 }
+  if a.method != "POST" { return give(c, a, page_of(way, a, parts, null)) && a.length == 0 }
+  const body = body_of(c, a, MOST_ASKED) ?> {
+    Ok(b) => b
+    Err(BodyTooLarge { most: _ }) => { give(c, a, plain(413, "Failed to buffer the request body: length limit exceeded")); return false }
+    Err(_) => { return false }
+  }
+  return give(c, a, posted(way, a, parts, body))
+}
+fn give(c: Connection, a: Asked, p: Page): Bool = answer(c, a, p.status, guarded(p.headers), p.body)
+
+enum Way { NoWay_, Shell, Manifest, ServiceWorker, Notice, Built { cache: String }, Runtime, ProbeIt, UiFile, UiList, UiAsset, Account }
+fn way_of(a: Asked, parts: String[]): Way {
+  const more = parts.len() > 1 && parts[1] != ""
+  return parts[0] ?> {
+    "" if parts.len() == 1 => Shell
+    "manifest.webmanifest" if parts.len() == 1 => Manifest
+    "sw.js" if parts.len() == 1 => ServiceWorker
+    "NOTICE.txt" if parts.len() == 1 => Notice
+    "icons" if more => Built { cache: LOOK_AGAIN }
+    "assets" if more => Built { cache: FOREVER }
+    "vendor" if more => Built { cache: "no-cache" }
+    "runtime" if parts.len() == 1 => Runtime
+    "probe" if parts.len() == 1 => ProbeIt
+    "ui-files" if parts.len() > 2 => UiFile
+    "ui" if parts.len() == 1 => UiList
+    "ui" if more => UiAsset
+    "cloud" if !cloud_methods(parts).is_empty() => Account
+    _ => NoWay_
+  }
+}
+fn methods_of(way: Way, a: Asked): String[] = way ?> { ProbeIt => ["POST"], Account => cloud_methods(a.path.split("/").skip(1)), _ => ["GET", "HEAD"] }
+fn page_of(way: Way, a: Asked, parts: String[], body: Json): Page = way ?> {
+  Shell => built("index.html")
+  Manifest => built("manifest.webmanifest")
+  ServiceWorker => service_worker()
+  Notice => built("NOTICE.txt")
+  Built { cache } => built(parts.join("/"), cache)
+  Runtime => runtime_page()
+  UiFile => ui_file(parts[1], parts.skip(2).join("/"))
+  UiList => manifest_page()
+  UiAsset => asset_page(a, parts.skip(1).join("/"))
+  Account => cloud_page(a, parts, body)
+  ProbeIt => body.read<Probe>() ?> { Some(p) => probe_page(p), None => unfit(body.misread<Probe>()) }
+  NoWay_ => not_found()
+}
+fn unfit(why: String?): Page = plain(422, "Failed to deserialize the JSON body into the target type: ${why.or("it does not fit")}")
+/// A body has to say that it is JSON: a page of another site can not say that without asking first, and nobody answers it.
+fn posted(way: Way, a: Asked, parts: String[], body: Bytes): Page {
+  const kind = header(a, "content-type").or("").before(";").trim().lower()
+  const needs = way ?> { Account => cloud_reads(parts), _ => true }
+  if !needs { return page_of(way, a, parts, null) }
+  if !kind.matches(r"^application/([^+;]+\+)?json$") { return plain(415, "Expected request with `Content-Type: application/json`") }
+  return body.text().then(t => json_in(t)) ?> { Some(v) => page_of(way, a, parts, v), None => plain(400, "Failed to parse the request body as JSON") }
+}
+
+// ── sockets
+
+/// True when the request was for a socket, whatever became of it.
+fn socket_for(c: Connection, a: Asked, parts: String[]): Bool {
+  const own = parts == ["ws"]
+  const stream = parts.len() == 4 && parts.take(3) == ["ws", "ws", "channels"] && parts[3] != ""
+  const cloud = is_cloud_socket(parts)
+  if !own && !stream && !cloud { return false }
+  no_upgrade(a) ?> { Some(n) => { give(c, a, plain(n.status, n.why)); return true }, None => {} }
+  if !origin_allowed(a, allowed_origins()) {
+    log.warn("rejected a browser WebSocket upgrade from an origin that is not this ADE's own page or a listed origin", { origin: header(a, "origin"), host: header(a, "host") })
+    give(c, a, plain(403, if cloud { "same-origin callers only" } else { "cross-origin WebSocket denied" }))
+    return true
+  }
+  if own { relay(c, a, Worker); return true }
+  far_end(a, parts) ?> { Ok(w) => relay(c, a, w), Err(Refused { page }) => { give(c, a, page) } }
+  return true
+}
+fn far_end(a: Asked, parts: String[]): Upstream throws NoSocketFor = if parts[0] == "cloud" { cloud_upstream(a, parts)? } else { stream_end(a, engine_url(), parts[3], None)? }
+enum NoSocketFor { Refused { page: Page } }
+/// One end of a stream, as the SDK in the browser asks for it: with a key, which the engine checks, and a direction.
+fn stream_end(a: Asked, engine: String, id: String, bearer: String?): Upstream throws NoSocketFor {
+  const q = query_of(a)
+  const dir = q.get("dir").or("")
+  if !q.has("key") || dir != "read" && dir != "write" { throw Refused { page: plain(400, "Failed to deserialize query string") } }
+  return stream_url(engine, id, q.get("key").or(""), dir) ?> { Some(url) => Stream { url, bearer }, None => throw Refused { page: plain(502, "cannot build the engine channel URL") } }
+}
+
+test "where a request goes" {
+  for p in ["/nope", "/assets", "/assets/", "/runtime/x", "/cloud", "/cloud/nope", "/ui-files/a"] { expect way_of(asked_in("GET ${p} HTTP/1.1\r\n\r\n")?, p.split("/").skip(1)) == NoWay_ }
+  expect local_url("0.0.0.0", 3213) == "http://127.0.0.1:3213" && local_url("::", 1) == "http://[::1]:1" && local_url("192.168.0.2", 3113) == "http://192.168.0.2:3113"
+}

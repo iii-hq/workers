@@ -1,0 +1,92 @@
+// The layout of the tabs, in `workspace.json`: it changes with every click, so it is no part of the settings, whose file
+// people commit.
+
+/// Where the ADE keeps what it has for itself. The place is known when the worker is added; `data_dir` of the settings has
+/// to name the same one.
+resource Data = folder(env "ADE_DATA_DIR", "data/ade")
+const WORKSPACE_FILE = "workspace.json"
+const RING_GAP = 100
+
+enum StoreError { StoreFailed "invocation_failed" { why: String } says "${why}" }
+/// That the layout changed since the last ring, and that somebody is ringing.
+resource Rings = memory<Bool>() aside
+
+fn revision_of(document: Json): Int = document.get("revision").then(r => r.int()).filter(r => r >= 0).or(0)
+/// Before a change and until it is written: no two of them mix.
+fn store_turn(): Turn = turn("workspace store")
+
+/// None when there is no file. One that is no object is told, and counts as none: the next change puts a good one in its
+/// place, and a bad file never stops all tabs.
+fn load_document(): Json? throws StoreError {
+  const f = Data.at(WORKSPACE_FILE)
+  const b = f.read() ?> { Ok(b) => b, Err(NoFile { path: _ }) => { return None }, Err(e) => throw StoreFailed { why: "cannot read workspace layout ${f.path}: ${e.message}" } }
+  const v = b.text().then(t => json_in(t)) ?> { Some(v) => v, None => { log.warn("workspace layout is not valid JSON; starting from the default layout", { path: f.path }); return None } }
+  return v ?> { Object(_) => Some(v), _ => { log.warn("workspace layout is not a JSON object; starting from the default layout", { path: f.path }); None } }
+}
+/// Puts it in place of what is there, with the next revision. Who calls has the turn.
+fn save_document(document: Json) throws StoreError {
+  const f = Data.at(WORKSPACE_FILE)
+  const revision = load_document()?.map(d => revision_of(d)).or(0) + 1
+  const next: Json = { revision }
+  Data.make_folder() ?> { Ok(_) => {}, Err(e) => throw StoreFailed { why: "cannot create data_dir ${Data.path}: ${e.message}" } }
+  f.write_text(pretty(next.over(document))) ?> { Ok(_) => {}, Err(e) => throw StoreFailed { why: "cannot write ${f.path}: ${e.message}" } }
+  layout_changed()
+}
+/// As people read it.
+fn pretty(j: Json, in: String = ""): String throws Never {
+  const further = "${in}  "
+  return j ?> {
+    Object(all) => if all.is_empty() { "{}" } else { "{\n${all.entries().map(e => "${further}${quoted(e.key)}: ${pretty(e.value, further)}").join(",\n")}\n${in}}" }
+    List(all) => if all.is_empty() { "[]" } else { "[\n${all.map(x => "${further}${pretty(x, further)}").join(",\n")}\n${in}]" }
+    _ => j.text()
+  }
+}
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+
+/// Called after every change to the console workspace layout: open, close, or a browser's own edit. Each new observer also gets one call of its own as soon as it is active (metadata for_observer). The event is empty; re-read the layout with ade::workspace::list.
+export event workspace_changed as "workspace::on-changed"() for ()
+joins (id, _asked) => {
+  // Its first look at the layout and its observing ran side by side, and who comes back missed what was written meanwhile.
+  tell_one(id, "ade::workspace::on-changed", {}, 5000) with { wait: false }
+}
+
+/// Rings, and at most about ten times a second: a divider that is dragged writes all the time.
+fn layout_changed() {
+  Rings.set("due", true)
+  if Rings.get("ringing") == None { Rings.set("ringing", true); ring() with { wait: false } }
+}
+fn ring() {
+  while Rings.get("due") != None {
+    Rings.delete("due")
+    workspace_changed()
+    sleep(RING_GAP)
+  }
+  Rings.delete("ringing")
+}
+/// Calls a function of this worker for one observer alone. Who just came is not active yet, so this waits for it a while.
+/// False when it did not get there.
+fn tell_one(id: String, function_id: String, event: Json, within: Int): Bool {
+  const until = uptime() + 10000
+  while true {
+    call(function_id, event) with { through: id, timeout: within } ?> {
+      Ok(_) => { return true }
+      Err(e) if e.code == "OBSERVER_NOT_ACTIVE" && uptime() < until => sleep(50)
+      Err(e) => { log.debug("one observer was not told", { observer_id: id, function_id, code: e.code }); return false }
+    }
+  }
+}
+
+test "a layout is kept, and each change has a number" {
+  expect load_document()? == None
+  save_document({ tabs: [], revision: 40 })
+  expect load_document()? == Some({ tabs: [], revision: 1 })
+  save_document({ a: { b: [1, "x"] }, e: [] })
+  expect load_document()? == Some({ a: { b: [1, "x"] }, e: [], revision: 2 })
+  Data.at(WORKSPACE_FILE).write_text("[1]")
+  expect load_document()? == None
+  Data.at(WORKSPACE_FILE).write_text("{\"a\":")
+  expect load_document()? == None
+}

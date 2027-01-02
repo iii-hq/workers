@@ -31,7 +31,7 @@ export fn provider_resolve as "provider::resolve"(
   /// Registration token gating the resolve (optional).
   token: String?,
   ..
-): Resolved metadata { internal: true } throws RouterError {
+): Resolved metadata { internal: true } throws RouterError execution { unobservable } {
   using t = turn("entry") then t.give()
   const r = proven(id, token)
   const e = current()
@@ -52,7 +52,7 @@ export fn update_credential as "provider::update_credential"(
   /// The credential object to store (provider-specific shape).
   credential: Json = null,
   ..
-): { ok: Bool } metadata { internal: true } throws RouterError {
+): { ok: Bool } metadata { internal: true } throws RouterError execution { unobservable } {
   proven(id, token)
   if !is_object(credential) { throw InvalidRequest { why: "credential object is required" } }
   using t = turn("entry") then t.give()

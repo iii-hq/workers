@@ -1,0 +1,12 @@
+iii: v1
+name: sandbox-code-runner
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [nodejs, python, run, sandbox, microvm]
+description: Run Node.js and Python in iii-sandbox microVMs — run code, register bus functions from working source, and tear down runtimes on demand. Guest code gets the real iii-sdk client as a global `iii`, lazily connected to the engine.
+scripts:
+  build: iiic build .
+  start: ./build/sandbox-code-runner
+dependencies:
+  configuration: "latest"

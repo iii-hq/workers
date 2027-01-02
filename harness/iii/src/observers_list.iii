@@ -1,0 +1,99 @@
+// The observers that sessions have, for agents and for the console.
+
+/// One binding, as data. `function_id`, `args` and `filters` are what its observer observes.
+type ObserverRow = {
+  observer_id: String,
+  /// The observed function.
+  function_id: String?,
+  /// Where the observed function is hosted, when the observer names it.
+  namespace: String?,
+  args: Json?,
+  filters: Json?,
+  /// The function a delivery calls. Absent for an observer that notifies — the delivery notifies the owner session.
+  target: String?,
+  conditions: ConditionSpec[]?,
+  label: String?,
+  /// Human-readable event text declared as `action`.
+  action: String?,
+  once: Bool,
+  max_fires: Int?,
+  expires_at: Int?,
+  fires: Int,
+  created_at: Int,
+}
+fn row_of(b: Binding): ObserverRow = ObserverRow {
+  observer_id: b.id,
+  function_id: b.source.map(s => s.function_id),
+  namespace: b.source.then(s => s.namespace),
+  args: b.source.then(s => s.args),
+  filters: b.source.then(s => s.filters),
+  target: if b.target.function_id == SEND_ID { None } else { Some(b.target.function_id) },
+  conditions: b.conditions,
+  label: binding_label(b),
+  action: event_action(b),
+  once: b.lifecycle.once,
+  max_fires: b.lifecycle.max_fires,
+  expires_at: b.lifecycle.expires_at,
+  fires: b.fires,
+  created_at: b.created_at,
+}
+/// A turn says for which session it calls; everybody else has to.
+fn owner_named(session_id: String?): String throws HarnessError = session_id ?> {
+  Some(id) => id
+  None => throw InvalidRequest { why: "session_id is required outside a turn — name the owning session" }
+}
+
+/// List the observers a session created with harness::observe: observer id, observed function with its args and filters, target (absent = notifies the owner), label, conditions, lifecycle, and fire count. In-turn calls may omit `session_id`.
+export fn observers_list as "observers::list"(
+  /// Owner session whose observers to list; in-turn calls may omit it (the calling session is injected).
+  session_id: String?, ..
+): { observers: ObserverRow[] } throws HarnessError {
+  return { observers: bindings_of(owner_named(session_id)).sorted_by(b => b.created_at).map(b => row_of(b)) }
+}
+
+/// Remove one observer a session created, by observer id (the engine observer and the durable record); removing an active observer that notifies its parked owner tells the owner. `session_id` must name the owner; in-turn calls may omit it.
+export fn observers_dispose as "observers::dispose"(
+  /// The observer to remove (`id` is accepted as an alias).
+  observer_id: String also "id",
+  /// The observer's owner session; in-turn calls may omit it (the calling session is injected).
+  session_id: String?, ..
+): {
+  /// False when no record existed (already removed) — honest, not an error.
+  removed: Bool,
+} throws HarnessError {
+  const owner = owner_named(session_id)
+  const b = get_binding(observer_id)? ?> { Some(b) => b, None => return { removed: false } }
+  if b.owner.session_id != owner { throw InvalidRequest { why: "observer ${b.id} belongs to session ${b.owner.session_id}, not ${owner}" } }
+  if b.observer_id != None { dispose_observer(b.id) }
+  delete_binding(b.id)
+  if is_unfired_observer(b) {
+    report_observer_removed(b, "harness::observers::dispose")
+  } else {
+    const record = retirement_record(b, FireOutcome::Unregistered, RetirementReason::Unregistered, Some("disposed by harness::observers::dispose"))
+    emit_fired(owner, "e_obsdisposed_${b.id}", record)
+  }
+  return { removed: true }
+}
+
+/// One session a live observer will notify.
+type WaitingSession = {
+  /// The session the observer delivers into (the owner, unless the observer names another).
+  session_id: String,
+  /// How many live observers will notify it.
+  observers: Int,
+  /// Their event text (`action`), else their label, in creation order; observers with neither are only counted.
+  labels: String[]?,
+}
+/// Every session that a live observer will notify (a notify delivery that has not spent its fires), with how many and their labels. The console's chat list reads it to show a finished chat as waiting on an observation rather than idle.
+export fn observers_waiting as "observers::waiting"(): { sessions: WaitingSession[] } throws HarnessError metadata { internal: true } {
+  return { sessions: waiting_sessions(list_bindings()) }
+}
+/// One past its deadline counts too: it still owes its session the notice of that.
+fn waiting_sessions(all: Binding[]): WaitingSession[] {
+  const live = all.filter(b => b.target.function_id == SEND_ID && !is_spent(b)).sorted_by(b => b.created_at)
+  return live.group_by(b => notified_session(b)).entries().map(e => WaitingSession {
+    session_id: e.key,
+    observers: e.value.len(),
+    labels: some_of(e.value.map(b => event_action(b) ?> { Some(a) => Some(a), None => binding_label(b) }).compact()),
+  })
+}

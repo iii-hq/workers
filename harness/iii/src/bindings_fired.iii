@@ -1,0 +1,98 @@
+// What became of a binding's event, in the transcript of its owner. The model does not see these entries.
+
+const FIRED_TYPE = "observer_fired"
+/// The name of the same entry in transcripts from before 0.26.
+const STORED_FIRED_TYPE = "trigger_fired"
+fn is_fired_record(custom_type: String): Bool = custom_type == FIRED_TYPE || custom_type == STORED_FIRED_TYPE
+
+enum FireOutcome {
+  Delivered "delivered"
+  DeliveryFailed "delivery_failed"
+  Skipped "skipped"
+  Expired "expired"
+  Unregistered "unregistered"
+  Invalidated "invalidated"
+}
+/// Why the binding went with this. Another question than the outcome: a delivered event can also be the last one.
+enum RetirementReason {
+  OnceConsumed "once_consumed"
+  MaxFires "max_fires"
+  Expired "expired"
+  Unregistered "unregistered"
+  Invalidated "invalidated"
+  Exhausted "exhausted"
+}
+
+/// What the console draws the notice and the row of the observer from, also after a reload.
+type ObserverFired = {
+  observer_id: String,
+  target: String,
+  label: String?,
+  action: String?,
+  function_id: String?,
+  args: Json?,
+  filters: Json?,
+  outcome: FireOutcome,
+  once: Bool,
+  fires: Int,
+  retired: Bool,
+  retirement_reason: RetirementReason?,
+  scope: String?,
+  key: String?,
+  note: String?,
+  /// What was delivered, or was to be. Absent when nothing was.
+  payload: Json?,
+  fired_at: Int,
+}
+
+/// The record of a binding with nothing delivered; who calls it puts what differs over it.
+fn fired_record(b: Binding, outcome: FireOutcome, note: String?): ObserverFired {
+  const watch = state_watch(b)
+  return ObserverFired {
+    observer_id: b.id,
+    target: b.target.function_id,
+    label: binding_label(b),
+    action: event_action(b),
+    function_id: b.source.map(s => s.function_id),
+    args: b.source.then(s => s.args),
+    filters: b.source.then(s => s.filters),
+    outcome,
+    once: b.lifecycle.once,
+    fires: b.fires,
+    retired: false,
+    scope: watch.scope,
+    key: watch.key,
+    note,
+    fired_at: now(),
+  }
+}
+fn retirement_record(b: Binding, outcome: FireOutcome, reason: RetirementReason, note: String?): ObserverFired =
+  ObserverFired { ..fired_record(b, outcome, note), retired: true, retirement_reason: Some(reason) }
+
+/// Puts the record into the transcript. The payload has no limit and is the likely reason when that fails, so it is
+/// tried once more without: what the row of the observer needs is then there. A failure holds nothing up.
+fn emit_fired(owner: String, entry_id: String, record: ObserverFired) {
+  const origin: Json = { observer_fired: true }
+  append_custom(owner, FIRED_TYPE, record, entry_id, origin) ?> {
+    Ok(_) => return
+    Err(e) => {
+      log.warn("observer_fired record append failed", { session_id: owner, entry_id, with_payload: record.payload != None, error: e.message })
+      if record.payload == None { return }
+    }
+  }
+  append_custom(owner, FIRED_TYPE, ObserverFired { ..record, payload: None }, entry_id, origin) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("observer_fired record append failed (non-fatal)", { session_id: owner, entry_id, error: e.message })
+  }
+}
+
+/// The scope and key that an event of the state worker names; others name none.
+fn event_state_watch(event: Json): StateWatch = StateWatch { scope: text_field(Some(event), "scope"), key: text_field(Some(event), "key") }
+
+/// Tells the session something about a binding, as a message that starts its next turn.
+fn notice_about(b: Binding, session_id: String, entry_id: String, text: String) {
+  inject(session_id, text, entry_id, { notification: true, binding: b.id }) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("binding notice failed to deliver", { binding: b.id, session_id, entry_id, error: e.message })
+  }
+}

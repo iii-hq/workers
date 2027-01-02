@@ -1,0 +1,166 @@
+// What a policy that asks says of one call, and of every call its payload names plainly: the steps of `fp::pipe` and
+// `fp::batch`, what a schedule or a queued message calls, what a bridge calls on another engine, what a command of iii's
+// shell does with the `iii` command line. They run with the authority of the worker that makes them, so nobody else asks
+// about them. The strictest wins.
+//
+// What a program, a workflow's agents or a saved schedule call is not in the payload: such a function belongs in the
+// policy's `ask_each`.
+
+/// Calls inside calls. The workers refuse a pipe in a pipe.
+const DEEPEST_CALL = 4
+const IN_A_SHELL = "A shell command must not call a function with the iii command line: call the function itself."
+const OTHER_WAY = "It may use the iii command line for something other than one plain call."
+const UNNAMED_COMMAND = "The name of a command in it is known only when it runs: it may be the iii command line."
+const A_STEP = "a step that can't be read"
+
+/// A call as it will run.
+type CalledFunction = { function_id: String, namespace: String, payload: Json }
+/// `each`: every time, whatever the person said before. `itself`: the call itself is asked about, not only what it makes.
+/// `inside`: what it makes that is asked about, as the person reads it.
+type Asks = { each: Bool, itself: Bool, inside: String[] }
+/// `Refused` says why, for the agent.
+enum Ruling { Runs, Asks(Asks), Refused(String) }
+
+/// Judges `call` as the agent's own, or, `from_outside`, as one that reaches its function through another program: a
+/// shell, a worker.
+fn judged(policy: FunctionPolicy, call: CalledFunction, always: String[], from_outside: Bool): Ruling = ruled(policy, call, always, from_outside, 0)
+
+/// What the policy says of the function alone, whatever it is given.
+fn rule_itself(policy: FunctionPolicy, id: String, namespace: String, always: String[], from_outside: Bool): Ruling {
+  if agents_never_call(id) { return Ruling::Refused(never_called(id)) }
+  return verdict(Some(policy), namespace, id) ?> {
+    Refuse => Ruling::Refused("${id} is not allowed in this conversation. Tell the person if you need it; do not look for another way.")
+    // They reach the harness as the person's own: a sub-agent or a message without this conversation's limits.
+    _ if from_outside && is_harness_control(id) => Ruling::Asks({ each: true, itself: true, inside: [] })
+    Run => Ruling::Runs
+    Ask { each } => if !each && always.contains(function_name(id, namespace)) { Ruling::Runs } else { Ruling::Asks({ each, itself: true, inside: [] }) }
+  }
+}
+
+fn ruled(policy: FunctionPolicy, call: CalledFunction, always: String[], from_outside: Bool, depth: Int): Ruling throws Never {
+  const own = own_records(call.function_id, call.payload)
+  if own != None { return Ruling::Refused(own.or("")) }
+  let asks = Asks { each: false, itself: false, inside: [] }
+  rule_itself(policy, call.function_id, call.namespace, always, from_outside) ?> {
+    Runs => {}
+    Asks(a) => { asks = a }
+    Refused(why) => return Ruling::Refused(why)
+  }
+  for i in calls_inside(call) {
+    let named = ""
+    let ruling = Ruling::Asks({ each: false, itself: false, inside: [] })
+    i ?> {
+      Unread(what) => { named = what }
+      Barred(why) => return Ruling::Refused(why)
+      Made(inner) => {
+        if depth == DEEPEST_CALL { return Ruling::Refused("Too many calls inside one another.") }
+        named = function_name(inner.call.function_id, inner.call.namespace)
+        ruling = rule_inner(policy, inner, named, always, depth)
+      }
+    }
+    ruling ?> {
+      Runs => {}
+      Refused(why) => return Ruling::Refused(why)
+      Asks(a) => {
+        asks.each = true
+        const names = if a.itself || a.inside.is_empty() { [named].concat(a.inside) } else { a.inside }
+        asks.inside = asks.inside.concat(names).unique()
+      }
+    }
+  }
+  return if asks.itself || asks.each { Ruling::Asks(asks) } else { Ruling::Runs }
+}
+fn rule_inner(policy: FunctionPolicy, inner: InnerCall, named: String, always: String[], depth: Int): Ruling throws Never {
+  const unknown = Ruling::Asks({ each: false, itself: false, inside: [] })
+  if inner.landing.map(l => hides(inner.call.function_id, l)).or(false) {
+    return if state_function(inner.call.function_id) != None { Ruling::Refused("The scope ${named} writes must be written in its own payload.") } else { unknown }
+  }
+  const ruling = ruled(policy, inner.call, always, true, depth + 1)
+  // This policy speaks of this engine's functions.
+  return ruling ?> { Refused(_) => ruling, _ => if inner.elsewhere { unknown } else { ruling } }
+}
+
+/// `landing`: where another step's result lands in its payload, a JSON pointer. `elsewhere`: it runs on another engine.
+type InnerCall = { call: CalledFunction, landing: String?, elsewhere: Bool }
+/// `Unread`: it makes one, and which can't be read: what the card says of it.
+enum InsideCall { Made(InnerCall), Unread(String), Barred(String) }
+
+fn calls_inside(call: CalledFunction): InsideCall[] = bare_id(call.function_id) ?> {
+  "fp::pipe" => piped_steps(call)
+  "fp::batch" => all_steps(call.payload.get("calls").or(null), call.namespace)
+  "cron::schedules::create" | "cron::schedules::update" => scheduled_call(call)
+  "queue::enqueue" => [named_call(call.payload, "function_id", "data", call.namespace, false)]
+  "bridge.invoke" | "bridge.invoke_async" => [named_call(call.payload, "function_id", "data", call.namespace, true)]
+  "shell::exec" | "shell::exec_bg" => shell_calls(call.payload)
+  _ => []
+}
+fn named_call(value: Json, id: String, input: String, namespace: String, elsewhere: Bool): InsideCall {
+  const function_id = value.get(id).then(i => i.string()).or("")
+  if function_id.trim() == "" { return InsideCall::Unread(A_STEP) }
+  const own = value.get("namespace").then(n => n.string()).filter(n => n.trim() != "").or(namespace)
+  return InsideCall::Made({ call: { function_id, namespace: own, payload: value.get(input).or(null) }, elsewhere })
+}
+fn is_made(i: InsideCall): Bool = i ?> { Made(_) => true, _ => false }
+/// Those that can be read, and one that says so when some can't.
+fn all_steps(list: Json, namespace: String): InsideCall[] {
+  const steps = list.items().map(s => named_call(s, "function", "payload", namespace, false))
+  const made = steps.filter(s => is_made(s))
+  return if is_list(list) && made.len() == steps.len() { made } else { made.concat([InsideCall::Unread(A_STEP)]) }
+}
+/// The first step gets no other's result.
+fn piped_steps(call: CalledFunction): InsideCall[] {
+  const list = call.payload.get("through").or(null)
+  const into = list.items().map(s => s.get("into").then(i => i.string()).or("/value"))
+  return all_steps(list, call.namespace).indexed().map(s => s.value ?> {
+    Made(inner) => InsideCall::Made(if s.index == 0 { inner } else { { ..inner, landing: into.get(s.index) } })
+    other => other
+  })
+}
+fn scheduled_call(call: CalledFunction): InsideCall[] {
+  const target = there(call.payload.get("target")) ?> { Some(t) => t, None => return [] }
+  if there(target.get("agent")) != None { return [InsideCall::Unread("an agent")] }
+  return [named_call(target, "function_id", "input", call.namespace, false)]
+}
+fn shell_calls(payload: Json): InsideCall[] {
+  const line = written_command(payload) ?> { Some(l) => l, None => return [] }
+  return read_shell(line) ?> {
+    Elsewhere | Help => []
+    NameHidden => [InsideCall::Unread("a command whose name can't be read")]
+    Tangled => [InsideCall::Barred(IN_A_SHELL)]
+    Other => [if ids_named(line).any(id => agents_never_call(id)) { InsideCall::Barred(IN_A_SHELL) } else { InsideCall::Unread("the iii command line") }]
+    PlainCall(c) => [InsideCall::Made({ call: { function_id: c.function_id, namespace: namespace_of(c), payload: payload_of(c) }, elsewhere: false })]
+  }
+}
+
+const CALLERS = ["bridge.invoke", "bridge.invoke_async", "queue::enqueue", "fp::pipe", "fp::batch", "cron::schedules::create",
+  "cron::schedules::update", "shell::exec", "shell::exec_bg"]
+/// The function's own id, without the machine an old mesh writes before it (or the `engine::` of the engine's own
+/// `queue::enqueue`).
+fn bare_id(function_id: String): String = CALLERS.find(id => function_id.ends_with("::${id}")).or(function_id)
+
+/// Whether what lands at `landing` changes what these limits read in the payload of `function_id`.
+fn hides(function_id: String, landing: String): Bool {
+  const read = bare_id(function_id) ?> {
+    "shell::exec" | "shell::exec_bg" => ["command", "args", "env", "stdin"]
+    "cron::schedules::create" | "cron::schedules::update" => ["target"]
+    "bridge.invoke" | "bridge.invoke_async" | "queue::enqueue" => ["function_id", "data"]
+    id => if state_function(id) != None { ["scope"] } else { return false }
+  }
+  const field = landing.split("/").get(1).or("").replace("~1", "/").replace("~0", "~")
+  return field == "" || read.contains(field)
+}
+
+/// The function of a state worker that `function_id` is, on whichever machine.
+fn state_function(function_id: String): String? {
+  const at = function_id.last_index_of("state::")?
+  const machine = function_id.slice(0, at)
+  return if machine == "" || machine.ends_with("::") { Some(function_id.slice(at + 7, function_id.len())) } else { None }
+}
+/// Why a call that would write what this harness and approval-gate keep of their conversations is refused, whatever the
+/// policy says: with it an agent writes itself another policy, or the person's yes.
+fn own_records(function_id: String, payload: Json): String? {
+  if ["get", "list", "list_keys", "entries"].contains(state_function(function_id)?) { return None }
+  const scope = payload.get("scope")?.string()?
+  return if scope.starts_with("harness_") || scope.starts_with("approval_") { Some("That scope is what the engine keeps of its conversations: no agent writes it.") } else { None }
+}
+fn never_called(function_id: String): String = "Agents never call ${function_id}: that is for the person's own screen."

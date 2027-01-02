@@ -90,7 +90,7 @@ fn record_of(source: String): Record? throws MemoryError {
   if source.len() > SOURCE_BYTES / 6 { throw InvalidInput { why: "extraction source byte bound" } }
   const bytes = record_file(source).read_part(0, RECORD_BYTES + 1) ?> { Ok(b) => b, Err(NoFile { path }) => { return None }, Err(e) => throw Storage { why: e.message } }
   if bytes.len() > RECORD_BYTES { throw Storage { why: "extraction record byte bound" } }
-  const v = json_in(bytes.text().or("")) ?> { Some(j) => j, None => throw Storage { why: "invalid extraction plan envelope" } }
+  const v = bytes.text().or("").json() ?> { Some(j) => j, None => throw Storage { why: "invalid extraction plan envelope" } }
   stored_within(v, RECORD_BYTES)
   if v.misread<Record>().is_some() { throw Storage { why: "invalid extraction plan envelope" } }
   const r = v.read<Record>() ?> { Some(x) => x, None => throw Storage { why: "invalid extraction plan envelope" } }
@@ -322,8 +322,8 @@ fn purge_records(session: String?, bank: String?) throws MemoryError {
   const files = Data.at(".extraction").list() ?> { Ok(l) => l, Err(NoFile { path }) => { return }, Err(e) => throw Storage { why: e.message } }
   for f in files {
     if !f.name().ends_with(".json") { continue }
-    const source = f.read_text() ?> { Ok(s) => json_in(s).then(j => j.get("source")).then(s => s.string()), Err(_) => None }
-    const key = source.then(s => json_in(s)).map(k => k.items()).or([])
+    const source = f.read_text() ?> { Ok(s) => s.json().then(j => j.get("source")).then(s => s.string()), Err(_) => None }
+    const key = source.then(s => s.json()).map(k => k.items()).or([])
     const owner = if key.len() == PLAN_KEY { Some(key[0]) } else if key.len() == 2 { Some(key[1]) } else { None }
     const of_session = session.is_some() && owner.then(o => o.string()) == session
     const of_bank = bank.is_some() && key.len() == PLAN_KEY && key[1].string() == bank

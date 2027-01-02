@@ -1,0 +1,113 @@
+// How an answered card's answer reaches the worker's agent, and the watch over a worker that goes quiet.
+
+fn relay_watch(session_id: String, question_id: String): String = "ask-relay:${session_id}/${question_id}"
+fn relay_text_misfit(field: String, value: String?): String? =
+  value.filter(v => v.len() > MOST_RELAY_BYTES).map(v => "${field} must be at most ${MOST_RELAY_BYTES} bytes (got ${v.len()})")
+/// One line with no control characters: the apps run it in a terminal, so nothing else rides along.
+fn attach_misfit(value: String): String? {
+  if value.len() > MOST_ATTACH_BYTES { return Some("attach must be at most ${MOST_ATTACH_BYTES} bytes (got ${value.len()})") }
+  return if value.trim() == "" || value.matches(r"[\x00-\x1f\x7f-\x9f]") { Some("attach must be one line of text, with no control characters") } else { None }
+}
+
+/// Whether the caller of this call is the connection that registered `answer_fn` in this harness's namespace. A name alone
+/// is no proof: names are unique per namespace only, so the worker that the engine knows by it here must be the same
+/// connection. An observer's activation is not the worker's own call.
+fn is_registrant(answer_fn: String): Bool throws HarnessError {
+  if observer() != None { return false }
+  const who = caller() ?> { Some(c) => c, None => return false }
+  const id = who.worker_id ?> { Some(i) => i, None => return false }
+  const name = who.worker_name ?> { Some(n) => n, None => return false }
+  const namespace = own_namespace()
+  const info: Json = call("engine::workers::info", { name, namespace }) with { timeout: RELAY_OWNER_MS } ?> {
+    Ok(v) => v
+    Err(e) => {
+      if e.code.lower() == "not_found" { return false }
+      throw Dependency { why: "engine::workers::info ${name}: ${e.message}" }
+    }
+  }
+  return info.text_at("worker.id") == Some(id) &&
+    info.items_at("functions").any(f => f.text_at("function_id") == Some(answer_fn) && f.text_at("namespace").or(namespace) == namespace)
+}
+
+/// Internal: the worker a card's answer went to reports how the answer reached its agent (applying, applied, failed), so every client follows it on the card. Only that worker may call it, for an answered card; anything else is refused with ask.relay_not_owner.
+export fn ask_relay as "ask::relay"(
+  session_id: String,
+  question_id: String,
+  state: RelayState,
+  /// The option label the answer chose; else the last relay state's, else the answer's first choice.
+  choice: String?,
+  /// The command that opens the agent's terminal, with `failed`.
+  attach: String?,
+  detail: String?,
+  ..
+): AskEntry throws HarnessError metadata { internal: true } {
+  const misfit = [relay_text_misfit("choice", choice), relay_text_misfit("detail", detail), attach.then(a => attach_misfit(a))].compact().first()
+  if misfit != None { throw invalid(misfit.or("")) }
+  const about: Json = { session_id, question_id }
+  const first = find_ask(session_id, question_id)? ?> { Some(e) => e, None => throw rejected("ask.relay_not_owner", "No such question card.", about) }
+  const namespace = first.deliver_to ?> {
+    Some(n) => n
+    None => throw rejected("ask.relay_not_owner", "This card is the iii harness's own: no worker relays its answer.", about)
+  }
+  const answer_fn = "${namespace}::harness::answer"
+  if !is_registrant(answer_fn) {
+    throw rejected("ask.relay_not_owner", "Only the worker that registers ${answer_fn} may report this card's relay state, by its own call.", about)
+  }
+  const next = keep_relay(session_id, question_id, namespace, Relay { state, at_ms: 0, choice, attach, detail })
+  announce_relay(next)
+  note_ask(session_id, question_id)
+  return next
+}
+/// One relay write and its watch change at a time per card: an older call must not cancel or replace the watch that a newer
+/// state armed.
+fn keep_relay(session_id: String, question_id: String, namespace: String, relay: Relay): AskEntry throws HarnessError {
+  using t = turn(relay_watch(session_id, question_id)) then t.give()
+  while true {
+    const before = get_ask(session_id, question_id)
+    const answered = before.state == Answered || before.state == Answering && before.outcome == Some(EndAnswered)
+    if !answered || before.deliver_to != Some(namespace) {
+      const state = ask_json(before).text_at("state").or("")
+      throw rejected("ask.relay_not_owner", "The card is ${state}: only an answered card takes a relay state.", { session_id, question_id })
+    }
+    // A multi-select answer names its picks in `choices`.
+    const picked = before.answers.then(a => a.first()).then(a => a.choice ?> { Some(c) => Some(c), None => a.choices.then(all => all.first()) })
+    const choice = [relay.choice, before.relay.then(r => r.choice), picked].compact().first()
+    const next = AskEntry { ..before, relay: Some({ ..relay, at_ms: now(), choice }) }
+    if swap_ask(Some(before), next) {
+      watch_relay(next)
+      return next
+    }
+  }
+}
+
+/// Unless its worker reports another state in time, an `applying` relay becomes `failed`, so the card stops spinning and
+/// the person is told. Any other state ends the watch. The caller holds the turn of the card's relay.
+fn watch_relay(entry: AskEntry) {
+  const id = relay_watch(entry.session_id, entry.question_id)
+  entry.relay.filter(r => r.state == Applying) ?> {
+    Some(r) => arm_ask(id, entry.session_id, entry.question_id, r.at_ms + RELAY_STALE_MS, AskJob::FailQuiet { since: r.at_ms, wait: RETRY_FIRST })
+    None => cancel_ask_timer(id)
+  }
+}
+/// For the card as it is now: what the start of the worker read may be older than a state written since.
+fn rewatch_relay(session_id: String, question_id: String) throws HarnessError {
+  using t = turn(relay_watch(session_id, question_id)) then t.give()
+  find_ask(session_id, question_id)? ?> {
+    Some(current) => watch_relay(current)
+    None => {}
+  }
+}
+/// Fails the relay of a card still `applying` since `since`, with its choice kept and no `attach`: the harness knows no
+/// terminal. Nothing when the card moved on meanwhile.
+fn relay_went_quiet(session_id: String, question_id: String, since: Int) throws HarnessError {
+  while true {
+    const before = find_ask(session_id, question_id)? ?> { Some(e) => e, None => return }
+    const relay = before.relay.filter(r => r.state == Applying && r.at_ms == since) ?> { Some(r) => r, None => return }
+    const next = AskEntry { ..before, relay: Some({ state: RelayFailed, at_ms: now(), choice: relay.choice, detail: Some("no update from the provider") }) }
+    if swap_ask(Some(before), next) {
+      announce_relay(next)
+      note_ask(session_id, question_id)
+      return
+    }
+  }
+}

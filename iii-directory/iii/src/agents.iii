@@ -1,0 +1,395 @@
+// Agent profiles: `directory::agents::*`. A profile with `extends` gets the prompt and the lists of its parents, which are
+// put together here on every read, so that the harness gets a finished prompt.
+
+const AGENT_NEXT = [Next { id: "directory::agents::list", why: "browse agent profile ids" }]
+const AGENT_LIST_NEXT = [Next { id: "directory::agents::get", why: "read the profile's current preloaded functions" }, Next { id: "directory::agents::list", why: "browse agent profile ids" }]
+const AGENT_TAKEN_NEXT = [Next { id: "directory::agents::update", why: "edit the existing agent profile" }, Next { id: "directory::agents::list", why: "browse agent profile ids" }]
+const MOST_PARENTS = 8
+
+/// The profiles that come with this worker. A file with the same id stands in front of each.
+const DEFAULT_AGENT = embed("dist/default.md")
+const III_AGENT = embed("dist/iii.md")
+/// An older name of `default`, kept for those who extend it.
+const MINIMAL_AGENT = "---\nname: iii-minimal\ndescription: \"Deprecated alias of the bundled `default` profile. Use extends: default.\"\nextends: default\nhidden: true\n---\n"
+fn bundled_agent(id: String): String = id ?> { "default" => DEFAULT_AGENT, "iii" => III_AGENT, _ => MINIMAL_AGENT }
+
+fn profiles_in(root: File): Profile[] {
+  let out: Profile[] = []
+  for f in listed(root) {
+    if !f.name().ends_with(".md") || !is_file(f) || name_problem(stem(f)) != None { continue }
+    const text = f.read_text() ?> { Ok(t) => t, Err(_) => continue }
+    profile_from(stem(f), text, Some(f)) ?> { Ok(p) => out.push(p), Err(_) => {} }
+  }
+  return out
+}
+/// Files of the project, then those for all projects, then those of this worker: the first with an id counts.
+fn all_profiles(): Profile[] {
+  let out: Map<String, Profile> = map()
+  for root in agents_roots() { for p in profiles_in(root) { if !out.has(p.id) { out.set(p.id, p) } } }
+  for id in ["default", "iii", "iii-minimal"] {
+    if !out.has(id) { profile_from(id, bundled_agent(id), None) ?> { Ok(p) => out.set(id, p), Err(_) => {} } }
+  }
+  return out.values().sorted_by(p => p.id)
+}
+fn profile_named(all: Profile[], id: String): Profile throws DirectoryError {
+  return all.find(p => p.id == id) ?> { Some(p) => p, None => throw not_found("D410", "agent profile", id, closest(all.map(p => p.id), id), AGENT_NEXT) }
+}
+fn whole_text(p: Profile): String throws DirectoryError = p.file ?> { Some(f) => raw_of(f), None => bundled_agent(p.id) }
+
+/// The profile and its parents, the nearest first. When that does not work out, only itself, and why.
+type Line = { of: Profile[], error: String? }
+fn line_of(all: Profile[], child: Profile): Line {
+  let line = [child]
+  while true {
+    const parent = line.last().then(p => p.extends) ?> { Some(id) => id, None => { return Line { of: line, error: None } } }
+    const trail = line.map(p => p.id).concat([parent]).join(" → ")
+    const next = all.find(p => p.id == parent)
+    const why = if line.any(p => p.id == parent) { "has an extends loop: ${trail}." } else if line.len() > MOST_PARENTS { "extends chain is deeper than ${MOST_PARENTS} levels: ${trail}." } else {
+      next ?> { Some(p) => { line.push(p); continue }, None => "extends unknown agent profile ${quoted(parent)}." }
+    }
+    return Line { of: [child], error: Some(with_next("D415 invalid_input: agent profile ${quoted(child.id)} ${why}", AGENT_NEXT)) }
+  }
+}
+type Inherited = { skills: String[], functions: String[], model: String?, reasoning_effort: String?, skills_index: Bool?, functions_policy: FunctionsPolicy? }
+/// Lists add up, the oldest first. Of single values the nearest counts. What a parent denies stays denied.
+fn inherited(line: Profile[]): Inherited {
+  const old = line.reverse()
+  const policies = line.map(p => p.functions_policy).compact()
+  const policy = FunctionsPolicy { allow: policies.map(p => p.allow).compact().first(), deny: some_of(policies.reverse().flat_map(p => p.deny.or([])).unique()) }
+  return Inherited {
+    skills: old.flat_map(p => p.skills).unique(),
+    functions: old.flat_map(p => p.functions).unique(),
+    model: line.map(p => p.model).compact().first(),
+    reasoning_effort: line.map(p => p.reasoning_effort).compact().first(),
+    skills_index: line.map(p => p.skills_index).compact().first(),
+    functions_policy: if policies.is_empty() { None } else { Some(policy) },
+  }
+}
+/// The prompts of all, the oldest first. Who has none adds nothing.
+fn prompt_of(line: Profile[]): String throws DirectoryError {
+  let out = ""
+  for p in line.reverse() {
+    const body = split_front(whole_text(p)).body
+    if body.trim() == "" { continue }
+    out = if out == "" { body } else { "${out.replace_match("\n+$", m => "")}\n\n${body}" }
+  }
+  return out
+}
+
+enum OriginKind { Kit "kit", Worker "worker", Local "local", Global "global", Builtin "builtin" }
+type AgentSource = {
+  kind: OriginKind,
+  /// Owning kit (`<handle>/<name>`) when `kind` is `kit`.
+  kit: String?,
+  /// Owning worker when `kind` is `worker`.
+  worker: String?,
+  /// Version of the kit or worker that wrote the file.
+  version: String?,
+  /// The file differs from what its kit or worker wrote.
+  modified: Bool?,
+}
+fn origin(kind: OriginKind): AgentSource = AgentSource { kind, kit: None, worker: None, version: None, modified: None }
+fn source_of(p: Profile, lock: KitsLock, marks: Mark[]): AgentSource {
+  const f = p.file ?> { Some(f) => f, None => { return origin(Builtin) } }
+  if !is_in(f, agents_root()) { return origin(Global) }
+  const now_ = f.read() ?> { Ok(b) => Some(b.sha256().hex()), Err(_) => None }
+  owner_of(lock, "agents/${p.id}.md") ?> { Some(o) => { return AgentSource { ..origin(Kit), kit: Some(o.name), version: Some(o.version), modified: Some(now_ != Some(o.sha256)) } }, None => {} }
+  const mark = marks.reverse().find(m => m.agents.or(map()).has(p.id)) ?> { Some(m) => m, None => { return origin(Local) } }
+  return AgentSource { ..origin(Worker), worker: Some(mark.worker), version: mark.version, modified: Some(now_ != mark.agents.or(map()).get(p.id)) }
+}
+fn when_true(b: Bool): Bool? = if b { Some(true) } else { None }
+
+type AgentRow = {
+  /// Flat agent profile id (the file stem) — what `harness::send { options: { agent } }` will take.
+  id: String,
+  /// Display name from frontmatter (`name:`).
+  name: String,
+  description: String,
+  /// Emoji logo, `null` when the agent profile has none.
+  logo: String?,
+  /// Number of preloaded skills (bodies the harness pre-loads into the session prompt), resolved through `extends`; `null` = none.
+  skill_count: Int?,
+  /// Number of preloaded functions (contracts the harness pre-loads into the session prompt), resolved through `extends`; `0` = none.
+  function_count: Int,
+  /// Model id for sessions using this profile, resolved through `extends`; `null` = the send decides.
+  model: String?,
+  /// Provider-native reasoning effort paired with `model`, resolved through `extends`; `null` = the model/provider default.
+  reasoning_effort: String?,
+  /// Harness subagent icon token for spawn display identities; `null` = caller picks.
+  icon: String?,
+  /// Harness subagent color token for display identities; `null` = neutral.
+  color: String?,
+  /// Parent profile id (`extends:`), as declared; `null` = none.
+  extends: String?,
+  /// Hidden from the chat's new-session gallery (still selectable by id).
+  hidden: Bool?,
+  /// Example request for the chat's empty composer, from this profile's OWN frontmatter (never inherited through `extends`); omitted when absent or blank. Presentation only — never part of the prompt.
+  composer_placeholder: String?,
+  /// Bundled with the worker, no file behind it: editing it creates the local file (which then shadows this entry); there is nothing to delete.
+  builtin: Bool?,
+  /// Set when the `extends` chain does not resolve (unknown parent, loop, too deep): the row carries the profile's own fields only, and the harness refuses to run it until the chain is fixed.
+  inheritance_error: String?,
+  /// Where the file came from: an installed kit (`kits.lock`), a worker's skills bundle (its completion marker), the project itself (`local`), the user-global root (`global`) or the worker binary (`builtin`). `modified` says whether a kit's or worker's file was edited here.
+  source: AgentSource,
+  /// File mtime as RFC 3339; empty for a bundled profile.
+  modified_at: String,
+}
+/// List agent profiles (id, name, description, logo, icon, color, model, reasoning_effort, skill_count, function_count, extends, hidden, composer_placeholder, source, modified_at) from the agents folder plus the bundled ones (`builtin: true`). `source` says where each file came from: kit, worker, local, global or builtin. Inherited fields resolve through `extends` (composer_placeholder never inherits); skill_count null means no preloaded skills, function_count counts the preloaded functions (contracts injected into new sessions).
+export fn agents_list as "agents::list"(): { agents: AgentRow[] } {
+  const all = all_profiles()
+  const lock = kits_lock()
+  const marks = all_marks()
+  return { agents: all.map(p => agent_row(p, line_of(all, p), source_of(p, lock, marks))) }
+}
+fn agent_row(p: Profile, line: Line, source: AgentSource): AgentRow {
+  const i = inherited(line.of)
+  return AgentRow {
+    id: p.id, name: p.name, description: p.description, logo: p.logo, skill_count: if i.skills.is_empty() { None } else { Some(i.skills.len()) }, function_count: i.functions.len(),
+    model: i.model, reasoning_effort: i.reasoning_effort, icon: p.icon, color: p.color, extends: p.extends, hidden: when_true(p.hidden), composer_placeholder: p.composer_placeholder,
+    builtin: when_true(p.file == None), inheritance_error: line.error, source, modified_at: p.file.map(f => changed_at(f)).or(""),
+  }
+}
+
+type AgentText = {
+  id: String,
+  name: String,
+  description: String,
+  logo: String?,
+  /// The RESOLVED identity: every ancestor's body root-first, then this file's body, frontmatter stripped, joined by a blank line; blank bodies are skipped, so a profile with no prompt of its own serves its parent chain unchanged and a prompt-less profile without `extends` serves `""`. A profile that has a body and no `extends` serves that body verbatim.
+  system_prompt: String,
+  /// Preloaded skills, resolved through `extends` (the union of the chain's lists, root first): skill ids whose bodies the harness pre-loads into the system prompt of every session running as this profile. Empty = none. Never a filter on the skills index.
+  skills: String[],
+  /// `skills` entries that resolve to no currently visible skill. Warnings — the agent profile still loads and the harness renders them as unavailable.
+  unknown_skills: String[],
+  /// Preloaded functions, resolved through `extends` (the nearest profile with a non-empty list): engine function ids whose contracts the harness pre-loads into the system prompt of every session running as this profile, so the model calls them without discovery or a contract lookup. Empty = none.
+  functions: String[],
+  /// `functions` entries the engine does not currently know (not registered right now, or a typo). Warnings — the profile still loads and the harness skips them; an empty list also results when the engine could not be asked.
+  unknown_functions: String[],
+  /// ENFORCED function policy (`functions_policy:`), resolved through `extends` per field (`allow` nearest-wins, `deny` the chain's union): the harness narrows every session running as this profile to it — allow intersected with the send's, deny added (deny wins). A missing `allow` keeps the send's allow-list. Omitted when no profile in the chain sets it.
+  functions_policy: FunctionsPolicy?,
+  /// Model id for sessions using this profile, resolved through `extends`; `null` = the send decides. Served verbatim — resolution against the live model catalog happens where it is used.
+  model: String?,
+  /// Provider-native reasoning effort paired with `model`, resolved through `extends`; `null` = the model/provider default. Served verbatim and validated at use time.
+  reasoning_effort: String?,
+  /// `false` = sessions running as this profile start without the names-only skills index (`<available_skills>`), resolved through `extends`; omitted when no profile in the chain sets it (on).
+  skills_index: Bool?,
+  /// Harness subagent icon token (closed set, validated at write time); `null` = caller picks.
+  icon: String?,
+  /// Harness subagent color token (closed set, validated at write time); `null` = neutral.
+  color: String?,
+  /// Parent profile id (`extends:`), as declared; `null` = none.
+  extends: String?,
+  /// Hidden from the chat's new-session gallery (still selectable by id).
+  hidden: Bool?,
+  /// Example request for the chat's empty composer (see `list`): this profile's own value, never inherited; omitted when absent or blank.
+  composer_placeholder: String?,
+  /// The profile's own composer run settings (`options:`), never inherited through `extends`; omitted when none.
+  options: AgentOption[]?,
+  /// Bundled with the worker, no file behind it (see `list`).
+  builtin: Bool?,
+  /// Set when the `extends` chain does not resolve (unknown parent, loop, deeper than 8): `system_prompt` and the inherited fields then come from this file alone, `raw` still round-trips so the chain can be fixed, and the harness refuses to run the profile meanwhile.
+  inheritance_error: String?,
+  /// FULL on-disk file content (this profile's own file, ancestors excluded). Present only when the request set `raw: true`.
+  raw: String?,
+  /// Where the file came from (see `list`).
+  source: AgentSource,
+  /// File mtime as RFC 3339; empty for a bundled profile.
+  modified_at: String,
+}
+/// Fetch one agent profile by id: the system prompt resolved through its `extends` chain, display fields, preloaded `skills` (skill ids whose bodies the harness pre-loads into the session prompt) plus `unknown_skills`, preloaded `functions` (engine function ids the harness pre-loads into the session prompt) plus `unknown_functions`, `functions_policy` (the enforced allow/deny ceiling the harness narrows sessions to), model, reasoning_effort, `skills_index` (false = sessions start without the skills index), the profile's own `options` (composer run settings: key, label, choices; never inherited, omitted when none), and `inheritance_error` when the chain does not resolve. Pass raw: true for the exact on-disk file to edit with directory::agents::update.
+export fn agents_get as "agents::get"(
+  id: String,
+  /// When true, also return the exact on-disk file (frontmatter included) as `raw`, ready for directory::agents::update.
+  raw: Bool? = None,
+  ..
+): AgentText throws DirectoryError {
+  no_problem(name_problem(id))
+  const all = all_profiles()
+  const p = profile_named(all, id)
+  const line = line_of(all, p)
+  const i = inherited(line.of)
+  const skills = visible_skills()
+  return AgentText {
+    id, name: p.name, description: p.description, logo: p.logo, system_prompt: prompt_of(line.of), skills: i.skills, unknown_skills: i.skills.filter(s => find_skill(skills, s) == None),
+    functions: i.functions, unknown_functions: unknown_functions(i.functions), functions_policy: i.functions_policy, model: i.model, reasoning_effort: i.reasoning_effort, skills_index: i.skills_index,
+    icon: p.icon, color: p.color, extends: p.extends, hidden: when_true(p.hidden), composer_placeholder: p.composer_placeholder, options: some_of(p.options), builtin: when_true(p.file == None),
+    inheritance_error: line.error, raw: if raw.or(false) { Some(whole_text(p)) } else { None }, source: source_of(p, kits_lock(), all_marks()), modified_at: p.file.map(f => changed_at(f)).or(""),
+  }
+}
+/// Those that the engine does not know now. None of them when it can not be asked: this is only a warning.
+fn unknown_functions(ids: String[]): String[] {
+  let out: String[] = []
+  for part in ids.chunks(32) {
+    const answer: Json = call("engine::functions::info", { function_ids: part }) with { timeout: 5000 } ?> {
+      Ok(v) => v
+      Err(_) => {
+        log.warn("engine::functions::info failed; unknown_functions left empty")
+        return []
+      }
+    }
+    out = out.concat(missing_in(answer, part))
+  }
+  return out
+}
+fn missing_in(answer: Json, asked: String[]): String[] = answer.get("functions") ?> {
+  Some(List(all)) => {
+    const known = all.filter(f => f.get("error") == None).map(f => f.get("function_id").then(i => i.string())).compact()
+    asked.filter(i => !known.contains(i))
+  }
+  _ => []
+}
+
+type AgentWritten = {
+  id: String,
+  /// Display name parsed from the (new) frontmatter.
+  name: String,
+  description: String,
+  logo: String?,
+  /// Bytes written.
+  bytes: Int,
+  /// File mtime after the write, RFC 3339.
+  modified_at: String,
+}
+/// Checks it by the rules of the readers, and then writes it.
+fn write_agent(id: String, f: File, content: String): Profile throws DirectoryError {
+  if content.len() > MOST_BYTES { throw refused("content too large (${content.len()} bytes; max ${MOST_BYTES})") }
+  const p = profile_from(id, content, Some(f))
+  put(f, content)
+  return p
+}
+fn written_agent(p: Profile, f: File, bytes: Int): AgentWritten = AgentWritten { id: p.id, name: p.name, description: p.description, logo: p.logo, bytes, modified_at: changed_at(f) }
+/// The place of a new profile, when nothing is there.
+fn new_agent_file(id: String): File throws DirectoryError {
+  const f = agents_root().at("${id}.md")
+  if f.exists() { throw invalid("D414", "a file already exists at ${f.path} (currently skipped by the scanner); edit or remove it on disk.", AGENT_TAKEN_NEXT) }
+  return f
+}
+/// Where a change of it goes: its own file, or a new one in front of a profile of this worker.
+fn file_to_change(p: Profile): File throws DirectoryError = p.file ?> { Some(f) => f, None => new_agent_file(p.id) }
+
+/// Create a new agent profile at <agents_folder>/<id>.md from full-file markdown (frontmatter with a non-empty `name`, emoji-only `logo`, optional `skills:` preloads, `skills_index: false` to start sessions without the skills index, `functions:` list of engine function ids to pre-load into sessions, and `functions_policy: {allow, deny}` to limit what sessions may call; the body is the system prompt and may be empty). Rejects ids or paths that already exist; a bundled id is shadowed.
+export fn agents_create as "agents::create"(
+  /// New profile id, used as the file stem; lowercase ASCII, digits, `-` and `_` only, and not already taken.
+  id: String,
+  /// Full file content, frontmatter included; `name` is required, the body is the system prompt and may be empty.
+  content: String,
+  ..
+): AgentWritten throws DirectoryError metadata { tool: { label: "Create agent profile" } } {
+  no_problem(name_problem(id))
+  all_profiles().find(p => p.id == id).then(p => p.file) ?> {
+    Some(there) => {
+      const where_ = if is_in(there, agents_root()) { "" } else { " as a user-global profile (${there.path})" }
+      throw invalid("D414", "agent profile ${quoted(id)} already exists${where_}.", AGENT_TAKEN_NEXT)
+    }
+    None => {}
+  }
+  const f = new_agent_file(id)
+  const p = write_agent(id, f, content)
+  agents_changed(op: "create", name: Some(id))
+  return written_agent(p, f, content.len())
+}
+
+/// Overwrite one existing agent profile with full-file markdown (frontmatter with a non-empty `name`, emoji-only `logo`, optional `skills:` and `functions:` lists, `functions_policy` and `skills_index`; the body is the system prompt and may be empty). Updating a bundled profile creates a local file that shadows it. To change only the preloaded functions, prefer directory::agents::functions::add / remove.
+export fn agents_update as "agents::update"(
+  /// Existing agent profile id, as returned by `directory::agents::list`.
+  id: String,
+  /// FULL new file content, frontmatter block included — the string `directory::agents::get { raw: true }` returns, edited.
+  content: String,
+  ..
+): AgentWritten throws DirectoryError metadata { tool: { label: "Update agent profile" } } {
+  no_problem(name_problem(id))
+  const f = file_to_change(profile_named(all_profiles(), id))
+  const p = write_agent(id, f, content)
+  agents_changed(op: "update", name: Some(id))
+  return written_agent(p, f, content.len())
+}
+
+/// Delete one existing agent profile's markdown file by id. Deleting the local shadow of a bundled profile falls back to the bundled copy; profiles that extend it stop resolving until fixed.
+export fn agents_delete as "agents::delete"(
+  /// Existing agent profile id, as returned by `directory::agents::list`.
+  id: String,
+  ..
+): { id: String } throws DirectoryError metadata { tool: { label: "Delete agent profile" } } {
+  no_problem(name_problem(id))
+  const f = profile_named(all_profiles(), id).file ?> { Some(f) => f, None => throw invalid("D414", "agent profile ${quoted(id)} is bundled with the worker and has no local file to delete.", AGENT_TAKEN_NEXT) }
+  take_away(f)
+  agents_changed(op: "delete", name: Some(id))
+  return { id }
+}
+
+type AgentFunctions = {
+  id: String,
+  /// The profile's OWN `functions:` list after the write (not resolved through `extends`), in file order.
+  functions: String[],
+  /// Ids this call actually added (already-present ids are not repeated).
+  added: String[]?,
+  /// Ids this call actually removed (absent ids are ignored).
+  removed: String[]?,
+  /// True when the request changed nothing; the file was not rewritten.
+  unchanged: Bool?,
+  /// Bytes on disk after the call.
+  bytes: Int,
+  /// File mtime after the call, RFC 3339.
+  modified_at: String,
+}
+/// Add preloaded functions to one existing agent profile: appends the given engine function ids (e.g. `coder::tree`) to the profile's own `functions:` list — the contracts the harness pre-loads into the system prompt of every new session running as this profile. Ids already present are kept once; the rest of the file is untouched. Editing a bundled profile creates the local file that shadows it.
+export fn agents_functions_add as "agents::functions::add"(
+  /// Existing agent profile id, as returned by `directory::agents::list`.
+  id: String,
+  /// Engine function ids (e.g. `coder::tree`), verbatim, one per entry.
+  functions: String[],
+  ..
+): AgentFunctions throws DirectoryError metadata { tool: { label: "Add agent profile functions" } } = change_functions(id, functions, adds: true)
+
+/// Remove preloaded functions from one existing agent profile: drops the given engine function ids from the profile's own `functions:` list (ids not present are ignored); the rest of the file is untouched. Only the profile's OWN list is edited; ids inherited through `extends` stay (the resolved list is the union of the chain) and are removed on the parent.
+export fn agents_functions_remove as "agents::functions::remove"(
+  /// Existing agent profile id, as returned by `directory::agents::list`.
+  id: String,
+  /// Engine function ids (e.g. `coder::tree`), verbatim, one per entry.
+  functions: String[],
+  ..
+): AgentFunctions throws DirectoryError metadata { tool: { label: "Remove agent profile functions" } } = change_functions(id, functions, adds: false)
+
+fn change_functions(id: String, functions: String[], adds: Bool): AgentFunctions throws DirectoryError {
+  no_problem(name_problem(id))
+  for f in functions { function_problem(f, "functions") ?> { Some(why) => throw invalid("D416", why, AGENT_LIST_NEXT), None => {} } }
+  const asked = tidy(functions)
+  if asked.is_empty() { throw invalid("D416", "`functions` must name at least one engine function id (e.g. `coder::tree`).", AGENT_LIST_NEXT) }
+  const p = profile_named(all_profiles(), id)
+  const changed_ = asked.filter(f => p.functions.contains(f) != adds)
+  const text = whole_text(p)
+  if changed_.is_empty() { return AgentFunctions { id, functions: p.functions, added: None, removed: None, unchanged: Some(true), bytes: text.len(), modified_at: p.file.map(f => changed_at(f)).or("") } }
+  const f = file_to_change(p)
+  const content = with_list(text, "functions", if adds { p.functions.concat(changed_) } else { p.functions.filter(f => !changed_.contains(f)) })
+  const now_ = write_agent(id, f, content)
+  agents_changed(op: "update", name: Some(id))
+  return AgentFunctions { id, functions: now_.functions, added: if adds { Some(changed_) } else { None }, removed: if adds { None } else { Some(changed_) }, unchanged: None, bytes: content.len(), modified_at: changed_at(f) }
+}
+
+test "parents, and what goes wrong with them" {
+  put(Agents.at("root.md"), "---\nname: Root\nskills: [a]\nfunctions: [x::a]\nfunctions_policy: {allow: [x::*], deny: [x::b]}\nmodel: big\n---\nRoot.\n")
+  put(Agents.at("leaf.md"), "---\nname: Leaf\nextends: root\nskills: [b, a]\nfunctions_policy: {deny: [x::c]}\n---\nLeaf.\n")
+  put(Agents.at("one.md"), "---\nname: One\nextends: two\n---\n")
+  put(Agents.at("two.md"), "---\nname: Two\nextends: one\n---\n")
+  const all = all_profiles()
+  const line = line_of(all, profile_named(all, "leaf"))
+  const i = inherited(line.of)
+  expect i.skills == ["a", "b"] && i.model == Some("big") && i.functions_policy == Some(FunctionsPolicy { allow: Some(["x::*"]), deny: Some(["x::b", "x::c"]) })
+  expect prompt_of(line.of) == "Root.\n\nLeaf.\n"
+  expect line_of(all, profile_named(all, "one")).error.or("").contains("has an extends loop: one → two → one.")
+  expect all.map(p => p.id) == ["default", "iii", "iii-minimal", "leaf", "one", "root", "two"]
+  expect line_of(all, profile_named(all, "iii-minimal")).error == None
+}
+test "a profile from its making to its end" {
+  expect agents_create(id: "me", content: "---\nname: Me\n---\n").name == "Me"
+  expect agents_create(id: "me", content: "---\nname: Me\n---\n") throws Refused
+  expect agents_functions_add(id: "me", functions: ["a::b", "a::b"]).added == Some(["a::b"])
+  expect agents_functions_add(id: "me", functions: ["a::b"]).unchanged == Some(true)
+  expect agents_functions_remove(id: "me", functions: ["a::b", "c"]).functions.is_empty()
+  expect agents_delete(id: "me").id == "me"
+  expect agents_delete(id: "default") throws Refused
+  expect agents_update(id: "default", content: "---\nname: Mine\n---\nx").name == "Mine" && Agents.at("default.md").exists()
+}
+test "functions that the engine does not know" {
+  expect missing_in({ functions: [{ function_id: "a" }, { function_id: "b", error: "not_found" }] }, ["a", "b", "c"]) == ["b", "c"]
+}

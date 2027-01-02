@@ -1,0 +1,66 @@
+// Which folders a call of a session may reach: the folder of its turn, and those that the person granted besides.
+
+const FILESYSTEM_GRANTS_SCOPE = "harness_filesystem_grants"
+
+/// What the worker stamps on calls that reach files: with `auto`, what the hooks say of this function.
+fn effective_boundary(mode: BoundaryMode, detected: FilesystemBoundary): FilesystemBoundary = mode ?> {
+  Auto => detected
+  OnlyWorkspace => FilesystemBoundary::Workspace
+  OnlyRoots => FilesystemBoundary::ConfiguredRoots
+}
+/// For a call that was held back: the stricter one of then and now, so that waiting never widens it.
+fn release_boundary(held: Json?, current: FilesystemBoundary): FilesystemBoundary =
+  if held.then(h => h.text_at("fs_scope.boundary")) == Some("workspace") { FilesystemBoundary::Workspace } else { current }
+
+/// fp runs steps in these, and hands the stamp on to those that reach files.
+fn carries_scoped_steps(id: String): Bool = id == "fp::pipe" || id == "fp::batch"
+fn is_scoped_function(id: String): Bool = id.starts_with("shell::") && !id.starts_with("shell::filesystem::") || id.starts_with("coder::")
+/// What is left of an id after each `::`.
+fn tails(id: String): String[] = id.match_all("::").map(m => id.slice(m.end, id.len()))
+/// A function of another machine: its worker would take a stamp that the model wrote for ours.
+fn is_remote_scoped(id: String): Bool =
+  !is_scoped_function(id) && tails(id).any(t => is_scoped_function(t)) || !carries_scoped_steps(id) && tails(id).any(t => carries_scoped_steps(t))
+
+/// The grants that a call may carry: none outside of the namespace that the function has by itself.
+fn session_grants_in(namespace: String, implicit: String, grants: String[]): String[] = if namespace == implicit { grants } else { [] }
+
+/// Puts the harness's own stamp on the arguments in place of whatever the model wrote there.
+fn stamp_scope(id: String, args: Json, root: String?, grants: String[], boundary: FilesystemBoundary): Json {
+  const remote = is_remote_scoped(id)
+  if !remote && !is_scoped_function(id) && !carries_scoped_steps(id) || !args.is_object() { return args }
+  const clean = args.without(FS_SCOPE)
+  return root ?> {
+    Some(root) if !remote => clean.and(FS_SCOPE, { root, grants, boundary })
+    _ => clean
+  }
+}
+
+fn granted_roots(session_id: String): String[] throws HarnessError {
+  const v = state_get(FILESYSTEM_GRANTS_SCOPE, session_id)
+  if v == null { return [] }
+  const g: { roots: String[]?, .. }? = v.read()
+  return g ?> { Some(g) => g.roots.or([]).unique().sorted(), None => throw State { why: "filesystem grants parse: this is no list of roots" } }
+}
+fn keep_roots(session_id: String, roots: String[]): String[] throws HarnessError {
+  const kept = roots.unique().sorted()
+  state_set(FILESYSTEM_GRANTS_SCOPE, session_id, { roots: kept })
+  return kept
+}
+fn grant_root(session_id: String, root: String): String[] throws HarnessError = keep_roots(session_id, granted_roots(session_id).concat([root]))
+fn revoke_root(session_id: String, root: String): String[] throws HarnessError = keep_roots(session_id, granted_roots(session_id).filter(r => r != root))
+/// A child starts with the grants that its parent has at that moment.
+fn copy_grants(from: String, to: String) throws HarnessError {
+  const roots = granted_roots(from)
+  if !roots.is_empty() { keep_roots(to, granted_roots(to).concat(roots)) }
+}
+fn purge_grants(session_id: String) throws HarnessError { state_delete(FILESYSTEM_GRANTS_SCOPE, session_id) }
+
+test "the stamp is the harness's own, and never on another machine's function" {
+  const forged: Json = { path: "a", fs_scope: { root: "/" } }
+  expect stamp_scope("shell::fs::read", forged, Some("/w"), ["/g"], FilesystemBoundary::Workspace) == { path: "a", fs_scope: { root: "/w", grants: ["/g"], boundary: "workspace" } }
+  expect stamp_scope("coder::edit", forged, None, [], FilesystemBoundary::Workspace) == { path: "a" }
+  expect stamp_scope("node::shell::fs::read", forged, Some("/w"), [], FilesystemBoundary::Workspace) == { path: "a" }
+  expect stamp_scope("node::fp::pipe", forged, Some("/w"), [], FilesystemBoundary::Workspace) == { path: "a" }
+  expect stamp_scope("state::get", forged, Some("/w"), [], FilesystemBoundary::Workspace) == forged
+  expect stamp_scope("shell::filesystem::info", forged, Some("/w"), [], FilesystemBoundary::Workspace) == forged
+}

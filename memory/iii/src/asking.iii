@@ -33,7 +33,7 @@ fn parse_items(raw: String, mut t: PassTally): Item[] throws PassStop {
   const start = raw.match_all(r"\[\s*[{\]]").first().map(m => m.start) ?> { Some(s) => s, None => { t.no_array += 1; return [] } }
   const list = raw.slice(start, raw.len())
   const values = end_of_list(list) ?> {
-    Some(end) => json_in(list.slice(0, end)) ?> { Some(v) => v.items(), None => throw Stop { why: "unparseable extraction reply" } }
+    Some(end) => list.slice(0, end).json() ?> { Some(v) => v.items(), None => throw Stop { why: "unparseable extraction reply" } }
     None => closed_items(list)
   }
   t.returned += values.len()
@@ -45,7 +45,7 @@ fn parse_items(raw: String, mut t: PassTally): Item[] throws PassStop {
 }
 fn closed_items(list: String): Json[] throws PassStop {
   for m in list.match_all("}").reverse() {
-    json_in(list.slice(0, m.end) + "]") ?> { Some(v) => { return v.items() }, None => {} }
+    (list.slice(0, m.end) + "]").json() ?> { Some(v) => { return v.items() }, None => {} }
   }
   throw Stop { why: "truncated extraction reply" }
 }

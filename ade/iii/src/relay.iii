@@ -1,0 +1,194 @@
+// The sockets of a page, each with one of its own at an engine behind it. They go through as they are, but for what a page
+// says of itself on `/ws`:
+// - its worker gets the namespace of this one, so that an old page never lands in another;
+// - what it registers is marked internal, and never a source of events;
+// - it can not register what this worker serves: the first one who did would get the pages of all workers;
+// - when it changes a secret, it acts for the person, who can not give it the token that `secrets` asks for.
+
+/// The engine that this worker belongs to.
+resource Engine = tcp(env "III_URL", "ws://127.0.0.1:49134")
+const ENGINE_URL = "ws://127.0.0.1:49134"
+const NO_LIMIT = 1099511627776
+const STREAM_LOST = "stream socket lost"
+
+/// `bearer`: the session that a computer of iii Cloud asks for.
+enum Upstream {
+  /// The worker socket of this engine.
+  Worker
+  /// One end of a stream. Its frames are its data.
+  Stream { url: String, bearer: String? }
+  /// The engine of a computer in iii Cloud. The namespace there is for the page to say.
+  Cloud { url: String, bearer: String }
+}
+
+fn engine_url(): String = argument("--url") ?> { Some(u) => u, None => env("III_URL").filter(u => u != "").or(ENGINE_URL) }
+/// Without the credentials in it: a status and a log never show them.
+fn shown_url(url: String): String = url.replace_match(r"^(?<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#]*@", m => m.scheme)
+
+/// Where one end of a stream is: beside the worker socket of that engine. None when the id would name another place.
+fn stream_url(engine: String, id: String, key: String, dir: String): String? {
+  if id == "" || id == "." || id == ".." || id.matches("[\\t\\n\\r]") { return None }
+  const u = web_of(engine)?
+  const base = if u.path.ends_with("/") { u.path.slice(0, u.path.len() - 1) } else { u.path }
+  const at = Web { ..u, path: "${base}/ws/channels/${id.url_encode()}", fragment: None }
+  return Some(web_text(with_pairs(at, [pair("key", key), pair("dir", dir)])))
+}
+
+enum DialError { NoEngine { why: String } says "${why}" }
+fn dial(way: Upstream): Socket throws DialError {
+  const u = web_of(way ?> { Worker => engine_url(), Stream { url, bearer: _ } => url, Cloud { url, bearer: _ } => url }) ?> { Some(u) if u.scheme == "ws" || u.scheme == "wss" => u, _ => throw NoEngine { why: "this is no address of an engine" } }
+  const bearer = way ?> { Worker => None, Stream { url: _, bearer } => bearer, Cloud { url: _, bearer } => Some(bearer) }
+  const c = if bearer == None { own_engine(u)? } else { way_to(u, CONNECT) ?> { Ok(c) => c, Err(e) => throw NoEngine { why: e.message } } }
+  const headers = bearer.map(b => [head("authorization", "Bearer ${b}")]).or([])
+  const s = ask_socket(c, authority(u), "${u.path}${u.query.map(q => "?${q}").or("")}", headers) ?> { Ok(s) => s, Err(e) => { c.close(); throw NoEngine { why: e.message } } }
+  // A large answer of an engine must go through, or the page comes back and asks for it again without end.
+  return way ?> { Stream { url: _, bearer: _ } => s, _ => Socket { ..s, most: NO_LIMIT, most_frame: NO_LIMIT } }
+}
+fn own_engine(u: Web): Connection throws DialError {
+  const named = web_of(Engine.at)
+  if named.map(n => n.host == u.host && n.port == u.port) != Some(true) { throw NoEngine { why: "this worker reaches the engine that III_URL names" } }
+  const c = Engine.connect() ?> { Ok(c) => c, Err(e) => throw NoEngine { why: why_of(e) } }
+  if u.scheme == "wss" { c.secure(bare(u.host)) ?> { Ok(_) => {}, Err(e) => { c.close(); throw NoEngine { why: why_of(e) } } } }
+  return c
+}
+
+/// Goes on until one of the two is done, and then the other one is too.
+fn relay(c: Connection, a: Asked, way: Upstream) {
+  const opened_ = open_socket(c, a) ?> { Ok(s) => s, Err(_) => { return } }
+  const page = way ?> { Stream { url: _, bearer: _ } => opened_, _ => Socket { ..opened_, most: NO_LIMIT, most_frame: NO_LIMIT } }
+  const engine = dial(way) ?> {
+    Ok(e) => e
+    Err(e) => {
+      log.warn("failed to dial iii engine WebSocket; closing browser WS", { error: e.message })
+      end_socket(page, 1011, way ?> { Worker => "engine WS dial failed", Stream { url: _, bearer: _ } => "engine channel dial failed", Cloud { url: _, bearer: _ } => "cloud engine dial failed" })
+      return
+    }
+  }
+  const up = spawn page_speaks(page, engine, way)
+  engine_speaks(engine, page, way)
+  up.join()
+  engine.c.close()
+  page.c.close()
+}
+fn page_speaks(page: Socket, engine: Socket, way: Upstream) execution { in_order } {
+  while true {
+    const m = next_message(page) ?> { Ok(m) => m, Err(_) => { lost(engine, way); return } }
+    const ok = m ?> {
+      Words { text } => way ?> { Stream { url: _, bearer: _ } => say(engine, text), _ => from_page(text, way) ?> { Some(t) => say(engine, t), None => true } }
+      _ => hand_on(engine, m)
+    }
+    if !ok { page.c.close(); return }
+  }
+}
+fn engine_speaks(engine: Socket, page: Socket, way: Upstream) execution { in_order } {
+  while true {
+    const m = next_message(engine) ?> { Ok(m) => m, Err(_) => { lost(page, way); return } }
+    if !hand_on(page, m) { engine.c.close(); return }
+  }
+}
+/// The end of a stream is the end of its data, so one that broke off must not look whole.
+fn lost(to: Socket, way: Upstream) { way ?> { Stream { url: _, bearer: _ } => end_socket(to, 1011, STREAM_LOST), _ => end_socket(to, 1005, "") } }
+/// False when it was the last one.
+fn hand_on(to: Socket, m: Message): Bool = m ?> {
+  Words { text } => say(to, text)
+  Raw { data } => say_raw(to, data)
+  Ping { data } => ping(to, data)
+  Pong { data } => pong(to, data)
+  Ended { code, why } => { end_socket(to, code, why); false }
+}
+
+// ── what a page says
+
+/// What goes to the engine in its place. None: nothing does.
+fn from_page(text: String, way: Upstream): String? {
+  const registers = text.contains("\"registerfunction\"")
+  const here = way ?> { Worker => true, _ => false }
+  // Nearly every message is none of these, and is not read.
+  if !registers && !(here && (text.contains("engine::workers::register") || text.contains("secrets::"))) { return Some(text) }
+  const v = json_in(text) ?> { Some(v) => v, None => { return Some(text) } }
+  const kind = v.get("type").then(t => t.string()).or("")
+  if kind == "registerfunction" {
+    if is_ours_to_serve(v) { log.warn("dropped a browser registerfunction for a function the console hosts (the console's own functions cannot be registered through the /ws proxy)"); return None }
+    return Some(internal(v).map(j => j.text()).or(text))
+  }
+  if kind != "invokefunction" || !here { return Some(text) }
+  const id = v.get("function_id").then(i => i.string()).or("")
+  if id == "engine::workers::register" { return Some(in_space(v, own_space()).map(j => j.text()).or(text)) }
+  if ["secrets::set", "secrets::access", "secrets::import", "secrets::delete"].contains(id) { return Some(with_token(v).map(j => j.text()).or(text)) }
+  return Some(text)
+}
+fn is_ours_to_serve(v: Json): Bool = v.get("id").then(i => i.string()).map(i => i.starts_with("ade::ui::") || i == "ade::workspace::on-changed" || i == "ade::compose::on-changed").or(false)
+/// None when there is nothing to change.
+fn internal(v: Json): Json? {
+  let all = v ?> { Object(all) => all, _ => { return None } }
+  let changed = all.get("metadata") ?> { Some(Object(_)) => true, Some(_) => false, None => true }
+  if changed {
+    const mark: Json = { internal: true }
+    all.set("metadata", mark.over(all.get("metadata").or({})))
+  }
+  for k in ["private", "args_format", "observable", "observe"] { if all.delete(k) { changed = true } }
+  return if changed { Some(all) } else { None }
+}
+/// `default` is said by saying nothing.
+fn in_space(v: Json, space: String?): Json? {
+  let data = v.get("data")? ?> { Object(data) => data, _ => { return None } }
+  space ?> { Some(s) => { data.set("namespace", s) }, None => { data.delete("namespace") } }
+  const now_: Json = { data }
+  return Some(now_.over(v))
+}
+
+// ── the token of `secrets`
+
+/// The place of its file, when it is not in the environment.
+resource Secrets = folder(env "ADE_SECRETS_DIR", "data/secrets") read
+const TOKEN_FILE = "manager.token"
+
+/// None when there is none that this worker can read. The call goes on as it came then, and `secrets` says why it refuses it.
+fn with_token(v: Json): Json? {
+  let data = v.get("data")? ?> { Object(data) => data, _ => { return None } }
+  if data.has("manager_token") { return None }
+  const status_ = call("secrets::status", {}) with { timeout: 3000, namespace: v.get("namespace").then(n => n.string()).or("default") } ?> { Ok(s) => s, Err(_) => { return None } }
+  const token = token_at(status_.get("manager")?)?
+  data.set("manager_token", token)
+  const now_: Json = { data }
+  return Some(now_.over(v))
+}
+fn token_at(manager: Json): String? {
+  const text = manager.get("token_source")?.string()? ?> {
+    "env" => env("III_SECRETS_MANAGER_TOKEN")?
+    "file" => token_file(manager.get("token_file")?.string()?)?
+    _ => { return None }
+  }
+  const token = text.trim()
+  return if token.len() >= 32 && !token.matches(r"\s") { Some(token) } else { None }
+}
+/// The path comes from another worker, so nothing but a token is read.
+fn token_file(path: String): String? {
+  const f = Secrets.at(TOKEN_FILE)
+  const same = path.starts_with("/") && path.split("/").last() == Some(TOKEN_FILE) && (f.real() ?> { Ok(r) => r.path == path || f.path == path, Err(_) => false })
+  if !same { log.warn("the token of the secrets worker is in another folder than ADE_SECRETS_DIR names"); return None }
+  const info = f.info() ?> { Ok(Some(i)) => i, _ => { return None } }
+  if info.size > 4096 { return None }
+  return f.read_text() ?> { Ok(t) => Some(t), Err(_) => None }
+}
+
+test "where a stream is" {
+  expect stream_url("ws://127.0.0.1:49134", "abc", "k&y", "read") == Some("ws://127.0.0.1:49134/ws/channels/abc?key=k%26y&dir=read")
+  expect stream_url("wss://h.example/base/?token=t", "a/b", "k", "write") == Some("wss://h.example/base/ws/channels/a%2Fb?token=t&key=k&dir=write")
+  for bad in ["", ".", "..", "a\nb"] { expect stream_url("ws://h", bad, "k", "read") == None }
+  expect shown_url("wss://user:secret@iii.example.com:1234/path") == "wss://iii.example.com:1234/path"
+  expect shown_url("ws://127.0.0.1:49134") == "ws://127.0.0.1:49134" && shown_url("not a url") == "not a url"
+}
+test "what a page registers is internal" {
+  const plain_ = from_page("{\"type\":\"registerfunction\",\"id\":\"p::x\",\"private\":true,\"observable\":false,\"metadata\":{\"a\":1}}", Worker)?
+  expect plain_.json()? == { type: "registerfunction", id: "p::x", metadata: { a: 1, internal: true } }
+  expect from_page("{\"type\":\"registerfunction\",\"id\":\"p::x\",\"metadata\":7}", Worker)?.json()?.get("metadata") == Some(7)
+  for id in ["ade::ui::asset", "ade::ui::anything", "ade::workspace::on-changed", "ade::compose::on-changed"] { expect from_page("{\"type\":\"registerfunction\",\"id\":\"${id}\"}", Cloud { url: "", bearer: "" }) == None }
+  const call_ = "{\"type\":\"invokefunction\",\"function_id\":\"x\",\"data\":{\"t\":\"\\\"registerfunction\\\"\"}}"
+  expect from_page(call_, Worker) == Some(call_)
+}
+test "a page joins the namespace of this worker" {
+  const v: Json = { type: "invokefunction", function_id: "engine::workers::register", data: { namespace: "old", name: "b" } }
+  expect in_space(v, Some("project"))?.get("data") == Some({ namespace: "project", name: "b" })
+  expect in_space(v, None)?.get("data") == Some({ name: "b" })
+}

@@ -1,0 +1,134 @@
+// The lines that `codex exec --json` writes, and what an observer of `codex::on-agent-event` sees of them. What nobody
+// knows is left out.
+
+enum ThreadEvent by "type" {
+  ThreadStarted "thread.started" { thread_id: String, .. }
+  TurnCompleted "turn.completed" { usage: CodexUsage, .. }
+  TurnFailed "turn.failed" { error: Said, .. }
+  ItemStarted "item.started" { item: Json, .. }
+  ItemUpdated "item.updated" { item: Json, .. }
+  ItemCompleted "item.completed" { item: Json, .. }
+  Failed "error" { message: String, .. }
+}
+type Said = { message: String?, .. }
+type CodexUsage = { input_tokens: Int?, cached_input_tokens: Int?, output_tokens: Int?, reasoning_output_tokens: Int?, .. }
+enum ItemStatus { InProgress "in_progress", Completed "completed", Broken "failed", Declined "declined" }
+enum Item by "type" {
+  AgentMessage "agent_message" { id: String, text: String, .. }
+  Reasoning "reasoning" { id: String, text: String, .. }
+  Command "command_execution" { id: String, command: String?, aggregated_output: String?, exit_code: Int?, status: ItemStatus?, .. }
+  FileChange "file_change" { id: String, changes: Json?, status: ItemStatus?, .. }
+  McpToolCall "mcp_tool_call" { id: String, server: String?, tool: String?, arguments: Json?, result: Json?, error: Said?, status: ItemStatus?, .. }
+  WebSearch "web_search" { id: String, query: String?, .. }
+}
+
+type Usage = { input_tokens: Int, output_tokens: Int, cache_read_tokens: Int, reasoning_tokens: Int }
+
+/// A turn as far as its events went.
+type Turned = {
+  /// The items whose start was told.
+  started: Map<String, Bool>,
+  thread_id: String?,
+  usage: Usage?,
+  result: String,
+  stop_reason: String,
+  is_error: Bool,
+  model: String,
+}
+fn new_turn(model: String): Turned = { started: map(), thread_id: None, usage: None, result: "", stop_reason: "end", is_error: false, model }
+
+fn assistant_message(content: Json, model: String, usage: Usage?, stop_reason: String): Json = { role: "assistant", content, stop_reason, model, provider: AGENT, usage: Some(usage), timestamp: now() }
+
+/// One event further: the frames to tell, in their order.
+fn step(mut t: Turned, line: Json): Json[] {
+  const e = line.read<ThreadEvent>() ?> { Some(e) => e, None => { return [] } }
+  return e ?> {
+    ThreadStarted { thread_id } => {
+      t.thread_id = Some(thread_id)
+      []
+    }
+    TurnCompleted { usage: u } => {
+      t.usage = Some(Usage { input_tokens: u.input_tokens.or(0), output_tokens: u.output_tokens.or(0), cache_read_tokens: u.cached_input_tokens.or(0), reasoning_tokens: u.reasoning_output_tokens.or(0) })
+      []
+    }
+    TurnFailed { error } => failed(mut t, error.message.or(""))
+    Failed { message } => failed(mut t, message)
+    ItemStarted { item } | ItemUpdated { item } => item.read<Item>() ?> { Some(i) => start_of(mut t, i), None => [] }
+    ItemCompleted { item } => item.read<Item>() ?> { Some(i) => completed(mut t, i), None => [] }
+  }
+}
+fn failed(mut t: Turned, message: String): Json[] {
+  t.is_error = true
+  t.stop_reason = "error"
+  t.result = message
+  return []
+}
+fn completed(mut t: Turned, i: Item): Json[] {
+  i ?> {
+    AgentMessage { text } => {
+      t.result = text
+      return [message_frame("text", text, t.model)]
+    }
+    Reasoning { text } => { return [message_frame("thinking", text, t.model)] }
+    _ => {}
+  }
+  const seen = deed(i) ?> { Some(d) => d, None => { return [] } }
+  const end: Json = { type: "function_execution_end", function_call_id: seen.id, function_id: seen.function_id, result: { content: [{ type: "text", text: seen.output }], details: null }, is_error: seen.is_error, duration_ms: 0 }
+  return start_of(mut t, i).concat([end])
+}
+fn message_frame(kind: String, text: String, model: String): Json = { type: "message_complete", message: assistant_message([{ type: kind, text }], model, None, "end") }
+/// The start of something that Codex does, unless it was told.
+fn start_of(mut t: Turned, i: Item): Json[] {
+  const d = deed(i) ?> { Some(d) => d, None => { return [] } }
+  const key = "item ${d.id}"
+  if t.started.has(key) { return [] }
+  t.started.set(key, true)
+  return [{ type: "function_execution_start", function_call_id: d.id, function_id: d.function_id, args: d.args }]
+}
+
+/// What Codex does, as the call of a function.
+type Deed = { id: String, function_id: String, args: Json, output: String, is_error: Bool }
+fn deed(i: Item): Deed? = i ?> {
+  Command { id, command, aggregated_output, exit_code, status } => Some({ id, function_id: "codex::shell", args: { command: command.or("") }, output: aggregated_output.or(""), is_error: status == Some(Broken) || exit_code.or(0) != 0 })
+  FileChange { id, changes, status } => Some({ id, function_id: "codex::apply_patch", args: { changes: changes.or(null) }, output: changes.or(null).text(), is_error: status == Some(Broken) })
+  McpToolCall { id, server, tool, arguments, result, error, status } => Some({ id, function_id: "${named(server, "mcp")}::${named(tool, "tool")}", args: arguments.or(null), output: error.map(e => e.message.or("")).or(result.or(null).text()), is_error: status == Some(Broken) || error != None })
+  WebSearch { id, query } => Some({ id, function_id: "codex::web_search", args: { query: query.or("") }, output: query.or(""), is_error: false })
+  _ => None
+}
+fn named(name: String?, otherwise: String): String = name.filter(n => n != "").or(otherwise)
+
+fn played(lines: Json[]): { turn: Turned, frames: Json[] } {
+  let turn = new_turn("gpt-5.2-codex")
+  let frames: Json[] = []
+  for l in lines { frames = frames.concat(step(mut turn, l)) }
+  return { turn, frames }
+}
+fn kinds(frames: Json[]): String[] = frames.map(f => f.get("type").then(t => t.string()).or("?"))
+fn done_item(item: Json): Json = { type: "item.completed", item }
+test "a whole turn" {
+  const { turn: t, frames } = played([
+    { type: "thread.started", thread_id: "th-1" },
+    { type: "turn.started" },
+    { type: "item.started", item: { id: "i1", type: "command_execution", command: "ls", aggregated_output: "", status: "in_progress" } },
+    done_item({ id: "i1", type: "command_execution", command: "ls", aggregated_output: "files", exit_code: 0, status: "completed" }),
+    done_item({ id: "i2", type: "agent_message", text: "done" }),
+    { type: "turn.completed", usage: { input_tokens: 5, cached_input_tokens: 3, output_tokens: 2, reasoning_output_tokens: 1 } },
+  ])
+  expect kinds(frames) == ["function_execution_start", "function_execution_end", "message_complete"]
+  expect frames[0] == { type: "function_execution_start", function_call_id: "i1", function_id: "codex::shell", args: { command: "ls" } }
+  expect frames[1] == { type: "function_execution_end", function_call_id: "i1", function_id: "codex::shell", result: { content: [{ type: "text", text: "files" }], details: null }, is_error: false, duration_ms: 0 }
+  const m = frames[2].get("message")?
+  expect m.get("model") == Some("gpt-5.2-codex") && m.get("provider") == Some("codex") && m.get("usage") == Some(null)
+  expect t.thread_id == Some("th-1") && t.result == "done" && !t.is_error
+  expect t.usage == Some(Usage { input_tokens: 5, output_tokens: 2, cache_read_tokens: 3, reasoning_tokens: 1 })
+}
+test "an end without a start, a thought, a tool and a failure" {
+  const late = played([done_item({ id: "i9", type: "command_execution", command: "x", exit_code: 1, status: "failed" })]).frames
+  expect kinds(late) == ["function_execution_start", "function_execution_end"] && late[1].get("is_error") == Some(true)
+  const thought = played([done_item({ id: "r", type: "reasoning", text: "hmm" })]).frames
+  expect thought[0].get("message")?.get("content") == Some([{ type: "thinking", text: "hmm" }])
+  const tool = played([done_item({ id: "m", type: "mcp_tool_call", server: "github", tool: "create_issue", arguments: { title: "x" }, status: "completed" })]).frames
+  expect tool[1].get("function_id") == Some("github::create_issue")
+  const { turn: t, frames } = played([{ type: "turn.failed", error: { message: "model exploded" } }, { type: "future.event" }, done_item({ id: "x", type: "future_item" })])
+  expect frames.is_empty() && t.is_error && t.stop_reason == "error" && t.result == "model exploded"
+}

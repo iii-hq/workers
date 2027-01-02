@@ -1,0 +1,54 @@
+// What the configuration entry `code-runner` holds.
+
+type Whole = Int where it >= 0
+
+/// Limits for running Node.js and Python code.
+config strict "code-runner" metadata { ui_form: "code-runner" } {
+  /// Live runtimes across both engines. Applied at worker start.
+  max_runtimes: Whole = 32,
+  /// Timeout used when a run omits `timeout_ms`.
+  default_timeout_ms: Whole = 5000,
+  /// Hard ceiling a run's `timeout_ms` is clamped to.
+  max_timeout_ms: Whole = 30000,
+  /// Reap runtimes idle longer than this. Applied at worker start.
+  idle_ttl_secs: Whole = 900,
+  /// V8 object-heap cap per node runtime (MiB). Applied at worker start.
+  heap_mb: Whole = 128,
+  /// Off-heap cap per node runtime (ArrayBuffer/TypedArray, MiB); `heap_mb` does not cover it. Applied at worker start.
+  external_mb: Whole = 64,
+  /// Per-runtime scratch directory (`iii.files`), MiB — NODE runtimes only; python's `/work` budget is fixed by its engine (256 MiB, 20k files). 0 disables it and removes the guest surface. Applied at worker start. WORST-CASE HOST FOOTPRINT IS `max_runtimes * scratch_mb`, and the system temp directory is tmpfs — host RAM — on most Linux hosts.
+  scratch_mb: Whole = 8,
+  /// Maximum files per scratch directory (node runtimes only). Applied at worker start.
+  scratch_files: Whole = 64,
+  /// Where scratch directories live (node runtimes only); unset uses the system temp directory. Applied at worker start.
+  scratch_root: String?,
+  /// Append the code-runner usage guidance to agent system prompts (the `pre_generate` hook). Off silences the hook without unbinding it.
+  inject_guidance: Bool = true,
+  /// Byte ceiling for the serialized `result` echoed in a RunResponse; larger values are replaced by an omission marker string. 0 disables.
+  max_result_bytes: Whole = 32768,
+  /// Byte ceiling for each of stdout/stderr; larger streams keep head+tail around a truncation marker. 0 disables.
+  max_stream_bytes: Whole = 16384,
+}
+changed (was) => {
+  if needs_restart(was, config) { log.warn("configuration changed a boot-captured field (runtimes/memory/scratch); the change is saved but applies at the next worker restart") }
+}
+
+/// What the runtimes were started with: a later change of it waits for the next start.
+type Limits = { max_runtimes: Int, idle_ttl_secs: Int }
+resource Started = memory<Limits>()
+fn limits(): Limits = Started.get("limits").or(Limits { max_runtimes: int(config.max_runtimes), idle_ttl_secs: int(config.idle_ttl_secs) })
+
+fn needs_restart(a: Config, b: Config): Bool = Config {
+  ..a,
+  default_timeout_ms: b.default_timeout_ms,
+  max_timeout_ms: b.max_timeout_ms,
+  inject_guidance: b.inject_guidance,
+  max_result_bytes: b.max_result_bytes,
+  max_stream_bytes: b.max_stream_bytes,
+} != b
+fn time_for(asked: Int?): Int = min(asked.or(int(config.default_timeout_ms)), int(config.max_timeout_ms))
+
+test "only what the runtimes were started with waits for a restart" {
+  expect !needs_restart(config, Config { ..config, max_result_bytes: 1, default_timeout_ms: 3, inject_guidance: false })
+  expect needs_restart(config, Config { ..config, max_runtimes: 33 })
+}

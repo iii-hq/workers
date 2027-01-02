@@ -18907,6 +18907,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "canvas:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "canvas:Iii_config",
           "place": {

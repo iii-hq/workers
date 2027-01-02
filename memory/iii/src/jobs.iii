@@ -11,7 +11,7 @@ export fn turn_completed as "on-turn-completed"(
   misread (why) => InvalidInput { why: unfit(why) }
   metadata { internal: true }
 {
-  need_delivery("memory::on-turn-completed")
+  need_delivery("harness::on-turn-completed", "memory::on-turn-completed")
   turn_ended(output.or({ session_id: None, turn_id: None, parent: None, parent_session_id: None }))
   return { ok: true }
 }

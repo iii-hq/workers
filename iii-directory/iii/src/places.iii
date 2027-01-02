@@ -1,0 +1,159 @@
+// The folders, and what is a file of which kind in them. The disk is the only truth: nothing of it is kept in memory.
+
+/// Skills and system prompts, and where downloads go.
+resource Skills = folder(setting "skills_folder", "skills")
+/// Skills and system prompts that stand in front of those.
+resource LocalSkills = folder(setting "local_skills_folder", "skills/iii")
+resource Agents = folder(setting "agents_folder", "agents")
+resource GlobalAgents = folder(setting "global_agents_folder", ".iii/agents")
+/// Skills of other programs: this worker only reads them.
+resource AgentsSkills = folder(setting "agents_skills_folder", ".agents/skills") read
+resource GlobalAgentsSkills = folder(setting "global_agents_skills_folder", ".agents/skills") read
+/// For the settings that start with `~/`, as those for all projects do by default.
+resource Home = folder(env "HOME", "data/iii-directory/nowhere")
+/// `kits.lock` is here.
+resource Project = folder(env "III_COMPOSE_DIR", ".")
+
+const MOST_BYTES = 262144
+
+fn placed(setting: String, place: File): File {
+  if setting == "~" { return Home }
+  if setting.starts_with("~/") { return Home.at(setting.slice(2, setting.len())) }
+  return place
+}
+fn skills_root(): File = placed(config.skills_folder, Skills)
+fn local_root(): File = placed(config.local_skills_folder, LocalSkills)
+fn agents_root(): File = placed(config.agents_folder, Agents)
+/// Each folder once, when two settings name the same.
+fn distinct(all: File[]): File[] = all.key_by(f => f.path).values()
+/// The project's profiles first, which stand in front of those for all projects.
+fn agents_roots(): File[] = [agents_root(), placed(config.global_agents_folder, GlobalAgents)].distinct()
+fn foreign_roots(): File[] = [placed(config.agents_skills_folder, AgentsSkills), placed(config.global_agents_skills_folder, GlobalAgentsSkills)].distinct()
+
+fn kind_of(f: File): FileKind? {
+  const k = f.info() ?> { Ok(i) => i.map(i => i.kind), Err(_) => None }
+  if k != Some(Link) { return k }
+  return f.real() ?> { Ok(r) => r.info() ?> { Ok(i) => i.map(i => i.kind), Err(_) => None }, Err(_) => None }
+}
+fn is_folder(f: File): Bool = kind_of(f) == Some(Folder)
+fn is_file(f: File): Bool = kind_of(f) == Some(Plain)
+fn listed(f: File): File[] = f.list() ?> { Ok(all) => all, Err(_) => [] }
+/// Whether it is this folder or something in it.
+fn is_in(f: File, root: File): Bool = f.path == root.path || f.path.starts_with("${root.path}/")
+fn folder_names(root: File): String[] = listed(root).filter(f => is_folder(f)).map(f => f.name())
+
+/// When it was changed, or nothing when nobody can say.
+fn changed_at(f: File): String = f.info() ?> { Ok(Some(i)) => stamp(i.changed), _ => "" }
+fn stamp(ms: Int): String = ms.iso().replace("Z", "+00:00")
+fn size_of(f: File): Int = f.info() ?> { Ok(Some(i)) => i.size, _ => 0 }
+
+/// A Markdown file, with its path from the folder that was looked through.
+type Found = { file: File, rel: String }
+/// Every one under a folder. A folder that is a link is not looked into, so that none goes in circles.
+fn markdown_in(root: File): Found[] = markdown_under(root, "")
+fn markdown_under(folder: File, before: String): Found[] throws Never {
+  let out: Found[] = []
+  for f in listed(folder) {
+    const rel = "${before}${f.name()}"
+    const kind = f.info() ?> { Ok(Some(i)) => i.kind, _ => continue }
+    if kind == Folder { out = out.concat(markdown_under(f, "${rel}/")) } else if rel.ends_with(".md") && is_file(f) { out.push(Found { file: f, rel }) }
+  }
+  return out
+}
+
+enum SourceKind { Skill, SystemPrompt, Agent }
+/// What a file is, by the folders that it is in; None for the prompts of commands, which nobody reads here.
+fn class_of(rel: String): SourceKind? {
+  const parts = rel.split("/")
+  if parts.contains("system-prompts") { return Some(SystemPrompt) }
+  if parts.contains("prompts") { return None }
+  return Some(if parts.contains("agents") { Agent } else { Skill })
+}
+/// `SKILL.md` and `SKILLS.md` are `index`.
+fn id_of(rel: String): String = rel.replace_match(r"(^|/)SKILLS?\.md$", m => if m.text.starts_with("/") { "/index.md" } else { "index.md" }).replace_match(r"\.md$", m => "")
+fn stem(f: File): String = f.name().replace_match(r"\.[^.]+$", m => "")
+fn top_of(id: String): String = id.before("/")
+
+/// Why an id is none.
+fn id_problem(id: String): String? {
+  if id == "" { return Some("id must be non-empty") }
+  if id.starts_with("/") || id.ends_with("/") { return Some("id may not have a leading or trailing '/': ${quoted(id)}") }
+  if id.len() > 1024 { return Some("id too long (${id.len()} chars; max 1024): ${quoted(id)}") }
+  for s in id.split("/").indexed() { part_problem(s.value) ?> { Some(why) => { return Some("invalid id (segment ${s.index + 1} of ${quoted(id)}): ${why}") }, None => {} } }
+  return None
+}
+fn part_problem(s: String): String? {
+  if s == "" { return Some("segment must be non-empty") }
+  if s.len() > 64 { return Some("segment too long (${s.len()} chars; max 64): ${quoted(s)}") }
+  if !s.matches("^[a-z0-9_-]+$") { return Some("segment may only contain lowercase ASCII letters, digits, '-' and '_': ${quoted(s)}") }
+  return None
+}
+fn name_problem(name: String): String? {
+  if name == "" { return Some("name must be non-empty") }
+  if name.len() > 64 { return Some("name too long (${name.len()} chars; max 64)") }
+  if !name.matches("^[a-z0-9_-]+$") { return Some("name may only contain lowercase ASCII letters, digits, '-' and '_': ${quoted(name)}") }
+  return None
+}
+/// Stops the call when there is a problem.
+fn no_problem(why: String?) throws DirectoryError { why ?> { Some(w) => throw refused(w), None => {} } }
+
+type Parts = { front: String?, body: String }
+/// The block between two lines of `---` at the start, and what follows it.
+fn split_front(text: String): Parts {
+  const none = Parts { front: None, body: text }
+  const open = if text.starts_with("---\n") { 4 } else if text.starts_with("---\r\n") { 5 } else { return none }
+  const rest = text.slice(open, text.len())
+  for end in ["\n---\n", "\n---\r\n"] { rest.split_once(end) ?> { Some(p) => { return Parts { front: Some(p.before), body: p.after } }, None => {} } }
+  for end in ["\n---", "\n---\r"] { if rest.ends_with(end) { return Parts { front: Some(rest.slice(0, rest.len() - end.len())), body: "" } } }
+  return none
+}
+/// The front matter as a record, or why it is none.
+fn front_json(text: String): Json throws DirectoryError {
+  const front = split_front(text).front ?> { Some(f) => f, None => throw refused("missing YAML frontmatter (expected --- ... --- block at file start)") }
+  return yaml_in(front) ?> { Ok(v) => if v == null { const none: Map<String, Json> = map(); none } else { v }, Err(NotYaml { why, line }) => throw refused("invalid frontmatter YAML: ${why} at line ${line}") }
+}
+
+/// The whole text of a file, up to the limit.
+fn raw_of(f: File): String throws DirectoryError {
+  const text = f.read_text() ?> { Ok(t) => t, Err(e) => throw refused("read ${f.path}: ${e.message}") }
+  if text.len() > MOST_BYTES { throw refused("file ${f.path} is too large (${text.len()} bytes; max ${MOST_BYTES})") }
+  return text
+}
+fn has_body(body: String): Bool = body.replace("\n", "") != ""
+/// A file whose body is not empty.
+fn parts_of(f: File): Parts throws DirectoryError {
+  const p = split_front(raw_of(f))
+  if !has_body(p.body) { throw refused("file ${f.path} has empty body") }
+  return p
+}
+
+/// Puts it on the disk at once, with the folders that it needs.
+fn put(f: File, text: String) throws DirectoryError {
+  f.folder().make_folder() ?> { Ok(_) => {}, Err(e) => throw refused("create_dir_all ${f.folder().path}: ${e.message}") }
+  f.write_text(text) ?> { Ok(_) => {}, Err(e) => throw refused("write ${f.path}: ${e.message}") }
+}
+fn take_away(f: File) throws DirectoryError {
+  const gone = f.remove() ?> { Ok(g) => g, Err(e) => throw refused("delete ${f.path}: ${e.message}") }
+  if !gone { throw refused("delete ${f.path}: No such file or directory (os error 2)") }
+}
+
+test "what a path is" {
+  expect class_of("iii/system-prompts/prompts/agents/x.md") == Some(SystemPrompt)
+  expect class_of("iii/prompts/agents/x.md") == None && class_of("iii/agents/x.md") == Some(Agent) && class_of("iii/x.md") == Some(Skill)
+  expect id_of("resend/SKILLS.md") == "resend/index" && id_of("SKILL.md") == "index" && id_of("SKILLS/a.md") == "SKILLS/a" && id_of("a/MYSKILL.md") == "a/MYSKILL"
+  expect id_problem("a/b-c_1") == None && id_problem("a//b") != None && id_problem("A") != None && id_problem("/a") != None && id_problem("a/../b") != None
+}
+test "front matter" {
+  expect split_front("---\ntitle: a\n---\nbody\n") == Parts { front: Some("title: a"), body: "body\n" }
+  expect split_front("---\r\ntitle: a\n---\r\nbody") == Parts { front: Some("title: a"), body: "body" }
+  expect split_front("---\ntitle: a\n---") == Parts { front: Some("title: a"), body: "" }
+  expect split_front("---\ntitle: a\n") == Parts { front: None, body: "---\ntitle: a\n" }
+}
+test "every Markdown file, and no other" {
+  Skills.at("a/b").make_folder()
+  Skills.at("a/b/x.md").write_text("x")
+  Skills.at("a/SKILL.md").write_text("x")
+  Skills.at("a/y.txt").write_text("x")
+  expect markdown_in(Skills).map(f => f.rel) == ["a/SKILL.md", "a/b/x.md"]
+  expect markdown_in(Skills.at("none")).is_empty()
+}

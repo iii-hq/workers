@@ -83,3 +83,6 @@ ide/claude-code/
 ide/claude-cli/
 ide/pi/
 ide/pi-cli/
+
+# What iiic makes of a worker
+/*/iii/build/

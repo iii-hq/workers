@@ -1,0 +1,26 @@
+const AGENT = "grok"
+const ASKS = "grok::run "
+const NO_TEXT = "grok::run message content has no text blocks"
+const KEEPS_EMPTY_TEXT = true
+const KEEPS_FIRST_ERRORS = false
+
+/// Defaults for Grok CLI chats.
+config "Grok" metadata { ui_form: "grok" } {
+  /// Per-turn defaults applied when a `grok::run` payload omits a field.
+  defaults: Defaults = { model: "", cwd: "", always_approve: true },
+  /// Path to the Grok CLI binary. Empty = resolve `grok` on PATH.
+  grok_executable: String = "",
+  /// Prepend the iii runtime context to the first prompt of a session so the agent discovers and calls engine functions through the `iii` CLI.
+  iii_context: Bool = true,
+}
+type Defaults = {
+  /// Model id used when a run omits one. Empty = the Grok CLI's own default (e.g. grok-build-0.1).
+  model: String?,
+  /// Default working directory a turn runs in when a run omits `cwd`. Empty = the worker's process directory.
+  cwd: String?,
+  /// Auto-approve tool/command execution on headless turns so they never block on an interactive approval prompt; on by default.
+  always_approve: Bool?,
+  ..
+}
+
+fn stop() { stop_all() }

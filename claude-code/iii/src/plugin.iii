@@ -1,0 +1,148 @@
+// The published `iii` plugin of Claude Code, installed with Claude Code's own commands in each folder that a session runs in.
+//
+// The marketplace is read again first, as Claude Code installs from its local copy, which does not move by itself. Then the
+// plugin is installed for this folder, or brought to the current release where it already is. Where mcp-server answers is not
+// stored anywhere: each process gets it in its environment.
+
+const PLUGIN = "iii@iii"
+const MARKET = "iii"
+const MARKET_SOURCE = "iii-hq/agent-plugins-claude"
+const USUAL_MCP = "http://127.0.0.1:3111/mcp"
+const MCP_SETUP = "sessions work through the `iii` CLI, without the iii MCP tools or the default profile, until it runs; add the mcp-server worker behind rbac-proxy (see its README)"
+
+enum PluginState { Present "present", Installed "installed", Enabled "enabled", NotLoaded "failed" }
+type PluginStatus = { state: PluginState, folder: String, detail: String }
+enum Coverage { On { scope: String }, Off, Absent }
+
+/// What the list of plugins says of this folder. It has every install of the user: one for the user is for all folders, one
+/// for a folder only for that one.
+fn coverage_in(list: Json, folder: String): Coverage {
+  const mine = list.items().filter(e => is(e, "id", PLUGIN))
+  const on = mine.filter(e => e.get("enabled") == Some(true) && (is(e, "scope", "user") || is(e, "projectPath", folder)))
+  if !on.is_empty() { return On { scope: on.find(e => is(e, "projectPath", folder)).then(e => words(e, "scope")).or("user") } }
+  return if mine.any(e => is(e, "scope", "local") && is(e, "projectPath", folder)) { Off } else { Absent }
+}
+fn not_loaded(folder: String, why: String): PluginStatus = { state: NotLoaded, folder, detail: "the iii plugin is not loaded in ${folder}: ${why}" }
+
+/// The plugin in this folder, which is a real path. It never fails: the session then starts without it. One check at a time
+/// for a folder, so two sessions that start together install it once.
+fn ensure_plugin(claude: String, folder: String): PluginStatus {
+  using t = turn("plugin ${folder}") then t.give()
+  const markets = run_in(claude, ["plugin", "marketplace", "list", "--json"], folder)
+  const known = if markets.exit_code == 0 { json_in(markets.stdout).or(null) } else { null }
+  let notes: String[] = []
+  if known.items().any(m => is(m, "name", MARKET)) {
+    const again = run_in(claude, ["plugin", "marketplace", "update", MARKET], folder)
+    if again.exit_code != 0 { notes.push("the ${MARKET} marketplace could not be refreshed (${last_words(again)}), so the plugin may be an older release") }
+  } else {
+    const added = run_in(claude, ["plugin", "marketplace", "add", MARKET_SOURCE, "--json"], folder)
+    if added.exit_code != 0 { return not_loaded(folder, "the ${MARKET_SOURCE} marketplace could not be added (${last_words(added)})") }
+  }
+  const listed = run_in(claude, ["plugin", "list", "--json"], folder)
+  if listed.exit_code != 0 { return not_loaded(folder, "`claude plugin list` failed (${last_words(listed)})") }
+  const list = json_in(listed.stdout) ?> { Some(l) => l, None => { return not_loaded(folder, "`claude plugin list --json` printed something that is not JSON") } }
+  const state = coverage_in(list, folder)
+  if state == Absent {
+    const installed = run_in(claude, ["plugin", "install", PLUGIN, "--scope", "local", "--json"], folder)
+    if installed.exit_code != 0 { return not_loaded(folder, "`claude plugin install ${PLUGIN}` failed (${last_words(installed)})") }
+    return { state: Installed, folder, detail: notes.join("; ") }
+  }
+  // At the scope where it is, and never installed anew.
+  const scope = state ?> { On { scope } => scope, _ => "local" }
+  const updated = run_in(claude, ["plugin", "update", PLUGIN, "--scope", scope, "--json"], folder)
+  if updated.exit_code != 0 { notes.push("`claude plugin update ${PLUGIN}` failed (${last_words(updated)}); the installed release is kept") }
+  if state != Off { return { state: Present, folder, detail: notes.join("; ") } }
+  const enabled = run_in(claude, ["plugin", "enable", PLUGIN, "--scope", "local", "--json"], folder)
+  if enabled.exit_code != 0 { return not_loaded(folder, "`claude plugin enable` failed (${last_words(enabled)})") }
+  return { state: Enabled, folder, detail: notes.join("; ") }
+}
+
+// ── where mcp-server answers
+
+type Mcp = { url: String, detail: String, available: Bool }
+
+/// `3211`, `:3211`, `host:3211` and an address without a path, as the whole address. None for the address of an engine.
+fn mcp_address(raw: String): String? {
+  let v = raw.trim()
+  if v.matches("(?i)^wss?://") { return None }
+  if v.matches(r"^\d+$") { v = "127.0.0.1:${v}" }
+  if v.starts_with(":") { v = "127.0.0.1${v}" }
+  if !v.matches("(?i)^https?://") { v = "http://${v}" }
+  const rest = v.after("://")
+  const path = rest.find_match("[/?#]") ?> { Some(m) => rest.slice(m.start, rest.len()), None => "" }
+  const host = rest.slice(0, rest.len() - path.len())
+  if host == "" { return None }
+  return Some("${v.before("://").lower()}://${host.lower()}${if path == "" || path == "/" { "/mcp" } else if path.starts_with("/") { path } else { "/mcp${path}" }}")
+}
+/// Asked at the start of each session, so an http worker that moved reaches the next one.
+fn find_mcp(): Mcp throws Trouble {
+  let details: String[] = []
+  let url = USUAL_MCP
+  env("III_PLUGIN_MCP_URL").map(u => u.trim()).filter(u => u != "") ?> {
+    Some(own) => { url = mcp_address(own) ?> { Some(u) => u, None => throw Trouble { why: "${own} is not an HTTP address; the iii plugin talks to mcp-server over HTTP (for example ${USUAL_MCP}). Fix: Set III_MCP_URL to mcp-server's HTTP address (http://127.0.0.1:3111/mcp by default), not the engine's ws:// address. See https://github.com/iii-hq/agent-plugins-claude#the-address-is-an-engine-websocket-address" } } }
+    None => ask("http::status", {}, 5000) ?> {
+      Ok(v) => { filled(v, "url").then(u => mcp_address(u)) ?> { Some(u) => { url = u }, None => {} } }
+      Err(e) => details.push("http::status did not answer (${e.message}), so the session uses ${url}")
+    }
+  }
+  let available = false
+  ask("engine::functions::list", { prefix: "mcp-server::" }, 5000) ?> {
+    Ok(v) => {
+      available = v.get("functions").or(null).items().any(f => is(f, "function_id", "mcp-server::handler"))
+      if !available { details.push("mcp-server is not running on this engine: ${MCP_SETUP}") }
+    }
+    Err(e) => details.push("could not check for mcp-server (${e.message}); ${MCP_SETUP}")
+  }
+  return { url, detail: details.join("; "), available }
+}
+/// What points a process of Claude Code, and the hooks of the plugin, at mcp-server and the engine.
+fn mcp_env(url: String, cli: String): Map<String, String> {
+  let e: Map<String, String> = map()
+  e.set("III_MCP_URL", url)
+  e.set("III_PLUGIN_MCP_URL", url)
+  if cli != "" { e.set("III_CLI", cli) }
+  return e
+}
+/// The address of the engine, for the `iii` CLI that the agent and its hooks run.
+fn engine_url(): String = env("III_URL").or(env("III_ENGINE_URL").or("ws://127.0.0.1:49134"))
+
+// ── the default profile
+
+const MCP_SKILLS = ["iii-directory/for-mcp-agents", "ade", "ade/for-mcp-agents"]
+/// The profiles are written for the harness. This says what an agent outside of it does instead.
+const ENGINE_GUIDE = "You are outside the iii harness. Reach the engine with the `iii_*` MCP tools (through rbac-proxy) or `iii call <function_id> --json '<payload>'` from a shell (direct). Use whichever is available, then whichever fits: MCP to observe, store secrets, load profiles; the CLI for streamed output, long calls, shell pipelines. Never retry a `FORBIDDEN` call through the CLI.\n\nIn the profile, read:\n\n- `agent_call` as `iii_call { function_id, payload }` or `iii call`, without `description`\n- `harness::observe` as `iii_observe { function_id, args?, filters?, target_function_id? }`; without a target, read observations with `iii_observations_poll`\n- `harness::unobserve { id }` as `iii_unobserve { observer_id }`, `harness::observers::list` as `iii_observers`\n- `harness::ask` as your own question tool\n- `@fn(<id>)` as the bare id in backticks\n\nThe profile's ban on the `iii` CLI, pre-verified calls and session wakes do not apply.\n\nLink or open a worker's console page when relevant: `<url>/#/worker/<scope>`, with `url` from `ade::status` and `scope` the first path segment of the worker's assets in `ade::ui-manifest` (not always the worker name)."
+
+/// What is appended to Claude Code's own system prompt: the guide, the prompt of the profile, and the skills to read.
+fn profile_text(profile: Json): String {
+  const skills = profile.get("skills").or(null).items().map(s => s.string()).compact().concat(MCP_SKILLS).unique()
+  const listed = skills.map(s => "`${s}`").join(", ")
+  return joined([ENGINE_GUIDE, words(profile, "system_prompt").or("").trim(), "First read these skills with `directory::skills::get { id }`: ${listed}."], "\n\n")
+}
+fn default_profile(): Told = ask("directory::agents::get", { id: "default" }, 15000) ?> {
+  Ok(p) => if words(p, "system_prompt").or("").trim() == "" { { text: "", detail: "the default profile has no prompt" } } else { { text: profile_text(p), detail: "" } }
+  Err(e) => { text: "", detail: "the default profile could not be read (${e.message})" }
+}
+
+// ── the tools that a headless turn may use without a question that nobody would answer
+
+const TOOL_PREFIX = "mcp__plugin_iii_iii__"
+const READING_TOOLS = ["iii_status", "iii_get_agent", "iii_observations_poll", "iii_observations_sse", "iii_observers", "iii_unobserve"]
+/// With the approval gate, calling and observing are left to it: an allow rule would pass it by.
+fn headless_tools(gated: Bool): String[] = (if gated { READING_TOOLS } else { READING_TOOLS.concat(["iii_call", "iii_observe"]) }).map(t => "${TOOL_PREFIX}${t}")
+
+test "where the plugin is" {
+  const local: Json = { id: "iii@iii", scope: "local", enabled: true, projectPath: "/a" }
+  const user: Json = { id: "iii@iii", scope: "user", enabled: true }
+  const off: Json = { id: "iii@iii", scope: "local", enabled: false, projectPath: "/b" }
+  expect coverage_in([local], "/a") == On { scope: "local" } && coverage_in([local], "/b") == Absent
+  expect coverage_in([off, user], "/b") == On { scope: "user" } && coverage_in([off], "/b") == Off
+  expect coverage_in({}, "/a") == Absent
+}
+test "the address of mcp-server" {
+  expect mcp_address("3211") == Some("http://127.0.0.1:3211/mcp") && mcp_address(":3211") == Some("http://127.0.0.1:3211/mcp")
+  expect mcp_address("HTTP://Host:1/") == Some("http://host:1/mcp") && mcp_address("http://h/x/y") == Some("http://h/x/y")
+  expect mcp_address("ws://127.0.0.1:49134") == None
+}
+test "the gate keeps calling for itself" {
+  expect headless_tools(true).len() == 6 && headless_tools(false).contains("mcp__plugin_iii_iii__iii_call")
+}

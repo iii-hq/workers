@@ -1,0 +1,244 @@
+// The one browser that all tabs share: starts it, connects to it, ends it. It is a program of the `shell` worker.
+
+type Program = { program_id: String, access_key: String, pid: Int?, .. }
+type Running = {
+  line: String,
+  program: Program,
+  engine: Engine,
+  headless: Bool,
+  /// Frame pixels for each CSS pixel, fixed when it started.
+  density: Float,
+  user_agent: String,
+}
+/// The browser, by `OWN`, while it runs.
+resource Shared = memory<Running>() aside
+const OWN = "own"
+/// What a program said since it started, until it is known to be up.
+resource Said = groups<Bytes>() aside
+/// Programs that ended, by the name of their launch.
+resource Endings = memory<String>() aside
+
+const START_TIME = 20000
+const SERVER_READY = 15000
+const MOST_SAID = 400
+
+const USUAL_ARGS = [
+  "disable-background-networking", "enable-features=NetworkService,NetworkServiceInProcess", "disable-background-timer-throttling",
+  "disable-backgrounding-occluded-windows", "disable-breakpad", "disable-client-side-phishing-detection", "disable-component-extensions-with-background-pages",
+  "disable-default-apps", "disable-dev-shm-usage", "disable-features=TranslateUI", "disable-hang-monitor", "disable-ipc-flooding-protection",
+  "disable-popup-blocking", "disable-prompt-on-repost", "disable-renderer-backgrounding", "disable-sync", "force-color-profile=srgb",
+  "metrics-recording-only", "no-first-run", "enable-automation", "password-store=basic", "use-mock-keychain", "enable-blink-features=IdleDetection", "lang=en_US",
+]
+fn chromium_args(profile: String, headless: Bool, sandbox: Bool): String[] {
+  let out = USUAL_ARGS.map(a => "--${a}")
+  // The only way to frames that are denser than CSS pixels. Each page still opens with a scale of 1.
+  if density() > 1.0 { out.push("--force-device-scale-factor=${density()}") }
+  out = out.concat(["--remote-debugging-port=0", "--disable-extensions", "--user-data-dir=${profile}", "--window-size=${config.viewport_width},${config.viewport_height}"])
+  if !sandbox { out = out.concat(["--no-sandbox", "--disable-setuid-sandbox"]) }
+  if headless { out = out.concat(["--headless=new", "--hide-scrollbars", "--mute-audio"]) }
+  return out
+}
+
+// ── its program
+
+fn program_function(launch: String): String = "browser::program::${launch}"
+/// Takes what the program of one launch writes.
+fn heard_program(launch: String, sequence: Int, stream: String?, data: String?, exit_code: Int?, signal: Json?, ..) execution { unobservable } {
+  if stream == None {
+    const how = exit_code.map(c => "exit status: ${c}").or("signal: ${signal.map(s => s.text()).or("unknown")}")
+    Endings.set(launch, how)
+    withdraw(program_function(launch)) ?> { _ => bring("launch ${launch}", true) }
+    return
+  }
+  if stream != Some("stderr") || Said.keys(launch).len() >= MOST_SAID { return }
+  Said.set(launch, "${1000000 + sequence}", data.or("").from_base64().or("".bytes()))
+  bring("launch ${launch}", true)
+}
+/// All that it wrote so far, in order.
+fn said(launch: String): String = Said.keys(launch).sorted().flat_map(k => Said.get(launch, k) ?> { Some(b) => [b], None => [] }).fold("".bytes(), (a, b) => a.concat(b)).text().or("")
+
+fn open_program(launch: String, program: String, args: String[]): Program throws BrowserError {
+  offer(heard_program, program_function(launch), given: { launch }, about: "Internal: takes what the browser of this worker writes.", metadata: { internal: true, trace_hidden: true })
+  const a: Json = call("shell::program::open", { program, args, output_function_id: program_function(launch) }) with { timeout: 30000 } ?> {
+    Ok(v) => v
+    Err(e) => {
+      const gone = withdraw(program_function(launch))
+      throw failed("failed to spawn ${program}: ${e.message}${if gone { "" } else { " (its output function was gone)" }}")
+    }
+  }
+  return a.read<Program>() ?> { Some(p) => p, None => throw failed("failed to spawn ${program}: shell::program::open gave no program") }
+}
+fn end_program(launch: String, p: Program) {
+  call("shell::program::stop", { program_id: p.program_id, access_key: p.access_key }) ?> { Ok(_) => {}, Err(e) => log.debug("the browser did not stop", { error: e.message }) }
+  forget_launch(launch)
+}
+fn forget_launch(launch: String) {
+  for k in Said.keys(launch) { Said.delete(launch, k) }
+}
+
+// ── Chromium
+
+/// Starts Chromium on the profile, and says where it listens.
+fn start_chromium(launch: String, path: String, args: String[]): { program: Program, url: String } throws BrowserError {
+  const program = open_program(launch, path, args)
+  const end = uptime() + START_TIME
+  while true {
+    const words = said(launch)
+    const at = words.find_match(r"listening on (?<url>ws\S+devtools/browser\S*)")
+    at ?> { Some(m) => { forget_launch(launch); return { program, url: m.url } }, None => {} }
+    Endings.get(launch) ?> {
+      Some(how) => {
+        forget_launch(launch)
+        throw failed("failed to launch Chromium: Browser process exited with status ${how} before websocket URL could be resolved, stderr: ${words}")
+      }
+      None => {}
+    }
+    if uptime() >= end {
+      end_program(launch, program)
+      throw failed("failed to launch Chromium: Timeout while resolving websocket URL from browser process, stderr: ${words}")
+    }
+    const _more = wait_for("launch ${launch}", end - uptime())
+  }
+}
+fn launch_chromium(headless: Bool): { launch: String, program: Program, url: String } throws BrowserError {
+  if config.chromium_provider != None { log.warn("this version does not ask a chromium_provider; the browser starts its own Chromium") }
+  const found = find_chromium() ?> { Some(f) => f, None => throw failed(missing_chromium()) }
+  const profile = made_folder("profile")
+  const sandbox = !(is_cache_copy(found.source) && sandbox_blocked())
+  if !sandbox { log.warn("launching chromium with --no-sandbox: this Linux blocks the user-namespace sandbox for binaries without an AppArmor profile", { path: found.path }) }
+  const first = new_launch()
+  const why = start_chromium(first, found.path, chromium_args(profile, headless, sandbox)) ?> {
+    Ok(s) => return { launch: first, program: s.program, url: s.url }
+    Err(e) => e
+  }
+  const no_sandbox = is_cache_copy(found.source) && why.message.contains("No usable sandbox")
+  if no_sandbox { NoSandbox.set("", true) }
+  if !end_orphan(profile) && !(sandbox && no_sandbox) { throw failed(why.message) }
+  log.warn("the browser did not start; once more", { error: why.message, no_sandbox })
+  const second = new_launch()
+  const s = start_chromium(second, found.path, chromium_args(profile, headless, sandbox && !no_sandbox))
+  return { launch: second, program: s.program, url: s.url }
+}
+fn new_launch(): String = uuid().replace("-", "")
+/// The absolute path of a folder under `data_dir`, for the browser has another one of its own to start from.
+fn made_folder(name: String): String throws BrowserError {
+  const f = Data.at(name)
+  f.make_folder() ?> { Ok(_) => {}, Err(e) => throw failed("cannot create profile dir ${f.path}: ${e.message}") }
+  return f.real() ?> { Ok(r) => r.path, Err(e) => throw failed("cannot create profile dir ${f.path}: ${e.message}") }
+}
+/// A worker that was killed leaves its Chromium behind, which holds the profile. When the lock names a process that runs on
+/// this profile, it is ended. Nothing else is ever touched.
+fn end_orphan(profile: String): Bool {
+  const lock = said_by("readlink", ["${profile}/SingletonLock"]) ?> { Some(l) => l.trim(), None => return false }
+  const pid = lock.split("-").last().then(p => p.int()) ?> { Some(p) if p > 1 => p, _ => return false }
+  if !runs_on(pid, [profile]) || said_by("kill", ["-9", "${pid}"]) == None { return false }
+  sleep(300)
+  return said_by("rm", ["-f", "${profile}/SingletonLock"]) != None
+}
+fn runs_on(pid: Int, words: String[]): Bool = said_by("ps", ["-o", "command=", "-p", "${pid}"]).map(c => words.all(w => c.contains(w))).or(false)
+
+// ── Lightpanda and Obscura
+
+/// Starts `serve` of the engine. It listens on this machine only.
+fn launch_server(engine: Engine): { launch: String, program: Program, line: String } throws BrowserError {
+  const name = engine_name(engine)
+  const found = find_engine(engine) ?> {
+    Some(f) => f
+    None => {
+      const issue = missing_engine(engine)
+      throw failed("${issue.what}; ${issue.enable_how}")
+    }
+  }
+  const home = made_folder(name)
+  end_orphan_server(name, home)
+  const port = free_port(name)
+  const jar = "${home}/cookies.json"
+  const own = if engine == Obscura {
+    ["--storage-dir", home, "--allow-private-network", "--quiet"]
+  } else {
+    ["--cookie-jar", jar].concat(if Data.at(name).at("cookies.json").exists() { ["--cookie", jar] } else { [] })
+  }
+  const launch = new_launch()
+  const program = open_program(launch, found.path, ["serve", "--host", "127.0.0.1", "--port", "${port}"].concat(own))
+  program.pid ?> { Some(p) => note_server(name, p), None => {} }
+  return { launch, program, line: connect_server(launch, program, name, "ws://127.0.0.1:${port}/") }
+}
+fn connect_server(launch: String, program: Program, name: String, url: String): String throws BrowserError {
+  const end = uptime() + SERVER_READY
+  const line = "browser ${launch}"
+  while true {
+    Endings.get(launch) ?> { Some(how) => throw failed("${name} exited before serving CDP: ${how}"), None => {} }
+    const why = open_line(line, url, own: true) ?> { Ok(_) => { forget_launch(launch); return line }, Err(e) => e.message }
+    if uptime() >= end {
+      end_program(launch, program)
+      throw failed("${name} did not accept CDP on ${url}: ${why}")
+    }
+    sleep(100)
+  }
+}
+/// One that nobody answers on at this moment.
+fn free_port(name: String): Int throws BrowserError {
+  for _ in 0..20 {
+    const port = random_int(20000, 60000)
+    Browsers.connect("127.0.0.1:${port}", 1000) ?> { Ok(c) => { c.close() }, Err(_) => return port }
+  }
+  throw failed("no free loopback port for ${name}")
+}
+const PID_FILE = "serve.pid"
+fn note_server(name: String, pid: Int) {
+  Data.at(name).at(PID_FILE).write_text("${pid}") ?> { Ok(_) => {}, Err(e) => log.debug("the number of the program is not written down", { error: e.message }) }
+}
+fn end_orphan_server(name: String, home: String) {
+  const f = Data.at(name).at(PID_FILE)
+  const pid = f.read_text() ?> { Ok(t) => t.trim().int(), Err(_) => return }
+  remove_folder(f)
+  pid ?> {
+    Some(p) if p > 1 && runs_on(p, [name, home]) => log.warn("ended an engine that an earlier worker left behind", { pid: p, ended: said_by("kill", ["-9", "${p}"]) != None })
+    _ => {}
+  }
+}
+
+// ── the one of all tabs
+
+/// The browser that runs, or a new one. `headful` counts only for a new Chromium. Who calls this has the turn "browser".
+fn running_browser(headful: Bool?): Running throws BrowserError {
+  Shared.get(OWN) ?> { Some(r) => return r, None => {} }
+  const engine = config.engine
+  const headless = engine != Chromium || headful.map(h => !h).or(config.headless)
+  const dense = if engine == Chromium { density() } else { 1.0 }
+  if engine == Chromium && config.live_view == Webrtc { log.warn("the WebRTC live view is not in this version; the screencast is used") }
+  const up = if engine == Chromium { connected_chromium(headless) } else { launch_server(engine) }
+  const said = cdp_try({ line: up.line, session: "" }, "Browser.getVersion").then(v => v.get("userAgent")).then(a => a.string())
+  const r = Running { line: up.line, program: up.program, engine, headless, density: dense, user_agent: said.or("").replace("HeadlessChrome", "Chrome") }
+  Shared.set(OWN, r)
+  log.info("browser launched", { engine: engine_name(engine), headless, frame_density: dense })
+  return r
+}
+fn connected_chromium(headless: Bool): { launch: String, program: Program, line: String } throws BrowserError {
+  const s = launch_chromium(headless)
+  const line = "browser ${s.launch}"
+  open_line(line, s.url, own: true) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      end_program(s.launch, s.program)
+      throw failed("failed to launch Chromium: ${e.message}")
+    }
+  }
+  return { launch: s.launch, program: s.program, line }
+}
+/// Closes it, so that the profile is written to the disk. Who calls this has the turn "browser".
+fn close_browser() {
+  const r = Shared.get(OWN) ?> { Some(r) => r, None => return }
+  Shared.delete(OWN)
+  const launch = r.line.split(" ").last().or("")
+  if r.engine == Chromium && cdp_try({ line: r.line, session: "" }, "Browser.close") != None { await_exit(launch, 10000) }
+  // A `serve` writes its cookies when it is told to stop, and does not answer `Browser.close`.
+  drop_line(r.line)
+  if Endings.get(launch) == None { end_program(launch, r.program) }
+  Endings.delete(launch)
+  log.info("browser closed (no live tabs)")
+}
+fn await_exit(launch: String, within: Int) {
+  const end = uptime() + within
+  while Endings.get(launch) == None && uptime() < end { const _more = wait_for("launch ${launch}", end - uptime()) }
+}

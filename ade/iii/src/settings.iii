@@ -1,0 +1,166 @@
+// The entry `console` of the configuration worker. It is kept by hand, and not with `config { .. }`: its name is not the one
+// of this worker, pages write fields into it that only they know, and one bad field must not take the others with it.
+
+const ENTRY = "console"
+const CONFIG_WITHIN = 5000
+const CONFIG_TRIES = 3
+const DATA_DIR = "data/ade"
+
+fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or(ENTRY)
+/// Returns this ADE instance's configuration entry ID, without its value.
+export fn configuration_id as "configuration-id"(): { id: String } metadata { internal: true } = { id: entry_id() }
+
+/// `host`, `up_to` and `origins`: None when the entry does not say.
+type Running = { port: Int, host: String?, data_dir: String, up_to: Int?, origins: String[]?, off: String[] }
+/// The origins that are admitted besides the addresses of this machine.
+resource Origins = memory<String[]>() aside
+fn allowed_origins(): String[] = Origins.get("").or([])
+
+enum SettingsError {
+  NoSettings { code: String, why: String } says "${why}"
+  Unfit "INVALID_CONFIGURATION" { why: String } says "${why}"
+}
+
+fn ask_settings(function_id: String, payload: Json): Json throws SettingsError {
+  let last = ""
+  for i in 1..CONFIG_TRIES + 1 {
+    call(function_id, payload) with { timeout: CONFIG_WITHIN, namespace: "default" } ?> {
+      Ok(v) => { return v }
+      Err(e) => {
+        if e.code == "function_not_found" || e.code == "NOT_FOUND" || e.code == "SCHEMA_INVALID" { throw NoSettings { code: e.code, why: "remote error (${e.code}): ${e.message}" } }
+        last = "remote error (${e.code}): ${e.message}"
+        if i < CONFIG_TRIES { sleep(250 * i) }
+      }
+    }
+  }
+  throw NoSettings { code: "", why: "${function_id} failed after ${CONFIG_TRIES} attempts: ${last}" }
+}
+/// None when there is no entry, or nothing in it. An entry that holds a null does not fit its schema and is refused as
+/// such, so the raw one is looked at then: only a null counts as nothing.
+fn stored(): Json? throws SettingsError {
+  const answer_ = ask_settings("configuration::get", { id: entry_id() }) ?> {
+    Ok(v) => v
+    Err(NoSettings { code: "NOT_FOUND", why: _ }) => { return None }
+    Err(NoSettings { code: "SCHEMA_INVALID", why }) => {
+      const raw = ask_settings("configuration::get", { id: entry_id(), raw: true })?
+      if raw.get("value") == Some(null) { return None }
+      throw NoSettings { code: "SCHEMA_INVALID", why }
+    }
+    Err(e) => throw e
+  }
+  return answer_.get("value").filter(v => v != null)
+}
+fn put_settings(value: Json) throws SettingsError { ask_settings("configuration::set", { id: entry_id(), value })? }
+/// Makes the entry if there is none. What is stored stays. An engine from before `ensure` has no way to do both at once.
+fn ensure_entry(entry: Json) throws SettingsError {
+  ask_settings("configuration::ensure", entry) ?> {
+    Ok(_) => { return }
+    Err(NoSettings { code: "function_not_found", why: _ }) => log.warn("engine lacks configuration::ensure; using non-atomic legacy initialization; upgrade to >=0.24.1 for concurrent-write safety", { id: entry.get("id") })
+    Err(e) => throw e
+  }
+  const old = ask_settings("configuration::get", { id: entry.get("id"), raw: true }) ?> {
+    Ok(v) => v.get("value") ?> { Some(v) => v, None => throw NoSettings { code: "", why: "configuration::get returned no `value` field" } }
+    Err(NoSettings { code: "NOT_FOUND", why: _ }) => null
+    Err(e) => throw e
+  }
+  ask_settings("configuration::register", if old == null { entry } else { entry.without("initial_value") })?
+}
+fn without(v: Json, key: String): Json {
+  let all = v ?> { Object(all) => all, _ => { return v } }
+  all.delete(key)
+  return all
+}
+
+fn first_value(port: Int, data_dir: String): Json = {
+  http_port: port,
+  data_dir,
+  traces: {
+    views: [{ id: "view-sessions", name: "sessions", groupBy: "iii.session.id", hiddenFunctions: [], label: { mode: "attribute", attribute: "iii.tag.message" }, filters: {} }],
+    activeViewId: "view-sessions",
+    followTurns: true,
+    spanFilters: { hiddenGroups: ["harness::send"], hiddenWorkers: ["context-manager", "session-manager"] },
+  },
+  tabs: { limit: 10 },
+  injectableUi: { disabledWorkers: [] },
+}
+fn register_entry(port: Int, data_dir: String) throws SettingsError {
+  const old = stored() ?> { Ok(v) => v, Err(e) => throw NoSettings { code: e.code, why: "console configuration lookup failed: ${e.message}" } }
+  ensure_entry({ id: entry_id(), name: "ADE", description: "Server, layout and trace settings for the ADE.", schema: entry_schema(), metadata: { ui_form: ENTRY }, initial_value: first_value(port, data_dir) })?
+  // Entries of older versions have preferences and no port. The form should show the real one.
+  old ?> {
+    Some(Object(all)) if !all.has("http_port") => {
+      const more: Json = { http_port: port }
+      put_settings(more.over(all))?
+      log.info("backfilled http_port in existing console configuration", { id: entry_id(), http_port: port })
+    }
+    _ => {}
+  }
+}
+
+// ── how dates look, for all browsers. Each choice is an entry of its own, so two of them never undo each other.
+
+fn choice(id: String, name: String, choices: String[]): Json = {
+  id, name, description: "Display preference for all browsers on this engine. Set in General settings.", initial_value: "system",
+  metadata: { iii_console: "date-time" }, schema: { type: "string", enum: choices, default: "system" },
+}
+fn register_dates() throws SettingsError {
+  const all = ask_settings("configuration::list", {})?.get("configurations") ?> { Some(List(all)) => all, _ => throw NoSettings { code: "", why: "missing configuration list" } }
+  for c in [choice("console-date-format", "Date format", ["system", "dmy-dot", "dmy", "mdy", "ymd"]), choice("console-clock-format", "Time format", ["system", "12h", "24h"])] {
+    const id = c.get("id")
+    // Another worker may have an entry of this name, and `ensure` would replace its schema.
+    const taken = all.any(e => e.get("id") == id && e.get("metadata").then(m => m.get("iii_console")) != Some("date-time"))
+    if taken || id == Some(entry_id()) { log.warn("format preference unavailable: configuration id already in use", { id }); continue }
+    ensure_entry(c)?
+  }
+}
+
+// ── what the entry says
+
+fn port_in(v: Json, name: String): Int? throws SettingsError {
+  const p = v.get(name)?
+  p.int().filter(n => n >= 0 && n <= 65535) ?> { Some(n) => { return Some(n) }, None => throw Unfit { why: "stored `console.${name}` must be an integer from 0 to 65535" } }
+}
+fn running_in(entry: Json?, port: Int, data_dir: String): Running throws SettingsError {
+  const v = entry.or({})
+  const host = v.get("http_host").filter(h => h != null) ?> {
+    Some(Text(h)) => if is_address(h.trim().lower()) { Some(h.trim()) } else { throw Unfit { why: "stored `console.http_host` ${quoted(h)} is not an IP address; use 0.0.0.0, 127.0.0.1 or an interface address" } }
+    Some(_) => throw Unfit { why: "stored `console.http_host` must be an IP address string" }
+    None => None
+  }
+  const dir = v.get("data_dir").filter(d => d != null) ?> {
+    Some(Text(d)) if d.trim() != "" => d.trim()
+    Some(_) => throw Unfit { why: "stored `console.data_dir` must be a non-empty path" }
+    None => data_dir
+  }
+  const up_to = if v.get("http_port_up_to") == Some(null) { None } else { port_in(v, "http_port_up_to")? }
+  return { port: port_in(v, "http_port")?.or(port), host, data_dir: dir, up_to, origins: origins_in(v), off: v.get("injectableUi").then(u => u.get("disabledWorkers")).or([]).items().map(w => w.string()).compact() }
+}
+/// A bad one is left out. Refusing all of the entry for it would take the port along.
+fn origins_in(v: Json): String[]? = v.get("allowed_origins").filter(o => o != null)? ?> {
+  List(all) => Some(all.map(o => o.string() ?> {
+    Some(s) => normal_origin(s) ?> { Ok(o) => Some(o), Err(e) => { log.warn("skipping a stored `console.allowed_origins` entry", { error: e.message }); None } }
+    None => { log.warn("skipping a stored `console.allowed_origins` entry", { error: "allowed_origins entry is not a string" }); None }
+  }).compact())
+  _ => { log.warn("stored `console.allowed_origins` is not a list; ignoring it"); None }
+}
+
+/// Older versions kept the tabs in this entry. They move to their file once, unless that is there already.
+fn move_old_layout() throws SettingsError | StoreError {
+  const entry = stored()? ?> { Some(e) => e, None => { return } }
+  const old = entry.get("workspace") ?> { Some(w) => w, None => { return } }
+  const imported = old ?> { Object(_) => !Data.at(WORKSPACE_FILE).exists(), _ => false }
+  if imported {
+    using t = store_turn() then t.give()
+    save_document(old)?
+  }
+  put_settings(entry.without("workspace"))?
+  log.info("moved the legacy workspace layout out of the console configuration entry", { id: entry_id(), path: Data.at(WORKSPACE_FILE).path, imported })
+}
+
+test "what an entry says" {
+  const r = running_in(Some({ http_port: 4000, http_host: " 0.0.0.0 ", allowed_origins: ["https://A.example/", 3, "x"], injectableUi: { disabledWorkers: ["a", 1] } }), 3113, "data/ade")?
+  expect r == { port: 4000, host: Some("0.0.0.0"), data_dir: "data/ade", up_to: None, origins: Some(["https://a.example"]), off: ["a"] }
+  expect running_in(None, 3113, "d")? == { port: 3113, host: None, data_dir: "d", up_to: None, origins: None, off: [] }
+  const wrong: Json[] = [{ http_port: 70000 }, { http_port: "1" }, { http_port: null }, { http_host: "here" }, { http_host: 1 }, { data_dir: " " }, { http_port_up_to: -1 }]
+  for w in wrong { expect running_in(Some(w), 1, "d") throws Unfit }
+}

@@ -677,6 +677,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "memory-consolidate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "memory-consolidate:Iii_config",
           "place": {

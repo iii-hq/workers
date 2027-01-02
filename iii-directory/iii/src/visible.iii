@@ -1,0 +1,141 @@
+// Which skills there are. A folder of a worker in the local root stands in front of the one with the same name in the
+// global root, as a whole. After them come the skills of other programs, which this worker only reads.
+
+type Skill = { id: String, file: File }
+type SkillFront = { title: String?, name: String?, type_: String?, function_id: String?, description: String?, hidden: Bool }
+
+/// The engine is no worker, and its skill always shows.
+const ENGINE = "iii"
+/// A kit leaves this in the copies that it makes for other programs.
+const KIT_MARK = ".iii-kit.json"
+
+/// Every skill of a folder, in the order of the ids.
+fn skills_in(root: File): Skill[] {
+  let out: Map<String, Skill> = map()
+  for f in markdown_in(root) {
+    const id = id_of(f.rel)
+    if class_of(f.rel) == Some(Skill) && id_problem(id) == None && !out.has(id) { out.set(id, Skill { id, file: f.file }) }
+  }
+  return out.values().sorted_by(s => s.id)
+}
+/// The skills of other programs: only `<name>/SKILL.md`, and none of what lies beside it.
+fn foreign_skills(root: File): Skill[] =
+  listed(root).filter(d => is_folder(d) && is_file(d.at("SKILL.md")) && !is_file(d.at(KIT_MARK))).map(d => Skill { id: "${d.name()}/index", file: d.at("SKILL.md") }).filter(s => id_problem(s.id) == None).sorted_by(s => s.id)
+
+/// Global and local together. The skills of a kit are under `<author>/<kit>`, so only that much of them is replaced.
+fn merged_skills(kits: String[]): Skill[] {
+  const global = skills_root()
+  const local = local_root()
+  const kit_folders = kits.map(k => global.at(k))
+  const authors = kits.map(k => top_of(k))
+  let names: String[] = []
+  let replaced: String[] = []
+  for top in folder_names(local) {
+    const dir = local.at(top)
+    if authors.contains(top) {
+      for k in kits { if top_of(k) == top && is_folder(local.at(k)) && !kit_folders.any(d => is_in(local.at(k), d)) { replaced.push(k) } }
+    } else if !kit_folders.any(d => is_in(dir, d) || is_in(d, dir)) { names.push(top) }
+  }
+  const from_global = skills_in(global).filter(s => !names.contains(top_of(s.id)) && !replaced.any(k => s.id.starts_with("${k}/")))
+  // The folder of a kit can lie in the local root, and is the kit itself then.
+  const from_local = skills_in(local).filter(s => !kit_folders.any(d => is_in(s.file, d)))
+  return from_global.concat(from_local).key_by(s => s.id).values().sorted_by(s => s.id)
+}
+/// Whether a skill belongs to what is installed here.
+fn belongs(id: String, workers: String[], foreign: String[], kits: String[]): Bool {
+  const top = top_of(id)
+  return !id.contains("/") || top == "directory" || top == ENGINE || workers.contains(top) || foreign.contains(top) || kits.any(k => id.starts_with("${k}/"))
+}
+
+/// What every reader sees.
+fn visible_skills(): Skill[] {
+  const kits = kit_names()
+  const roots = foreign_roots().map(r => foreign_skills(r))
+  const all = merged_skills(kits)
+  const foreign = roots.flat().map(s => top_of(s.id))
+  const shown = if config.filter_unregistered {
+    known_workers() ?> { Some(w) => all.filter(s => belongs(s.id, w, foreign, kits)), None => all }
+  } else { all }
+  let taken = folder_names(local_root()).concat(folder_names(skills_root()))
+  let out = shown
+  for root in roots {
+    const own = root.filter(s => !taken.contains(top_of(s.id)))
+    out = out.concat(own)
+    taken = taken.concat(own.map(s => top_of(s.id)))
+  }
+  return out.sorted_by(s => s.id)
+}
+
+/// The skill with this id, or the overview of the worker with this name.
+fn find_skill(all: Skill[], id: String): Skill? = all.find(s => s.id == id) ?> { Some(s) => Some(s), None => all.find(s => s.id == "${id}/index") }
+/// An overview goes by the name of its worker, unless another skill has that name.
+fn shown_id(id: String, all: String[]): String {
+  if !id.ends_with("/index") { return id }
+  const bare = id.slice(0, id.len() - 6)
+  return if all.contains(bare) { id } else { bare }
+}
+/// What an id can also be written as: with `iii://` before it, and as the path of its file.
+fn id_from(raw: String): String throws DirectoryError {
+  const t = raw.trim()
+  if t == "" { throw refused("id must be non-empty") }
+  if !t.starts_with("iii://") && t.contains("://") { throw refused("Invalid id (must be a bare skill path, a path ending in .md, or an iii:// URI): ${t}") }
+  const id = id_of(if t.starts_with("iii://") { t.slice(6, t.len()) } else { t })
+  if id.contains("::") {
+    throw invalid("D112", "${quoted(id)} looks like a FUNCTION id (worker::name), not a skill id. Skill ids use '/' (e.g. \"database/index\"). To CALL that function pass the id to agent_call; to READ its skill doc, look up the skill id.", SKILL_NEXT)
+  }
+  no_problem(id_problem(id))
+  return id
+}
+
+/// Front matter that can not be read counts as none.
+fn skill_front(p: Parts): SkillFront {
+  const none = SkillFront { title: None, name: None, type_: None, function_id: None, description: None, hidden: false }
+  const all = p.front ?> { Some(f) => yaml_in(f) ?> { Ok(v) => v, Err(_) => { return none } }, None => { return none } }
+  if !type_fits(all) { return none }
+  return SkillFront { title: text_at(all, "title"), name: text_at(all, "name"), type_: text_at(all, "type"), function_id: text_at(all, "function_id"), description: text_at(all, "description"), hidden: all.get("disable-model-invocation") == Some(true) }
+}
+fn text_at(all: Json, key: String): String? = all.get(key).then(v => v.string())
+fn type_fits(all: Json): Bool {
+  const texts = ["title", "name", "type", "function_id", "description"].all(k => all.get(k) ?> { None => true, Some(Null) => true, Some(Text(_)) => true, _ => false })
+  const flag = all.get("disable-model-invocation") ?> { None => true, Some(Bool(_)) => true, _ => false }
+  return texts && flag && (all ?> { Object(_) => true, _ => false })
+}
+fn filled(s: String?): String? = s.map(t => t.trim()).filter(t => t != "")
+fn title_of(front: SkillFront, body: String, id: String): String {
+  const heading = body.lines().map(l => l.trim_start()).find(l => l.starts_with("# ")).map(l => l.slice(2, l.len()))
+  return [filled(front.title), filled(front.name), filled(heading)].compact().first().or(id)
+}
+/// The first paragraph that is no heading and no quote.
+fn first_paragraph(body: String): String {
+  let out: String[] = []
+  for line in body.lines().map(l => l.trim()) {
+    if line != "" && !line.starts_with("#") && !line.starts_with(">") { out.push(line) } else if !out.is_empty() { break }
+  }
+  return out.join(" ")
+}
+
+test "ids in every form" {
+  expect id_from(" iii://resend/SKILLS.md ") == "resend/index" && id_from("a/b.md") == "a/b" && id_from("SKILL.md") == "index"
+  expect id_from("https://a.b/c") throws Refused
+  expect id_from("database::execute") throws Refused
+  expect id_from("") throws Refused
+  expect shown_id("a/index", ["a/index"]) == "a" && shown_id("a/index", ["a", "a/index"]) == "a/index" && shown_id("index", ["index"]) == "index"
+}
+test "the title and the first paragraph" {
+  const body = "> Function id: x\n# One\n\nFirst line\nsecond.\n\nOther"
+  const front = skill_front(Parts { front: Some("name: N\ntype: index\ndisable-model-invocation: true"), body })
+  expect title_of(front, body, "id") == "N" && front.hidden && front.type_ == Some("index")
+  expect title_of(skill_front(Parts { front: Some("name: [1]"), body }), body, "id") == "One"
+  expect first_paragraph(body) == "First line second." && first_paragraph("# a\n") == ""
+}
+test "which skills show" {
+  expect belongs("index", [], [], []) && belongs("directory/x", [], [], []) && belongs("iii/x", [], [], []) && belongs("shell/x", ["shell"], [], [])
+  expect !belongs("gone/x", ["shell"], ["mine"], ["acme/kit"]) && belongs("mine/index", [], ["mine"], []) && belongs("acme/kit/a", [], [], ["acme/kit"]) && !belongs("acme/other/a", [], [], ["acme/kit"])
+}
+test "a local folder stands in front of a global one" {
+  for p in ["a/index.md", "b/index.md", "b/more.md", "x/y/SKILL.md"] { put(Skills.at(p), "global") }
+  put(LocalSkills.at("b/SKILL.md"), "local")
+  const all = merged_skills(["x/y"])
+  expect all.map(s => s.id) == ["a/index", "b/index", "x/y/index"]
+  expect all[1].file.read_text() == "local"
+}

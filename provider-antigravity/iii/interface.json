@@ -538,6 +538,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "provider-antigravity:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "provider-antigravity:Iii_config",
           "place": {

@@ -1,0 +1,109 @@
+// The lines that `opencode run --format json` writes, and what an observer of `opencode::on-agent-event` sees of them:
+//   text         an answer that is whole
+//   tool_use     the start and the end of a function
+//   step_finish  tokens and costs, which the end of the turn tells
+
+type Usage = { input_tokens: Float, output_tokens: Float, cache_read_tokens: Float?, cache_write_tokens: Float?, reasoning_tokens: Float? }
+
+/// A turn as far as its events went.
+type Turned = {
+  opencode_session_id: String?,
+  texts: Json[],
+  function_results: Json[],
+  usage: Usage?,
+  cost: Float,
+  result: String,
+  stop_reason: String,
+  is_error: Bool,
+  model: String,
+}
+fn new_turn(model: String, opencode_session_id: String?): Turned = { opencode_session_id, texts: [], function_results: [], usage: None, cost: 0.0, result: "", stop_reason: "end", is_error: false, model }
+
+/// One event further: the frames to tell, in their order.
+fn step(mut t: Turned, e: Json): Json[] {
+  if t.opencode_session_id == None { t.opencode_session_id = word(e, "sessionID") }
+  const part = e.get("part").or(null)
+  return e.get("type").or(null) ?> {
+    Text("text") => said(mut t, part)
+    Text("tool_use") => did(mut t, part)
+    Text("step_finish") => {
+      t.usage = Some(add_usage(t.usage, part.get("tokens").or(null)))
+      t.cost += number(part, "cost")
+      []
+    }
+    _ => []
+  }
+}
+fn said(mut t: Turned, part: Json): Json[] {
+  const text = part.get("text").then(x => x.string()).or("")
+  if text == "" { return [] }
+  const block: Json = { type: "text", text }
+  t.result = text
+  t.texts.push(block)
+  return [{ type: "message_complete", message: assistant_message([block], t.model, t.usage, "end") }]
+}
+fn did(mut t: Turned, part: Json): Json[] {
+  const call_id = word(part, "callID").or_else(() => uuid())
+  const function_id = function_of(word(part, "tool").or("unknown"))
+  const state = part.get("state").or(null)
+  const details: Json = state.get("metadata").filter(m => m != null).or({})
+  const content = output_content(state.get("output").or(null))
+  const is_error = state.get("status") == Some("error") || number(details, "exit") != 0.0
+  t.function_results.push({ role: "function_result", function_call_id: call_id, function_id, content, details: null, is_error, timestamp: now() })
+  return [
+    { type: "function_execution_start", function_call_id: call_id, function_id, args: state.get("input").filter(i => i != null).or({}) },
+    { type: "function_execution_end", function_call_id: call_id, function_id, result: { content, details }, is_error, duration_ms: 0 },
+  ]
+}
+
+fn assistant_message(content: Json, model: String, usage: Usage?, stop_reason: String): Json = { role: "assistant", content, stop_reason, error_message: null, usage: Some(usage), model, provider: AGENT, timestamp: now() }
+/// `mcp__github__create_issue` is `github::create_issue`; what OpenCode has itself is `opencode::bash`.
+fn function_of(tool: String): String = if tool.starts_with("mcp__") { tool.slice(5, tool.len()).replace("__", "::") } else { "opencode::${tool}" }
+fn output_content(output: Json): Json = output ?> {
+  Null => []
+  Text(s) => [{ type: "text", text: s }]
+  other => [{ type: "text", text: other.text() }]
+}
+fn add_usage(before: Usage?, tokens: Json): Usage {
+  const b = before.or({ input_tokens: 0.0, output_tokens: 0.0, cache_read_tokens: Some(0.0), cache_write_tokens: Some(0.0), reasoning_tokens: Some(0.0) })
+  const cache = tokens.get("cache").or(null)
+  return {
+    input_tokens: b.input_tokens + number(tokens, "input"),
+    output_tokens: b.output_tokens + number(tokens, "output"),
+    cache_read_tokens: Some(b.cache_read_tokens.or(0.0) + number(cache, "read")),
+    cache_write_tokens: Some(b.cache_write_tokens.or(0.0) + number(cache, "write")),
+    reasoning_tokens: Some(b.reasoning_tokens.or(0.0) + number(tokens, "reasoning")),
+  }
+}
+fn number(j: Json, field: String): Float = j.get(field).then(n => n.read<Float>()).or(0.0)
+fn word(j: Json, field: String): String? = j.get(field).or(null) ?> { Null => None, Text("") => None, Text(s) => Some(s), other => Some(other.text()) }
+
+fn played(events: Json[]): { turn: Turned, frames: Json[] } {
+  let turn = new_turn("m", None)
+  let frames: Json[] = []
+  for e in events { frames = frames.concat(step(mut turn, e)) }
+  return { turn, frames }
+}
+test "the names of functions" {
+  expect function_of("mcp__github__create_issue") == "github::create_issue" && function_of("bash") == "opencode::bash"
+}
+test "a whole turn" {
+  const finish: Json = { type: "step_finish", part: { tokens: { input: 5, output: 2, reasoning: 1, cache: { read: 3, write: 4 } }, cost: 0.25 } }
+  const { turn: t, frames } = played([
+    { type: "step_start", sessionID: "ses_1", part: {} },
+    { type: "tool_use", sessionID: "ses_2", part: { tool: "bash", callID: "c1", state: { status: "completed", input: { command: "ls" }, output: "files", metadata: { exit: 2 } } } },
+    finish,
+    { type: "text", part: { text: "" } },
+    { type: "text", part: { text: "done" } },
+    finish,
+  ])
+  expect t.opencode_session_id == Some("ses_1") && t.result == "done" && t.cost == 0.5 && t.texts.len() == 1
+  expect frames.len() == 3 && frames[0] == { type: "function_execution_start", function_call_id: "c1", function_id: "opencode::bash", args: { command: "ls" } }
+  expect frames[1] == { type: "function_execution_end", function_call_id: "c1", function_id: "opencode::bash", result: { content: [{ type: "text", text: "files" }], details: { exit: 2 } }, is_error: true, duration_ms: 0 }
+  expect frames[2].get("message")?.get("usage")?.get("input_tokens") == Some(5)
+  const usage: Json = t.usage
+  expect usage.text() == "{\"input_tokens\":10,\"output_tokens\":4,\"cache_read_tokens\":6,\"cache_write_tokens\":8,\"reasoning_tokens\":2}"
+}
+test "what a function gives" {
+  expect output_content(null) == [] && output_content({ a: 1 }) == [{ type: "text", text: "{\"a\":1}" }]
+}

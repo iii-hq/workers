@@ -1,0 +1,383 @@
+// What a turn may call, and which calls a reply makes.
+
+const AGENT_CALL = "agent_call"
+/// The name that transcripts from before 0.26 give it.
+const STORED_AGENT_CALL = "agent_trigger"
+const SUBMIT_RESULT = "submit_result"
+fn is_agent_call(name: String): Bool = name == AGENT_CALL || name == STORED_AGENT_CALL
+/// Tools of their own in every mode: their arguments are never those of `agent_call`.
+const OWN_TOOLS = ["harness::set-description", "harness::todo", "harness::side-chat::source::search", "harness::side-chat::source::read"]
+/// What a sub-agent loses unless it was spawned as an orchestrator. `harness::observe` is not among them: a sub-agent must be able to
+/// wait for its own work. That it can't have another function called that way is refused where it observes.
+const CONTROL_PLANE_DENY = ["harness::spawn", "harness::send", "harness::unobserve", "engine::observers::*"]
+/// What a sub-agent keeps when it may call anything: it must look up a contract before its first call.
+const CHILD_DISCOVERY_ALLOW = ["engine::functions::list", "engine::functions::info"]
+/// Without it a turn has no list of skills.
+const CHILD_SKILLS_ALLOW = ["directory::skills::get"]
+
+// ── the names of one function
+
+const DEFAULT_SANDBOX_ADAPTER = "sandbox-libkrun"
+/// Every adapter that the engine's sandbox router ever named. None is forgotten: after a restart with another one, the old may still be there.
+resource SandboxAdapters = memory<Bool>() aside
+fn learn_sandbox_adapter(adapter: String?) { adapter ?> { Some(a) => { SandboxAdapters.set(a, true) }, None => {} } }
+/// An operation of a sandbox answers as `sandbox::<op>` and as `<adapter>::<op>`. Which adapter the router has is not known here, so all of them count.
+fn sandbox_aliases(id: String): String[] {
+  if !id.contains("::") { return [] }
+  const prefix = id.before("::")
+  const op = id.after("::")
+  if prefix == "sandbox" { return [DEFAULT_SANDBOX_ADAPTER].concat(SandboxAdapters.keys()).map(a => "${a}::${op}") }
+  return if prefix == DEFAULT_SANDBOX_ADAPTER || SandboxAdapters.get(prefix) != None { ["sandbox::${op}"] } else { [] }
+}
+/// How a call in another namespace was written before machines were namespaces.
+fn old_spellings(namespace: String, id: String): String[] {
+  if namespace == resolve_namespace(id) { return [] }
+  const old = "${namespace}::${id}"
+  return if namespace == "hub" { [old] } else { [old, "peer::${old}"] }
+}
+
+// ── patterns
+
+/// `laptop/shell::*` holds only in `laptop`. An id with a `/` in it, as `api::get/x`, is none of these.
+type SpacedPattern = { namespace: String?, id: String }
+fn split_pattern(pattern: String): SpacedPattern {
+  const namespace = pattern.before("/")
+  return if !pattern.contains("/") || namespace == "" || namespace.contains(":") { { id: pattern } } else { { namespace: Some(namespace), id: pattern.after("/") } }
+}
+/// `plain`: the pattern without its namespace, as it was written.
+type Glob = { namespace: String?, glob: Pattern }
+type CompiledPolicy = { allow: Glob[], ask: Glob[], ask_each: Glob[], deny: Glob[] }
+/// A glob as a regular expression: `*` and `?`, sets in brackets, `{a,b}`, and `\` before a sign that is meant as it is. None when it can't be read.
+fn glob_pattern(glob: String): Pattern? {
+  let out = ""
+  let depth = 0
+  let in_set = false
+  let plain_ = false
+  let first = false
+  for c in glob.chars() {
+    if plain_ {
+      out = "${out}${as_it_is(c)}"
+      plain_ = false
+    } else if in_set {
+      out = "${out}${if (c == "!" || c == "^") && first && out.ends_with("[") { "^" } else if c.matches(r"[\\\[\]&~^]") && !(c == "]" && !first) { "\\${c}" } else { c }}"
+      in_set = c != "]" || first
+      first = first && (c == "!" || c == "^")
+    } else {
+      c ?> {
+        "\\" => { plain_ = true }
+        "*" => { out = "${out}.*" }
+        "?" => { out = "${out}." }
+        "[" => {
+          out = "${out}["
+          in_set = true
+          first = true
+        }
+        "{" => {
+          out = "${out}(?:"
+          depth += 1
+        }
+        "}" => {
+          if depth == 0 { return None }
+          out = "${out})"
+          depth -= 1
+        }
+        "," if depth > 0 => { out = "${out}|" }
+        _ => { out = "${out}${as_it_is(c)}" }
+      }
+    }
+  }
+  if in_set || plain_ || depth > 0 { return None }
+  return "^(?s:${out})\\z".pattern()
+}
+fn as_it_is(c: String): String = if c.matches(r"[!-/:-@\[-`{-~]") { "\\${c}" } else { c }
+/// None when one of them can't be read: such a policy lets nothing run.
+fn compiled_globs(patterns: String[]): Glob[]? {
+  const all = patterns.map(p => compiled_glob(p))
+  return if all.contains(None) { None } else { Some(all.compact()) }
+}
+fn compiled_glob(pattern: String): Glob? {
+  const p = split_pattern(pattern)
+  const wrong = if pattern.starts_with("/") || p.namespace.map(n => n.matches(r"[*?\[{]")).or(false) {
+    "the namespace must be a plain one; a pattern without one already holds in all of them"
+  } else if p.namespace != None && (p.id == "" || p.id.starts_with("/")) {
+    "a function id must follow the namespace"
+  } else if p.id.starts_with("hub::") || p.id.starts_with("peer::") {
+    "a function of the mesh keeps its id and is in the namespace of its machine: write `<namespace>/<function id>`, as `laptop/shell::exec` for `peer::laptop::shell::exec`, and one rule for each machine, as `laptop/*`, for `peer::*`"
+  } else { "" }
+  const glob = if wrong == "" { glob_pattern(p.id) } else { None }
+  if glob.is_none() { log.warn("rejecting policy: a pattern can not be used", { pattern, why: if wrong == "" { "invalid function glob" } else { wrong } }) }
+  return glob.map(g => Glob { namespace: p.namespace, glob: g })
+}
+fn hits(globs: Glob[], namespace: String, id: String): Bool = globs.any(g => (g.namespace == None || g.namespace == Some(namespace)) && g.glob.fits(id))
+/// Under each of its names too: for the lists that take away.
+fn takes_away(globs: Glob[], namespace: String, id: String): Bool = hits(globs, namespace, id) || sandbox_aliases(id).concat(old_spellings(namespace, id)).any(a => hits(globs, namespace, a))
+
+// ── what a policy says of a call
+
+enum Verdict {
+  Run
+  /// The person says yes first. `each`: at every call, whatever they always allowed.
+  Ask { each: Bool }
+  Refuse
+}
+fn nothing_allowed(): CompiledPolicy = { allow: [], ask: [], ask_each: [], deny: [] }
+fn compiled_or_none(p: FunctionPolicy): CompiledPolicy? = {
+  allow: compiled_globs(p.allowed())?,
+  ask: compiled_globs(p.asked())?,
+  ask_each: compiled_globs(p.asked_each())?,
+  deny: compiled_globs(p.denied())?,
+}
+/// For many questions about one policy. None, and one that can't be read, allow nothing.
+fn compiled(p: FunctionPolicy?): CompiledPolicy = p.then(x => compiled_or_none(x)).or(nothing_allowed())
+fn compiles(p: FunctionPolicy): Bool = compiled_or_none(p).is_some()
+fn verdict_of(c: CompiledPolicy, namespace: String, id: String): Verdict {
+  const runs = hits(c.allow, namespace, id)
+  if takes_away(c.deny, namespace, id) || !(runs || hits(c.ask, namespace, id)) { return Refuse }
+  if takes_away(c.ask_each, namespace, id) { return Ask { each: true } }
+  return if runs { Run } else { Ask { each: false } }
+}
+fn verdict(p: FunctionPolicy?, namespace: String, id: String): Verdict = verdict_of(compiled(p), namespace, id)
+/// Whether a call runs with nobody asked.
+fn allows_in(c: CompiledPolicy, namespace: String, id: String): Bool = verdict_of(c, namespace, id) == Run
+fn allows(c: CompiledPolicy, id: String): Bool = allows_in(c, resolve_namespace(id), id)
+/// Whether the agent may make the call, even if the person has to say yes to it: what it is shown.
+fn offers_in(c: CompiledPolicy, namespace: String, id: String): Bool = verdict_of(c, namespace, id) != Refuse
+fn offers(c: CompiledPolicy, id: String): Bool = offers_in(c, resolve_namespace(id), id)
+/// The same, of a policy as it is stored.
+fn policy_allows(p: FunctionPolicy?, id: String): Bool = allows(compiled(p), id)
+fn policy_allows_in(p: FunctionPolicy?, namespace: String, id: String): Bool = allows_in(compiled(p), namespace, id)
+fn policy_offers(p: FunctionPolicy?, id: String): Bool = offers(compiled(p), id)
+/// Whether the turn has one of the harness's own tools: it may call something, and nothing denies the tool. The other lists don't count.
+fn permits_own(p: FunctionPolicy?, id: String): Bool {
+  const c = compiled(p)
+  return !(c.allow.is_empty() && c.ask.is_empty()) && !takes_away(c.deny, resolve_namespace(id), id)
+}
+/// Whether a session was spawned for a job and does not spawn itself. Both count: an orchestrator has a parent too, and a policy that never names `harness::spawn` makes nobody a sub-agent.
+fn is_leaf(p: FunctionPolicy?, has_parent: Bool): Bool = has_parent && !policy_offers(p, "harness::spawn")
+/// Only these functions of `allow` and `ask`, each in the namespaces that its globs name. The lists that take away stay.
+fn restricted(p: FunctionPolicy, ids: String[]): FunctionPolicy {
+  const c = compiled(Some(p))
+  return { ..p, allow: Some(named_ids(c.allow, ids)), ask: p.ask.map(a => named_ids(c.ask, ids)) }
+}
+fn named_ids(globs: Glob[], ids: String[]): String[] = ids.flat_map(id => globs.filter(g => g.glob.fits(id)).map(g => g.namespace.map(n => "${n}/${id}").or(id)))
+
+// ── one policy within another
+
+/// Whether one of `wide` has all that `narrow` has. It says no when it is not plain to see.
+fn glob_covered(narrow: String, wide: String[]): Bool {
+  const n = split_pattern(narrow)
+  return wide.any(w => {
+    const p = split_pattern(w)
+    (p.namespace == None || p.namespace == n.namespace) && (p.id == n.id || p.id == "*" || p.id.ends_with("::*") && n.id.starts_with(p.id.slice(0, p.id.len() - 1)))
+  })
+}
+/// The globs of each side that the other covers.
+fn in_both(a: String[], b: String[]): String[] = with_missing(a.filter(g => glob_covered(g, b)), b.filter(g => glob_covered(g, a)))
+fn with_missing(globs: String[], more: String[]): String[] {
+  let all = globs
+  for g in more { if !all.contains(g) { all.push(g) } }
+  return all
+}
+/// `p` within `ceiling`: what one side runs and the other asks for is asked for, and what either takes away is taken away. It never
+/// grants, and doing it twice changes nothing. One that can't be read stays as it is: it lets nothing run.
+fn clamped(p: FunctionPolicy?, ceiling: FunctionPolicy): FunctionPolicy? = p ?> {
+  Some(own) if compiles(own) => {
+    const allow = in_both(own.allowed(), ceiling.allowed())
+    const ask = with_missing(in_both(own.asked(), ceiling.reach()), in_both(own.allowed(), ceiling.asked())).filter(g => !glob_covered(g, allow))
+    Some({
+      ..own, allow: Some(allow), ask: if own.asks() || ceiling.asks() { Some(ask) } else { own.ask },
+      ask_each: some_of(with_missing(own.asked_each(), ceiling.asked_each())), deny: Some(with_missing(own.denied(), ceiling.denied())),
+      allowed_effects: both_effects(own.allowed_effects, ceiling.allowed_effects),
+    })
+  }
+  other => other
+}
+/// Within what the session's turn before could call. One that could call nothing leaves nothing.
+fn kept_within(p: FunctionPolicy?, prior: FunctionPolicy?): FunctionPolicy? = prior.filter(x => compiles(x)) ?> { Some(x) => clamped(p, x), None => None }
+/// What a sub-agent may call: of what was asked for, only what its parent may. Without a wish, what the parent may.
+fn subset_policy(parent: FunctionPolicy?, wish: FunctionPolicy?): FunctionPolicy? {
+  const over = parent?
+  if over.asks() || wish.map(w => w.asks()).or(false) {
+    let child = wish.or(over)
+    if child.reach().is_empty() { child = { ..child, allow: over.allow, ask: if over.ask != None { over.ask } else { child.ask } } }
+    return kept_within(Some({ ..child, unheld: None }), Some(over))
+  }
+  const asked_for = wish.map(w => w.allowed()).or([])
+  return Some({
+    allow: if asked_for.is_empty() { Some(over.allowed()) } else { Some(asked_for.filter(g => glob_covered(g, over.allowed()))) },
+    deny: Some(over.denied().concat(wish.map(w => w.denied()).or([]))),
+    expose: Some(wish.map(w => w.exposed()).or(over.exposed())),
+    allowed_effects: both_effects(over.allowed_effects, wish.then(w => w.allowed_effects)),
+  })
+}
+
+// ── the tools for calls
+
+/// What the one function for calls is shown to the model as. `language`: the one that `description` is written in.
+fn agent_call_schema(language: ResponseLanguage?): AgentFunction = {
+  name: AGENT_CALL,
+  description: "Call any allowed iii function by id. Discover task-capability IDs with directory::search_functions (its `capabilities` entries always in English); when `<discovery_assist>` is present, follow it. Fall back to engine::functions::list only when directory::search_functions is unavailable. Fixed-prefix inventory checks for a documented surface or after an install still apply. Before first use, get selected contracts with engine::functions::info. Ordinary calls in one assistant response execute sequentially in content order. For independent same-function work, use that function's supported bulk input.",
+  parameters: {
+    type: "object",
+    properties: {
+      function: { type: "string", description: "Target iii function id." },
+      namespace: { type: "string", description: "Engine namespace to call the function in. Omit it to call in your own namespace." },
+      description: { type: "string", minLength: 1, maxLength: 120, description: description_field_text(language) },
+      payload: { type: "object", description: "Arguments for the target function." },
+    },
+    required: ["function", "description"],
+  },
+  execution_mode: Some("sequential"),
+}
+const UNPINNED_LANGUAGE = "in the response language named in the session context (else the language of the user's own prose); never inferred from names, paths or locale"
+fn description_field_text(language: ResponseLanguage?): String =
+  "Short user-facing description of the action, ${language.map(l => "written in ${l.name}").or(UNPINNED_LANGUAGE)}. Describe the work, not the function id."
+/// For an output contract that the provider can't hold the model to. Its arguments are the result.
+fn submit_result_schema(output: Json?): AgentFunction = {
+  name: SUBMIT_RESULT,
+  description: "Submit the final result for this turn. Call this exactly once when the job is done; its arguments are the turn's deliverable.",
+  parameters: output.or({ type: "object" }),
+  execution_mode: Some("sequential"),
+}
+
+// ── the calls of a reply
+
+/// `submits`: this is `submit_result`, which the harness takes itself. `namespace`: only what `agent_call` named; for
+/// `engine::functions::info` it is in the arguments instead.
+type PlannedCall = { id: String, function_id: String, arguments: Json, submits: Bool, namespace: String? }
+/// Marks of arguments that are not run: a part that was saved, and text that is no JSON.
+const DEGRADED_MARKERS = ["_partial", "_raw", "_invalid"]
+
+fn plan_calls(m: Message, expose: ExposeMode): PlannedCall[] = m.content.map(b => b ?> {
+  FunctionCall { id, function_id, arguments } => Some(plan_call(id, function_id, given(arguments), expose))
+  _ => None
+}).compact()
+fn plan_call(id: String, function_id: String, arguments: Json, expose: ExposeMode): PlannedCall {
+  if function_id == SUBMIT_RESULT { return { id, function_id, arguments, submits: true } }
+  if OWN_TOOLS.contains(function_id) || !is_agent_call(function_id) && expose == Native { return aimed(id, function_id, arguments, arguments, None) }
+  const named_ = arguments.text_at("function")
+  const namespace = if named_ == None { None } else { filled(arguments.text_at("namespace")) }
+  const payload = arguments.get("payload") ?> {
+    Some(Text(s)) => payload_in(s)
+    Some(v) => v
+    None => {
+      const own: Json = fields_of(arguments)
+      if named_ == None { own.without("function") } else { own.without("function").without("description").without("namespace") }
+    }
+  }
+  return aimed(id, named_.or(function_id), payload, arguments, namespace)
+}
+fn aimed(id: String, function_id: String, payload: Json, written_: Json, namespace: String?): PlannedCall {
+  const describes = function_id == "engine::functions::info"
+  let arguments = payload
+  if describes && namespace != None && is_object(payload) && blank_field(payload, "namespace") { arguments = arguments.and("namespace", namespace) }
+  if is_object(payload) {
+    for mark in DEGRADED_MARKERS { if payload.get(mark) == None { arguments = arguments.also(mark, written_.get(mark)) } }
+  }
+  return { id, function_id, arguments, submits: false, namespace: if describes { None } else { namespace } }
+}
+fn blank_field(j: Json, field: String): Bool = j.get(field) ?> { None | Some(Null) => true, Some(Text(s)) => s.trim() == "", _ => false }
+/// The object in a payload that came as a text. What comes after it marks it as one that is not run. A text that begins with no object stays a text, which is not run either.
+fn payload_in(s: String): Json {
+  const end = first_object_end(s) ?> { Some(n) => n, None => { return s } }
+  const value = json_in(s.slice(0, end)).filter(v => is_object(v)) ?> { Some(v) => v, None => { return s } }
+  const rest = s.slice(end, s.len())
+  const after_ = end + rest.len() - rest.replace_match(r"^[ \t\n\r]+", m => "").len()
+  if after_ >= s.len() { return value }
+  const before_ = s.slice(0, after_)
+  const around: Json = {
+    error: "unexpected data after the root value of the payload string (send payload as an object)",
+    offset: after_,
+    context: "${before_.chars().skip(before_.char_count() - 40).join("")}${s.slice(after_, s.len()).chars().take(60).join("")}",
+  }
+  return value.and("_partial", true).and("_invalid", around)
+}
+/// Where the first object of a text ends. None when it begins with something else, or never ends.
+fn first_object_end(s: String): Int? {
+  if !s.matches(r"^[ \t\n\r]*\{") { return None }
+  let depth = 0
+  for m in s.match_all("\"(?:[^\"\\\\]|\\\\(?s:.))*\"|[{}]") {
+    if m.text == "{" { depth += 1 }
+    if m.text == "}" {
+      depth -= 1
+      if depth == 0 { return Some(m.end) }
+    }
+  }
+  return None
+}
+
+/// The reply as it is kept: a call that the model made under the function's own name runs as if it came through `agent_call`, so it
+/// is written down as that, and the model sees no other way to imitate. None when nothing changes. These stay as they were written:
+/// the harness's own tools, arguments that are not run, and a call before the last thinking block, whose signature covers it.
+/// It is done once, on the whole reply, before anything reads it.
+fn recorded_calls(content: ContentBlock[], expose: ExposeMode): ContentBlock[]? {
+  if expose != AgentCall { return None }
+  let recorded: ContentBlock[] = []
+  let at = 0
+  for b in content {
+    at += 1
+    const covered = content.skip(at).any(later => is_thought(later))
+    recorded.push(if covered { b } else { as_agent_call(b) })
+  }
+  return if recorded == content { None } else { Some(recorded) }
+}
+fn as_agent_call(b: ContentBlock): ContentBlock = b ?> {
+  FunctionCall { id, function_id, arguments } => envelope_of(id, function_id, given(arguments)) ?> {
+    Some(envelope) => FunctionCall { id, function_id: AGENT_CALL, arguments: Some(Some(envelope)) }
+    None => b
+  }
+  _ => b
+}
+fn envelope_of(id: String, function_id: String, written_: Json): Json? {
+  const own = function_id == SUBMIT_RESULT || OWN_TOOLS.contains(function_id) || is_agent_call(function_id)
+  const payload = written_.get("payload")
+  if own || !is_object(written_) || written_.text_at("function") != None || is_degraded(written_) { return None }
+  if payload != None && !payload.map(p => is_object(p) || is_text(p)).or(false) { return None }
+  const c = plan_call(id, function_id, written_, AgentCall)
+  if !is_object(c.arguments) || is_degraded(c.arguments) { return None }
+  const call_: Json = { function: c.function_id }
+  const described = if payload == None { None } else { written_.get("description").filter(d => d.string().map(t => t.trim() != "").or(false)) }
+  return Some(call_.also("description", described).also("namespace", c.namespace).and("payload", c.arguments))
+}
+fn is_degraded(j: Json): Bool = DEGRADED_MARKERS.any(m => j.get(m) != None)
+
+/// The calls that were made by the name of a tool, with the function that it stands for. `names`: `[namespace, id]` for each tool whose name is not its id.
+fn with_native_names(calls: PlannedCall[], names: NativeNames): PlannedCall[] = calls.map(c => names.get(c.function_id).filter(n => !c.submits && n.len() == 2) ?> {
+  Some(n) => { ..c, function_id: n[1], namespace: Some(n[0]) }
+  None => c
+})
+
+test "deny wins, ask waits, and nothing runs by itself" {
+  const p = FunctionPolicy { allow: Some(["state::*", "laptop/shell::*"]), deny: Some(["state::delete", "sandbox::exec"]), ask: Some(["web::{fetch,post}"]), ask_each: Some(["state::s?t"]) }
+  expect verdict(Some(p), "default", "state::get") == Run && verdict(Some(p), "default", "state::delete") == Refuse
+  expect verdict(Some(p), "default", "state::set") == Ask { each: true } && verdict(Some(p), "default", "web::fetch") == Ask { each: false }
+  expect verdict(Some(p), "default", "shell::exec") == Refuse && verdict(Some(p), "laptop", "shell::exec") == Run
+  expect verdict(None, "default", "state::get") == Refuse && verdict(Some({ allow: Some(["*"]), deny: Some(["a["]) }), "default", "x") == Refuse
+  expect verdict(Some({ allow: Some(["*"]), deny: Some(["a::*"]) }), "default", "a::b\nc") == Refuse
+  expect verdict(Some({ allow: Some(["*"]), deny: Some(["sandbox::exec"]) }), "default", "sandbox-libkrun::exec") == Refuse
+  expect verdict(Some({ allow: Some(["*"]), deny: Some(["peer::laptop::x"]) }), "default", "state::get") == Refuse
+  expect verdict(Some({ allow: Some(["*"]), deny: Some(["[!b]::x"]) }), "default", "a::x") == Refuse && verdict(Some({ allow: Some(["*"]), deny: Some(["[!b]::x"]) }), "default", "b::x") == Run
+}
+test "a policy only gets narrower" {
+  const wide = FunctionPolicy { allow: Some(["*"]) }
+  const narrow = FunctionPolicy { allow: Some(["a::*"]), deny: Some(["a::x"]), ask: Some(["b::y"]) }
+  const c = clamped(Some(wide), narrow)?
+  expect c.allowed() == ["a::*"] && c.asked() == ["b::y"] && c.denied() == ["a::x"] && clamped(Some(c), narrow) == Some(c)
+  expect clamped(None, narrow) == None && kept_within(Some(wide), None) == None
+  expect subset_policy(Some({ allow: Some(["a::*"]) }), Some({ allow: Some(["a::b", "c::d"]) }))?.allowed() == ["a::b"]
+  expect subset_policy(None, Some(wide)) == None
+}
+test "a call is planned through agent_call" {
+  const c = plan_call("1", "agent_call", { function: "a::b", namespace: " n ", description: "d", payload: "{\"x\":1}" }, AgentCall)
+  expect c == PlannedCall { id: "1", function_id: "a::b", arguments: { x: 1 }, submits: false, namespace: Some("n") }
+  expect plan_call("1", "a::b", { x: 1 }, AgentCall).arguments == { x: 1 }
+  expect plan_call("1", "agent_call", { function: "engine::functions::info", namespace: "n", payload: { function_id: "x" } }, AgentCall).arguments == { function_id: "x", namespace: "n" }
+  expect plan_call("1", "agent_call", { function: "a", payload: "{\"x\":\"}\"} }" }, AgentCall).arguments.get("_partial") == Some(true)
+  expect plan_call("1", "agent_call", { function: "a", payload: "[1]" }, AgentCall).arguments == "[1]"
+}
+test "a direct call is written down as agent_call" {
+  const direct = ContentBlock::FunctionCall { id: "1", function_id: "a::b", arguments: Some(Some({ description: "d", payload: { x: 1 } })) }
+  const kept = ContentBlock::FunctionCall { id: "1", function_id: "agent_call", arguments: Some(Some({ function: "a::b", description: "d", payload: { x: 1 } })) }
+  expect recorded_calls([direct], AgentCall) == Some([kept]) && recorded_calls([direct], Native) == None
+  expect recorded_calls([direct, Thinking { text: "t", signature: Some("s") }], AgentCall) == None && recorded_calls([kept], AgentCall) == None
+}

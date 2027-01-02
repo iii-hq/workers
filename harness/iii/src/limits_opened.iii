@@ -1,0 +1,180 @@
+// What a text leaves to the shell that runs it: in `$T compose down` that shell puts the name in, and it may be iii's.
+
+/// How long `[…]` after a variable may be.
+const LONGEST_INDEX = 32
+
+/// Something in a text that a shell puts another in the place of. `inside`: what is in its brackets. `prose`: it is
+/// `` `name` ``, as a text about code writes a name.
+type Opened = { inside: Span, after: Int, prose: Bool }
+/// `fits`: a shell opens some of it, and it can be iii's name then: what is written out of its last part is of that
+/// name. `alone`: the quotes around what is opened are around that alone.
+type OpenedWord = { end: Int, fits: Bool, alone: Bool }
+/// `closed`: where each bracket is closed.
+type OpenedText = { text: String, closed: Map<Int, Int> }
+
+/// Whether `text`, its quotes in it and its backslashes gone, has a name that a shell opens and that a subcommand of iii,
+/// written out, comes after. After one that is opened too it says nothing: `print $1, $2`.
+fn may_name_iii(text: String): Bool {
+  if !text.matches("[$`]") { return false }
+  const t = OpenedText { text, closed: closed_brackets(text) }
+  let left = [Span { from: 0, to: text.len() }]
+  while !left.is_empty() {
+    const span = left.pop().or({ from: 0, to: 0 })
+    let at = span.from
+    while at < span.to {
+      const word = opened_word(t, at, span.to, mut left)
+      if word.fits && t.may_be_named(at, word) { return true }
+      at = max(word.end, at + 1)
+    }
+  }
+  return false
+}
+fn closed_brackets(text: String): Map<Int, Int> {
+  let closed: Map<Int, Int> = map()
+  let round: Int[] = []
+  let curly: Int[] = []
+  for m in text.match_all("[(){}]") {
+    m.text ?> {
+      "(" => round.push(m.start)
+      "{" => curly.push(m.start)
+      ")" => close_bracket(mut closed, round.pop(), m.start)
+      _ => close_bracket(mut closed, curly.pop(), m.start)
+    }
+  }
+  return closed
+}
+fn close_bracket(mut closed: Map<Int, Int>, from: Int?, to: Int) {
+  from ?> {
+    Some(at) => closed.set(at, to)
+    None => {}
+  }
+}
+
+fn byte_at(t: OpenedText, at: Int, end: Int): Int = if at < end { t.text.byte(at) } else { -1 }
+fn is_figure_or_letter(b: Int): Bool = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122
+
+/// What a shell opens at `at`. A number, as `$?` and `$#` are, is no name.
+fn opened_at(t: OpenedText, at: Int, end: Int): Opened? {
+  const first = t.byte_at(at, end)
+  if first == 96 {
+    let to = at + 1
+    let prose = true
+    while to < end && t.text.byte(to) != 96 {
+      if [32, 9, 10].contains(t.text.byte(to)) { prose = false }
+      to += 1
+    }
+    return if to < end { Some({ inside: { from: at + 1, to }, after: to + 1, prose }) } else { None }
+  }
+  if first != 36 { return None }
+  // `$=T` is one of zsh's.
+  const from = at + 1 + (if [61, 126, 94].contains(t.byte_at(at + 1, end)) { 1 } else { 0 })
+  const b = t.byte_at(from, end)
+  if b == 40 || b == 123 {
+    const to = min(t.closed.get(from).or(t.text.len()), end)
+    return Some({ inside: { from: from + 1, to }, after: min(end, to + 1), prose: false })
+  }
+  const nothing = Span { from, to: from }
+  if b == 64 || b == 42 { return Some({ inside: nothing, after: from + 1, prose: false }) }
+  if b != 95 && !is_figure_or_letter(b) { return None }
+  let to = from
+  while t.byte_at(to, end) == 95 || is_figure_or_letter(t.byte_at(to, end)) { to += 1 }
+  return Some({ inside: nothing, after: t.past_index(to, end), prose: false })
+}
+/// Past the `[…]` at `at`, when there is one.
+fn past_index(t: OpenedText, at: Int, end: Int): Int {
+  if t.byte_at(at, end) != 91 { return at }
+  let to = at
+  while to < end && to < at + LONGEST_INDEX {
+    if t.text.byte(to) == 93 { return to + 1 }
+    to += 1
+  }
+  return at
+}
+
+/// The word that begins at `at`. What is in the brackets of what a shell opens goes to `left`.
+fn opened_word(t: OpenedText, at: Int, end: Int, mut left: Span[]): OpenedWord {
+  let to = at
+  let opened = false
+  let other = false
+  // The quotes right before what a shell opens, and those since.
+  let before = 0
+  let since = 0
+  while to < end {
+    const b = t.text.byte(to)
+    const o = if b == 36 || b == 96 { t.opened_at(to, end) } else { None }
+    if o != None {
+      const it = o.or({ inside: { from: to, to }, after: to + 1, prose: false })
+      opened = true
+      other = other || it.prose
+      since = 0
+      to = it.after
+      left.push(it.inside)
+      continue
+    }
+    const quote = b == 39 || b == 34
+    if quote {
+      // What is before a quote is of another word in most languages: `f"$T ps"`.
+      if !opened {
+        other = false
+        before += 1
+      }
+      since += 1
+    } else if b == 47 || b == 61 {
+      // Another part: of a path, or a value.
+      opened = false
+      other = false
+      before = 0
+      since = 0
+    } else if (b == 64 || b == 45) && to == at || b == 105 || b == 73 {
+      // A make's own, before a command: `@$(T) ps`. And an `i`.
+    } else if is_figure_or_letter(b) || b >= 128 || [95, 45, 46, 58, 64, 126, 37].contains(b) {
+      other = true
+    } else {
+      break
+    }
+    if !opened && !quote { before = 0 }
+    to += 1
+  }
+  return { end: to, fits: opened && !other, alone: before == since }
+}
+
+/// Whether `word`, from `start` on, is where a command is named, with a subcommand of iii after it.
+fn may_be_named(t: OpenedText, start: Int, word: OpenedWord): Bool =
+  !(word.alone && t.is_an_options(start)) && t.is_subcommanded(word.end)
+/// Whether the word is what an option is given: `make -C $DIR build`.
+fn is_an_options(t: OpenedText, start: Int): Bool {
+  const end = t.text.len()
+  if t.byte_at(start, end) == 45 && t.byte_at(start + 1, end) != 36 { return true }
+  let to = start
+  while to > 0 && [32, 9].contains(t.text.byte(to - 1)) { to -= 1 }
+  if to == start { return false }
+  let from = to
+  while from > 0 && !is_space_byte(t.text.byte(from - 1)) { from -= 1 }
+  const word = t.text.slice(from, to)
+  return word.starts_with("-") && word != "-" && word != "--"
+}
+fn is_space_byte(b: Int): Bool = b == 32 || b >= 9 && b <= 13
+
+fn is_subcommanded(t: OpenedText, end: Int): Bool {
+  const all = t.text.len()
+  let at = end
+  while [32, 9].contains(t.byte_at(at, all)) { at += 1 }
+  const quoted = [39, 34].contains(t.byte_at(at, all)) && [32, 9].contains(t.byte_at(at + 1, all))
+  // One of awk's own, and a text put after it: `print $1 " ps"`.
+  if at == end || quoted && !(end > 0 && [39, 34].contains(t.text.byte(end - 1))) { return false }
+  let words: String[] = []
+  let count = 0
+  // What ends a command, in most languages, ends the words.
+  while count < FAR && at <= all {
+    const from = at
+    while at < all && ![32, 9].contains(t.text.byte(at)) && !ENDING_BYTES.contains(t.text.byte(at)) { at += 1 }
+    const word = t.text.slice(from, at).replace_match("^['\"]+|['\"]+$", "")
+    if word != "" { words.push(word) }
+    if at < all && ENDING_BYTES.contains(t.text.byte(at)) { break }
+    at += 1
+    count += 1
+  }
+  return subcommands(words).found.any(w => CALLS.contains(w) || SUBCOMMANDS.contains(w))
+}
+/// `\n \r ; | & ( ) < > , ] } +` and the backtick.
+const ENDING_BYTES = [10, 13, 59, 124, 38, 40, 41, 60, 62, 44, 93, 125, 43, 96]

@@ -1,0 +1,220 @@
+// The programs that only read or write the text they are given: what it says of iii runs nothing. A commit message, a
+// search and a page of a manual are of these, and a person asked about each would stop reading the cards. And what of a
+// text may run iii once it is given to any other program.
+
+/// Those of a shell are here too: they run nothing either.
+const ONLY_TEXT = (": [ [[ base64 basename break case cat cd chmod chown cksum cmp column comm continue cp cut date df diff dirname du " +
+  "echo egrep exit expand false fgrep file find fmt fold for grep head hexdump hostname id join jq kill ln ls mapfile md5sum mkdir " +
+  "mktemp mv nl nproc od paste popd printenv printf pushd pwd read readarray readlink realpath return rev rg rm rmdir select seq " +
+  "sha256sum shasum shift sleep sort stat strings tac tail tee test touch tr tree true type uname unexpand uniq unset wait wc which whoami").split(" ")
+/// Of git's subcommands. What a repository's own hooks and settings run is not on the line.
+const GIT_TEXT = ("add apply blame branch cat-file checkout cherry-pick commit describe diff fetch for-each-ref grep log ls-files " +
+  "ls-remote ls-tree merge merge-base mv notes pull push reflog reset restore rev-list rev-parse rm shortlog show show-ref stash " +
+  "status switch tag worktree").split(" ")
+const GH_TEXT = "api auth gist issue label pr project release run search status workflow".split(" ")
+/// Where they are found by a path. A `./grep` is a script of somebody's.
+const TEXT_FOLDERS = ["", "/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/"]
+
+/// An option that runs a program: its long name, of which the first letters will do, and its letter.
+type RunningOption = { program: String, name: String, letter: String? }
+/// `--filter`, `--pager` and `--view` are of ugrep, which Claude Code's shell may have under the name of grep.
+fn running(program: String, name: String, letter: String? = None): RunningOption = { program, name, letter }
+const RUNNING_OPTIONS = [
+  running("rg", "pre"),
+  running("rg", "hostname-bin"),
+  running("grep", "filter"),
+  running("grep", "pager"),
+  running("grep", "view"),
+  running("sort", "compress-program"),
+  running("git grep", "open-files-in-pager", Some("O")),
+  running("git push", "exec"),
+  running("git push", "receive-pack"),
+  running("git fetch", "upload-pack"),
+  running("git pull", "upload-pack"),
+  running("git ls-remote", "upload-pack"),
+  running("git ls-remote", "exec"),
+  running("mapfile", "", Some("C")),
+  running("readarray", "", Some("C")),
+]
+/// Those whose value a shell may work out as a number, and run what is written in an index: `[ 'a[$(x)]' -eq 0 ]`.
+const COUNTING = "[ [[ break continue exit kill mapfile popd printf pushd read readarray return shift test unset wait".split(" ")
+/// Those that put what they read somewhere another command finds it.
+const KEEPING = ["cp", "for", "git apply", "mapfile", "read", "readarray", "select", "tee", "uniq"]
+
+/// The program, with its subcommand where that says what it does. None: it can't be told, or an option before it changes
+/// that.
+fn with_subcommand(name: String, args: ShellWord[]): String? = name ?> {
+  "git" => git_command(args).map(g => "git ${g.name}")
+  "gh" => gh_command(args).map(g => "gh ${g}")
+  _ => Some(name)
+}
+/// The subcommand of git, and the lines that the settings before it may run.
+fn git_command(args: ShellWord[]): { name: String, lines: String[] }? {
+  let lines: String[] = []
+  let at = 0
+  while at < args.len() {
+    const word = args[at]
+    at += 1
+    if ["-C", "--git-dir", "--work-tree"].contains(word.text) {
+      at += 1
+    } else if word.text == "-c" {
+      lines = lines.concat([args.get(at).then(w => run_by_setting(w.text))].compact())
+      at += 1
+    } else if ["--no-pager", "-P", "--no-optional-locks"].contains(word.text) || word.text.matches("^--(git-dir|work-tree)=") {
+      continue
+    } else if word.text.starts_with("-") || word.hidden {
+      return None
+    } else {
+      return Some({ name: word.text, lines })
+    }
+  }
+  return None
+}
+fn gh_command(args: ShellWord[]): String? {
+  let at = 0
+  while at < args.len() {
+    const word = args[at].text
+    if word == "-R" || word == "--repo" {
+      at += 2
+    } else if word.starts_with("--repo=") {
+      at += 1
+    } else {
+      return Some(word)
+    }
+  }
+  return None
+}
+/// What a setting of git (`key=value`) may run.
+fn run_by_setting(setting: String): String? {
+  const s = setting.split_once("=")?
+  const key = s.before.lower()
+  if key.matches(r"^(user\.|color\.|advice\.|core\.quotepath|commit\.gpgsign)") { return None }
+  if key == "core.pager" && (s.after == "" || s.after == "cat") { return None }
+  return Some(s.after.replace_match("^!+", ""))
+}
+
+/// The lines that options of a program of these have it run.
+fn lines_of_options(name: String, args: ShellWord[]): String[] {
+  const settings = if name == "git" { git_command(args).map(g => g.lines).or([]) } else { [] }
+  const full = with_subcommand(name, args).or("")
+  const options = RUNNING_OPTIONS.filter(o => o.program == full)
+  if options.is_empty() { return settings }
+  return settings.concat(args.indexed().flat_map(w => options.map(o => line_of_option(o, w.value.text, args.get(w.index + 1).map(n => n.text))).compact()))
+}
+/// What `word` has the option run: in it, or in the `next` one.
+fn line_of_option(o: RunningOption, word: String, next: String?): String? {
+  if !word.starts_with("-") { return None }
+  const option = word.slice(1, word.len())
+  const long = option.before("=")
+  const named = long.len() > 1 && long.starts_with("-") && o.name.starts_with(long.slice(1, long.len()))
+  const value = if named { option.after("=") } else { option.split_once(o.letter?)?.after }
+  return if value == "" { next } else { Some(value) }
+}
+
+/// Whether the command that `words` are, from the one that names it, runs nothing of what it is given. One whose options
+/// do is not asked about here: see `lines_of_options`.
+fn only_text(words: ShellWord[]): Bool {
+  if words.is_empty() { return true }
+  const name = words[0]
+  const args = words.skip(1)
+  const program = program_of(name.text)
+  const way = name.text.slice(0, name.text.len() - program.len())
+  if name.hidden || !TEXT_FOLDERS.contains(way) || words.any(w => w.acts) { return false }
+  const listed = program ?> {
+    "git" => git_command(args).map(g => GIT_TEXT.contains(g.name)).or(false)
+    "gh" => gh_command(args).map(g => GH_TEXT.contains(g)).or(false)
+    _ => ONLY_TEXT.contains(program)
+  }
+  return listed && !(COUNTING.contains(program) && counts(program, args))
+}
+/// Whether a word that a shell works out as a number may run what is in it.
+fn counts(program: String, args: ShellWord[]): Bool {
+  let counted = args
+  if program == "printf" && !args.is_empty() {
+    // The words of a format that asks for none are texts.
+    const format = args[0]
+    if format.text.starts_with("-") { return args.len() > 1 }
+    if !format.hidden && format.text.replace("%%", "").split("%").skip(1).all(asked => asked.matches("^[sbq]")) { return false }
+    counted = args.skip(1)
+  }
+  return counted.any(w => w.text.contains("$(") || w.text.contains("`"))
+}
+/// Whether what a command of these reads or is given can be read back later.
+fn keeps_text(words: ShellWord[]): Bool {
+  if words.is_empty() { return false }
+  const program = program_of(words[0].text)
+  const args = words.skip(1)
+  return with_subcommand(program, args).map(n => KEEPING.contains(n)).or(false) || args.any(w => writes_a_file(program, w.text))
+}
+fn writes_a_file(program: String, word: String): Bool = word.starts_with("--output") ||
+  program == "sort" && word.starts_with("-") && word.contains("o") || program == "find" && (word.starts_with("-fprint") || word == "-fls")
+
+/// Whether an assignment has programs run others: an editor, a pager, where they are looked for.
+fn redirects_programs(word: ShellWord): Bool {
+  const value = word.text.after("=")
+  const name = word.text.before("=").replace_match(r"\++$", "")
+  return is_assignment(word.text) && value != "" && value != "cat" &&
+    (name.matches("(EDITOR|PAGER|BROWSER|SHELL|PATH|VISUAL|ENV)$") || name.matches("^(GIT_|GH_|LD_|DYLD_|LESS|BASH_|ZDOTDIR|RIPGREP_)"))
+}
+
+/// How many words after `iii` are looked at for its subcommand.
+const FAR = 16
+
+/// Whether what a program runs of `text` may be iii: `iii`, whatever is glued before it, and a subcommand after it; or a
+/// call, under any name.
+fn may_run_iii(text: String): Bool {
+  const plain = text.replace_match("['\"]", "")
+  const parts = plain.match_all(PARTS).map(m => Span { from: m.start, to: m.end })
+  let next = 0
+  for m in plain.match_all(r"[\p{Alphabetic}\p{N}_\-./:=@~]+") {
+    // `*.iii` is a file's ending.
+    if !m.text.matches("[iI]{3}$") || m.text.matches(r"\.[iI]{3}$") { continue }
+    while next < parts.len() && parts[next].to <= m.end { next += 1 }
+    if may_be_subcommanded(plain, parts, next, m.end) { return true }
+  }
+  const words = parts.map(p => plain.slice(p.from, p.to)).filter(w => is_part(w))
+  return words.zip(words.skip(1)).any(p => (p.left == "call" || p.left == "trigger") && p.right.contains("::"))
+}
+/// Whether one comes after the place `from` in `text`, whose `parts` from `first` on end behind it.
+fn may_be_subcommanded(text: String, parts: Span[], first: Int, from: Int): Bool {
+  let words: String[] = []
+  let at = first
+  while at < parts.len() && words.len() < FAR {
+    const word = text.slice(max(parts[at].from, from), parts[at].to)
+    if is_part(word) { words.push(word) }
+    at += 1
+  }
+  const said = subcommands(words)
+  if said.found.any(w => may_be_a_subcommand(w)) || said.read == FAR { return true }
+  // An option's value may be several words here.
+  return words.first().map(w => w.starts_with("-")).or(false) && words.any(w => may_be_a_subcommand(w))
+}
+/// Whether `word` is one, or a shell or the program may make one of it: not of `*.rs`.
+fn may_be_a_subcommand(word: String): Bool {
+  const w = if word.starts_with("`") { word } else { word.replace_match(r"[.:`]+$", "") }
+  const unknown = w.match_all(r"[$*?\[{`%]")
+  if unknown.is_empty() { return CALLS.contains(w) || SUBCOMMANDS.contains(w) }
+  const start = w.slice(0, unknown[0].start)
+  const last = unknown.last().map(m => m.start).or(0)
+  const rest = w.slice(last, w.len())
+  const end = if rest.matches("^[*?]") { rest.slice(1, rest.len()) } else { "" }
+  return CALLS.concat(SUBCOMMANDS).any(s => s.starts_with(start) && s.ends_with(end))
+}
+/// The words of a text, whatever parts them in the language it is in.
+const PARTS = r"[^\s,;()|&<>\]}+]+"
+/// The name of a key that `tmux send-keys` types is none.
+fn is_part(word: String): Bool = word != "Space" && word.matches(r"[\p{Alphabetic}\p{N}$*?\[{`%=:\-]")
+
+/// `text` as a program that runs it, or some of it, may read it: without its backslashes, and with `\n` and the like for
+/// what `printf` and most languages make of them.
+fn as_run(text: String): String[] = [unescaped(text, false), unescaped(text, true)]
+/// `text` without its backslashes. `escapes`: they may say a character.
+fn unescaped(text: String, escapes: Bool): String = text.replace_match(r"\\[\nnrtfvxuU0-7]?", m => m.text ?> {
+  // The line goes on.
+  "\\\n" => " "
+  "\\" => ""
+  "\\n" | "\\r" if escapes => "\n"
+  "\\t" | "\\f" | "\\v" if escapes => " "
+  // One more letter that is not written out.
+  _ => if escapes { "%${m.text.slice(1, 2)}" } else { m.text.slice(1, 2) }
+})

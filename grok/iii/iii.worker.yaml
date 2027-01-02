@@ -1,0 +1,15 @@
+iii: v1
+name: grok
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [coding-agent, grok, xai, cli, headless]
+description: xAI Grok CLI as an iii worker; grok::run/start/stop/status/sessions::list spawn the grok CLI for headless turns, deliver raw streaming-json events on grok::on-raw-event and AgentEvent frames on grok::on-agent-event, observed per session.
+scripts:
+  build: iiic build .
+  start: ./build/grok
+dependencies:
+  state: "latest"
+  configuration: "latest"
+  # shell::program runs the CLI.
+  ide: "latest"

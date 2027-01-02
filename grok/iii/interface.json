@@ -1,0 +1,1269 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "grok",
+  "source": {
+    "iii.worker.yaml": "sha256:892fe42d403be990b62727a5b50d85abef5786d909c88f875aded1ce4e1c3e55",
+    "src/agent.iii": "sha256:1f883e571da7828af3298a9e08e3726cc67da905378e7f812d97424013765a91",
+    "src/args.iii": "sha256:e4f62ca147b7d087fa8b38331270cc326add73c5e30ec1aada0d01e94e262597",
+    "src/events.iii": "sha256:32779abfec03a48b57f43ac2ff013fe176464cfc03c0ebb6f7313c61d44295c7",
+    "src/feeds.iii": "sha256:6f2dcfcdc1c53cfc7d34598a3052ec9f52afc200b5280b91582416a4b335f396",
+    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
+    "src/run.iii": "sha256:8de8869af6cf580c5f7ce46d9ec91b3137f280f6949deb883768266b3a131dd0",
+    "src/settings.iii": "sha256:52207e7c68c1628c5c5be9f18d7759b88467c7f0731a6998870e0694a30d1638",
+    "context.md": "sha256:96ca197a1f2197f403ad18dd1b523384296aba7819cfe026024b42afefdd5ace"
+  },
+  "functions": [
+    {
+      "id": "grok::on-agent-event",
+      "description": "Translated AgentEvent frames of one grok session. Args: { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral (not stored, not replayed); order by (epoch, seq).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "`<session_id>-<epoch>-<seq:08>`: dedup key."
+          },
+          "seq": {
+            "type": "integer",
+            "description": "Contiguous per (feed, session, epoch), from 0."
+          },
+          "epoch": {
+            "type": "string",
+            "description": "Per-process uuid; a restart starts a new epoch."
+          },
+          "source": {
+            "type": "string",
+            "description": "The producing worker."
+          },
+          "event": {
+            "description": "The frame, unchanged."
+          }
+        },
+        "required": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ],
+        "title": "on_agent_event input",
+        "x-iii-args": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "`<session_id>-<epoch>-<seq:08>`: dedup key."
+          },
+          "seq": {
+            "type": "integer",
+            "description": "Contiguous per (feed, session, epoch), from 0."
+          },
+          "epoch": {
+            "type": "string",
+            "description": "Per-process uuid; a restart starts a new epoch."
+          },
+          "source": {
+            "type": "string",
+            "description": "The producing worker."
+          },
+          "event": {
+            "description": "The frame, unchanged."
+          }
+        },
+        "required": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "FeedSession",
+            "x-iii-rule": "it.char_count() >= 1 && it.char_count() <= 512",
+            "description": "The iii session whose frames this observer receives."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      },
+      "observer_args": true
+    },
+    {
+      "id": "grok::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "grok::on-raw-event",
+      "description": "Raw Grok streaming-json events (grok --output-format streaming-json lines, verbatim) of one grok session. Args: { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral (not stored, not replayed); order by (epoch, seq).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "`<session_id>-<epoch>-<seq:08>`: dedup key."
+          },
+          "seq": {
+            "type": "integer",
+            "description": "Contiguous per (feed, session, epoch), from 0."
+          },
+          "epoch": {
+            "type": "string",
+            "description": "Per-process uuid; a restart starts a new epoch."
+          },
+          "source": {
+            "type": "string",
+            "description": "The producing worker."
+          },
+          "event": {
+            "description": "The frame, unchanged."
+          }
+        },
+        "required": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ],
+        "title": "on_raw_event input",
+        "x-iii-args": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "event_id": {
+            "type": "string",
+            "description": "`<session_id>-<epoch>-<seq:08>`: dedup key."
+          },
+          "seq": {
+            "type": "integer",
+            "description": "Contiguous per (feed, session, epoch), from 0."
+          },
+          "epoch": {
+            "type": "string",
+            "description": "Per-process uuid; a restart starts a new epoch."
+          },
+          "source": {
+            "type": "string",
+            "description": "The producing worker."
+          },
+          "event": {
+            "description": "The frame, unchanged."
+          }
+        },
+        "required": [
+          "session_id",
+          "event_id",
+          "seq",
+          "epoch",
+          "source",
+          "event"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "FeedSession",
+            "x-iii-rule": "it.char_count() >= 1 && it.char_count() <= 512",
+            "description": "The iii session whose frames this observer receives."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      },
+      "observer_args": true
+    },
+    {
+      "id": "grok::run",
+      "description": "Run a Grok coding-agent turn and wait for its result. Accepts `prompt` or a `messages` array; delivers raw Grok events on grok::on-raw-event and AgentEvent frames on grok::on-agent-event; returns {session_id, result, stop_reason}.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "iii session id; reuse to resume the same Grok thread."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "The user prompt for this turn."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "content": {
+                  "description": "Either a plain string or an array of content blocks."
+                }
+              },
+              "required": [
+                "role",
+                "content"
+              ],
+              "title": "Message"
+            },
+            "description": "Alternative to prompt: role/content messages; the last user entry becomes the prompt."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model id; empty = Grok default (e.g. grok-build-0.1)."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Working directory the turn runs in (--cwd)."
+          },
+          "always_approve": {
+            "type": "boolean",
+            "description": "Auto-approve tool/command execution for this headless turn (--always-approve)."
+          },
+          "iii_context": {
+            "type": "boolean",
+            "description": "Inject the iii runtime discovery prompt as the leading instructions (default true via config)."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Reserved for callers; not forwarded."
+          }
+        },
+        "required": [],
+        "title": "run input",
+        "x-iii-args": [
+          "session_id",
+          "prompt",
+          "messages",
+          "model",
+          "cwd",
+          "always_approve",
+          "iii_context",
+          "timeout_ms"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "grok_thread_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "type": "string"
+          },
+          "stop_reason": {
+            "type": "string"
+          },
+          "is_error": {
+            "type": "boolean"
+          },
+          "num_turns": {
+            "type": "integer"
+          },
+          "busy": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "RunAnswer"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "grok:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "grok:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "grok:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "grok:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Frames",
+          "place": {
+            "memory": "Frames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Frames",
+          "place": {
+            "memory": "Frames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Epoch",
+          "place": {
+            "memory": "Epoch"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Epoch",
+          "place": {
+            "memory": "Epoch"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "grok::on-agent-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "grok::on-raw-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "grok::sessions::list",
+      "description": "List every Grok session this worker has run.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "list_sessions input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "type": "string"
+                },
+                "grok_thread_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cwd": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "status": {
+                  "title": "Status",
+                  "type": "string",
+                  "enum": [
+                    "working",
+                    "done",
+                    "error"
+                  ]
+                },
+                "turns": {
+                  "type": "integer"
+                },
+                "updated_at_ms": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "session_id",
+                "cwd",
+                "model",
+                "status",
+                "turns",
+                "updated_at_ms"
+              ],
+              "title": "SessionRecord"
+            }
+          }
+        },
+        "required": [
+          "sessions"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::list` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::list",
+          "from": {
+            "function": "state::list",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "grok::start",
+      "description": "Start a Grok turn and return immediately; observe grok::on-agent-event (or grok::on-raw-event) with args { session_id } for progress and turn_end, or poll grok::status.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "iii session id; reuse to resume the same Grok thread."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "The user prompt for this turn."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string"
+                },
+                "content": {
+                  "description": "Either a plain string or an array of content blocks."
+                }
+              },
+              "required": [
+                "role",
+                "content"
+              ],
+              "title": "Message"
+            },
+            "description": "Alternative to prompt: role/content messages; the last user entry becomes the prompt."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model id; empty = Grok default (e.g. grok-build-0.1)."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Working directory the turn runs in (--cwd)."
+          },
+          "always_approve": {
+            "type": "boolean",
+            "description": "Auto-approve tool/command execution for this headless turn (--always-approve)."
+          },
+          "iii_context": {
+            "type": "boolean",
+            "description": "Inject the iii runtime discovery prompt as the leading instructions (default true via config)."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Reserved for callers; not forwarded."
+          }
+        },
+        "required": [],
+        "title": "start_turn input",
+        "x-iii-args": [
+          "session_id",
+          "prompt",
+          "messages",
+          "model",
+          "cwd",
+          "always_approve",
+          "iii_context",
+          "timeout_ms"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "started": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "started"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::open` does",
+          "nobody says what `shell::program::stop` does",
+          "nobody says what `shell::program::write` does",
+          "nobody says what `state::get` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "grok:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "grok:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "grok:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "grok:Pieces",
+          "place": {
+            "memory": "Pieces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:env.PWD",
+          "place": {
+            "variable": "PWD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::open",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Frames",
+          "place": {
+            "memory": "Frames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Frames",
+          "place": {
+            "memory": "Frames"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Epoch",
+          "place": {
+            "memory": "Epoch"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Epoch",
+          "place": {
+            "memory": "Epoch"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "grok::on-agent-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "grok::on-raw-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::open",
+          "from": {
+            "function": "shell::program::open",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::write",
+          "from": {
+            "function": "shell::program::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "grok::status",
+      "description": "Check the status of one Grok session.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "iii session id returned by grok::run / grok::start."
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "status input",
+        "x-iii-args": [
+          "session_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "live": {
+            "type": "boolean"
+          },
+          "record": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "session_id": {
+                "type": "string"
+              },
+              "grok_thread_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string",
+                "enum": [
+                  "working",
+                  "done",
+                  "error"
+                ]
+              },
+              "turns": {
+                "type": "integer"
+              },
+              "updated_at_ms": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session_id",
+              "cwd",
+              "model",
+              "status",
+              "turns",
+              "updated_at_ms"
+            ],
+            "title": "SessionRecord"
+          }
+        },
+        "required": [
+          "session_id",
+          "live"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `state::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "state::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "state::get",
+          "from": {
+            "function": "state::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "grok::stop",
+      "description": "Interrupt a live Grok run for a session.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "iii session id returned by grok::run / grok::start."
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "stop_session input",
+        "x-iii-args": [
+          "session_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "stopped": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "stopped"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::stop` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "grok:Live",
+          "place": {
+            "memory": "Live"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "grok:Stopped",
+          "place": {
+            "memory": "Stopped"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        }
+      ]
+    }
+  ],
+  "life": {
+    "stop": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "grok:Programs",
+          "place": {
+            "memory": "Programs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "shell::program::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "shell::program::stop",
+          "from": {
+            "function": "shell::program::stop",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `shell::program::stop` does"
+        ],
+        "varies": true
+      }
+    }
+  },
+  "observes": [
+    "configuration::on-updated"
+  ]
+}

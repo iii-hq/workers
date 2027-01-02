@@ -145,12 +145,9 @@ fn messages_tail(session_id: String): Json? {
   return check_page(reply) ?> { Ok(_) => Some(reply), Err(_) => None }
 }
 
-/// What the harness writes into the baggage of each step of a turn. The language does not give the baggage of a call: this
-/// stands in its place, only a test fills it, and `start` refuses to run without it.
-resource Baggage = memory<String>() aside
-fn baggage(key: String): String? = Baggage.get(key).filter(v => v != "")
+/// Who calls: what the harness writes into the baggage of each step of a turn goes along with every call of it.
 type Calling = { session_id: String?, turn_id: String? }
-fn calling(): Calling = { session_id: baggage("iii.session.id"), turn_id: baggage("iii.message.id") }
+fn calling(): Calling = { session_id: baggage("iii.session.id").filter(s => s != ""), turn_id: baggage("iii.message.id").filter(t => t != "") }
 
 fn not_from_a_turn(what: String): MemoryError = Forbidden { why: "${what} is not allowed from inside an agent turn; it is a console, REST or CLI action" }
 /// What belongs to people. The mark is not attested: a call that leaves the turn without it, as from a shell, is a person's.
@@ -255,6 +252,6 @@ test "the stamp of a turn" {
 }
 test "what is for people" {
   human_only("memory::pin")
-  Baggage.set("iii.session.id", "s-1")
-  expect human_only("memory::pin") throws Forbidden
+  const asked = pin(None, "m", true) with { baggage: { "iii.session.id": "s-1" } } ?> { Ok(_) => "", Err(e) => e.message }
+  expect asked.starts_with("forbidden: ")
 }

@@ -1,0 +1,63 @@
+// What became of an ask card: answered through the card, or dismissed without an answer. One row per session, in the same
+// scope as the asks, holding the newest settlements, so that a card settled in one tab reads as settled everywhere.
+
+const MOST_SETTLEMENTS = 32
+enum AskOutcome {
+  /// The card's answer (every question answered or skipped) was sent.
+  CardAnswered "answered"
+  /// The card was dismissed: the agent was told it gets no answer.
+  CardDismissed "dismissed"
+}
+type AskSettlement = {
+  /// The function-call id of the ask.
+  question_id: String,
+  outcome: AskOutcome,
+  /// Unix milliseconds.
+  settled_at: Int,
+}
+/// A repeat for the same question replaces the earlier one.
+fn with_settlement(list: AskSettlement[], next: AskSettlement): AskSettlement[] {
+  const all = list.filter(s => s.question_id != next.question_id).concat([next])
+  return all.skip(max(all.len() - MOST_SETTLEMENTS, 0))
+}
+/// Oldest first. A row that a newer harness wrote reads as "nothing settled", never as an error that blocks the card.
+fn settlements_of(session_id: String): AskSettlement[] throws HarnessError = state_get(ASKS_SCOPE, session_id).read<AskSettlement[]>().or([])
+fn keep_settlement(session_id: String, next: AskSettlement): AskSettlement[] throws HarnessError {
+  using t = turn(session_id) then t.give()
+  const all = with_settlement(settlements_of(session_id), next)
+  state_set(ASKS_SCOPE, session_id, all)
+  return all
+}
+fn forget_settlements(session_id: String) throws HarnessError { state_delete(ASKS_SCOPE, session_id) }
+
+type Settlements = {
+  /// The session's settlements, oldest first (at most 32).
+  settlements: AskSettlement[],
+}
+/// Internal control-plane: record that a harness::ask card was answered through the card or dismissed, so every client shows it settled.
+export fn ask_settle as "ask::settle"(
+  session_id: String,
+  /// The ask's function-call id (`harness::ask` result `question_id`).
+  question_id: String,
+  outcome: AskOutcome,
+  /// The turn that asked (the card's `turn_id`). Given with a `dismissed` outcome by the console's notice, which clears a stale card without telling the agent: when that turn ended on the question and nothing else is open, the session stops reading "awaiting answer".
+  turn_id: String?,
+  ..
+): Settlements throws HarnessError metadata { internal: true } {
+  if question_id.trim() == "" { throw InvalidRequest { why: "harness::ask::settle needs the ask's question_id" } }
+  const settlements = keep_settlement(session_id, { question_id, outcome, settled_at: now() })
+  // A card with an entry closes there too, with nothing delivered: the answer went as the person's message, or the agent
+  // is not told.
+  note_legacy_settle({ session_id, question_id, outcome, turn_id, attempt: 1, wait: RETRY_FIRST })
+  return { settlements }
+}
+/// Internal control-plane: list which harness::ask cards in a session were answered or dismissed (the console's ask card reads this).
+export fn ask_settlements as "ask::settlements"(session_id: String, ..): Settlements throws HarnessError metadata { internal: true } =
+  { settlements: settlements_of(session_id) }
+
+test "a repeat for the same question keeps the newest outcome once" {
+  const one = AskSettlement { question_id: "1", outcome: CardAnswered, settled_at: 1 }
+  const two = AskSettlement { question_id: "2", outcome: CardAnswered, settled_at: 2 }
+  const again = AskSettlement { question_id: "1", outcome: CardDismissed, settled_at: 3 }
+  expect with_settlement([one, two], again) == [two, again]
+}

@@ -1,0 +1,15 @@
+iii: v1
+name: codex
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [coding-agent, openai, codex-cli, headless, agent]
+description: OpenAI Codex as an iii worker; codex::run/start/stop/status/sessions::list spawn the codex CLI for headless turns, deliver raw thread events on codex::on-raw-event and AgentEvent frames on codex::on-agent-event, observed per session.
+scripts:
+  build: iiic build .
+  start: ./build/codex
+dependencies:
+  state: "latest"
+  configuration: "latest"
+  # shell::program runs the CLI.
+  ide: "latest"

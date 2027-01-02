@@ -1,0 +1,365 @@
+// What a hand does on a page: it points, types, chooses, scrolls and drags. And scripts that do it.
+
+// ── which element
+
+/// The number behind an `n` ref of `browser::elements`, and None for other refs.
+fn registry_number(ref: String): Int? = ref.find_match(r"^n\+?(?<n>\d+)$").then(m => m.n.int())
+/// The handles of one call, which go away together when it ends.
+fn object_group(): String = "iii-ref-${next_number("object group")}"
+fn release_group(p: Page, group: String) { const _gone = cdp_try(p.to, "Runtime.releaseObjectGroup", { objectGroup: group }) }
+
+/// A handle on the element of a ref. `n` refs are in a list on the page, and the others lead to a node.
+fn element_of(p: Page, ref: String, group: String): String throws BrowserError {
+  const found = registry_number(ref) ?> {
+    Some(n) => {
+      const look = { expression: "window.__iiiElements?.nodes.get(${n}) ?? null", objectGroup: group, returnByValue: false }
+      const a = cdp(p.to, "Runtime.evaluate", look) ?> { Ok(a) => a, Err(e) => throw failed("ref lookup failed: ${e.message}") }
+      const id = words(a.get("result").or({}), "objectId")
+      if id == "" { throw unknown_ref(p, ref) }
+      id
+    }
+    None => {
+      const a = cdp(p.to, "DOM.resolveNode", { backendNodeId: known_node(p, ref), objectGroup: group }) ?> { Ok(a) => a, Err(e) => throw failed("node resolve failed: ${e.message}") }
+      words(a.get("object").or({}), "objectId")
+    }
+  }
+  if found == "" { throw failed("element has no JS object") }
+  return found
+}
+fn known_node(p: Page, ref: String): Int throws BrowserError = Refs.get(p.id, ref) ?> { Some(n) => n, None => throw unknown_ref(p, ref) }
+fn backend_node(p: Page, ref: String): Int throws BrowserError {
+  if registry_number(ref) == None { return known_node(p, ref) }
+  const group = object_group()
+  using g = group then release_group(p, g)
+  return described_node(p, { objectId: element_of(p, ref, group) }).get("backendNodeId").then(n => n.int()).or(0)
+}
+
+/// Scrolls the element into view, and refuses one that is disabled, hidden or covered. So nothing lands on what lies on top.
+fn guard(p: Page, object: String, ref: String, kind: String, option: String?): Json throws BrowserError {
+  const params: Json = { functionDeclaration: embed("js/guard.js"), objectId: object, arguments: [{ value: kind }, { value: option }], returnByValue: true }
+  const a = cdp(p.to, "Runtime.callFunctionOn", params) ?> { Ok(a) => a, Err(e) => throw failed("element check failed: ${e.message}") }
+  a.get("exceptionDetails") ?> { Some(e) => throw failed("element check failed: ${words(e, "text")}"), None => {} }
+  const said = a.get("result").then(r => r.get("value")).or({})
+  const why = words(said, "error")
+  if why != "" { throw failed("${kind} on ${ref} refused: ${why}. Re-read the page (browser::elements or browser::snapshot) and act on what is there now.") }
+  return said
+}
+/// Gives the page a moment to react, before anybody reads it.
+fn settle_page(p: Page, typed: Bool) {
+  const _done = cdp_try(p.to, "Runtime.evaluate", { expression: embed("js/settle.js").replace("TYPED_HERE", "${typed}"), awaitPromise: true, returnByValue: true }, 400)
+}
+
+// ── what to do
+
+type Move = {
+  action: String,
+  button: String?,
+  click_count: Int?,
+  ref: String?,
+  x: Float?,
+  y: Float?,
+  text: String?,
+  option: String?,
+  key: String?,
+  delta_x: Float?,
+  delta_y: Float?,
+  x2: Float?,
+  y2: Float?,
+}
+type Point = { x: Float, y: Float }
+/// Far past the height of any page. A larger one leaves Chromium without an answer.
+const MOST_SCROLL = 100000.0
+
+/// Interact with the page: click (left/right/middle, single or double), hover, type, select a native <select> option, press, scroll, or drag (press at the start point, glide to x2/y2, release). Address elements with a ref from browser::elements (`n4`), browser::snapshot (`e3`) or a pick, or raw viewport coordinates. A ref is scrolled into view first, and a click, type or select on a disabled, hidden or covered element is refused instead of landing on whatever is on top. Typing into an input or textarea by ref replaces its value. Returns once the page had a moment to react.
+export fn act(
+  session_id: String,
+  /// `click`, `hover`, `type`, `select`, `press`, `scroll`, or `drag`.
+  action: String,
+  /// Mouse button for `click`: `left` (default), `right`, or `middle`.
+  button: String?,
+  /// Clicks in the gesture: 2 double-clicks, 3 triple-clicks (`click` only; default 1, held to 1..3).
+  click_count: Count?,
+  /// Element ref from `browser::elements` (`n4`), `browser::snapshot` (`e3`), `browser::dom::read` (`d7`) or `browser::on-picked` (`p1`). A click, type or select by ref is refused when the element is disabled, hidden or covered. Refs die on navigation; re-read the page after.
+  ref: String?,
+  /// Viewport x, when acting by coordinates instead of ref.
+  x: Float?,
+  /// Viewport y, when acting by coordinates instead of ref.
+  y: Float?,
+  /// Text to insert (`type`). With a ref to an `<input>` or `<textarea>` it replaces the current value; otherwise it is inserted at the caret.
+  text: String?,
+  /// Option to choose (`select`, native `<select>` only): its value or visible label.
+  option: String?,
+  /// Key name for `press`: Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown.
+  key: String?,
+  /// Scroll distance in pixels; positive scrolls down (`scroll`). Default 600, or 0 when `delta_x` is given.
+  delta_y: Float?,
+  /// Horizontal scroll distance in pixels; positive scrolls right (`scroll`). Default 0.
+  delta_x: Float?,
+  /// Drag end x, in viewport pixels (`drag`). The start is `x`/`y` or a `ref`; the end is `x2`/`y2`.
+  x2: Float?,
+  /// Drag end y, in viewport pixels (`drag`).
+  y2: Float?,
+  /// Accepted for older callers and ignored: the worker draws nothing into the page (no agent cursor), whoever acts.
+  ghost_cursor: Bool?,
+): {
+  ok: Bool,
+  /// What was done, for the transcript.
+  detail: String,
+} throws BrowserError {
+  const p = writable(session_id, "browser::act")
+  const detail = perform(p, { action, button, click_count: click_count.map(n => int(n)), ref, x, y, text, option, key, delta_x, delta_y, x2, y2 })
+  touch(session_id)
+  return { ok: true, detail }
+}
+/// One action, and in words what it was.
+fn perform(p: Page, m: Move): String throws BrowserError {
+  const group = object_group()
+  using g = group then { if m.ref != None { release_group(p, g) } }
+  return m.action ?> {
+    "click" => click(p, m, group)
+    "hover" => hover(p, m, group)
+    "type" => type_text(p, m, group)
+    "select" => choose(p, m, group)
+    "press" => press(p, m)
+    "scroll" => scroll(p, m, group)
+    "drag" => drag(p, m, group)
+    _ => throw failed("unknown action '${m.action}' (click, hover, type, select, press, scroll, drag)")
+  }
+}
+/// The middle of the element, or the given place.
+fn point_of(p: Page, m: Move, group: String): Point throws BrowserError {
+  const ref = m.ref ?> {
+    Some(r) => r
+    None => {
+      const x = m.x ?> { Some(x) => x, None => throw failed("pass either ref or both x and y") }
+      const y = m.y ?> { Some(y) => y, None => throw failed("pass either ref or both x and y") }
+      return { x, y }
+    }
+  }
+  const object = element_of(p, ref, group)
+  const _free = guard(p, object, ref, m.action, None)
+  const box = cdp(p.to, "DOM.getBoxModel", { objectId: object }) ?> { Ok(a) => a, Err(e) => throw failed("element has no box model: ${e.message}") }
+  const c = corners(box.get("model").or({}))
+  return { x: middle(c.map(k => k.x)), y: middle(c.map(k => k.y)) }
+}
+fn middle(all: Float[]): Float = all.sum() / float(max(all.len(), 1))
+/// The four corners of what an element holds.
+fn corners(model: Json): Point[] {
+  const all = list_in(model, "content").map(n => n.float().or(0.0))
+  return (0..all.len() / 2).map(i => Point { x: all.get(2 * i).or(0.0), y: all.get(2 * i + 1).or(0.0) })
+}
+fn rounded(x: Float): String = fixed(x, 0)
+fn at(c: Point): String = "(${rounded(c.x)}, ${rounded(c.y)})"
+
+fn mouse(p: Page, type: String, c: Point, more: Json) throws BrowserError { send_input(p, "Input.dispatchMouseEvent", plus(more, { type, x: c.x, y: c.y }), "mouse event") }
+fn send_input(p: Page, method: String, params: Json, what: String) throws BrowserError {
+  const _done = cdp(p.to, method, params) ?> { Ok(a) => a, Err(e) => throw failed("${what} failed: ${e.message}") }
+}
+
+fn click(p: Page, m: Move, group: String): String throws BrowserError {
+  const c = point_of(p, m, group)
+  const button = m.button.or("left")
+  const times = held(m.click_count.or(1), 1, 3)
+  // A phone has no mouse, so its click is a tap. The small engines take a touch and do nothing with it.
+  const tap = button == "left" && p.engine == Chromium && Pages.get(p.id).map(q => q.mobile).or(false)
+  if tap {
+    for _ in 0..times {
+      send_input(p, "Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: c.x, y: c.y }] }, "touch event")
+      send_input(p, "Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, "touch event")
+    }
+  } else {
+    if !["left", "right", "middle"].contains(button) { throw failed("unknown button '${button}'") }
+    mouse(p, "mouseMoved", c, {})
+    for n in 1..times + 1 {
+      mouse(p, "mousePressed", c, { button, clickCount: n })
+      mouse(p, "mouseReleased", c, { button, clickCount: n })
+    }
+  }
+  settle_page(p, false)
+  return if tap { "tapped x${times} at ${at(c)}" } else { "clicked ${button} x${times} at ${at(c)}" }
+}
+fn hover(p: Page, m: Move, group: String): String throws BrowserError {
+  const c = point_of(p, m, group)
+  mouse(p, "mouseMoved", c, {})
+  return "hovering at ${at(c)}"
+}
+fn type_text(p: Page, m: Move, group: String): String throws BrowserError {
+  const text = m.text ?> { Some(t) => t, None => throw failed("type needs text") }
+  // The value of a field is selected, so the new text takes its place.
+  const replaced = m.ref ?> { Some(r) => guard(p, element_of(p, r, group), r, "type", None).get("replaced") == Some(true), None => false }
+  send_input(p, "Input.insertText", { text }, "insert text")
+  if replaced && text == "" { press_key(p, "Backspace") }
+  settle_page(p, true)
+  return "${if replaced { "replaced the value with" } else { "typed" }} ${text.chars().len()} chars"
+}
+fn choose(p: Page, m: Move, group: String): String throws BrowserError {
+  const ref = m.ref ?> { Some(r) => r, None => throw failed("select needs the <select> element's ref") }
+  const option = m.option ?> { Some(o) => o, None => throw failed("select needs option (a value or label)") }
+  const chosen = guard(p, element_of(p, ref, group), ref, "select", Some(option))
+  settle_page(p, false)
+  return "selected '${chosen.get("selected").then(s => s.string()).or(option)}'"
+}
+fn press(p: Page, m: Move): String throws BrowserError {
+  const name = m.key ?> { Some(k) => k, None => throw failed("press needs key") }
+  press_key(p, name)
+  settle_page(p, false)
+  return "pressed ${name}"
+}
+/// The numbers of the keys that `press` takes. Their code is their name.
+fn key_number(name: String): Int? = name ?> {
+  "Enter" => Some(13), "Tab" => Some(9), "Escape" => Some(27), "Backspace" => Some(8), "Delete" => Some(46)
+  "ArrowUp" => Some(38), "ArrowDown" => Some(40), "ArrowLeft" => Some(37), "ArrowRight" => Some(39)
+  "Home" => Some(36), "End" => Some(35), "PageUp" => Some(33), "PageDown" => Some(34), _ => None
+}
+fn press_key(p: Page, name: String) throws BrowserError {
+  const n = key_number(name) ?> { Some(n) => n, None => throw failed("unsupported key '${name}'") }
+  const key: Json = { key: name, code: name, windowsVirtualKeyCode: n, nativeVirtualKeyCode: n }
+  const down = plus(key, { type: "keyDown" })
+  send_input(p, "Input.dispatchKeyEvent", if name == "Enter" { plus(down, { text: "\r" }) } else { down }, "key down")
+  send_input(p, "Input.dispatchKeyEvent", plus(key, { type: "keyUp" }), "key up")
+}
+fn scroll(p: Page, m: Move, group: String): String throws BrowserError {
+  const q = Pages.get(p.id).or(p)
+  const c = if m.ref != None || m.x != None && m.y != None { point_of(p, m, group) } else { Point { x: float(q.width) / 2.0, y: float(q.height) / 2.0 } }
+  const d = scroll_by(m.delta_x, m.delta_y)
+  send_input(p, "Input.dispatchMouseEvent", { type: "mouseWheel", x: c.x, y: c.y, deltaX: d.x, deltaY: d.y }, "scroll")
+  return if d.x == 0.0 { "scrolled ${rounded(d.y)}px" } else { "scrolled ${rounded(d.x)}px across, ${rounded(d.y)}px down" }
+}
+/// 600 down when nothing is said, and only sideways when only that is said.
+fn scroll_by(x: Float?, y: Float?): Point = {
+  x: clamp(x.or(0.0), -MOST_SCROLL, MOST_SCROLL), y: clamp(y.or(if x == None { 600.0 } else { 0.0 }), -MOST_SCROLL, MOST_SCROLL),
+}
+/// In some steps, so that what follows the pointer sees a real movement.
+fn drag(p: Page, m: Move, group: String): String throws BrowserError {
+  const from = point_of(p, m, group)
+  const x2 = m.x2 ?> { Some(x) => x, None => throw failed("drag needs x2 and y2") }
+  const y2 = m.y2 ?> { Some(y) => y, None => throw failed("drag needs x2 and y2") }
+  mouse(p, "mouseMoved", from, {})
+  mouse(p, "mousePressed", from, { button: "left", clickCount: 1 })
+  for i in 1..9 {
+    const t = float(i) / 8.0
+    mouse(p, "mouseMoved", { x: from.x + (x2 - from.x) * t, y: from.y + (y2 - from.y) * t }, { button: "left" })
+  }
+  const to = Point { x: x2, y: y2 }
+  mouse(p, "mouseReleased", to, { button: "left", clickCount: 1 })
+  return "dragged ${at(from)} to ${at(to)}"
+}
+
+// ── scripts
+
+/// Evaluate a JavaScript expression in the page and return its completion value. Use for reads the snapshot can't express; prefer browser::act for interactions.
+export fn evaluate(
+  session_id: String,
+  /// JavaScript expression evaluated in the page. The completion value is returned by value; wrap statements in an IIFE.
+  expression: String,
+  /// Upper bound on evaluation; clamped to `max_timeout_ms`.
+  timeout_ms: Count?,
+): {
+  ok: Bool,
+  /// JSON completion value when `ok`.
+  value: Json?,
+  /// Exception text when not `ok`.
+  error: String?,
+} throws BrowserError {
+  const p = writable(session_id, "browser::evaluate")
+  const within = time_for(timeout_ms.map(t => int(t)))
+  const script = if is_function(expression) { "(${expression})()" } else { expression }
+  return ask_page(p.to, script, min(within, CDP_TIME)) ?> {
+    Ok(value) => { ok: true, value, error: None }
+    Err(TimedOut) => { ok: false, value: None, error: Some(if within <= CDP_TIME { "evaluation timed out" } else { "Request timed out." }) }
+    Err(e) => { ok: false, value: None, error: Some(e.message) }
+  }
+}
+/// A function is called, and not given back: `() => 1` is 1.
+fn is_function(script: String): Bool {
+  const s = script.trim()
+  if s.matches(r"^(async\s+)?function ") { return true }
+  if !s.starts_with("(") { return false }
+  let open = 0
+  for i in 0..s.len() {
+    const c = s.byte(i)
+    if c == 40 { open += 1 }
+    if c == 41 { open -= 1 }
+    if open == 0 { return s.slice(i + 1, s.len()).trim().starts_with("=>") }
+  }
+  return false
+}
+
+/// The most that a script gives back.
+const MOST_RESULT = 1000000
+type Ran = {
+  ok: Bool,
+  /// The script's return value when `ok`.
+  result: Json?,
+  /// Exception text when not `ok`. A "context destroyed" error usually means the script navigated; split the script at the navigation.
+  error: String?,
+  /// `log(...)` output collected during the run, in order.
+  logs: String[],
+  /// Session state after the run; the next execute call sees this as `state`.
+  state: Json,
+}
+/// Run a multi-step async JavaScript script in the page: top-level await and return work, with log(...), sleep(ms), waitFor(selector), and a state object that persists across execute calls for the session. One call replaces a chain of act/evaluate round-trips; returns { result, logs, state }.
+export fn execute(
+  session_id: String,
+  /// Async JavaScript body run in the page; `state`, `log(...)`, `sleep(ms)` and `waitFor(selector, { timeout })` are in scope. Return plain JSON.
+  code: String,
+  /// Upper bound on the run; clamped to `max_timeout_ms`.
+  timeout_ms: Count?,
+): Ran throws BrowserError {
+  const _open = writable(session_id, "browser::execute")
+  using t = navigation_turn(session_id) then t.give()
+  const p = writable(session_id, "browser::execute")
+  allow_site(url_of(p), Scripting)
+  forgive(session_id)
+  const within = time_for(timeout_ms.map(t => int(t)))
+  const ran = outcome(p, wrapped(code, state_of(session_id)), within)
+  refusal_of(session_id) ?> { Some(why) => throw failed(why), None => {} }
+  touch(session_id)
+  const said = ran ?> {
+    Gave { value } => value.then(t => t.string()) ?> { Some(t) => t, None => throw failed("script returned no envelope") }
+    Not { why } => return not_run(session_id, why)
+  }
+  if said.len() > MOST_RESULT { return not_run(session_id, "script result is ${said.len()} bytes (cap ${MOST_RESULT}); return a summary, not a dump") }
+  const r = said.json().then(j => j.over({ logs: [], state: null }).read<Ran>()) ?> { Some(r) => r, None => throw failed("script envelope did not parse: ${shortened(said, 200)}") }
+  if r.state.text().starts_with("{") { change_page(session_id, q => { ..q, state: r.state }) }
+  return r
+}
+enum Outcome { Gave { value: Json? }, Not { why: String } }
+fn outcome(p: Page, script: String, within: Int): Outcome = ask_page(p.to, script, min(within, CDP_TIME)) ?> {
+  Ok(value) => Gave { value }
+  Err(Threw { why }) => Not { why: "script threw: ${why}" }
+  Err(TimedOut) if within <= CDP_TIME => Not { why: "script timed out after ${within}ms; state was not updated" }
+  Err(e) => Not { why: "script failed: ${e.message}${left_hint(e.message)}" }
+}
+fn state_of(id: String): Json = Pages.get(id).map(p => p.state).or({})
+fn not_run(id: String, error: String): Ran = { ok: false, result: None, error: Some(error), logs: [], state: state_of(id) }
+fn left_hint(why: String): String = if why.contains("context") { "; the execution context was destroyed, which usually means the script navigated — split the script at the navigation boundary" } else { "" }
+/// The code between what it can use. The holes are filled from the front, so that nothing in the state is taken for one.
+fn wrapped(code: String, state: Json): String {
+  const frame = embed("js/execute.js")
+  const first = frame.index_of("STATE_HERE").or(0)
+  const second = frame.index_of("CODE_HERE").or(0)
+  return "${frame.slice(0, first)}${state.text()}${frame.slice(first + 10, second)}${code}${frame.slice(second + 9, frame.len())}"
+}
+
+test "only refs of the table of controls have a number" {
+  expect registry_number("n12") == Some(12)
+  expect registry_number("e12") == None
+  expect registry_number("nx") == None
+}
+test "a scroll goes down, or sideways when only that is asked" {
+  expect scroll_by(None, None) == { x: 0.0, y: 600.0 }
+  expect scroll_by(Some(240.0), None) == { x: 240.0, y: 0.0 }
+  expect scroll_by(Some(-1e300), Some(1e300)) == { x: -MOST_SCROLL, y: MOST_SCROLL }
+}
+test "functions are called" {
+  expect is_function("() => 1")
+  expect is_function("async function f() {}")
+  expect !is_function("(1 + 2) * 3")
+  expect !is_function("document.title")
+}
+test "the state never fills the hole of the code" {
+  const w = wrapped("return 1;", { a: "CODE_HERE" })
+  expect w.contains("let state = {\"a\":\"CODE_HERE\"};")
+  expect w.contains("return 1;")
+}

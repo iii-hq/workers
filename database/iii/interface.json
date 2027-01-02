@@ -13,7 +13,7 @@
     "src/check.iii": "sha256:4ac1b2c3cf15b2e54f58e7f9d5652d26e94c3821e46e68e039c0662d24a34261",
     "src/classify.iii": "sha256:1de2d72e89db362be6ecd3333da0b844e7db7b33cacda0c85c70a1d1c5febdbf",
     "src/connections.iii": "sha256:6d19ef4cae2fa139efeba9acae2bd61ad45671f28ae28010d6e69c16429091f0",
-    "src/diagram.iii": "sha256:1f7314a9c708359a0d958056b91bfc49a07479848f71afa97b85bd6d95fbdd60",
+    "src/diagram.iii": "sha256:bc2bbd274da5ddbb7f975e8e8e9b449470a0f56a3e0f78ba3b434aaed9d5a5f7",
     "src/errors.iii": "sha256:320ef5ddb89fcfa80264294ec6f9d313462b71393b191fdd01f243cc0baf0e0b",
     "src/explain.iii": "sha256:a03ba64d1209ef93f72a2b0de6f42a309ca2adb4da1cd04886a3624e6be77830",
     "src/filters.iii": "sha256:6dbf59e6b7f23dcc524632da31546a654f23d9827d44eebf511f0e4e445563c8",
@@ -5654,6 +5654,14 @@
         {
           "kind": "call",
           "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
           "evidence": "in code"
         },
         {

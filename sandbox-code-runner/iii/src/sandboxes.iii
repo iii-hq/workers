@@ -1,0 +1,121 @@
+// The calls of the sandbox daemon, which is always in the namespace `default`, and what its failures mean here.
+
+const CREATE_TIME = 300000
+const FILE_TIME = 30000
+const INSTALL_TIME = 120000
+/// The daemon ends what runs too long and says why, so it gets to answer first.
+const MARGIN = 5000
+
+enum RunnerError {
+  InvalidRequest "sandbox-code-runner::invalid_request" { why: String } says "${why}"
+  RuntimeNotFound "sandbox-code-runner::runtime_not_found" { id: String } says "unknown runtime_id ${id}"
+  NamespaceNotFound "sandbox-code-runner::runtime_not_found" { namespace: String } says "no runtime is registered for namespace \"${namespace}\"; register a function in it first, or pass a runtime_id instead"
+  Expired "sandbox-code-runner::expired" { id: String } says "runtime ${id} expired: its idle VM was reaped and its functions unregistered — call run again without this runtime_id to boot a fresh one (its filesystem starts empty)"
+  Unbacked "sandbox-code-runner::expired" says "this function is no longer backed by a live runtime"
+  Capacity "sandbox-code-runner::capacity" { why: String } says "${why}"
+  TimedOut "sandbox-code-runner::timeout" says "execution exceeded its deadline"
+  HandlerError "sandbox-code-runner::handler_error" { why: String } says "${why}"
+  EngineFailed "sandbox-code-runner::engine" { why: String } says "${why}"
+}
+
+enum Heard { Said(Json), Gone, Slow, Full(String), Broken(String) }
+
+/// The daemon puts its error as JSON in the message, somewhere in what others say around it.
+fn failure(code: String, message: String): Heard {
+  const raw = "remote error (${code}): ${message}"
+  const v = object_in(raw) ?> { Some(v) => v, None => return Broken(raw) }
+  const own = v.get("code").then(c => c.string()) ?> { Some(c) => c, None => return Broken(raw) }
+  const why = text_at(v, "message")
+  return own ?> {
+    "S002" | "S004" => Gone
+    "S200" => Slow
+    "S400" => Full(why)
+    // Its text has the id of the VM, with which a caller could go around this worker.
+    "S003" => Broken("S003: an exec is already in flight on this runtime; retry")
+    _ => Broken("${own}: ${why}")
+  }
+}
+fn object_in(raw: String): Json? {
+  const from = raw.index_of("{")?
+  const to = raw.last_index_of("}")?
+  return if to < from { None } else { json_in(raw.slice(from, to + 1)) }
+}
+fn text_at(v: Json, key: String): String = v.get(key).then(x => x.string()).or("")
+
+fn create_vm(lang: Lang): Heard {
+  const env: Json = { III_URL: guest_url(engine_url()), OTEL_ENABLED: "false" }
+  const idle = max(limits().idle_ttl_secs, LEAST_IDLE)
+  return call("sandbox::create", { image: name_of(lang), idle_timeout_secs: idle, network: true, env }) with { timeout: CREATE_TIME, namespace: "default" } ?> { Ok(v) => Said(v), Err(e) => failure(e.code, e.message) }
+}
+fn write_in(sandbox_id: String, path: String, content: String): Heard = call("sandbox::fs::write", { sandbox_id, path, content, parents: true }) with { timeout: FILE_TIME, namespace: "default" } ?> { Ok(v) => Said(v), Err(e) => failure(e.code, e.message) }
+fn exec_in(sandbox_id: String, command: Json, timeout_ms: Int): Heard {
+  const all = command.over({ sandbox_id, timeout_ms })
+  return call("sandbox::exec", all) with { timeout: timeout_ms + MARGIN, namespace: "default" } ?> { Ok(v) => Said(v), Err(e) => failure(e.code, e.message) }
+}
+/// One that is gone already is what was asked for, and one that stays ends when it was idle long enough.
+fn stop_vm(sandbox_id: String) {
+  call("sandbox::stop", { sandbox_id, wait: false }) with { timeout: FILE_TIME, namespace: "default" } ?> {
+    Ok(_) => {}
+    Err(e) => failure(e.code, e.message) ?> {
+      Gone => {}
+      _ => log.warn("sandbox::stop failed; the daemon's idle reaper is the backstop", { code: e.code })
+    }
+  }
+}
+
+/// The engine of this worker, as `--url` or the environment say it.
+fn engine_url(): String = flag("--url").or(env("III_URL").or("ws://127.0.0.1:49134"))
+/// In a VM the name `localhost` is the way to the host, and the address 127.0.0.1 is the VM itself.
+fn guest_url(url: String): String = url.replace("://127.0.0.1", "://localhost").replace("://[::1]", "://localhost")
+
+/// Says once at the start when nobody would run anything. It goes on: somebody may add the daemon later.
+fn look_for_daemon() {
+  const missing = "no sandbox adapter answered this engine's router (not installed, not running, or hung): sandbox-code-runner calls can fail until one does; to install one, run `iii call compose::add worker=iii-sandbox`"
+  call("sandbox::adapter::info", {}) with { timeout: 5000, namespace: "default" } ?> {
+    Ok(v) => {
+      const needs = v.get("contract").then(c => c.get("major"))
+      v.get("info").or(null) ?> {
+        Null => log.warn(missing)
+        info => {
+          const has = info.get("contract").then(c => c.get("major"))
+          if has == needs { log.info("sandbox adapter detected") } else { log.warn("the sandbox adapter has another contract than this engine needs: every sandbox-code-runner call will fail with S302 until a compatible sandbox adapter release is installed", { has: has.or(null), needs: needs.or(null) }) }
+        }
+      }
+    }
+    // An engine without the router has the functions of the daemon itself.
+    Err(e) => if is_free("${e.code}: ${e.message}", "sandbox::adapter::info") {
+      call("engine::functions::info", { function_id: "sandbox::create" }) with { timeout: 5000 } ?> {
+        Ok(_) => log.info("sandbox adapter detected")
+        Err(e) => if is_free("${e.code}: ${e.message}", "sandbox::create") { log.warn(missing) } else { log.warn("could not verify iii-sandbox presence", { error: e.message }) }
+      }
+    } else { log.warn("could not verify iii-sandbox presence", { error: e.message }) }
+  }
+}
+/// Whether an error of `engine::functions::info` says that nobody has this id. One that names the asking function itself says
+/// only that this engine can not look.
+fn is_free(raw: String, id: String): Bool {
+  const low = raw.lower()
+  if !low.contains("not_found") && !low.contains("not found") { return false }
+  return low.contains(id.lower()) || !low.contains("engine::functions::info")
+}
+
+test "what the daemon says" {
+  const said = "handler error: {\"type\":\"x\",\"code\":\"S002\",\"message\":\"no sandbox with that id sb-1\"} (after 3 ms)"
+  expect failure("invocation_failed", said) == Gone
+  expect failure("x", "{\"code\":\"S200\"}") == Slow
+  expect failure("x", "{\"code\":\"S400\",\"message\":\"32 run\"}") == Full("32 run")
+  expect failure("x", "{\"code\":\"S999\",\"message\":\"odd\"}") == Broken("S999: odd")
+  expect failure("x", "plain") == Broken("remote error (x): plain")
+  expect failure("x", "{\"code\":7}") == Broken("remote error (x): {\"code\":7}")
+  const busy = failure("x", "{\"code\":\"S003\",\"message\":\"concurrent exec on sandbox sb-secret: wait\"}")
+  expect !"${busy}".contains("sb-secret")
+}
+test "an id is free only when the engine could look" {
+  expect is_free("NOT_FOUND: function app::x not found", "app::x")
+  expect !is_free("function_not_found: engine::functions::info not found", "app::x")
+  expect !is_free("FORBIDDEN: no", "app::x")
+}
+test "a VM reaches the engine of its host" {
+  expect guest_url("ws://127.0.0.1:49134") == "ws://localhost:49134" && guest_url("ws://[::1]:1/x") == "ws://localhost:1/x"
+  expect guest_url("wss://iii.example:1") == "wss://iii.example:1"
+}

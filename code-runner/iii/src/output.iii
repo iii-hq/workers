@@ -1,0 +1,44 @@
+// How much of what code gives back goes to the caller.
+
+/// A result that is too large is replaced as a whole, so that code which reads it fails and no data is missing in silence.
+fn capped_result(value: Json, most: Int): Json {
+  const size = value.bytes()
+  if most == 0 || size <= most { return value }
+  const shape = value ?> {
+    List(all) => "${all.len()} array elements"
+    Object(o) => "${o.len()} object keys"
+    Text(s) => "a ${s.char_count()}-char string"
+    _ => "a value"
+  }
+  return "<omitted: result was ~${size / 1024} KB (${shape}); returning it whole would flood the model context — print a slice, aggregate in code, or write it to iii.files and return a summary>"
+}
+/// The first 60% and the last 40% stay, with a line between them that says what is missing.
+fn capped_stream(kind: String, s: String, most: Int): String {
+  if most == 0 || s.len() <= most { return s }
+  const marker = "\n[…${kind} truncated: was ~${s.len() / 1024} KB; middle omitted]\n"
+  const room = max(most - marker.len(), 0)
+  const head = room * 60 / 100
+  return "${s.take(head)}${marker}${ending(s, room - head)}"
+}
+/// The last bytes of it, and never half of a character.
+fn ending(s: String, n: Int): String {
+  let from = max(s.len() - n, 0)
+  while from < s.len() && s.byte(from) >= 128 && s.byte(from) < 192 { from += 1 }
+  return s.slice(from, s.len())
+}
+
+test "what fits stays, and 0 is no limit" {
+  expect capped_result([1, 2, 3], 32768) == [1, 2, 3] && capped_stream("stdout", "hi\n", 16384) == "hi\n"
+  const long: Json = "x".repeat(100)
+  expect capped_result(long, 0) == long
+}
+test "a large result says what it was" {
+  const s = capped_result("é".repeat(2000), 1000).string().or("")
+  expect s.starts_with("<omitted: result was ~3 KB (a 2000-char string); ") && s.contains("iii.files")
+}
+test "a long stream keeps its two ends, and whole characters" {
+  const cut = capped_stream("stdout", "é".repeat(20000), 16384)
+  expect cut.len() <= 16384 + 80
+  const parts = cut.split("\n[…stdout truncated: was ~39 KB; middle omitted]\n")
+  expect parts.len() == 2 && parts.all(p => p.matches("^é+$"))
+}

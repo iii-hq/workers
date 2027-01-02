@@ -2,7 +2,7 @@
 // and later the last good ones stay.
 
 /// Where people of a team come from, and which workers they reach.
-config "Identity" metadata { ui_form: "identity" } {
+config strict "Identity" metadata { ui_form: "identity" } {
   /// Folder of `team.json` (who is on the team of this engine) and `servers.json` (the teams this machine joined). Relative paths resolve from the Compose project directory.
   data_path: String = "data/identity",
   /// Where people of this team may also come from, besides invites: the accounts that a worker of this engine vouches for as `identity-<provider>::verify`, such as `iii-cloud`. Empty: invites only.
@@ -18,43 +18,17 @@ type Provider = String where it.trim().matches(r"^[a-z0-9-]{0,64}$") && it.trim(
 /// hand every member the team itself, or the engine, without looking like it.
 type Doors = String where it.matches(r"^[A-Za-z0-9_-]+::[A-Za-z0-9_:.*-]+$") && !it.matches(r"^(identity|engine|configuration|identity-[^:]*)::")
 
-enum Unfit {
-  Unfit "invocation_failed" { why: String } says "reading the identity configuration: ${why}"
-}
-/// The last good settings. `config` alone takes a `null` for the defaults and passes over a key that it does not know.
-resource InUse = memory<Config>() aside
-fn in_use(): Config = InUse.get("").or(config)
-fn provider(): String = in_use().provider.trim()
-
-fn defaults(): Json = {
-  data_path: "data/identity", provider: "", token_consumers: ["kanban", "chat-client"],
-  member_functions: ["kanban::team::hello", "kanban::team::call", "chat-server::team::hello", "chat-server::team::call"],
-}
-fn config_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("identity")
-/// Takes the settings as they are stored, or says why not and keeps what it has.
-fn read_settings() throws Unfit {
-  const stored: Json = call("configuration::get", { id: config_id() }) with { namespace: "default" } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw Unfit { why: e.code } }
-  InUse.set("", settings_in(if stored == null { {} } else { stored })?)
-}
-fn settings_in(stored: Json): Config throws Unfit {
-  stored ?> { Object(_) => {}, _ => throw Unfit { why: "it is no object" } }
-  const whole = stored.over(defaults())
-  whole.misread<Config>() ?> { Some(why) => throw Unfit { why }, None => {} }
-  return whole.read<Config>() ?> { Some(c) => c, None => throw Unfit { why: "it does not fit" } }
-}
-type Updated = { id: String, event_type: String, .. }
-configuration::on-updated ~> (e: Updated) if e.event_type == "configuration:updated" => {
-  if e.id == config_id() { read_settings() ?> { Ok(_) => {}, Err(e) => log.error("identity keeps the settings it has", { error: e.message }) } }
-}
+fn provider(): String = config.provider.trim()
 
 test "settings that cannot work are refused" {
-  expect settings_in({ provider: " iii-cloud " }).provider.trim() == "iii-cloud"
-  expect settings_in({ member_functions: ["kanban::team::*", "my_board::hello"] }).data_path == "data/identity"
+  const given: Json = config
+  const good: Json[] = [{ provider: " iii-cloud " }, { member_functions: ["kanban::team::*", "my_board::hello"] }]
+  for g in good { expect g.over(given).misread<Config>() == None }
   const bad: Json[] = [
     { provider: "III Cloud" }, { provider: "invite" }, { member_functions: ["*"] }, { member_functions: ["identity::*"] },
     { member_functions: ["identity::team::get"] }, { member_functions: ["identity-iii-cloud::token"] }, { member_functions: ["configuration::set"] },
     { member_functions: ["*::team::*"] }, { member_functions: ["kanban::team::call", "match(\"*\")"] }, { member_functions: ["match(\"kanban::*\")"] },
     { member_functions: ["k*::team::hello"] }, { member_functions: ["kanban::"] }, { member_functions: null }, { members: [] },
   ]
-  for b in bad { expect settings_in(b) throws Unfit }
+  for b in bad { expect b.over(given).misread<Config>() != None }
 }

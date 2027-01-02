@@ -1,0 +1,380 @@
+// What the harness keeps in the state worker: turns, prompts, messages that wait, and the keys of sends.
+
+const TURN_SCOPE = "harness_turn"
+const IDEM_SCOPE = "harness_idem"
+const QUEUE_SCOPE = "harness_queue"
+/// Which milestones a session has told of for the anonymous usage.
+const USAGE_SCOPE = "harness_usage"
+const BINDING_SCOPE = "harness_binding"
+/// The ids of the bindings of each owner, changed by compare and set, so that what it may have and what it has are one.
+const BINDING_OWNER_SCOPE = "harness_binding_owner"
+const PROMPT_SCOPE = "harness_prompt"
+/// The scopes that the state worker keeps for the harness alone.
+const PRIVATE_SCOPES = ["harness_ask", "harness_idem", "harness_binding", "harness_binding_owner", "harness_recall_delivery", "harness_deletion", "harness_deletion_guard", "harness_deletion_dispatch", "harness_autocompact_log", "harness_ext_turn", "harness_todo", "harness_limits", "harness_said"]
+/// Those of them that `state_set` and `state_delete` write. The others are only swapped by who owns them.
+const WRITTEN_WHOLE = ["harness_ask", "harness_idem", "harness_todo", "harness_limits", "harness_said", "harness_deletion", "harness_deletion_guard", "harness_deletion_dispatch"]
+
+// ── calls of the state worker
+
+/// The traces show these calls only to who asks for them.
+fn ask_state(id: String, input: Json, what: String): Json throws HarnessError =
+  call(id, input) with { timeout: int(config.session_timeout_ms), baggage: { "iii.tag.hidden": "harness state" } } ?> {
+    Ok(v) => v
+    Err(e) => throw State { why: "${id}${what}: ${in_words(e.code, e.message)}" }
+  }
+fn claim_scopes() throws HarnessError { ask_state("state::claim-namespace", { functions_prefix: "harness", scopes: PRIVATE_SCOPES }, "") }
+/// Before the first private read. Without it that one misses, claims and asks again.
+fn claim_scopes_at_start() {
+  claim_scopes() ?> { Ok(_) => {}, Err(e) => log.warn("could not claim the private state namespace at boot; the first private call claims it", { error: e.message }) }
+}
+/// The state worker has these functions once the scopes are claimed, and forgets it when it starts again. So one that is missing is
+/// claimed and asked again, once.
+fn ask_private(id: String, input: Json, what: String): Json throws HarnessError = ask_state(id, input, what) ?> {
+  Ok(v) => v
+  Err(e) if e.message.contains("function_not_found") || e.message.contains("not found") || e.message.contains("INVALID_SCOPE") => {
+    claim_scopes()
+    ask_state(id, input, what)
+  }
+  Err(e) => throw e
+}
+fn is_private(scope: String): Bool = PRIVATE_SCOPES.contains(scope)
+/// What is there, null when nothing is.
+fn state_get(scope: String, key: String): Json throws HarnessError =
+  if is_private(scope) { ask_private("harness::state::get", { scope, key }, " ${scope}/${key}") } else { ask_state("state::get", { scope, key }, " ${scope}/${key}") }
+fn state_set(scope: String, key: String, value: Json) throws HarnessError {
+  if !WRITTEN_WHOLE.contains(scope) {
+    ask_state("state::set", { scope, key, value }, " ${scope}/${key}")
+    return
+  }
+  for _ in 0..8 {
+    const current = state_get(scope, key)
+    if cas_value(scope, key, there(Some(current)), value) == None { return }
+  }
+  throw State { why: "concurrent lifecycle write ${scope}/${key}" }
+}
+fn state_delete(scope: String, key: String) throws HarnessError {
+  if WRITTEN_WHOLE.contains(scope) { state_set(scope, key, null) } else { ask_state("state::delete", { scope, key }, " ${scope}/${key}") }
+}
+/// Puts `value` there only while `expected` is. None: it did; `Some(current)`: somebody else was first.
+fn cas_value(scope: String, key: String, expected: Json?, value: Json): Json? throws HarnessError {
+  const plain_: Json = { scope, key, value }
+  const input = expected ?> { Some(e) => plain_.and("expected", e), None => plain_ }
+  const said_ = ask_private("harness::state::compare-and-set", input, " ${scope}/${key}")
+  return if said_.get("swapped") == Some(true) { None } else { Some(said_.get("current").or(null)) }
+}
+fn listing_of(scope: String): Json throws HarnessError = if is_private(scope) { ask_private("harness::state::list", { scope }, " ${scope}") } else { ask_state("state::list", { scope }, " ${scope}") }
+/// The values of a list answer: a list, one under `values` or `items`, or an object of keys.
+fn values_in(j: Json): Json[] = j ?> {
+  List(all) => all
+  Object(o) => o.get("values").or(o.get("items").or(null)) ?> { List(all) => all, _ => o.values() }
+  _ => []
+}
+fn state_list(scope: String): Json[] throws HarnessError = values_in(listing_of(scope))
+/// As `state_list`, and an answer that is none is a failure: for what must not pass over anything.
+fn strict_list(scope: String): Json[] throws HarnessError {
+  const j = listing_of(scope)
+  const held = j.get("values").or(j.get("items").or([]))
+  if !is_list(j) && !is_object(j) || !is_list(held) { throw State { why: "malformed list ${scope}" } }
+  return values_in(j).filter(v => v != null)
+}
+fn names_in(j: Json, field: String): String[] = j.get(field).or(j).items().map(k => k.string()).compact()
+/// The keys of a scope that is not private.
+fn list_keys(scope: String): String[] throws HarnessError = names_in(ask_state("state::list_keys", { scope }, " ${scope}"), "keys")
+fn list_groups(): String[] throws HarnessError = names_in(ask_state("state::list_groups", {}, ""), "groups")
+fn is_timeout(why: String): Bool = why.contains("timed out")
+/// Once more when it was not heard of in time: a turn must not end over one slow moment. Any other failure is a refusal.
+fn set_stubbornly(scope: String, key: String, value: Json) throws HarnessError {
+  state_set(scope, key, value) ?> {
+    Ok(_) => {}
+    Err(e) if is_timeout(e.message) => {
+      log.warn("state write timed out; retrying once", { scope, key, error: e.message })
+      sleep(500)
+      state_set(scope, key, value)
+    }
+    Err(e) => throw e
+  }
+}
+
+// ── the texts of prompts, by their digest
+
+/// A body that this process wrote or read: it never changes.
+resource Bodies = memory<String>() aside
+/// When this process last wrote a body. It trusts for some minutes that it is still there, and then writes it again: the state worker
+/// can lose one, and this mends every record that names it.
+resource BodiesWritten = memory<Int>() aside
+const BODIES_KEPT = 256
+const BODY_TRUSTED = 300000
+fn prompt_digest(text: String): String = "sha256:${text.sha256().hex()}"
+fn remember_body(digest: String, body: String) {
+  if Bodies.get(digest) != None { return }
+  if Bodies.len() >= BODIES_KEPT { Bodies.keys().first() ?> { Some(k) => { Bodies.delete(k) }, None => {} } }
+  Bodies.set(digest, body)
+}
+fn store_body(digest: String, text: String) throws HarnessError {
+  remember_body(digest, text)
+  const at = now()
+  if BodiesWritten.get(digest).map(was => at - was < BODY_TRUSTED).or(false) { return }
+  // Held from the collector's look at a body to its delete too: one that is written again in between would go with it.
+  using t = turn("prompt bodies") then t.give()
+  set_stubbornly(PROMPT_SCOPE, digest, { body: text, created_at: at })
+  for k in BodiesWritten.keys() { if at - BodiesWritten.get(k).or(0) >= BODY_TRUSTED { BodiesWritten.delete(k) } }
+  BodiesWritten.set(digest, at)
+}
+fn load_body(digest: String, session_id: String): String throws HarnessError {
+  Bodies.get(digest) ?> { Some(b) => { return b }, None => {} }
+  const body = state_get(PROMPT_SCOPE, digest).text_at("body") ?> { Some(b) => b, None => throw State { why: "missing prompt body ${digest} for ${session_id}" } }
+  if prompt_digest(body) != digest { throw State { why: "prompt body ${digest} for ${session_id} does not match its digest" } }
+  remember_body(digest, body)
+  return body
+}
+/// The body is gone for good: another try does not bring it.
+fn is_lost_body(why: String): Bool = why.contains("missing prompt body") || why.contains("does not match its digest")
+/// Takes away each body that no record names and that was last written before `cutoff`. Gives how many.
+fn collect_bodies(used: Set<String>, cutoff: Int): Int throws HarnessError {
+  let gone = 0
+  for digest in list_keys(PROMPT_SCOPE) {
+    if used.has(digest) { continue }
+    collect_body(digest, cutoff) ?> {
+      Ok(did) => { if did { gone += 1 } }
+      Err(e) => log.warn("could not collect a prompt body", { digest, error: e.message })
+    }
+  }
+  return gone
+}
+fn collect_body(digest: String, cutoff: Int): Bool throws HarnessError {
+  using t = turn("prompt bodies") then t.give()
+  if !state_get(PROMPT_SCOPE, digest).int_at("created_at").map(at => at < cutoff).or(false) { return false }
+  state_delete(PROMPT_SCOPE, digest)
+  BodiesWritten.delete(digest)
+  return true
+}
+
+// ── turns
+
+type Body = { digest: String, text: String }
+type Frozen = { record: TurnRecord, bodies: Body[] }
+/// The record with references in the place of its frozen texts, and these texts.
+fn frozen(r: TurnRecord): Frozen {
+  let bodies: Body[] = []
+  let o = { ..r.options }
+  o.system_prompt ?> {
+    Some(text) => {
+      const digest = prompt_digest(text)
+      bodies.push({ digest, text })
+      o = { ..o, system_prompt: None, system_prompt_ref: Some(digest) }
+    }
+    None => {}
+  }
+  o.skill_context ?> {
+    Some(SkillContext { filter, baseline: Some(text) }) => {
+      const digest = prompt_digest(text)
+      bodies.push({ digest, text })
+      o = { ..o, skill_context: Some({ filter, baseline: None, baseline_ref: Some(digest) }) }
+    }
+    _ => {}
+  }
+  return { record: { ..r, options: o }, bodies }
+}
+/// With the texts that its references name.
+fn thawed(r: TurnRecord): TurnRecord throws HarnessError {
+  let o = { ..r.options }
+  if o.system_prompt == None && o.system_prompt_ref != None { o = { ..o, system_prompt: Some(load_body(o.system_prompt_ref.or(""), r.session_id)) } }
+  const c = o.skill_context
+  const ref = c.then(x => x.baseline_ref)
+  if ref != None && c.then(x => x.baseline) == None {
+    const text = load_body(ref.or(""), r.session_id)
+    o = { ..o, skill_context: c.map(x => { ..x, baseline: Some(text) }) }
+  }
+  return { ..r, options: o }
+}
+/// The turn of a session, with the texts of its prompt.
+fn get_turn(session_id: String): TurnRecord? throws HarnessError {
+  const stored = get_turn_unhydrated(session_id)
+  return stored ?> { Some(r) => Some(thawed(r)), None => None }
+}
+/// The turn as it is stored: for who does not read the prompt, so that a lost one does not matter.
+fn get_turn_unhydrated(session_id: String): TurnRecord? throws HarnessError {
+  const stored = state_get(TURN_SCOPE, session_id)
+  if stored == null { return None }
+  return turn_in(stored) ?> { Some(r) => Some(r), None => throw State { why: "turn record parse: ${refs_out(stored).misread<TurnRecord>().or("it does not fit")}" } }
+}
+/// The bodies go first, so that a stored reference always has its text.
+fn put_turn(r: TurnRecord) throws HarnessError {
+  const f = frozen(r)
+  for b in f.bodies { store_body(b.digest, b.text) }
+  set_stubbornly(TURN_SCOPE, r.session_id, turn_out(f.record)) ?> {
+    Ok(_) => {
+      ChangedTurns.set(r.session_id, true)
+      turn_noted(r)
+    }
+    Err(e) => {
+      ChangedTurns.set(r.session_id, true)
+      turn_in_doubt(r.session_id)
+      throw e
+    }
+  }
+}
+/// The end of a turn. When it was not heard whether it was written, it looks once: it may well be stored.
+fn put_terminal_turn(r: TurnRecord) throws HarnessError {
+  put_turn(r) ?> {
+    Ok(_) => {}
+    Err(e) if is_timeout(e.message) => {
+      if !is_stored(r) { throw e }
+      log.warn("terminal write timed out but its record is stored", { session_id: r.session_id, error: e.message })
+    }
+    Err(e) => throw e
+  }
+}
+fn is_stored(r: TurnRecord): Bool = get_turn_unhydrated(r.session_id) ?> {
+  Ok(Some(there_)) => turn_out(there_) == turn_out(frozen(r).record).text().json().then(j => turn_in(j)).map(x => turn_out(x)).or(null)
+  Ok(None) => false
+  Err(e) => {
+    log.warn("could not read back a timed-out terminal write", { session_id: r.session_id, error: e.message })
+    false
+  }
+}
+fn delete_turn(session_id: String) throws HarnessError {
+  state_delete(TURN_SCOPE, session_id) ?> {
+    Ok(_) => {
+      ChangedTurns.set(session_id, true)
+      turn_forgotten(session_id)
+    }
+    Err(e) => {
+      ChangedTurns.set(session_id, true)
+      turn_in_doubt(session_id)
+      throw e
+    }
+  }
+}
+
+/// One stored turn. `Strange`: another harness wrote it.
+enum Listed { Gone, Known { record: TurnRecord }, Strange { raw: Json } }
+fn read_listed(key: String): Listed throws HarnessError {
+  const raw = state_get(TURN_SCOPE, key)
+  if raw == null { return Gone }
+  return turn_in(raw) ?> {
+    Some(record) => Known { record }
+    None => {
+      log.warn("skipping unparseable turn record", { session_id: key, error: refs_out(raw).misread<TurnRecord>().or("it does not fit") })
+      Strange { raw }
+    }
+  }
+}
+type StrangeTurn = { session_id: String, raw: Json }
+/// `strange_refs`: the texts that the records which can't be read here still use.
+type TurnListing = { records: TurnRecord[], strange: StrangeTurn[], strange_refs: String[] }
+/// Every turn, one after the other: a list of them all would be too large for one answer. Without the texts of the prompts.
+fn list_turns(): TurnListing throws HarnessError {
+  let all = TurnListing { records: [], strange: [], strange_refs: [] }
+  for key in list_keys(TURN_SCOPE) {
+    const listed_ = read_listed(key)
+    listed_ ?> {
+      Known { record } => { all.records.push(record) }
+      Strange { raw } => {
+        all.strange.push({ session_id: key, raw })
+        all.strange_refs = all.strange_refs.concat(digests_in(raw)).unique()
+      }
+      Gone => {}
+    }
+  }
+  return all
+}
+fn digests_in(j: Json): String[] throws Never = j ?> {
+  Text(s) => if s.starts_with("sha256:") { [s] } else { [] }
+  List(l) => l.flat_map(x => digests_in(x))
+  Object(o) => o.values().flat_map(x => digests_in(x))
+  _ => []
+}
+
+/// The turns that this process wrote or took away since the last look for lost ones.
+resource ChangedTurns = memory<Bool>() aside
+/// Each turn that was ever seen, and whether it waited for a step.
+resource TurnsSeen = memory<Bool>() aside
+/// What is new since the last look: a turn that is not known yet, that this process changed, or that waited for a step. The first look reads them all. Only one look at a time.
+fn read_changed_turns(): TurnRecord[] throws HarnessError {
+  const changed = ChangedTurns.keys()
+  for k in changed { ChangedTurns.delete(k) }
+  return changed_of(changed) ?> {
+    Ok(all) => all
+    Err(e) => {
+      for k in changed { ChangedTurns.set(k, true) }
+      throw e
+    }
+  }
+}
+fn changed_of(changed: String[]): TurnRecord[] throws HarnessError {
+  const keys = list_keys(TURN_SCOPE)
+  const known = keys.set()
+  const fresh = changed.set()
+  for k in TurnsSeen.keys() { if !known.has(k) { TurnsSeen.delete(k) } }
+  let records: TurnRecord[] = []
+  for key in keys {
+    if TurnsSeen.get(key) == Some(false) && !fresh.has(key) { continue }
+    const listed_ = read_listed(key)
+    const r = listed_ ?> { Known { record } => Some(record), _ => None }
+    TurnsSeen.set(key, r.map(x => x.awaits_step()).or(false))
+    r ?> { Some(x) => { records.push(x) }, None => {} }
+  }
+  return records
+}
+
+// ── messages that wait
+
+fn queue_key(session_id: String, id: String): String = "${session_id}:${id}"
+fn queue_out(q: QueuedMessage): Json {
+  const opts = q.turn_opts.map(o => { ..o, limits: o.limits.map(p => plain(p)), person: flag(is_set(o.person)), already_runs: None })
+  return { ..q, turn_opts: opts, voice: q.voice.map(v => { ..v, returnable: flag(is_set(v.returnable)), settles: flag(is_set(v.settles)) }) }
+}
+fn enqueue_message(q: QueuedMessage) throws HarnessError { state_set(QUEUE_SCOPE, queue_key(q.session_id, q.id), queue_out(q)) }
+/// In the order in which they came.
+fn list_queued(session_id: String): QueuedMessage[] throws HarnessError =
+  state_list(QUEUE_SCOPE).map(v => v.read<QueuedMessage>()).compact().filter(q => q.session_id == session_id).sorted_by(q => q.id).sorted_by(q => q.queued_at)
+fn delete_queued(session_id: String, id: String) throws HarnessError { state_delete(QUEUE_SCOPE, queue_key(session_id, id)) }
+/// Held while a row is delivered or changed: an edited message is not also sent as it was before. The row stays until it is in the conversation.
+fn queue_turn(q: QueuedMessage): String = "queued ${queue_key(q.session_id, q.id)}"
+/// Whether the row is still there as `q` has it. Ask in its `queue_turn`.
+fn still_queued(q: QueuedMessage): Bool throws HarnessError = state_get(QUEUE_SCOPE, queue_key(q.session_id, q.id)).read<QueuedMessage>().map(r => queue_out(r) == queue_out(q)).or(false)
+/// Puts `next` in the place of a row, or takes it out, while it is still `current`.
+fn swap_queued(current: QueuedMessage, next: QueuedMessage?): Bool throws HarnessError {
+  using t = turn(queue_turn(current)) then t.give()
+  if !still_queued(current) { return false }
+  next ?> { Some(q) => enqueue_message(q), None => delete_queued(current.session_id, current.id) }
+  return true
+}
+
+// ── the keys of sends
+
+fn get_idem(key: String): IdemRecord? throws HarnessError {
+  const v = state_get(IDEM_SCOPE, key)
+  if v == null { return None }
+  return v.read<IdemRecord>() ?> { Some(r) => Some(r), None => throw State { why: "idem record parse: ${v.misread<IdemRecord>().or("it does not fit")}" } }
+}
+fn put_idem(key: String, r: IdemRecord) throws HarnessError { state_set(IDEM_SCOPE, key, r) }
+/// Notes the keys of sends before what holds them goes. The send does it itself when it returns: only one that the harness died in is missing.
+fn note_sends(sends: IdemRecord[]) {
+  for s in sends {
+    const key = idem_key_of(s.entry_id) ?> { Some(k) => k, None => { continue } }
+    if (get_idem(key) ?> { Ok(found) => found != None, Err(_) => false }) { continue }
+    put_idem(key, s) ?> { Ok(_) => {}, Err(e) => log.warn("could not note a send's idempotency key", { session_id: s.session_id, error: e.message }) }
+  }
+}
+
+test "an old record is read, and is stored as it was" {
+  const old: Json = {
+    turn_id: "t", session_id: "s", status: "running", step: 2, turn_count: 1, depth: 0, took_wakes: ["o"], created_at: 1, updated_at: 2,
+    options: { model: "m", max_turns: 16, system_prompt: { "$ref": "sha256:x" }, functions: { allow: ["*"], expose: "agent_trigger" } },
+    calls: { c: { state: "triggered" } },
+  }
+  const r = turn_in(old)?
+  expect r.fired_observers == ["o"] && r.options.system_prompt_ref == Some("sha256:x") && r.options.functions?.exposed() == AgentCall && r.calls.get("c")?.state == Dispatched
+  const out = turn_out(r)
+  expect out.get("options")?.get("system_prompt") == Some({ "$ref": "sha256:x" }) && out.get("sends") == None && out.get("abort") == Some(false) && out.get("options")?.get("system_prompt_ref") == None
+  expect turn_in(out).map(x => turn_out(x)) == Some(out)
+}
+test "a prompt is stored by its digest" {
+  const r = turn_in({ turn_id: "t", session_id: "s", status: "completed", step: 2, turn_count: 1, depth: 0, created_at: 1, updated_at: 2, options: { model: "m", max_turns: 16, system_prompt: "hello" } })?
+  const f = frozen(r)
+  expect f.bodies.len() == 1 && f.record.options.system_prompt == None && f.record.options.system_prompt_ref == Some(prompt_digest("hello"))
+  remember_body(f.bodies[0].digest, "hello")
+  expect thawed(f.record).options.system_prompt == Some("hello")
+}

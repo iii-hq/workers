@@ -1,0 +1,106 @@
+// What an agent may observe, call and bind. A call of a turn goes out with the authority of this worker, and one that an
+// observer delivers does so without any turn.
+
+const OBSERVE_ID = "harness::observe"
+const UNOBSERVE_ID = "harness::unobserve"
+const COMPOSE_ADD_ID = "compose::add"
+const SCAFFOLD_WORKER = "coder::scaffold-worker"
+const APPROVAL_EVALUATE_ID = "approval::evaluate"
+
+const NEVER_BY_AGENTS = [
+  "harness::ask::answer", "harness::ask::dismiss", "kanban::question::answer", "state::claim-namespace", "engine::observers::dispose",
+  "harness::child-report", "harness::edit_queued", "harness::unqueue", "harness::move_queued", "harness::teardown",
+  "harness::function::call", "harness::function::resolve", "harness::observer::deliver", "harness::turn::report",
+  "harness::side-chat::said", "harness::ask::open", "harness::agent-named", "harness::ask::relay", "harness::needs-you::list",
+  "harness::needs-you::on-approval", "harness::switch", "session::set-harness",
+]
+const NEVER_BY_AGENTS_PREFIXES = [
+  "harness::delete-session-tree", "harness::state::", "harness::limits::", "approval::", "provider::openai-codex::login::",
+  "provider::openai-codex::auth::", "provider-openai-codex::state::", "mcp-client::", "acp-client::", "claude-code::",
+  "harness::handoff::", "ade::conversations::", "voice::talk::",
+]
+/// What this harness and its clients call in the worker that runs another harness's conversation.
+const FOREIGN_CONTROLS = [
+  "::harness::turn", "::harness::cancel", "::harness::answer", "::harness::steer", "::harness::release", "::harness::adopt", "::harness::sessions",
+  "::background::list", "::background::read", "::background::stop", "::background::on-changed",
+  "::harness::options::get", "::harness::options::set", "::harness::options::reset", "::harness::options::on-changed",
+]
+
+/// What no agent reaches, whatever its policy allows: these do not ask who calls, or act for the person.
+fn agent_call_forbidden(id: String): Bool =
+  NEVER_BY_AGENTS.contains(id) || NEVER_BY_AGENTS_PREFIXES.any(p => id.starts_with(p)) || FOREIGN_CONTROLS.any(s => id.ends_with(s))
+/// An event, a hook or an inner target of the harness believes what it is sent, so a call would forge it for every session.
+fn is_harness_event(id: String): Bool = id.starts_with("harness::") && id.split("::").last().or("").starts_with("on-")
+fn agents_never_call(id: String): Bool = agent_call_forbidden(id) || is_harness_event(id)
+
+/// What this harness answers itself, in its own namespace, in place of calling it.
+fn is_harness_control(id: String): Bool =
+  [SEND_ID, "harness::spawn", "harness::ask", "harness::set-description", "harness::agent::extend", "harness::todo", OBSERVE_ID, UNOBSERVE_ID].contains(id) || is_consult_source(id)
+
+/// The harness's own functions are nothing that an agent observes, in any shape: a session told of the end of its own turn
+/// would go on for ever. The timer is the one that it may.
+fn is_forbidden_source(id: String): Bool = id.starts_with("harness::") && id != ON_TIMER_FN
+
+/// A hook stamps who calls these, and a delivered call passes no hook.
+fn unstamped_target_refusal(target: String): String? =
+  if target == "workflow::start" || target == "workflow-result::submit" {
+    Some("`${target}` is not a binding target: a delivered call skips the pre-call hook that stamps the caller; call it from a turn")
+  } else { None }
+
+/// Why an observer of this session may not call it. It may call what the agent can call itself, and nothing of the harness.
+fn call_target_refused(target: String, policy: FunctionPolicy?): String? {
+  if target == "" { return Some("`function_id` must name the function to call") }
+  if target.starts_with("harness::") {
+    return Some("`${target}` is not a binding target: a binding can notify you (omit `target`) or call a plain non-harness function — it never starts an agent. Spawn children directly from a turn and observe what they write.")
+  }
+  if agent_call_forbidden(target) { return Some("`${target}` is not available to agents, including through bindings") }
+  const unstamped = unstamped_target_refusal(target)
+  if unstamped != None { return unstamped }
+  if !policy_allows(policy, target) { return Some("`${target}` is not permitted by this session's dispatch policy — a reaction can only call functions you can call yourself") }
+  if target == SCAFFOLD_WORKER && !policy_allows(policy, COMPOSE_ADD_ID) {
+    return Some("`${target}` as a reaction needs compose::add as well: its `start: true` runs compose::add, and a delivered payload can set it. Call it from a turn instead")
+  }
+  return None
+}
+
+enum ApprovalVerdict {
+  /// Also when there is no approval gate: then nobody asks about the agent's own calls either.
+  Free
+  Withheld { verdict: String, reason: String }
+  /// Nobody can say, which counts as no.
+  Unclear { problem: String }
+}
+/// What the approval gate would say, without a question to anybody.
+fn approval_verdict(target: String, session_id: String, arguments: Json, limited: Bool): ApprovalVerdict {
+  if function_known_absent(APPROVAL_EVALUATE_ID) { return Free }
+  const namespace = resolve_namespace(target)
+  const probe: Json = { session_id, function_id: target, arguments, namespace, implicit_namespace: namespace, limited }
+  const said: Json = call("approval::evaluate", probe) with { timeout: int(config.dispatch_timeout_ms) } ?> {
+    Ok(v) => v
+    Err(e) => return if is_function_absent(e.code, e.message) { Free } else { Unclear { problem: e.message } }
+  }
+  return said.text_at("verdict") ?> {
+    Some("allow") => Free
+    Some(other) => Withheld { verdict: other, reason: said.text_at("reason").or("no reason given") }
+    None => Unclear { problem: "the approval gate returned no verdict" }
+  }
+}
+fn is_function_absent(code: String, message: String): Bool {
+  const all = "${code} ${message}".lower()
+  return ["function_not_found", "not found", "no worker", "unregistered"].any(w => all.contains(w))
+}
+/// Why a call may not run with nobody there. It can never ask, so what needs a yes would run for ever without one.
+fn approval_refuses(target: String, session_id: String, arguments: Json, limited: Bool): String? = approval_verdict(target, session_id, arguments, limited) ?> {
+  Free => None
+  Withheld { verdict, reason } => Some("`${target}` is `${verdict}` for this session: ${reason}. A call an observer delivers runs outside any turn and cannot ask for approval, so it cannot be bound. Call it yourself on a turn its notification starts, or have an operator allow it.")
+  Unclear { problem } => Some("could not check whether `${target}` needs approval (${problem}); refusing to bind a reaction that would run unattended")
+}
+
+test "agents do not reach what acts for the person" {
+  for id in ["harness::state::get", "claude-code::harness::turn", "approval::resolve", "x::background::stop", "harness::delete-session-tree::status", "engine::observers::dispose"] {
+    expect agent_call_forbidden(id)
+  }
+  for id in ["state::set", "harness::send", "harness::turn", "provider::openai::stream", "background::list"] { expect !agent_call_forbidden(id) }
+  expect agents_never_call(ON_TIMER_FN) && !is_forbidden_source(ON_TIMER_FN)
+  expect is_forbidden_source("harness::on-turn-completed")
+}

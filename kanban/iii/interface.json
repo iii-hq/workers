@@ -8112,7 +8112,7 @@
           }
         },
         {
-          "kind": "write",
+          "kind": "read",
           "name": "kanban:Iii_config",
           "place": {
             "memory": "Iii_config"
@@ -8123,12 +8123,15 @@
           }
         },
         {
-          "kind": "read",
+          "kind": "write",
           "name": "kanban:Iii_config",
           "place": {
             "memory": "Iii_config"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "kanban::on-config-change",
+            "grade": "declared"
+          }
         },
         {
           "kind": "delete",
@@ -10184,6 +10187,14 @@
         {
           "kind": "call",
           "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "kanban:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
           "evidence": "in code"
         },
         {

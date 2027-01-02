@@ -1,0 +1,2650 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "mcp-client",
+  "source": {
+    "iii.worker.yaml": "sha256:ed938b14c06af572173b3c56c629b13bed75e1f2d5ebbb872de78c1ce5a12d88",
+    "src/approvals.iii": "sha256:0db2e5f3e028ce96d5bb9d517c7d674be02419cfe78e5cbfbb9436df3c934b1a",
+    "src/asks.iii": "sha256:56e0408ff5857b8376cbfd509c2997a409cf9c7849507371d9a4acb10b7763d7",
+    "src/entries.iii": "sha256:1a09830b475405aac418bfb2cc19ed5bcd29811c86e768b4c92dbde074b764c1",
+    "src/events.iii": "sha256:54ef93530f6fbc3271f010f6d67ddf900ebaaa6a8e9e33c5870fc0f0c3842433",
+    "src/fetch.iii": "sha256:1ec614da626aa027b56fc8a2c38e8563c44b95dbdc92857357326aae420c4677",
+    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
+    "src/logins.iii": "sha256:595395b8d136c6dc64a0509f6c970e492c972c67caed9b4ad3af5364777e0299",
+    "src/managed.iii": "sha256:50ed844b99ab8323a0f25b54881345ca9c8d33a78c58c80a34038ed1286eb9db",
+    "src/manager.iii": "sha256:a62fbdfc3b56495127deea7337074dc1a53a1b7b7fb0f26ecf5933ca47600c74",
+    "src/mesh.iii": "sha256:dc1821e91ea8a324d2170e6d2997057a0e17980bdb963da10462abd496d87705",
+    "src/oauth.iii": "sha256:1cddece606ae6f7295f2c51914d3eda2c946a122a1ca6470cab864547f2f9862",
+    "src/operate.iii": "sha256:cde557964df06f499367b36613e69c67a15e7b4ad11c5ab716612af0d80058e5",
+    "src/pause.iii": "sha256:32624e851c9f527ae220a0ee8c8ee7b6a3bfb34c954ca50ba7fd9021853d99f8",
+    "src/refs.iii": "sha256:c1466dafe1f66ed0da1afa74ea61047a5fba8b8b2b611153201d6a091568a7e2",
+    "src/screens.iii": "sha256:6329504c9b4e848029fe54103b21f8df34923e03a30eb6a30a234497b47edcc1",
+    "src/serve.iii": "sha256:9604bf7ee5096406976597e776c5733da2cb208b13e88d3085e00a642579ea13",
+    "src/servers.iii": "sha256:0b627c7c376f437ecaa8f99e373308f8071a5735cb8238f6e011a666ebc4c4c2",
+    "src/session.iii": "sha256:22df76d5ffa6eb9274f8024906e136f95def1bcf46efb4411c6ee6b43012467e",
+    "src/sockets.iii": "sha256:d5f0364b532b640fd55baf957e936c968d229e552d5048d28846746b6278d6f3",
+    "src/types.iii": "sha256:781fef5a161774852980428a1168fdf96ba44ad158516e350621ab96d8e8fdd9",
+    "src/url.iii": "sha256:f7ea80f84a26e319682bec2f1440b9a831afe49797cec14c9bd82718a4d4b74f",
+    "src/vault.iii": "sha256:da81fe63d8756cdcbc5d4bde93424eab4a36bab0ae74abeb0d64fb852282aaa0",
+    "src/wanted.iii": "sha256:4cf071dbf03adbae80ef47041306fa2bfa47249262352ec286479d53226caf7e",
+    "src/wording.iii": "sha256:5f365e0c739f5eac6c0ce7d70186dff8178b18547927c2d861503f40d4371d0a",
+    "callback_page.html": "sha256:5d7c0b23ca20c2a965ef4376a861625e105551ce819ff713c987dc7097c751cf",
+    "dist/page.js": "sha256:e3178f13b98cd63adde16894ad8343b177ce1057282933a9bbc31bbd4438815a",
+    "dist/styles.css": "sha256:a128208fbfb5b9105f96157e53d596ff9f7d183d75d031bfb19ad38307eb9a6b"
+  },
+  "functions": [
+    {
+      "id": "mcp-client::config::validate",
+      "description": "Check a candidate mcpServers map without changing anything: errors and warnings per server, the fingerprint an approval would cover, and what approving would run or send.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "mcpServers": {
+            "type": "object",
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "mcpServers"
+        ],
+        "title": "config_validate input",
+        "x-iii-args": [
+          "mcpServers"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "servers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "ok": {
+                  "type": "boolean"
+                },
+                "errors": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "message"
+                    ],
+                    "title": "Issue"
+                  }
+                },
+                "warnings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "message"
+                    ],
+                    "title": "Issue"
+                  }
+                },
+                "fingerprint": {
+                  "type": "string"
+                },
+                "effects": {
+                  "type": "object",
+                  "properties": {
+                    "runs": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "sends": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "ref": {
+                            "type": "string"
+                          },
+                          "host": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "ref",
+                          "host"
+                        ],
+                        "title": "SendEffect"
+                      }
+                    }
+                  },
+                  "required": [
+                    "sends"
+                  ],
+                  "title": "Effects"
+                }
+              },
+              "required": [
+                "ok",
+                "errors",
+                "warnings",
+                "fingerprint",
+                "effects"
+              ],
+              "title": "Validation"
+            }
+          }
+        },
+        "required": [
+          "servers"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_MCP_CLIENT_STDIO",
+          "place": {
+            "variable": "III_MCP_CLIENT_STDIO"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "mcp-client::configuration-id",
+      "description": "Returns this worker instance's effective configuration entry ID, without its value.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "configuration_id input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "mcp-client::observer-2",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "`Machines` is every machine"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Managers",
+          "place": {
+            "memory": "Managers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Servers",
+          "place": {
+            "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Retrying",
+          "place": {
+            "memory": "Retrying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Retrying",
+          "place": {
+            "memory": "Retrying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Closed_",
+          "place": {
+            "memory": "Closed_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Logins",
+          "place": {
+            "memory": "Logins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Logins",
+          "place": {
+            "memory": "Logins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Retrying",
+          "place": {
+            "memory": "Retrying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Servers",
+          "place": {
+            "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Secrets_",
+          "place": {
+            "memory": "Secrets_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Mints",
+          "place": {
+            "memory": "Mints"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Pending",
+          "place": {
+            "memory": "Pending"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Known",
+          "place": {
+            "memory": "Known"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Known",
+          "place": {
+            "memory": "Known"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Pending",
+          "place": {
+            "memory": "Pending"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Servers",
+          "place": {
+            "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Leaving",
+          "place": {
+            "memory": "Leaving"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Leaving",
+          "place": {
+            "memory": "Leaving"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_MCP_CLIENT_STDIO",
+          "place": {
+            "variable": "III_MCP_CLIENT_STDIO"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Secrets_",
+          "place": {
+            "memory": "Secrets_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "mcp-client::on-servers-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Closed",
+          "place": {
+            "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Numbers",
+          "place": {
+            "memory": "Numbers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Signers",
+          "place": {
+            "memory": "Signers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Closed",
+          "place": {
+            "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Closed",
+          "place": {
+            "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Offered",
+          "place": {
+            "memory": "Offered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Greeted",
+          "place": {
+            "memory": "Greeted"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Link",
+          "place": {
+            "memory": "Link"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Secrets_",
+          "place": {
+            "memory": "Secrets_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Unsaved",
+          "place": {
+            "memory": "Unsaved"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Unsaved",
+          "place": {
+            "memory": "Unsaved"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Leaving",
+          "place": {
+            "memory": "Leaving"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Offered",
+          "place": {
+            "memory": "Offered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Mints",
+          "place": {
+            "memory": "Mints"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Mints",
+          "place": {
+            "memory": "Mints"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Signers",
+          "place": {
+            "memory": "Signers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Numbers",
+          "place": {
+            "memory": "Numbers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Numbers",
+          "place": {
+            "memory": "Numbers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Waited",
+          "place": {
+            "memory": "Waited"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Arrived",
+          "place": {
+            "memory": "Arrived"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Waited",
+          "place": {
+            "memory": "Waited"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Waited",
+          "place": {
+            "memory": "Waited"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Arrived",
+          "place": {
+            "memory": "Arrived"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Arrived",
+          "place": {
+            "memory": "Arrived"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Machines",
+          "place": {
+            "protocol": "tcp",
+            "env": "III_MCP_CLIENT_HOSTS",
+            "default": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Engine",
+          "place": {
+            "protocol": "tcp",
+            "env": "III_URL",
+            "default": "ws://127.0.0.1:49134"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mcp-client::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mcp-client::on-servers-changed",
+      "description": "Private: called by this worker when a server's state, tools, process, sign-in or stderr changes. Observe it to follow the MCP client page.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string"
+          },
+          "kind": {
+            "title": "EventKind",
+            "type": "string",
+            "enum": [
+              "state",
+              "tools",
+              "process",
+              "login",
+              "stderr"
+            ]
+          }
+        },
+        "required": [
+          "server",
+          "kind"
+        ],
+        "title": "on_servers_changed input",
+        "x-iii-args": [
+          "server",
+          "kind"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "server": {
+            "type": "string"
+          },
+          "kind": {
+            "title": "EventKind",
+            "type": "string",
+            "enum": [
+              "state",
+              "tools",
+              "process",
+              "login",
+              "stderr"
+            ]
+          }
+        },
+        "required": [
+          "server",
+          "kind"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "observer_args": false
+    },
+    {
+      "id": "mcp-client::servers::list",
+      "description": "Every configured MCP server: its state, the step it is at or stopped at, its error and the functions it registered. Never returns a token.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "servers_list input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "stdio_enabled": {
+            "type": "boolean"
+          },
+          "callback_url": {
+            "type": "string"
+          },
+          "servers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "manual": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "transport": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string"
+                },
+                "auth": {
+                  "type": "string"
+                },
+                "state": {
+                  "title": "State",
+                  "type": "string",
+                  "enum": [
+                    "disabled",
+                    "config_error",
+                    "unapproved",
+                    "connecting",
+                    "ready",
+                    "unavailable",
+                    "auth_failed",
+                    "needs_login"
+                  ]
+                },
+                "stage": {
+                  "title": "Stage",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "config",
+                    "approval",
+                    "secret",
+                    "connect",
+                    "authorize",
+                    "tools"
+                  ]
+                },
+                "since": {
+                  "type": "integer"
+                },
+                "error": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "code": {
+                      "title": "ErrorCode",
+                      "type": "string",
+                      "enum": [
+                        "invalid_config",
+                        "stdio_disabled",
+                        "unapproved",
+                        "secret_missing",
+                        "secret_not_shared",
+                        "spawn_failed",
+                        "exited",
+                        "connect_failed",
+                        "handshake_failed",
+                        "credential_rejected",
+                        "login_required",
+                        "rate_limited",
+                        "list_failed"
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "title": "ServerError"
+                },
+                "approved": {
+                  "type": "boolean"
+                },
+                "fingerprint": {
+                  "type": "string"
+                },
+                "protocol_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "server_info": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "version"
+                  ],
+                  "title": "ServerInfo"
+                },
+                "tools_listed": {
+                  "type": "boolean"
+                },
+                "tools": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "function_id": {
+                        "type": "string"
+                      },
+                      "registered": {
+                        "type": "boolean"
+                      },
+                      "annotations": {}
+                    },
+                    "required": [
+                      "name",
+                      "function_id",
+                      "registered",
+                      "annotations"
+                    ],
+                    "title": "ToolView"
+                  }
+                },
+                "skipped": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "title": "SkipKind",
+                        "type": "string",
+                        "enum": [
+                          "tool",
+                          "prompt"
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name",
+                      "reason"
+                    ],
+                    "title": "Skipped"
+                  }
+                },
+                "has_instructions": {
+                  "type": "boolean"
+                },
+                "capabilities": {
+                  "type": "object",
+                  "properties": {
+                    "resources": {
+                      "type": "boolean"
+                    },
+                    "prompts": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "resources",
+                    "prompts"
+                  ]
+                },
+                "resource_functions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "function_id": {
+                        "type": "string"
+                      },
+                      "registered": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "function_id",
+                      "registered"
+                    ],
+                    "title": "ResourceView"
+                  }
+                },
+                "prompts": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "function_id": {
+                        "type": "string"
+                      },
+                      "registered": {
+                        "type": "boolean"
+                      },
+                      "title": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "arguments": {
+                        "type": "integer"
+                      },
+                      "required": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "name",
+                      "function_id",
+                      "registered",
+                      "arguments",
+                      "required"
+                    ],
+                    "title": "PromptView"
+                  }
+                },
+                "list_errors": {
+                  "type": "object",
+                  "properties": {
+                    "prompts": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "templates": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": []
+                },
+                "login": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "pending": {
+                      "type": "boolean"
+                    },
+                    "expires_at": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pending",
+                    "expires_at"
+                  ],
+                  "title": "LoginView"
+                },
+                "process": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "pid": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "started_at": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "restarts": {
+                      "type": "integer"
+                    },
+                    "restart_budget": {
+                      "type": "integer"
+                    },
+                    "next_restart_at": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "last_exit": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        },
+                        "signal": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [],
+                      "title": "ExitInfo"
+                    }
+                  },
+                  "required": [
+                    "restarts",
+                    "restart_budget"
+                  ],
+                  "title": "ProcessView"
+                }
+              },
+              "required": [
+                "manual",
+                "name",
+                "transport",
+                "target",
+                "auth",
+                "state",
+                "since",
+                "approved",
+                "fingerprint",
+                "tools_listed",
+                "tools",
+                "skipped",
+                "has_instructions",
+                "capabilities",
+                "resource_functions",
+                "prompts",
+                "list_errors"
+              ],
+              "title": "ServerView"
+            }
+          }
+        },
+        "required": [
+          "stdio_enabled",
+          "callback_url",
+          "servers"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `engine::functions::list` does",
+          "nobody says what `http::status` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Public",
+          "place": {
+            "memory": "Public"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "http::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_MCP_CLIENT_STDIO",
+          "place": {
+            "variable": "III_MCP_CLIENT_STDIO"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Servers",
+          "place": {
+            "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Known",
+          "place": {
+            "memory": "Known"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Logins",
+          "place": {
+            "memory": "Logins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Logins",
+          "place": {
+            "memory": "Logins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::list",
+          "from": {
+            "function": "engine::functions::list",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "http::status",
+          "from": {
+            "function": "http::status",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "mcp-client::ui-content",
+      "description": "Serve the mcp-client worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ui_content input",
+        "x-iii-args": [
+          "path"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "content_type"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "error_codes": [
+        {
+          "code": "UNKNOWN_UI_ASSET",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "mcp-client:Machines",
+      "place": {
+        "protocol": "tcp",
+        "env": "III_MCP_CLIENT_HOSTS",
+        "default": "*"
+      },
+      "access": "all"
+    },
+    {
+      "name": "mcp-client:Engine",
+      "place": {
+        "protocol": "tcp",
+        "env": "III_URL",
+        "default": "ws://127.0.0.1:49134"
+      },
+      "access": "all"
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_MCP_CLIENT_PUBLIC_URL",
+          "place": {
+            "variable": "III_MCP_CLIENT_PUBLIC_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Public",
+          "place": {
+            "memory": "Public"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_MCP_CLIENT_PUBLIC_CALLBACK",
+          "place": {
+            "variable": "III_MCP_CLIENT_PUBLIC_CALLBACK"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Public",
+          "place": {
+            "memory": "Public"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Managers",
+          "place": {
+            "memory": "Managers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_MCP_CLIENT_MANAGERS",
+          "place": {
+            "variable": "III_MCP_CLIENT_MANAGERS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_MCP_CLIENT_BINDING_READERS",
+          "place": {
+            "variable": "III_MCP_CLIENT_BINDING_READERS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Watches",
+          "place": {
+            "memory": "Watches"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Greeted",
+          "place": {
+            "memory": "Greeted"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Link",
+          "place": {
+            "memory": "Link"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Route",
+          "place": {
+            "memory": "Route"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Cut",
+          "place": {
+            "memory": "Cut"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_TOKEN",
+          "place": {
+            "variable": "III_TOKEN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Managers",
+          "place": {
+            "memory": "Managers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Servers",
+          "place": {
+            "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Retrying",
+          "place": {
+            "memory": "Retrying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Retrying",
+          "place": {
+            "memory": "Retrying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Link",
+          "place": {
+            "memory": "Link"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Link",
+          "place": {
+            "memory": "Link"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Greeted",
+          "place": {
+            "memory": "Greeted"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Watches",
+          "place": {
+            "memory": "Watches"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Closed_",
+          "place": {
+            "memory": "Closed_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Logins",
+          "place": {
+            "memory": "Logins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Logins",
+          "place": {
+            "memory": "Logins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Retrying",
+          "place": {
+            "memory": "Retrying"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Offered",
+          "place": {
+            "memory": "Offered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Known",
+          "place": {
+            "memory": "Known"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Known",
+          "place": {
+            "memory": "Known"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Servers",
+          "place": {
+            "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Secrets_",
+          "place": {
+            "memory": "Secrets_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Mints",
+          "place": {
+            "memory": "Mints"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Pending",
+          "place": {
+            "memory": "Pending"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Pending",
+          "place": {
+            "memory": "Pending"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Servers",
+          "place": {
+            "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Leaving",
+          "place": {
+            "memory": "Leaving"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Leaving",
+          "place": {
+            "memory": "Leaving"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.III_MCP_CLIENT_STDIO",
+          "place": {
+            "variable": "III_MCP_CLIENT_STDIO"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Secrets_",
+          "place": {
+            "memory": "Secrets_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Offered",
+          "place": {
+            "memory": "Offered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Greeted",
+          "place": {
+            "memory": "Greeted"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "mcp-client::on-servers-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Closed",
+          "place": {
+            "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Numbers",
+          "place": {
+            "memory": "Numbers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Signers",
+          "place": {
+            "memory": "Signers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Closed",
+          "place": {
+            "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Closed",
+          "place": {
+            "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Offered",
+          "place": {
+            "memory": "Offered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "http::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Secrets_",
+          "place": {
+            "memory": "Secrets_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Unsaved",
+          "place": {
+            "memory": "Unsaved"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Unsaved",
+          "place": {
+            "memory": "Unsaved"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Leaving",
+          "place": {
+            "memory": "Leaving"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Pending",
+          "place": {
+            "memory": "Pending"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Logins",
+          "place": {
+            "memory": "Logins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Route",
+          "place": {
+            "memory": "Route"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Numbers",
+          "place": {
+            "memory": "Numbers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Numbers",
+          "place": {
+            "memory": "Numbers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Waited",
+          "place": {
+            "memory": "Waited"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Waited",
+          "place": {
+            "memory": "Waited"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Arrived",
+          "place": {
+            "memory": "Arrived"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Unsaved",
+          "place": {
+            "memory": "Unsaved"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Signers",
+          "place": {
+            "memory": "Signers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Mints",
+          "place": {
+            "memory": "Mints"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Mints",
+          "place": {
+            "memory": "Mints"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Waited",
+          "place": {
+            "memory": "Waited"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Arrived",
+          "place": {
+            "memory": "Arrived"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Arrived",
+          "place": {
+            "memory": "Arrived"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Machines",
+          "place": {
+            "protocol": "tcp",
+            "env": "III_MCP_CLIENT_HOSTS",
+            "default": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Engine",
+          "place": {
+            "protocol": "tcp",
+            "env": "III_URL",
+            "default": "ws://127.0.0.1:49134"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "http::status",
+          "from": {
+            "function": "http::status",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `http::status` does",
+          "`Machines` is every machine"
+        ],
+        "varies": true
+      }
+    },
+    "stop": {
+      "effects": [
+        {
+          "kind": "write",
+          "name": "mcp-client:Closed_",
+          "place": {
+            "memory": "Closed_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Servers",
+          "place": {
+            "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Cut",
+          "place": {
+            "memory": "Cut"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Link",
+          "place": {
+            "memory": "Link"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Servers",
+          "place": {
+            "memory": "Servers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Leaving",
+          "place": {
+            "memory": "Leaving"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Leaving",
+          "place": {
+            "memory": "Leaving"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Conns",
+          "place": {
+            "memory": "Conns"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Closed",
+          "place": {
+            "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Numbers",
+          "place": {
+            "memory": "Numbers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Signers",
+          "place": {
+            "memory": "Signers"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Closed",
+          "place": {
+            "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Closed",
+          "place": {
+            "memory": "Closed"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Registered",
+          "place": {
+            "memory": "Registered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Offered",
+          "place": {
+            "memory": "Offered"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Greeted",
+          "place": {
+            "memory": "Greeted"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Secrets_",
+          "place": {
+            "memory": "Secrets_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Secrets_",
+          "place": {
+            "memory": "Secrets_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "mcp-client:Unsaved",
+          "place": {
+            "memory": "Unsaved"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Unsaved",
+          "place": {
+            "memory": "Unsaved"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "mcp-client::on-servers-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "mcp-client:Told",
+          "place": {
+            "memory": "Told"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Machines",
+          "place": {
+            "protocol": "tcp",
+            "env": "III_MCP_CLIENT_HOSTS",
+            "default": "*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "mcp-client:Engine",
+          "place": {
+            "protocol": "tcp",
+            "env": "III_URL",
+            "default": "ws://127.0.0.1:49134"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "`Machines` is every machine"
+        ],
+        "varies": true
+      }
+    }
+  },
+  "observes": [
+    "ade::ui::asset",
+    "configuration::on-updated"
+  ]
+}

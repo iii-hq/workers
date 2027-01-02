@@ -1,0 +1,56 @@
+// Going somewhere, as the address bar of a browser does it.
+
+type Went = {
+  /// What Chromium says when the tab shows its error page.
+  error: String?,
+  timed_out: Bool,
+  /// The address was a file, and the tab stayed where it was.
+  download: Began?,
+}
+/// As long as a page has to load, whatever the caller allows.
+const LOAD_TIME = 30000
+
+/// Goes to an address and waits until the page has loaded, a download began, or `budget` is over. With `plain`, an
+/// `https://` of a near server without TLS is tried with `http://`.
+fn go(p: Page, url: String, plain: Bool, budget: Int): Went throws BrowserError {
+  const end = uptime() + min(budget, LOAD_TIME)
+  const before = Pages.get(p.id).or(p)
+  const first = goto_address(before, url, end)
+  const twin = if plain { first.error.then(e => plain_twin(url, e)) } else { None }
+  return twin ?> { Some(other) => goto_address(Pages.get(p.id).or(before), other, end), None => first }
+}
+fn goto_address(before: Page, url: String, end: Int): Went throws BrowserError {
+  const a = cdp(before.to, "Page.navigate", { url }, end - uptime()) ?> {
+    Ok(a) => a
+    Err(TimedOut) => return went(before, None, true)
+    Err(e) => throw failed("navigation failed: ${e.message}")
+  }
+  const error = a.get("errorText").then(e => e.string()).filter(e => e != "")
+  // A file ends the navigation, and says so a moment before or after.
+  const file = error == Some("net::ERR_ABORTED") || a.get("isDownload") == Some(true)
+  if file && until_page(before, min(1000, max(end - uptime(), 0)), q => has_begun(before, q)) { return went(before, None, false) }
+  if error != None || words(a, "loaderId") == "" { return went(before, error, false) }
+  const there = until_page(before, end - uptime(), q => has_loaded(before, q) || has_begun(before, q))
+  if !is_open(before) { throw failed("navigation failed: Received no response from the chromium instance.") }
+  return went(before, None, !there)
+}
+fn has_loaded(before: Page, q: Page): Bool = q.loader != before.loader && q.loaded == q.loader
+/// Whether the navigation itself became a download: one that a new page began is none of it.
+fn has_begun(before: Page, q: Page): Bool = q.downloads > before.downloads && q.generation == before.generation
+fn went(before: Page, error: String?, timed_out: Bool): Went {
+  const d = Pages.get(before.id).filter(q => has_begun(before, q)).then(q => q.began)
+  return d ?> {
+    Some(d) => { error: if d.refused == Some(true) { Some("downloads from this site are blocked by the origin policy") } else { None }, timed_out: false, download: Some(d) }
+    None => { error, timed_out, download: None }
+  }
+}
+
+/// One explicit navigation of a tab at a time.
+fn navigation_turn(id: String): Turn = turn("navigation ${id}")
+fn forgive(id: String) { change_page(id, p => { ..p, refusal: None }) }
+/// What the policies refused since `forgive`.
+fn refusal_of(id: String): String? {
+  const why = Pages.get(id).then(p => p.refusal)
+  forgive(id)
+  return why
+}

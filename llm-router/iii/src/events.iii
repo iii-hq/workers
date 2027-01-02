@@ -5,24 +5,29 @@ resource Started = memory<Bool>() aside
 /// Observers of `on-ready` that heard nothing yet.
 resource Unheard = memory<Bool>() aside
 const SETTLE = 250
+const READY_TRIES = 20
 
 /// The router is ready: each observer receives the event once the router has booted and the observer is accepted, once per router start, and once more when its worker reconnects within the observer grace period. Providers observe it to re-declare. Takes no args; the event is {}.
 export event on_ready as "on-ready"() for ()
 joins (id, asked) => {
   Unheard.set(id, true)
-  tell_unheard() with { wait: false }
+  tell_ready(id) with { wait: false }
 }
 leaves (id, asked) => { Unheard.delete(id) }
 
-/// The language tells an event to all who observe it, and has no way to tell one alone. So the others hear it again, and say
-/// themselves again, which changes nothing. A little later, so that those who come together make one event, and because one hears
-/// only what is told after it was accepted.
-fn tell_unheard() {
-  sleep(SETTLE)
-  if Started.get("") == None || Unheard.keys().is_empty() { return }
-  for id in Unheard.keys() { Unheard.delete(id) }
-  on_ready()
+/// Tells this one observer alone, once. One hears only what is told after the engine accepted it, which is a little later than here.
+fn tell_ready(id: String) {
+  for attempt in 0..READY_TRIES {
+    sleep(SETTLE)
+    if Started.get("") == None || Unheard.get(id) == None { return }
+    Unheard.delete(id)
+    const e = call("router::on-ready", {}) with { through: id, timeout: 30000 } ?> { Ok(_) => { return }, Err(e) => e }
+    if e.code != "OBSERVER_NOT_ACTIVE" { log.warn("router ready event not delivered", { observer_id: id, error: e.message }); return }
+    Unheard.set(id, true)
+  }
+  Unheard.delete(id)
 }
+fn tell_all_ready() { for id in Unheard.keys() { tell_ready(id) with { wait: false } } }
 
 /// A provider reconciled its catalog slice. Event: { provider, count }. Takes no args; filter on input.provider.
 export event on_models_changed as "models::on-changed"(

@@ -1113,6 +1113,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "email:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "email:Iii_config",
           "place": {

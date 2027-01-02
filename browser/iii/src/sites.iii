@@ -1,0 +1,302 @@
+// What a site leaves behind and takes: cookies, storage, downloads and uploads.
+
+/// One cookie as read from or written to the session.
+type Cookie = {
+  name: String,
+  value: String,
+  domain: String?,
+  path: String?,
+  /// Seconds since the Unix epoch; omitted for a session cookie.
+  expires: Float?,
+  secure: Bool?,
+  http_only: Bool?,
+  /// `Strict`, `Lax`, or `None`.
+  same_site: String?,
+}
+const MOST_URLS = 32
+
+/// List the cookies the current page and its frames would send, or with urls those a request to each URL would send. On Obscura it always lists the whole profile. Cookie values are credentials, so this function is not observable.
+export fn list_cookies as "cookies::list"(
+  session_id: String,
+  /// The http(s) URLs whose cookies to list: every cookie a request to one of them would send. Any URL the session could navigate to, on this site (another path or host) or another one (a sign-in provider). Partitioned cookies only in the current page's partition. Chromium only. Omitted: the cookies of the current page and its frames. At most 32; no credentials in them.
+  urls: String[]?,
+): { cookies: Cookie[] } throws BrowserError execution { unobservable } {
+  const at = checked_urls(urls)
+  return { cookies: cookies_of(awake(session_id), at).map(c => cookie_of(c)) }
+}
+fn cookie_of(c: Json): Cookie = {
+  name: words(c, "name"), value: words(c, "value"), domain: Some(words(c, "domain")), path: Some(words(c, "path")),
+  expires: Some(number(c, "expires")).filter(t => t >= 0.0), secure: Some(c.get("secure") == Some(true)), http_only: Some(c.get("httpOnly") == Some(true)),
+  same_site: c.get("sameSite").then(s => s.string()),
+}
+/// What would be sent to these addresses, or from the page when there are none.
+fn cookies_of(p: Page, urls: String[]?): Json[] throws BrowserError {
+  if urls != None && p.engine != Chromium { throw failed("urls needs the chromium engine; this browser runs ${engine_name(p.engine)}") }
+  const nothing: Json = {}
+  const which = urls ?> { Some(u) => plus(nothing, { urls: u }), None => nothing }
+  const a = cdp(p.to, "Network.getCookies", which) ?> { Ok(a) => a, Err(e) => throw failed("get cookies failed: ${e.message}") }
+  const all = list_in(a, "cookies")
+  // A browser that overlooks the addresses answers with everything it has, and a clear would delete it all.
+  if !urls.map(u => all.all(c => is_covered(u, words(c, "domain"), words(c, "path")))).or(true) {
+    throw failed("this browser answered with cookies the urls would not send, so it does not support urls; nothing was listed or deleted")
+  }
+  return all
+}
+/// Whether one of the addresses would be sent a cookie with this domain and path (RFC 6265, 5.1.3 and 5.1.4).
+fn is_covered(urls: String[], domain: String, path: String): Bool {
+  const on = path.url_decode().or(path)
+  return urls.any(u => {
+    const a = address_of(u) ?> { Some(a) => a, None => return false }
+    const plain = a.rest.split("?").get(0).or("/").split("#").get(0).or("/")
+    const here = plain.url_decode().or(plain)
+    const in_domain = a.host == domain || domain.starts_with(".") && (".${a.host}").ends_with(domain)
+    return in_domain && here.starts_with(on) && (here == on || on.ends_with("/") || here.slice(on.len(), here.len()).starts_with("/"))
+  })
+}
+/// Errors name an entry by its place and never repeat it, for it can hold a token.
+fn checked_urls(urls: String[]?): String[]? throws BrowserError {
+  const all = urls ?> { Some(u) => u, None => return None }
+  if all.is_empty() { throw failed("urls must contain at least one URL") }
+  if all.len() > MOST_URLS { throw failed("urls names ${all.len()} URLs; at most ${MOST_URLS} are accepted") }
+  for u in all.indexed() { why_not_url(u.value) ?> { Some(why) => throw failed("urls[${u.index}]: ${why}"), None => {} } }
+  return Some(all)
+}
+fn why_not_url(url: String): String? {
+  const scheme = scheme_of(url) ?> { Some(s) => s, None => return Some("not an absolute URL") }
+  if scheme != "http" && scheme != "https" { return Some("not an http(s) URL") }
+  const a = address_of(url) ?> { Some(a) => a, None => return Some("not an absolute URL") }
+  if !config.allowed_schemes.contains(scheme) { return Some("its scheme is not in allowed_schemes") }
+  if a.login { return Some("credentials in a URL are not accepted") }
+  return if may(url, Access) { None } else { Some("its origin is denied by ${policy_for(url).from} (access)") }
+}
+
+/// Set cookies on the session, like importing a cookie file. A cookie without a domain is scoped to the current page's URL. same_site is Strict, Lax, or None. Cookie values are credentials (logged-in sessions), so the function is not observable.
+export fn set_cookies as "cookies::set"(
+  session_id: String,
+  /// Cookies to set. A cookie without a domain is scoped to the current page's URL.
+  cookies: Cookie[],
+): {
+  ok: Bool,
+  /// How many cookies were sent.
+  count: Int,
+} throws BrowserError execution { unobservable } {
+  const p = writable(session_id, "browser::cookies::set")
+  if !config.allow_cookie_import { throw failed("browser::cookies::set is denied by allow_cookie_import=false") }
+  const url = url_of(p)
+  const _set = cdp(p.to, "Network.setCookies", { cookies: cookies.map(c => cookie_param(c, url)) }) ?> { Ok(a) => a, Err(e) => throw failed("set cookies failed: ${e.message}") }
+  return { ok: true, count: cookies.len() }
+}
+fn cookie_param(c: Cookie, url: String): Json {
+  let out: Json = { name: c.name, value: c.value }
+  c.domain ?> { Some(d) => { out = plus(out, { domain: d }) }, None => { if url != "" { out = plus(out, { url }) } } }
+  c.path ?> { Some(x) => { out = plus(out, { path: x }) }, None => {} }
+  c.secure ?> { Some(x) => { out = plus(out, { secure: x }) }, None => {} }
+  c.http_only ?> { Some(x) => { out = plus(out, { httpOnly: x }) }, None => {} }
+  c.expires ?> { Some(x) => { out = plus(out, { expires: x }) }, None => {} }
+  const same = c.same_site.or("").lower() ?> { "strict" => "Strict", "lax" => "Lax", "none" => "None", _ => "" }
+  return if same == "" { out } else { plus(out, { sameSite: same }) }
+}
+
+/// Delete the cookies the current page and its frames would send, or with urls those a request to each URL would send. On Obscura it always deletes the whole profile's. browser::clear-browser-data removes everything.
+export fn clear_cookies as "cookies::clear"(
+  session_id: String,
+  /// The http(s) URLs whose cookies to delete, as in `browser::cookies::list`: every cookie a request to one of them would send, on whichever site. Partitioned cookies only in the current page's partition. Chromium only. Omitted: the cookies of the current page and its frames. At most 32; no credentials in them.
+  urls: String[]?,
+): { ok: Bool } throws BrowserError {
+  const at = checked_urls(urls)
+  delete_cookies(writable(session_id, "browser::cookies::clear"), at)
+  return { ok: true }
+}
+/// One by one: to clear them all would sign every site out, for the tabs share a profile.
+fn delete_cookies(p: Page, urls: String[]?) throws BrowserError {
+  for c in cookies_of(p, urls) {
+    const which: Json = { name: words(c, "name"), domain: words(c, "domain"), path: words(c, "path") }
+    const whole = c.get("partitionKey") ?> { Some(k) => plus(which, { partitionKey: k }), None => which }
+    const _gone = cdp(p.to, "Network.deleteCookies", whole) ?> { Ok(a) => a, Err(e) => throw failed("delete cookie failed: ${e.message}") }
+  }
+}
+
+/// Clear the browsing data of the site the tab is on: its cookies, its storage, and the shared cache — like a browser's per-site 'Clear cookies and site data'. Other sites keep their logins, except on Obscura, where the whole profile's cookies go. browser::clear-browser-data wipes everything.
+export fn clear_data(
+  session_id: String,
+  /// Delete the cookies the current page can see (its site's cookies). Default true.
+  cookies: Bool?,
+  /// Clear the HTTP cache (shared by every tab). Default true.
+  cache: Bool?,
+  /// Clear localStorage / sessionStorage / IndexedDB for the current origin. Default true.
+  storage: Bool?,
+): {
+  ok: Bool,
+  /// What was cleared, for the confirmation message.
+  cleared: String[],
+} throws BrowserError {
+  const p = writable(session_id, "browser::clear-data")
+  let cleared: String[] = []
+  if cookies.or(true) {
+    delete_cookies(p, None)
+    cleared.push("cookies")
+  }
+  if cache.or(true) {
+    const _gone = cdp(p.to, "Network.clearBrowserCache") ?> { Ok(a) => a, Err(e) => throw failed("clear cache failed: ${e.message}") }
+    cleared.push("cache")
+  }
+  const origin = origin_in(url_of(p)).filter(o => o.starts_with("http"))
+  if storage.or(true) && origin != None && cdp_try(p.to, "Storage.clearDataForOrigin", { origin: origin.or(""), storageTypes: "all" }) != None { cleared.push("storage") }
+  return { ok: true, cleared }
+}
+
+/// Clear ALL browser data: closes every tab's page, quits Chromium, and deletes the profile (every site's cookies, logins, storage, cache) and the downloads on disk. Tabs stay and reopen signed out. Incognito tabs are closed.
+export fn clear_browser_data(): {
+  ok: Bool,
+  /// Tabs whose page was closed to release the profile; they reopen on the next call, signed out.
+  closed_pages: Int,
+  /// The profile directory that was deleted.
+  profile_dir: String,
+} throws BrowserError {
+  using t = turn("browser") then t.give()
+  const open = Pages.list()
+  for p in open { put_to_sleep(p.id, "stopped") }
+  close_browser()
+  for name in ["profile", "downloads", "lightpanda", "obscura"] {
+    const f = Data.at(name)
+    if f.exists() { remove_all(f) ?> { Ok(_) => {}, Err(e) => throw failed("removing ${f.path} failed: ${e.message}") } }
+  }
+  for t in Tabs.list() { change_tab(t.id, x => { ..x, downloads: [] }) }
+  return { ok: true, closed_pages: open.len(), profile_dir: Data.at("profile").path }
+}
+
+// ── downloads
+
+/// A larger file stays on the disk: what comes back travels as text.
+const MOST_DOWNLOAD = 26214400
+
+/// List the files this session downloaded (name, url, size, state), newest first. Read one with browser::download.
+export fn list_downloads as "downloads::list"(session_id: String): {
+  /// Newest first.
+  downloads: Download[],
+} throws BrowserError = { downloads: tab_of(session_id).downloads.reverse() }
+
+/// Read a downloaded file's bytes for saving or attaching to the chat. Base64; guid from browser::downloads::list.
+export fn download(
+  session_id: String,
+  /// The download's CDP guid, from `browser::downloads::list`.
+  guid: String,
+): {
+  ok: Bool,
+  /// The file, base64.
+  data: String,
+  file_name: String,
+  size_bytes: Int,
+} throws BrowserError {
+  const t = tab_of(session_id)
+  const d = known_download(t, guid)
+  allow_site(d.url, Downloads)
+  if t.downloads_dir == None { throw failed("this session does not own downloads (attached session)") }
+  const f = download_file(t, guid) ?> { Some(f) => f, None => throw failed("download guids never contain path parts") }
+  const size = f.info() ?> { Ok(i) => i.map(i => i.size).or(0), Err(e) => throw failed("read download failed: ${e.message}") }
+  if size > MOST_DOWNLOAD { throw failed("download is ${size} bytes, over the ${MOST_DOWNLOAD} byte cap; it stays on disk at ${f.path}") }
+  const b = f.read() ?> { Ok(b) => b, Err(e) => throw failed("read download failed: ${e.message}") }
+  return { ok: true, data: b.base64(), file_name: d.file_name, size_bytes: b.len() }
+}
+fn known_download(t: Tab, guid: String): Download throws BrowserError = t.downloads.find(d => d.guid == guid) ?> { Some(d) => d, None => throw failed("no download '${guid}'") }
+
+/// Forget a download and delete its file from the session's download dir.
+export fn remove_file as "download::remove"(
+  session_id: String,
+  /// The download to forget, and delete from disk.
+  guid: String,
+): { ok: Bool } throws BrowserError {
+  const t = tab_of(session_id)
+  const d = known_download(t, guid)
+  if !safe_guid(d.guid) { throw failed("download guids never contain path parts") }
+  remove_download(t, guid)
+  change_tab(session_id, t => { ..t, downloads: t.downloads.filter(d => d.guid != guid) })
+  return { ok: true }
+}
+
+// ── uploads
+
+const MOST_FILES = 8
+const MOST_FILE = 26214400
+const UPLOADS_KEPT = 16
+type UploadFile = {
+  /// File name exposed to the page. Path components are rejected.
+  name: String,
+  /// File bytes, base64.
+  data: String,
+}
+
+/// Upload up to eight base64 files to exactly one input[type=file] selected by CSS. Files are staged privately for the session and removed when it stops.
+export fn upload(
+  session_id: String,
+  /// CSS selector that must match exactly one input[type=file].
+  selector: String,
+  /// Up to eight files, each at most 25 MB decoded.
+  files: UploadFile[],
+): { ok: Bool, attached: Int, file_names: String[] } throws BrowserError {
+  const _open = writable(session_id, "browser::upload")
+  check_files(files)
+  using t = navigation_turn(session_id) then t.give()
+  const p = writable(session_id, "browser::upload")
+  allow_site(url_of(p), Uploads)
+  const node = file_input(p, selector)
+  const paths = staged(p, files)
+  const _set = cdp(p.to, "DOM.setFileInputFiles", { files: paths, nodeId: node }) ?> { Ok(a) => a, Err(e) => throw failed("attach upload files failed: ${e.message}") }
+  touch(session_id)
+  return { ok: true, attached: files.len(), file_names: files.map(f => f.name) }
+}
+fn check_files(files: UploadFile[]) throws BrowserError {
+  if files.len() > MOST_FILES { throw failed("upload has ${files.len()} files; at most ${MOST_FILES} are allowed") }
+  for f in files {
+    if f.name == "" || f.name == "." || f.name.matches(r"[/\\]") || f.name.contains("..") { throw failed("upload file name '${f.name}' must not contain path parts") }
+    if f.data.len() > (MOST_FILE + 2) / 3 * 4 { throw failed("upload file '${f.name}' is over the ${MOST_FILE} byte decoded cap") }
+  }
+}
+fn file_input(p: Page, selector: String): Int throws BrowserError {
+  const _on = cdp(p.to, "DOM.enable") ?> { Ok(a) => a, Err(e) => throw failed("enable DOM failed: ${e.message}") }
+  const document = cdp(p.to, "DOM.getDocument") ?> { Ok(a) => a.get("root").or({}).get("nodeId").or(0), Err(e) => throw failed("document read failed: ${e.message}") }
+  const found = cdp(p.to, "DOM.querySelectorAll", { nodeId: document, selector }) ?> { Ok(a) => list_in(a, "nodeIds"), Err(e) => throw failed("selector failed: ${e.message}") }
+  if found.len() != 1 { throw failed("selector '${selector}' matched ${found.len()} elements; expected exactly one input[type=file]") }
+  const id = found.get(0).then(n => n.int()).or(0)
+  const node = cdp(p.to, "DOM.describeNode", { nodeId: id }) ?> { Ok(a) => a.get("node").or({}), Err(e) => throw failed("describe file input failed: ${e.message}") }
+  const takes_files = words(node, "nodeName").lower() == "input" && attributes_of(node).any(a => a.name.lower() == "type" && a.value.lower() == "file")
+  if !takes_files { throw failed("selector '${selector}' must match an input[type=file]") }
+  return id
+}
+/// Writes the files into a private folder, where they stay as long as the page can read them, and says their paths.
+fn staged(p: Page, files: UploadFile[]): String[] throws BrowserError {
+  const now = Pages.get(p.id).or(p)
+  if now.uploads.len() >= UPLOADS_KEPT {
+    remove_folder(Scratch.at(now.uploads.get(0).or("")))
+    change_page(p.id, q => { ..q, uploads: q.uploads.skip(1) })
+  }
+  change_page(p.id, q => { ..q, next_upload: q.next_upload + 1 })
+  const dir = private_folder("iii-browser-upload", "${p.id}-${now.next_upload + 1}") ?> { Ok(f) => f, Err(e) => throw failed("create upload staging dir failed: ${e.message}") }
+  change_page(p.id, q => { ..q, uploads: q.uploads.concat([dir.name()]) })
+  const place = dir.real() ?> { Ok(f) => f.path, Err(e) => throw failed("create upload staging dir failed: ${e.message}") }
+  for f in files {
+    const b = f.data.from_base64() ?> { Some(b) => b, None => throw failed("upload file '${f.name}' has invalid base64") }
+    if b.len() > MOST_FILE { throw failed("upload file '${f.name}' is ${b.len()} bytes, over the ${MOST_FILE} byte cap") }
+    dir.at(f.name).create(b) ?> { Ok(_) => {}, Err(e) => throw failed("stage upload file '${f.name}' failed: ${e.message}") }
+  }
+  return files.map(f => "${place}/${f.name}")
+}
+
+test "a cookie belongs to the addresses it would be sent to" {
+  const at = ["https://app.example.com/a/b"]
+  expect is_covered(at, ".example.com", "/")
+  expect is_covered(at, "app.example.com", "/a")
+  expect !is_covered(at, "example.com", "/")
+  expect !is_covered(at, ".ample.com", "/")
+  expect !is_covered(at, "app.example.com", "/a/bc")
+  expect !is_covered(at, "app.example.com", "/a/b/c")
+}
+test "an address is never repeated in an error" {
+  expect why_not_url("https://u:p@a.com/") == Some("credentials in a URL are not accepted")
+  expect why_not_url("file:///etc/passwd") == Some("not an http(s) URL")
+  expect why_not_url("https://a.com/?t=1") == None
+}
+test "names of uploads have no path in them" {
+  for name in ["../secret", "a/b", "a\\b", "report..pdf", ".", ""] { expect check_files([{ name, data: "" }]) throws Failed }
+  check_files([{ name: "report.txt", data: "" }])
+}

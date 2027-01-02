@@ -1,0 +1,29 @@
+const AGENT = "opencode"
+const ASKS = "opencode::run "
+const NO_TEXT = ""
+const KEEPS_EMPTY_TEXT = false
+const KEEPS_FIRST_ERRORS = false
+
+/// OpenCode worker: per-turn defaults (model, working directory, agent), the opencode CLI path, and whether to inject the iii runtime context.
+config "OpenCode" metadata { ui_form: "opencode" } {
+  /// Per-turn defaults applied when an opencode::run payload omits a field
+  defaults: Defaults = { model: "", cwd: "", agent: "" },
+  /// Deprecated, ignored. AgentEvent frames are delivered on the opencode::on-agent-event function.
+  events_stream: String?,
+  /// Deprecated, ignored. Raw OpenCode events are delivered on the opencode::on-raw-event function.
+  raw_events_stream: String?,
+  /// Prepend the iii runtime context so the agent discovers engine functions
+  iii_context: Bool = true,
+  /// Path to the opencode CLI; empty = resolve on PATH
+  opencode_executable: String = "",
+}
+type Defaults = {
+  /// Model id used when a run omits one; empty = OpenCode default
+  model: String?,
+  /// Default working directory a turn runs in
+  cwd: String?,
+  /// Named OpenCode agent to run the turn as
+  agent: String?,
+}
+
+fn stop() { stop_all() }

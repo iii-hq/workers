@@ -1,0 +1,287 @@
+// What other workers show in the console: each ships its pages by observing `ade::ui::asset`, and each open tab hears of
+// them through `ade::ui::on-assets-changed`. What comes and goes is done one after the other, so a tab that is told what is
+// there never misses what came at the same moment.
+
+export enum AssetKind { Script "script", Style "style", Module "module" }
+/// An observer at the top of a file takes no variant of an enum, and this worker observes itself.
+type KindName = String where it.matches("^(script|style|module)$")
+fn kind_named(name: KindName): AssetKind = name ?> { "style" => Style, "module" => Module, _ => Script }
+/// One served asset, as the events name it.
+export type AssetRef = {
+  path: String,
+  kind: AssetKind,
+  /// First 16 hex chars of sha256(content).
+  hash: String,
+}
+/// `observer`: who ships it. `warnings`: what its styles do to the rest of the page.
+type Asset = { observer: String, kind: AssetKind, hash: String, content: String, content_type: String, warnings: String[] }
+/// By path, in no order.
+resource Assets = memory<Asset>() aside
+/// The path of each observer that ships one.
+resource Shipped = memory<String>() aside
+/// Workers whose pages are turned off. What they ship is kept, and not shown.
+resource TurnedOff = memory<Bool>() aside
+/// Who observes now.
+resource Shipping = memory<Bool>() aside
+
+const ASSET_FN = "ade::ui::asset"
+const TABS_FN = "ade::ui::on-assets-changed"
+const MOST_ASSET = 8388608
+const FETCH_TRIES = 2
+const FETCH_WITHIN = 3000
+/// It ships the form with the switches, so turning it off would lock everybody out.
+const ALWAYS_ON = "console"
+
+enum AssetError { BadAsset "INVALID_ARGS" { why: String } says "${why}" }
+
+/// A worker's injected console UI asset. Observe it once per asset with args { kind: 'script' | 'style' | 'module', path } and the worker's content function as the target. Once the observer is active, the ADE worker calls this function with { path } for that observer alone, and the target receives { path } and answers { content, content_type? }, which the ADE worker serves. A later observer of the same path supersedes the earlier one (UI_ASSET_SUPERSEDED); a failed fetch rejects the observer (UI_ASSET_FETCH_FAILED). An observer announced again after its worker reattached is fetched again.
+export event asset as "ui::asset"(
+  /// The asset's path, as the observer's args name it.
+  path: String,
+) for (
+  /// `script` (imported at mount), `style` (mounted as a `<link>`) or `module` (served, imported on demand with `host.importModule`).
+  kind: KindName,
+  /// Asset identity. Convention: `<worker>/<name>.<ext>`. A later observer of the same path supersedes this one.
+  path: String,
+) if false
+joins (id, asked) => {
+  const kind = kind_named(asked.kind)
+  asset_trouble(kind, asked.path) ?> { Some(why) => throw BadAsset { why }, None => {} }
+  Shipping.set(id, true)
+  take_asset(id, kind, asked.path) with { wait: false }
+}
+leaves (id, _asked) => {
+  Shipping.delete(id)
+  drop_asset(id)
+}
+
+/// Called on every change to the console's injected UI assets: { op: 'set', asset: { path, kind, hash } } or { op: 'delete', path }. Each new observer also gets one call of its own once it is active (metadata for_observer): { op: 'sync', assets }, the whole served set.
+export event assets_changed as "ui::on-assets-changed"(
+  op: AssetChange,
+  /// The whole served set, in a call for one new observer.
+  assets: AssetRef[]?,
+  /// An asset that was added, or whose content changed.
+  asset: AssetRef?,
+  /// An asset that is no longer served.
+  path: String?,
+) for ()
+joins (id, _asked) => { sync_tab(id) with { wait: false } }
+export enum AssetChange { Sync "sync", Set "set", Delete "delete" }
+
+fn assets_turn(): Turn = turn("ui assets")
+fn worker_of(path: String): String = path.before("/")
+fn is_on(path: String): Bool = TurnedOff.get(worker_of(path)) == None
+fn ref_of(path: String, a: Asset): AssetRef = { path, kind: a.kind, hash: a.hash }
+/// What is shown, by path.
+fn served(): { path: String, asset: Asset }[] = Assets.keys().filter(p => is_on(p)).sorted().flat_map(p => Assets.get(p).map(a => [{ path: p, asset: a }]).or([]))
+fn served_asset(path: String): Asset? = if is_on(path) { Assets.get(path) } else { None }
+fn content_hash(content: String): String = content.sha256().hex().take(16)
+
+fn sync_tab(id: String) execution { in_order } {
+  using t = assets_turn() then t.give()
+  const all = served().map(s => ref_of(s.path, s.asset))
+  const event: Json = { op: "sync", assets: all }
+  log.info("${TABS_FN} observer synced", { observer_id: id, assets: all.len() })
+  tell_one(id, TABS_FN, event, 5000)
+}
+
+type Content = { content: String, content_type: String? }
+enum Fetch { NoContent "UI_ASSET_FETCH_FAILED" { why: String } says "${why}" }
+/// Asks the worker that ships it. A failure is tried once more; an answer without content is none.
+fn fetched(id: String, path: String): Content throws Fetch {
+  let waits = 0
+  let tries = 0
+  while true {
+    const answer_ = call(ASSET_FN, { path }) with { through: id, timeout: FETCH_WITHIN } ?> {
+      Ok(v) => v
+      // It was just announced, and the engine makes it active a moment later.
+      Err(e) if e.code == "OBSERVER_NOT_ACTIVE" && waits < 200 && Shipping.get(id) != None => { waits += 1; sleep(50); continue }
+      Err(e) => {
+        tries += 1
+        if tries >= FETCH_TRIES { throw NoContent { why: "content fetch failed after ${FETCH_TRIES} attempt(s): ${e.message}" } }
+        sleep(250)
+        continue
+      }
+    }
+    const content = answer_.get("content").then(c => c.string()) ?> { Some(c) => c, None => throw NoContent { why: "the content function returned no string `content` field for path '${path}'" } }
+    return { content, content_type: answer_.get("content_type").then(c => c.string()) }
+  }
+}
+
+fn take_asset(id: String, kind: AssetKind, path: String) execution { in_order } {
+  using t = assets_turn() then t.give()
+  if Shipping.get(id) == None { return }
+  const got = fetched(id, path) ?> { Ok(c) => c, Err(e) => { turn_away(id, path, e.code, e.message); return } }
+  const size = got.content.len()
+  if size > MOST_ASSET { turn_away(id, path, "UI_ASSET_TOO_LARGE", "asset '${path}' is ${size} bytes — over the ${MOST_ASSET}-byte cap; check the worker's bundling"); return }
+  if Shipping.get(id) == None { return }
+  const warnings = if kind == AssetKind::Style { style_warnings(got.content) } else { [] }
+  for w in warnings { log.warn("style lint: ${w}", { path }) }
+  const a = Asset { observer: id, kind, hash: content_hash(got.content), content: got.content, content_type: got.content_type.or(if kind == AssetKind::Style { "text/css; charset=utf-8" } else { SCRIPT_TYPE }), warnings }
+  Assets.get(path) ?> {
+    Some(was) if was.observer == id && was.hash == a.hash => { return }
+    Some(was) if was.observer != id => { Shipped.delete(was.observer); turn_away(was.observer, path, "UI_ASSET_SUPERSEDED", "a later observer of '${path}' replaced this asset") }
+    _ => {}
+  }
+  Shipped.set(id, path)
+  Assets.set(path, a)
+  if !is_on(path) { log.info("ui asset stored (worker's injectable ui is disabled)", { path, hash: a.hash }); return }
+  log.info("ui asset published", { path, hash: a.hash })
+  assets_changed(Set, None, Some(ref_of(path, a)), None)
+}
+/// The language has no way to end an observer that was taken, so the log says what the engine would have said.
+fn turn_away(id: String, path: String, code: String, why: String) { log.warn("ui asset observer is not served", { observer_id: id, path, code, why }) }
+
+fn drop_asset(id: String) execution { in_order } {
+  using t = assets_turn() then t.give()
+  const path = Shipped.get(id) ?> { Some(p) => p, None => { return } }
+  Shipped.delete(id)
+  if Assets.get(path).map(a => a.observer) != Some(id) { return }
+  Assets.delete(path)
+  log.info("ui asset removed", { path })
+  if is_on(path) { assets_changed(Delete, None, None, Some(path)) }
+}
+/// Takes away what is turned off now, and brings back what is not any more, without a restart of its worker.
+fn turn_off(workers: String[]) execution { in_order } {
+  using t = assets_turn() then t.give()
+  switch_off(workers)
+}
+fn switch_off(workers: String[]) execution { in_order } {
+  if workers.contains(ALWAYS_ON) { log.warn("'${ALWAYS_ON}' cannot have its injected UI disabled (it ships the toggle form) — ignoring that entry") }
+  const before = served()
+  const off = workers.filter(w => w != ALWAYS_ON).unique()
+  for w in TurnedOff.keys() { if !off.contains(w) { TurnedOff.delete(w) } }
+  for w in off { TurnedOff.set(w, true) }
+  const after = served()
+  for s in before { if !after.any(x => x.path == s.path) { assets_changed(Delete, None, None, Some(s.path)) } }
+  for s in after { if !before.any(x => x.path == s.path) { assets_changed(Set, None, Some(ref_of(s.path, s.asset)), None) } }
+}
+
+// ── who asks for them
+
+type ManifestAsset = {
+  path: String,
+  kind: AssetKind,
+  hash: String,
+  /// Best-effort registrant attribution. Not resolved in this build — always `null` (the `<worker>/` path prefix is the human-readable attribution).
+  worker: String?,
+  warnings: String[],
+}
+type ManifestWorker = {
+  /// Worker name — the first segment of its asset paths.
+  worker: String,
+  /// `false` while the worker is in the console configuration's `injectableUi.disabledWorkers` list.
+  enabled: Bool,
+  /// Number of registered assets (served only while enabled).
+  assets: Int,
+}
+fn manifest_assets(): ManifestAsset[] = served().map(s => { path: s.path, kind: s.asset.kind, hash: s.asset.hash, worker: None, warnings: s.asset.warnings })
+/// Also one that is turned off and ships nothing now: its switch has to stay.
+fn manifest_workers(): ManifestWorker[] {
+  const paths = Assets.keys()
+  return paths.map(p => worker_of(p)).concat(TurnedOff.keys()).unique().sorted().map(w => { worker: w, enabled: TurnedOff.get(w) == None, assets: paths.count(p => worker_of(p) == w) })
+}
+/// List the injected console UI assets currently loadable: path, kind (script/style), content hash, and style-lint warnings.
+export fn ui_manifest as "ui-manifest"(): {
+  /// `true` when the `injectable_ui` kill switch is off — the `ade::ui::*` functions are not hosted and `/ui` + `/vendor` are not served.
+  disabled: Bool,
+  /// The loadable set: assets of per-worker-disabled workers are held but excluded here (and from tab syncs) until re-enabled.
+  assets: ManifestAsset[],
+  /// Per-worker summary — includes disabled workers (their toggle state lives in the console configuration's `injectableUi.disabledWorkers`).
+  workers: ManifestWorker[],
+} metadata { internal: true } = { disabled: false, assets: manifest_assets(), workers: manifest_workers() }
+
+enum ServeError { NoAsset "invocation_failed" { path: String } says "no loadable injected UI asset at '${path}'" }
+/// Read one loadable injected console UI asset by path: { content, content_type, hash }, what GET /ui/<path> serves.
+export fn ui_serve as "ui::serve"(
+  /// The asset's path, as `ade::ui::on-assets-changed` names it.
+  path: String,
+): {
+  content: String,
+  content_type: String,
+  /// The content hash: the `hash` the asset feed announced.
+  hash: String,
+} metadata { internal: true } {
+  const a = served_asset(path) ?> { Some(a) => a, None => throw NoAsset { path } }
+  return { content: a.content, content_type: a.content_type, hash: a.hash }
+}
+
+// ── what may be shipped
+
+/// The path becomes a part of a URL under `/ui/`. None when nothing is wrong with it.
+fn path_trouble(path: String): String? {
+  if path == "" { return Some("path must not be empty") }
+  if path.len() > 512 { return Some("path is over 512 characters") }
+  if path.contains("\\") { return Some("path '${path}' must not contain backslashes") }
+  if path.starts_with("/") { return Some("path '${path}' must not start with a slash") }
+  for s in path.split("/") {
+    if s == "" { return Some("path '${path}' has an empty segment") }
+    if s.matches(r"^\.+$") { return Some("path '${path}' has a dot-only segment") }
+    if !s.matches(r"^[a-z0-9]") { return Some("path segment '${s}' must start with a lowercase letter or digit") }
+    if !s.matches(r"^[a-z0-9._-]+$") { return Some("path segment '${s}' has characters outside [a-z0-9._-]") }
+  }
+  return None
+}
+fn asset_trouble(kind: AssetKind, path: String): String? {
+  path_trouble(path) ?> { Some(why) => { return Some(why) }, None => {} }
+  const end = if kind == AssetKind::Style { ".css" } else { ".js" }
+  const name = kind ?> { Script => "script", Style => "style", Module => "module" }
+  return if path.ends_with(end) { None } else { Some("path '${path}' must end in '${end}' for a ${name} asset") }
+}
+
+/// Rules that would style the whole console, because they do not stand under `[data-iii-ui]`. Only a warning.
+fn style_warnings(css: String): String[] {
+  const plain = css.replace_match(r"/\*([^*]|\*+[^*/])*(\*+/|$)", m => "")
+  let out: String[] = []
+  if plain.contains("@font-face") { out.push("@font-face cannot be scoped under [data-iii-ui] — it applies document-wide") }
+  let depth = 0
+  let from = 0
+  for m in plain.match_all(r"[{}]") {
+    if m.text == "{" {
+      const rule = plain.slice(from, m.start).trim()
+      if depth == 0 && rule != "" && !rule.starts_with("@") { out = out.concat(selectors(rule).filter(s => is_unscoped(s)).map(s => "selector '${s}' is not scoped under [data-iii-ui=\"…\"] and will style the whole console document")) }
+      depth += 1
+    } else { depth = max(depth - 1, 0) }
+    from = m.end
+  }
+  return out
+}
+/// A comma parts selectors only outside of brackets and quotes.
+fn selectors(rule: String): String[] {
+  let out: String[] = []
+  let from = 0
+  let depth = 0
+  for m in rule.match_all("\\\\.|\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'|[(\\[)\\],]") {
+    if m.text == "(" || m.text == "[" { depth += 1 }
+    if m.text == ")" || m.text == "]" { depth = max(depth - 1, 0) }
+    if m.text == "," && depth == 0 { out.push(rule.slice(from, m.start).trim()); from = m.end }
+  }
+  out.push(rule.slice(from, rule.len()).trim())
+  return out
+}
+fn is_unscoped(s: String): Bool = !s.starts_with("[data-iii-ui") && (s == "*" || s.starts_with(":root") || s.matches(r"^[a-z][a-z0-9-]*([ >+~:.\[#]|$)"))
+
+test "a style that reaches everything is told" {
+  expect style_warnings("[data-iii-ui=\"a\"] .b { color: red }\n.b{}") == []
+  expect style_warnings("/* body { } */ .a{} @media x { body { } }") == []
+  expect style_warnings("body, .ok, html.dark { } :root{--a:1} *{}").len() == 4
+  expect style_warnings("[data-iii-ui=\"a\"] :is(h1, h2) { }") == []
+  expect style_warnings("@font-face { }").len() == 1
+}
+test "paths of assets" {
+  for good in ["state/page.js", "a.js", "iii-x/b_1.c.js"] { expect asset_trouble(Script, good) == None }
+  for bad in ["", "/a.js", "a//b.js", "../a.js", "a/./b.js", "A.js", "a\\b.js", "-a.js", "a b.js", "a.css", "a/.b.js"] { expect asset_trouble(Script, bad) != None }
+  expect asset_trouble(Style, "a.css") == None && content_hash("") == "e3b0c44298fc1c14"
+}
+// Without the turn: in a test a call through an own observer gets no answer, so the fetch of an own page keeps it.
+test "who is turned off is kept and not shown" {
+  const a = Asset { observer: "o", kind: Script, hash: "h", content: "c", content_type: "t", warnings: [] }
+  Assets.set("state/page.js", a)
+  Assets.set("console/form.js", a)
+  switch_off(["state", "console", "gone"])
+  expect served().map(s => s.path) == ["console/form.js"]
+  expect ui_serve("state/page.js") throws NoAsset
+  expect manifest_workers() == [{ worker: "console", enabled: true, assets: 1 }, { worker: "gone", enabled: false, assets: 0 }, { worker: "state", enabled: false, assets: 1 }]
+  switch_off([])
+  expect ui_serve("state/page.js").content == "c"
+}

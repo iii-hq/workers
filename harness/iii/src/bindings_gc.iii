@@ -1,0 +1,207 @@
+// What the start does with the bindings of earlier runs, and which ones have to go.
+
+/// Why a stored binding may not run any more.
+enum Retirement {
+  /// It starts an agent, which bindings could before.
+  SpawnTarget
+  /// It observes a provider, and so the model calls of every session.
+  ProviderSource
+}
+fn retirement_of(b: Binding): Retirement? {
+  if b.target.function_id == "harness::spawn" { return Some(SpawnTarget) }
+  return if b.source.map(s => is_unobservable_source(s.function_id)).or(false) { Some(ProviderSource) } else { None }
+}
+/// For its owner, after "was RETIRED: ".
+fn notice_of(why: Retirement): String = why ?> {
+  SpawnTarget => "`harness::spawn` is not a binding target — delivery never creates an agent. Observe the same function without a `target`, so it notifies this session, and spawn workers directly from the turn that notification starts."
+  ProviderSource => "a provider is not observable — the router relays every session's model call to it, so it would deliver other sessions' transcripts."
+}
+fn detail_of(why: Retirement): String = why ?> {
+  SpawnTarget => "harness::spawn is not a binding target; the binding was retired"
+  ProviderSource => "a provider is not observable; the binding was retired"
+}
+/// Takes it away and says so: its owner would go on believing in it.
+fn retire_binding(b: Binding, why: Retirement) {
+  if b.observer_id != None { dispose_observer(b.id) }
+  delete_binding(b.id) ?> { Ok(_) => {}, Err(e) => log.warn("retired binding delete failed", { binding: b.id, error: e.message }) }
+  const was = source_text(b).map(s => " (was observing ${s})").or("")
+  notice_about(b, b.owner.session_id, "e_stalespawn_${b.id}", "[notification] binding ${b.id}${was} was RETIRED: ${notice_of(why)}")
+  const record = retirement_record(b, FireOutcome::Invalidated, RetirementReason::Invalidated, Some(detail_of(why)))
+  emit_fired(b.owner.session_id, "e_obsstale_${b.id}", record)
+}
+
+enum OwnerState { Live, Gone, Unknown }
+/// Whether the session is there. One that can not be read keeps its bindings: an event too many is seen, and one that
+/// never comes is not.
+fn owner_state(session_id: String): OwnerState = call("session::get", { session_id }) with { timeout: int(config.session_timeout_ms) } ?> {
+  Ok(v) => if v.get("meta") != None { Live } else { Gone }
+  Err(_) => Unknown
+}
+
+/// Once at the start: brings old records into their form of today, drops what has no owner, and observes the rest again.
+/// The engine forgets the observers of a worker that is gone, and only the records stay.
+fn restore_bindings() {
+  const migrated = migrate_bindings()
+  const all = list_bindings() ?> {
+    Ok(all) => all
+    Err(e) => {
+      log.warn("binding sweep skipped: store unreadable", { error: e.message })
+      return
+    }
+  }
+  const orphans = reconcile_orphan_observers(all)
+  let dropped = 0
+  let retired = 0
+  let reattached = 0
+  let caught_up = 0
+  let left: Binding[] = []
+  for b in all {
+    if owner_state(b.owner.session_id) == OwnerState::Gone {
+      if b.observer_id != None { dispose_observer(b.id) }
+      if delete_binding(b.id) ?> { Ok(_) => true, Err(_) => false } { dropped += 1 }
+      continue
+    }
+    retirement_of(b) ?> {
+      Some(why) => {
+        retire_binding(b, why)
+        retired += 1
+      }
+      None => left.push(b)
+    }
+  }
+  for b in left {
+    if Handles.get(b.id) != None { continue }
+    const done = recreate_observer(b, at_start: true)
+    if done.reattached { reattached += 1 }
+    if done.caught_up { caught_up += 1 }
+  }
+  log.info("swept observer bindings at startup", {
+    rewritten: migrated.rewritten, untranslated: migrated.retired, owner_gone: dropped, retired, orphan_observers: orphans, reattached, caught_up,
+  })
+}
+
+/// Observes again what the engine ended, if its binding is still there. A pass tries later what did not work now.
+fn observe_again(id: String) {
+  if !is_dead(id) { return }
+  const found = get_binding(id) ?> {
+    Ok(b) => b
+    Err(e) => {
+      log.warn("binding not observed again: store unreadable", { binding: id, error: e.message })
+      return
+    }
+  }
+  const b = found ?> {
+    Some(b) => b
+    None => {
+      Handles.delete(id)
+      return
+    }
+  }
+  if owner_state(b.owner.session_id) == OwnerState::Gone {
+    dispose_observer(id)
+    delete_binding(id) ?> { Ok(_) => {}, Err(_) => {} }
+    return
+  }
+  const done = recreate_observer(b, at_start: false)
+  const gone = get_binding(id) ?> { Ok(None) => true, _ => false }
+  if is_observed(id) && gone {
+    dispose_observer(id)
+    return
+  }
+  log.info("binding observed again after the harness was away", { binding: id, reattached: done.reattached, caught_up: done.caught_up })
+}
+
+type Recreated = { reattached: Bool, caught_up: Bool }
+const NOT_RECREATED = Recreated { reattached: false, caught_up: false }
+
+/// Makes the observer of a stored binding again, and delivers the state that changed while there was none. At the start
+/// it takes the id from another observer that holds it; later that holder is a newer harness and keeps it.
+fn recreate_observer(b: Binding, at_start: Bool): Recreated {
+  const now_there = observe_stored(b, at_start) ?> { Some(b) => b, None => return NOT_RECREATED }
+  return Recreated { reattached: now_there.attached, caught_up: catch_up_state_observer(now_there.binding) }
+}
+fn observe_stored(b: Binding, at_start: Bool): { binding: Binding, attached: Bool }? {
+  using t = turn(TOPOLOGY) then t.give()
+  if !at_start && !is_dead(b.id) { return None }
+  guard_owner(b.owner.session_id) ?> {
+    Ok(None) => {}
+    Ok(Some(_)) => return None
+    Err(e) => {
+      log.warn("binding observer re-creation blocked by unreadable deletion guard", { binding: b.id, error: e.message })
+      return None
+    }
+  }
+  if is_exhausted(b, now()) || !observe_binding(b) { return None }
+  if at_start { take_over_observer_id(b) with { wait: false } }
+  attach_observer_id(b, again: true) ?> {
+    Ok(Attached { binding }) => {
+      recover_compose(binding)
+      return Some({ binding, attached: true })
+    }
+    Ok(Gone) => {
+      dispose_observer(b.id)
+      return None
+    }
+    Err(e) => log.warn("observer id reattach failed", { binding: b.id, error: e.message })
+  }
+  recover_compose(b)
+  return Some({ binding: b, attached: false })
+}
+/// Another observer has the id and the engine does not replace it: ends that one and observes again.
+fn take_over_observer_id(b: Binding) {
+  const h = readiness(b.id, 5000)
+  if h.state != Unobservable || h.code != "OBSERVER_ID_CONFLICT" { return }
+  if dispose_observer(b.id) && observe_binding(b) {
+    log.info("observer id taken over from the observer that held it", { binding: b.id })
+  }
+}
+
+/// The one key that a binding waits for may have been written while nobody observed. Its value now stands for that
+/// event: one message too many costs a turn, and one that is lost leaves the owner waiting for ever.
+fn catch_up_state_observer(b: Binding): Bool {
+  const watch = state_watch(b)
+  if b.fires != 0 || !b.lifecycle.once || watch.scope == None || watch.key == None { return false }
+  const scope = watch.scope.or("")
+  const key = watch.key.or("")
+  const value = state_get(scope, key) ?> { Ok(v) => v, Err(_) => null }
+  if value == null { return false }
+  const event: Json = { type: "state", event_type: "state:updated", scope, key, old_value: null, new_value: value, replayed: true }
+  return deliver_event(b.id, event, None) ?> {
+    Ok(r) => {
+      log.info("replayed missed state notification", { binding: b.id, scope, key, delivered: r.delivered })
+      r.delivered
+    }
+    Err(e) => {
+      log.warn("state observer catch-up failed", { binding: b.id, error: e.message })
+      false
+    }
+  }
+}
+
+/// Ends the observers whose record the state worker lost, since they would call for nothing for ever.
+fn reconcile_orphan_observers(all: Binding[]): Int {
+  const listed: Json = call("engine::observers::list", { worker: "harness" }) with { timeout: int(config.dispatch_timeout_ms) } ?> { Ok(v) => v, Err(_) => return 0 }
+  const stored = all.map(b => b.id)
+  const ours = delivery_observers(listed).filter(id => !stored.contains(id))
+  let ended = 0
+  for id in ours {
+    const gone = get_binding(id) ?> { Ok(None) => true, _ => false }
+    if gone && dispose_observer(id) {
+      ended += 1
+      log.info("disposed a delivery observer with no binding record", { observer: id })
+    }
+  }
+  return ended
+}
+fn delivery_observers(listed: Json): String[] =
+  listed.items_at("observers").filter(o => o.text_at("target.function_id") == Some(DELIVER_ID)).map(o => o.text_at("id")).compact()
+
+/// Drops the bindings of a session that is deleted.
+fn drop_bindings_of(session_id: String): Int {
+  let dropped = 0
+  for b in bindings_of(session_id) ?> { Ok(all) => all, Err(_) => [] } {
+    if b.observer_id != None { dispose_observer(b.id) }
+    if delete_binding(b.id) ?> { Ok(_) => true, Err(_) => false } { dropped += 1 }
+  }
+  return dropped
+}

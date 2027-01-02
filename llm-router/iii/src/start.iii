@@ -10,7 +10,7 @@ fn start() {
   if !on_config_changed(None).ok { log.warn("boot config reconcile kept the snapshot; authoritative re-read failed") }
   show_screens()
   Started.set("", true)
-  tell_unheard() with { wait: false }
+  tell_all_ready()
   // Nobody waits for the keys here. When the secrets worker is not there yet, they are read when it comes.
   warm_up() with { wait: false }
 }

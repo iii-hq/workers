@@ -1,0 +1,132 @@
+// What the hooks of a terminal session tell, as the frames that a headless turn has: the console then shows both alike.
+
+const ACTIVITY_KEPT_MS = 3600000
+type Activity = {
+  messages: Message[],
+  calls: Map<String, Started>,
+  results: Message[],
+  touched: Int,
+  /// A turn comes as many calls, one for each hook. It starts with the prompt, and lasts until the next one.
+  turn_id: String,
+  prompt: String,
+  /// The name of the session in the feed and in traces. It says which agent it is, and has the start of Claude Code's own id.
+  group: String,
+  last_result: String?,
+}
+resource Activities = memory<Activity>() aside
+
+fn group_name(id: String): String {
+  const short = id.replace_match("[^a-zA-Z0-9]", "").take(8)
+  return "claude-${if short == "" { "session" } else { short }}-${base36(now())}"
+}
+fn base36(n: Int): String {
+  let out = ""
+  let left = n
+  while left > 0 { out = "0123456789abcdefghijklmnopqrstuvwxyz".slice(left % 36, left % 36 + 1) + out; left = left / 36 }
+  return if out == "" { "0" } else { out }
+}
+/// The session, new when it was not heard of. Those that were silent for an hour go.
+fn activity_of(id: String): Activity {
+  for k in Activities.keys() { if k != id && now() - Activities.get(k).map(a => a.touched).or(0) > ACTIVITY_KEPT_MS { Activities.delete(k) } }
+  const a = Activities.get(id).or({ messages: [], calls: map(), results: [], touched: 0, turn_id: uuid(), prompt: "", group: group_name(id), last_result: None })
+  return { ..a, touched: now() }
+}
+/// Older versions of Claude Code name no call. Then the tool and its input say which one it is.
+fn call_id(tool_use_id: String?, tool: String, input: Json): String = tool_use_id.filter(t => t != "").or("${if tool == "" { "tool" } else { tool }}:${input.text().take(200)}")
+fn terminal_tool(name: String): String = if name == "" { "claude::tool" } else { tool_function(name, "claude") }
+/// The hooks do not say which model answered.
+fn terminal_says(content: Block[], stop_reason: String, error: String?): Message =
+  Assistant { content, stop_reason, error_message: Some(error), usage: Some(None), model: "", agent: "claude-code", provider: "", timestamp: now() }
+fn is_failure(r: Json): Bool = r.get("is_error") == Some(true) || r.get("success") == Some(false) || r.get("exit_code").then(c => c.int()).or(0) != 0
+
+/// A real id of Claude Code, and no headless run: those settle by themselves.
+fn settle_hook(id: String, s: Settle) { if is_uuid(id) && !is_headless(id) { record_turn(s) } }
+
+/// A Claude Code lifecycle event from a terminal session (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, StopFailure, SessionEnd), posted by the workspace hooks. Translated into AgentEvent frames on the claude::on-agent-event feed; Stop, StopFailure and SessionEnd also settle the turn in state scope `claude_turns` (key: the Claude Code session id).
+export fn terminal_activity as "terminal::activity"(
+  hook_event_name: String?,
+  session_id: String?,
+  cwd: String?,
+  prompt: String?,
+  tool_name: String?,
+  tool_use_id: String?,
+  tool_input: Json?,
+  tool_response: Json?,
+  last_assistant_message: String?,
+  background_tasks: Json[]?,
+  error: Json?,
+  error_details: String?,
+  reason: String?,
+  ..
+): { ok: Bool, event: String } metadata { internal: true, trace_hidden: true } {
+  const event = hook_event_name.or("unknown")
+  const id = session_id.filter(s => s != "").or("claude-code")
+  let a = activity_of(id)
+  const tool = tool_name.or("")
+  const input: Json = tool_input.filter(i => i != null).or(no_fields())
+  const call_ = call_id(tool_use_id, tool, input)
+  let frames: AgentEvent[] = []
+  let settle: Settle? = None
+  const base = Settle { id, source: Hook, status: Completed, claude_session_id: id, turn_id: a.turn_id, settled_at_ms: now() }
+  event ?> {
+    "UserPromptSubmit" => {
+      a.turn_id = uuid()
+      a.prompt = prompt.or("")
+      a.results = []
+      const said: Message = User { content: [Text { text: a.prompt }], timestamp: now() }
+      a.messages.push(said)
+      frames.push(MessageComplete { message: said })
+    }
+    "PreToolUse" => {
+      const function_id = terminal_tool(tool)
+      a.calls.set(call_, { function_id, at: now() })
+      const said = terminal_says([FunctionCall { id: call_, function_id, arguments: input }], "tool_use", None)
+      a.messages.push(said)
+      frames.push(MessageComplete { message: said })
+      frames.push(ExecutionStart { function_call_id: call_, function_id, args: input })
+    }
+    "PostToolUse" => {
+      const started = a.calls.get(call_)
+      a.calls.delete(call_)
+      const function_id = started.map(s => s.function_id).or(terminal_tool(tool))
+      const answer = tool_response.or(null)
+      const content = if answer == null { [] } else { [Text { text: plain(answer) }] }
+      const is_error = is_failure(answer)
+      const said: Message = FunctionResult { function_call_id: call_, function_id, content, details: null, is_error, timestamp: now() }
+      a.messages.push(said)
+      a.results.push(said)
+      frames.push(ExecutionEnd { function_call_id: call_, function_id, result: { content, details: null }, is_error, duration_ms: started.map(s => now() - s.at).or(0) })
+    }
+    "Stop" | "StopFailure" => {
+      const failed = event == "StopFailure"
+      const why = if failed { Some(error_details.or(error.map(e => plain(e)).or("undefined"))) } else { None }
+      const said = terminal_says([], if failed { "error" } else { "end" }, why)
+      a.messages.push(said)
+      frames.push(TurnEnd { message: said, function_results: a.results })
+      frames.push(AgentEnd { messages: a.messages })
+      a.results = []
+      a.last_result = last_assistant_message
+      const waiting = if failed { None } else { Some(background_tasks.or([]).len()) }
+      settle = { ..base, status: if failed { Failed } else { Completed }, result: last_assistant_message, error: why, background_tasks: waiting }
+    }
+    "SessionEnd" => { settle = { ..base, status: Gone, stop_reason: reason, result: a.last_result } }
+    // A start, and what a newer version adds: now the session is known, and that is all.
+    _ => {}
+  }
+  if event == "SessionEnd" { Activities.delete(id) } else { Activities.set(id, a) }
+  for f in frames { tell_agent(a.group, f) }
+  settle ?> { Some(s) => settle_hook(id, s), None => {} }
+  return { ok: true, event }
+}
+
+test "a turn of a terminal" {
+  const id = "1c51db64-0000-4000-8000-000000000000"
+  terminal_activity(hook_event_name: "UserPromptSubmit", session_id: id, prompt: "hi")
+  terminal_activity(hook_event_name: "PreToolUse", session_id: id, tool_name: "Bash", tool_input: { command: "ls" })
+  const a = Activities.get(id)?
+  expect a.group.starts_with("claude-1c51db64-") && a.messages.len() == 2
+  expect a.calls.get("Bash:{\"command\":\"ls\"}").map(c => c.function_id) == Some("claude::Bash")
+  terminal_activity(hook_event_name: "PostToolUse", session_id: id, tool_name: "Bash", tool_input: { command: "ls" }, tool_response: { exit_code: 1 })
+  expect Activities.get(id).map(a => a.calls.len() == 0 && a.results.len() == 1) == Some(true)
+}
+test "names" { expect base36(0) == "0" && base36(36) == "10" && terminal_tool("mcp__a__b") == "a::b" && terminal_tool("") == "claude::tool" }

@@ -85,7 +85,7 @@ fn begin_pass(i: InvestigationSummary, message: String, title: String, held: Boo
     Ok(t) => t
     Err(e) => {
       // An answer that came too late may still start the turn, and nobody would watch it.
-      call("harness::stop", { session_id: i.session_id, quiet_deadlines: true }) with { timeout: 3000, trace: own_trace() } ?> { Ok(_) => {}, Err(_) => {} }
+      call("harness::stop", { session_id: i.session_id, quiet_deadlines: true }) with { timeout: 3000, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(_) => {}, Err(_) => {} }
       fail_investigation(i.id, e.message)?
       throw HarnessUnavailable { why: e.message }
     }

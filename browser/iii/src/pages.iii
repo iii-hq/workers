@@ -1,0 +1,444 @@
+// The open pages. A tab has one while it is awake, and none while it sleeps.
+
+enum Owner {
+  /// In the browser of this worker.
+  Ours
+  /// This worker opened it in a browser of the user, and closes it.
+  Opened
+  /// It is a tab of the user, and stays open.
+  Adopted
+}
+/// A download that the page began. `refused`: the policy of the site forbids it, and nothing was saved.
+type Began = {
+  /// The download's CDP guid, for `browser::download`.
+  guid: String,
+  file_name: String,
+  refused: Bool?,
+}
+type Page = {
+  id: String,
+  /// Another one each time the tab wakes.
+  run: Int,
+  to: Target,
+  target: String,
+  /// The private context of an incognito tab.
+  context: String?,
+  owner: Owner,
+  engine: Engine,
+  headless: Bool,
+  density: Float,
+  user_agent: String,
+  /// The main frame, the document in it, and the last document that has loaded.
+  frame: String,
+  loader: String,
+  loaded: String,
+  url: String,
+  width: Int,
+  height: Int,
+  scale: Float,
+  mobile: Bool,
+  seq: Int,
+  /// Goes up with every document. Refs hold for one of them.
+  generation: Int,
+  /// How often it arrived somewhere, in the same document too.
+  arrivals: Int,
+  /// The last download that the page began, and how many there were.
+  began: Began?,
+  downloads: Int,
+  /// Why the policies refused the navigation that runs.
+  refusal: String?,
+  /// The lines of the last snapshot, to compare the next one with.
+  outline: String[]?,
+  /// What `browser::execute` keeps between its calls.
+  state: Json,
+  uploads: String[],
+  next_upload: Int,
+  /// Who holds the screencast, who of them is a pane of the console, and whether somebody records.
+  consumers: Int,
+  panes: Int,
+  recording: Bool,
+}
+resource Pages = memory<Page>() aside
+/// The tab of a page, by browser and CDP session.
+resource Named = memory<String>() aside
+/// The nodes behind the refs of a tab, and the `d` refs by their node.
+resource Refs = groups<Int>() aside
+resource NodeNames = groups<String>() aside
+resource Consoles = memory<Kept<ConsoleEntry>>() aside
+resource Networks = memory<Kept<NetworkEntry>>() aside
+/// Requests that started and did not end, by tab and request.
+resource Requests = groups<Request>() aside
+type Request = { method: String, url: String, started: Int }
+/// The newest entries, and how many older ones are gone.
+type Kept<T> = { entries: T[], dropped: Int }
+
+const MOST_REQUESTS = 2048
+const MOST_REFS = 20000
+
+fn kept_with<T>(k: Kept<T>, x: T, most: Int): Kept<T> {
+  const all = k.entries.concat([x])
+  const over = max(all.len() - max(most, 1), 0)
+  return { entries: all.skip(over), dropped: k.dropped + over }
+}
+
+fn change_page(id: String, f: (Page) => Page) { Pages.get(id) ?> { Some(p) => { Pages.set(id, f(p)) }, None => {} } }
+/// Everybody who waits for something of this page looks again.
+fn stir(id: String) { for name in Waits.keys() { if name.starts_with("page ${id} ") { bring(name, true) } } }
+/// Waits until the page is as `done` wants it. False after `within`, and when the page is gone or another one.
+fn until_page(p: Page, within: Int, done: (Page) => Bool): Bool {
+  const end = uptime() + within
+  while true {
+    const q = Pages.get(p.id) ?> { Some(q) if q.run == p.run => q, _ => return false }
+    if done(q) { return true }
+    const left = end - uptime()
+    if left <= 0 { return false }
+    const _again = wait_for("page ${p.id} ${next_number("look")}", left)
+  }
+}
+fn is_open(p: Page): Bool = Pages.get(p.id).map(q => q.run) == Some(p.run)
+fn is_watched(p: Page): Bool = p.consumers > 0
+fn next_seq(id: String): Int {
+  const n = Pages.get(id).map(p => p.seq).or(1)
+  change_page(id, p => { ..p, seq: n + 1 })
+  return n
+}
+
+// ── refs
+
+fn add_ref(id: String, name: String, node: Int) { Refs.set(id, name, node) }
+/// Takes the refs of a snapshot. When there are too many, all older ones go, and the `d` names with them.
+fn add_refs(id: String, nodes: Int[]): String[] {
+  if Refs.keys(id).len() + nodes.len() > MOST_REFS { forget_refs(id) }
+  const first = Tabs.get(id).map(t => t.refs).or(0) + 1
+  change_tab(id, t => { ..t, refs: t.refs + nodes.len() })
+  for n in nodes.indexed() { add_ref(id, "e${first + n.index}", n.value) }
+  return nodes.indexed().map(n => "e${first + n.index}")
+}
+fn forget_refs(id: String) {
+  for k in Refs.keys(id) { Refs.delete(id, k) }
+  for k in NodeNames.keys(id) { NodeNames.delete(id, k) }
+}
+fn unknown_ref(p: Page, name: String): BrowserError = failed("unknown ref '${name}' (document generation ${Pages.get(p.id).or(p).generation}); refs come from browser::snapshot / browser::elements / browser::dom::read / a pick and die on navigation. Re-read the page, then use a fresh ref.")
+fn clear_refs(id: String) {
+  forget_refs(id)
+  change_page(id, p => { ..p, outline: None, generation: p.generation + 1 })
+}
+/// The `d` name of a node: a node that is read twice keeps its name.
+fn node_name(id: String, node: Int): String {
+  NodeNames.get(id, "${node}") ?> { Some(name) => return name, None => {} }
+  change_tab(id, t => { ..t, nodes: t.nodes + 1 })
+  const name = "d${Tabs.get(id).map(t => t.nodes).or(1)}"
+  NodeNames.set(id, "${node}", name)
+  add_ref(id, name, node)
+  return name
+}
+
+// ── what the page says about itself
+
+/// What an expression gives. None when that is no value of JSON, such as `undefined`.
+fn ask_page(to: Target, expression: String, within: Int = CDP_TIME): Json? throws CdpError {
+  const a = cdp(to, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, within)
+  a.get("exceptionDetails") ?> { Some(e) => throw Threw { why: thrown(e) }, None => {} }
+  return a.get("result").then(r => r.get("value"))
+}
+fn thrown(e: Json): String {
+  const said = e.get("exception").then(x => x.get("description")).then(d => d.string())
+  return said.or(e.get("exception").then(x => x.get("value")).map(v => v.string().or(v.text())).or(words(e, "text")))
+}
+fn title_of(p: Page, within: Int = CDP_TIME): String? = ask_page(p.to, "document.title", within) ?> { Ok(v) => v.then(t => t.string()), Err(_) => None }
+/// Where the page is, "" when it is gone.
+fn url_of(p: Page): String = Pages.get(p.id).map(q => q.url).or("")
+/// An object with more in it.
+fn plus(base: Json, more: Json): Json = more.over(base)
+fn words(j: Json, name: String): String = j.get(name).then(v => v.string()).or("")
+fn list_in(j: Json, name: String): Json[] = j.get(name).map(l => l.items()).or([])
+fn number(j: Json, name: String): Float = j.get(name).then(v => v.float()).or(0.0)
+
+/// Runs one of this worker's own scripts. `what` says it in an error.
+fn page_says(p: Page, script: String, what: String): Json throws BrowserError {
+  const a = ask_page(p.to, script) ?> { Ok(a) => a, Err(e) => throw failed("${what} failed: ${e.message}") }
+  return a ?> { Some(v) => v, None => throw failed("${what} returned nothing") }
+}
+/// A page that may be changed: not one that was opened only to look at it.
+fn writable(id: String, what: String): Page throws BrowserError {
+  const p = awake(id)
+  if tab_of(id).read_only { throw failed("session '${id}' is read-only: ${what} is rejected. Navigation, snapshot, dom/styles reads, console/network reads, and screenshots still work; start a writable session with browser::sessions::start.") }
+  return p
+}
+/// The page of a tab for a read that lets a sleeping tab sleep.
+fn page_if_awake(id: String): Page? throws BrowserError {
+  const t = tab_of(id)
+  return Pages.get(t.id)
+}
+
+// ── a page opens
+
+/// The page of a tab, opened again when the tab sleeps: every call on a tab selects it.
+fn awake(id: String): Page throws BrowserError {
+  touch(id)
+  Pages.get(id) ?> { Some(p) => return p, None => {} }
+  const t = tab_of(id)
+  if t.attached { throw failed("session '${id}' was attached to an external browser and has closed") }
+  const p = wake_tab(id, None)
+  if is_empty_page(t.url) { return p }
+  forgive(id)
+  const _went = go(p, t.url, false, int(config.default_timeout_ms)) ?> { Ok(w) => w.timed_out, Err(_) => false }
+  forgive(id)
+  return Pages.get(id).or(p)
+}
+/// Opens the page of a tab, one after another, so that many calls on a sleeping tab open one page.
+fn wake_tab(id: String, headful: Bool?): Page throws BrowserError {
+  using t = turn("browser") then t.give()
+  Pages.get(id) ?> { Some(p) => return p, None => {} }
+  const tab = tab_of(id)
+  // Before another tab has to sleep for it: what runs, or else what would start.
+  if tab.proxy != None { proxy_fits(Shared.get(OWN).map(r => r.engine).or(config.engine)) }
+  make_room(id)
+  const r = running_browser(headful)
+  if tab.proxy != None { proxy_fits(r.engine) }
+  const context = if tab.incognito { Some(private_context(r, tab.proxy)) } else { None }
+  const p = first_page(tab, r, context) ?> {
+    Ok(p) => p
+    Err(e) => {
+      context ?> { Some(c) => { const _gone = cdp_try({ line: r.line, session: "" }, "Target.disposeBrowserContext", { browserContextId: c }) }, None => {} }
+      throw failed(e.message)
+    }
+  }
+  touch(id)
+  idle_watch(p) with { wait: false }
+  tell_updated(id, true)
+  return p
+}
+/// A proxy belongs to the context, so it holds for this tab and what it opens, and for no other tab.
+fn private_context(r: Running, proxy: Proxy?): String throws BrowserError {
+  const plain: Json = { disposeOnDetach: true }
+  const params = proxy ?> {
+    Some(x) => x.bypass ?> {
+      Some(b) => plus(plain, { proxyServer: x.server, proxyBypassList: b })
+      None => plus(plain, { proxyServer: x.server })
+    }
+    None => plain
+  }
+  return cdp({ line: r.line, session: "" }, "Target.createBrowserContext", params) ?> {
+    Ok(a) => words(a, "browserContextId")
+    Err(e) => throw failed("failed to open an incognito context: ${e.message}")
+  }
+}
+fn first_page(tab: Tab, r: Running, context: String?): Page throws BrowserError {
+  const browser = Target { line: r.line, session: "" }
+  // A window shows only its active tab, and the others paint nothing. So each tab has its own.
+  const blank: Json = { url: "about:blank", newWindow: true }
+  const params = context ?> { Some(c) => plus(blank, { browserContextId: c }), None => blank }
+  const made = cdp(browser, "Target.createTarget", params) ?> { Ok(a) => words(a, "targetId"), Err(e) => throw failed("failed to open page: ${e.message}") }
+  const p = enter(tab.id, browser, made, Ours, r) ?> {
+    Ok(p) => p
+    Err(e) => {
+      const _gone = cdp_try(browser, "Target.closeTarget", { targetId: made })
+      throw failed("failed to open page: ${e.message}")
+    }
+  }
+  change_page(p.id, q => { ..q, context })
+  arm_page(Pages.get(p.id).or(p), tab) ?> { Ok(_) => {}, Err(e) => { shut_page(Pages.get(p.id).or(p)); throw failed(e.message) } }
+  return Pages.get(p.id).or(p)
+}
+/// Goes onto a page of the browser, and hears it from then on.
+fn enter(id: String, browser: Target, target: String, owner: Owner, r: Running): Page throws CdpError {
+  const session = words(cdp(browser, "Target.attachToTarget", { targetId: target, flatten: true }), "sessionId")
+  const to = Target { line: browser.line, session }
+  const p = Page {
+    id, run: next_number("page"), to, target, context: None, owner, engine: r.engine, headless: r.headless, density: r.density, user_agent: r.user_agent,
+    frame: target, loader: "", loaded: "", url: "", width: int(config.viewport_width), height: int(config.viewport_height), scale: 1.0, mobile: false,
+    seq: 1, generation: 1, arrivals: 0, began: None, downloads: 0, refusal: None, outline: None, state: {}, uploads: [], next_upload: 0, consumers: 0, panes: 0, recording: false,
+  }
+  Pages.set(id, p)
+  Consoles.set(id, { entries: [], dropped: 0 })
+  Networks.set(id, { entries: [], dropped: 0 })
+  Named.set("${to.line} ${session}", id)
+  start_page(p) ?> { Ok(_) => {}, Err(e) => { forget_page(p); throw Threw { why: e.message } } }
+  return Pages.get(id).or(p)
+}
+fn start_page(p: Page) throws CdpError {
+  const _on = cdp(p.to, "Page.enable")
+  const frame = cdp(p.to, "Page.getFrameTree").get("frameTree").then(t => t.get("frame")).or({})
+  change_page(p.id, q => { ..q, frame: words(frame, "id"), loader: words(frame, "loaderId"), url: words(frame, "url") + words(frame, "urlFragment") })
+  const _life = cdp(p.to, "Page.setLifecycleEventsEnabled", { enabled: true })
+  const _scripts = cdp(p.to, "Runtime.enable")
+  const _net = cdp(p.to, "Network.enable")
+  const _certs = cdp_try(p.to, "Security.setIgnoreCertificateErrors", { ignore: true })
+  const _speed = cdp_try(p.to, "Performance.enable")
+  const _log = cdp_try(p.to, "Log.enable")
+}
+/// What only a page of this worker's own browser has: the size, the name of the browser, the downloads, and the policies.
+fn arm_page(p: Page, tab: Tab) throws BrowserError {
+  const _size = cdp_try(p.to, "Emulation.setDeviceMetricsOverride", device_metrics(p))
+  const _touch = cdp_try(p.to, "Emulation.setTouchEmulationEnabled", { enabled: true })
+  const _agent = cdp_try(p.to, "Network.setUserAgentOverride", { userAgent: p.user_agent })
+  tab.downloads_dir ?> { Some(dir) => take_downloads(p, dir), None => {} }
+  arm_gate(p)
+  watch_title(p)
+}
+fn device_metrics(p: Page): Json = {
+  width: p.width, height: p.height, deviceScaleFactor: p.scale, mobile: p.mobile,
+  screenOrientation: { type: "portraitPrimary", angle: 0 },
+}
+/// The files get their guid as their name, and the page tells how far they are. One that refuses this is still a good page.
+fn take_downloads(p: Page, dir: String) {
+  const whole = Data.at("downloads").path
+  const place = if dir == whole { made_folder("downloads") ?> { Ok(d) => d, Err(_) => return } } else { dir }
+  const ours: Json = { behavior: "allowAndName", downloadPath: place, eventsEnabled: true }
+  const _set = cdp_try(p.to, "Browser.setDownloadBehavior", p.context ?> { Some(c) => plus(ours, { browserContextId: c }), None => ours })
+}
+/// Every document that the tab itself goes to is held until the policies allow it. Without it no page opens.
+fn arm_gate(p: Page) throws BrowserError {
+  if !has_policies() { return }
+  if p.frame == "" { throw failed("origin policy gate found no main frame") }
+  const _on = cdp(p.to, "Fetch.enable", { patterns: [{ resourceType: "Document" }] }) ?> { Ok(a) => a, Err(e) => throw failed("origin policy gate failed to enable: ${e.message}") }
+}
+const TITLE_WORLD = "iii-title"
+const TITLE_BINDING = "__iiiTitle"
+const ICON_BINDING = "__iiiIcon"
+/// The title and the icon come by themselves, from a world that the scripts of the page do not see.
+fn watch_title(p: Page) {
+  const _icon = cdp_try(p.to, "Runtime.addBinding", { name: ICON_BINDING, executionContextName: TITLE_WORLD })
+  const title = cdp_try(p.to, "Runtime.addBinding", { name: TITLE_BINDING, executionContextName: TITLE_WORLD })
+  if title == None { return }
+  const _script = cdp_try(p.to, "Page.addScriptToEvaluateOnNewDocument", { source: embed("js/title.js"), worldName: TITLE_WORLD })
+}
+
+/// Lets tabs sleep that nobody watches, the longest unused first, until one more page fits. Who calls this has the turn "browser".
+fn make_room(for_id: String) throws BrowserError {
+  const most = int(config.max_sessions)
+  while Pages.len() >= most {
+    const free = Pages.list().filter(p => p.id != for_id && !is_watched(p) && !p.recording).sorted_by(p => Tabs.get(p.id).map(t => t.last_used_ms).or(0))
+    const first = free.get(0) ?> { Some(p) => p, None => throw failed("tab limit reached (${most}) and every live tab is being watched; close one with browser::sessions::stop or raise max_sessions") }
+    log.info("sleeping tab to make room", { session_id: first.id })
+    put_to_sleep(first.id, "idle")
+  }
+}
+
+// ── a page closes
+
+/// Forgets a page without a word to the browser.
+fn forget_page(p: Page) {
+  if !is_open(p) { return }
+  Pages.delete(p.id)
+  Named.delete("${p.to.line} ${p.to.session}")
+  Consoles.delete(p.id)
+  Networks.delete(p.id)
+  for k in Requests.keys(p.id) { Requests.delete(p.id, k) }
+  forget_refs(p.id)
+  stir(p.id)
+  for dir in p.uploads { remove_folder(Scratch.at(dir)) }
+}
+/// Closes a page, and its private context. A tab of the user stays as it is.
+fn shut_page(p: Page) {
+  forget_page(p)
+  const browser = Target { line: p.to.line, session: "" }
+  if p.owner == Adopted {
+    const _off = cdp_try(browser, "Target.detachFromTarget", { sessionId: p.to.session }, 5000)
+  } else {
+    const closed = cdp_try(browser, "Target.closeTarget", { targetId: p.target })
+    if closed == None { log.debug("tab close failed", { session_id: p.id }) }
+    p.context ?> { Some(c) => { const _gone = cdp_try(browser, "Target.disposeBrowserContext", { browserContextId: c }) }, None => {} }
+  }
+  if p.owner != Ours { drop_line(p.to.line) }
+}
+/// The page closes and the tab stays. One that is not kept closes for good.
+fn put_to_sleep(id: String, reason: String) {
+  const p = Pages.get(id) ?> { Some(p) => p, None => return }
+  if !Tabs.get(id).map(t => persists(t)).or(false) {
+    const _was = end_tab(id, reason)
+    return
+  }
+  shut_page(p)
+  tell_updated(id, false)
+}
+/// Closes a tab for good: its page, its record and its downloads. False when there was none.
+fn end_tab(id: String, reason: String): Bool {
+  const tab = Tabs.get(id)
+  Tabs.delete(id)
+  Pages.get(id) ?> {
+    Some(p) => {
+      drop_handoffs(id)
+      shut_page(p)
+    }
+    None => {}
+  }
+  const t = tab ?> { Some(t) => t, None => return false }
+  remove_downloads(t)
+  if persists(t) { save_tabs() }
+  on_session_stopped(id, reason, now())
+  return true
+}
+fn stop_tab(id: String, reason: String): Bool {
+  const was = end_tab(id, reason)
+  close_if_idle()
+  return was
+}
+/// Ends the browser when no tab has a page in it.
+fn close_if_idle() {
+  if Pages.list().any(p => p.owner == Ours) { return }
+  using t = turn("browser") then t.give()
+  if !Pages.list().any(p => p.owner == Ours) { close_browser() }
+}
+fn tell_updated(id: String, active: Bool) {
+  Tabs.get(id) ?> { Some(t) => { on_session_updated(id, active, t.url, t.title, now()) }, None => {} }
+}
+
+/// Lets the tab sleep when nobody used or watched it for long enough. The setting can change meanwhile.
+fn idle_watch(p: Page) {
+  while is_open(p) {
+    const after = int(config.inactive_after_ms)
+    const q = Pages.get(p.id) ?> { Some(q) => q, None => return }
+    const left = Tabs.get(p.id).map(t => t.last_used_ms).or(now()) + after - now()
+    if after > 0 && !is_watched(q) && left <= 0 {
+      log.info("sleeping idle tab", { session_id: p.id })
+      put_to_sleep(p.id, "idle")
+      close_if_idle()
+      return
+    }
+    sleep(if after == 0 || left <= 0 { 1000 } else { min(left, 5000) })
+  }
+}
+/// Closes a tab when its time is over, whatever it does then.
+fn expire_later(id: String) {
+  const t = Tabs.get(id) ?> { Some(t) => t, None => return }
+  const due = t.ttl_ms ?> { Some(ttl) => t.created_ms + ttl, None => return }
+  while now() < due {
+    sleep(min(due - now(), 60000))
+    if Tabs.get(id) == None { return }
+  }
+  log.info("closing expired tab", { session_id: id })
+  const _was = stop_tab(id, "expired")
+}
+
+/// The connection to a browser is gone, and not because this worker closed it.
+fn lost_browser(line: String) {
+  const r = Shared.get(OWN).filter(r => r.line == line)
+  r ?> {
+    Some(r) => {
+      Shared.delete(OWN)
+      // The program can still be there, and hold the profile.
+      end_program(line.split(" ").last().or(""), r.program)
+      log.warn("browser connection lost; live tabs are asleep until used again")
+    }
+    None => {}
+  }
+  for p in Pages.list().filter(p => p.to.line == line) {
+    forget_page(p)
+    if p.owner == Ours && Tabs.get(p.id).map(t => persists(t)).or(false) {
+      tell_updated(p.id, false)
+    } else {
+      Tabs.get(p.id) ?> { Some(t) => remove_downloads(t), None => {} }
+      Tabs.delete(p.id)
+      on_session_stopped(p.id, "crashed", now())
+    }
+  }
+}
+
+test "a full ring drops the oldest and counts them" {
+  let k: Kept<Int> = { entries: [], dropped: 0 }
+  for i in 0..5 { k = kept_with(k, i, 3) }
+  expect k.entries == [2, 3, 4]
+  expect k.dropped == 2
+}

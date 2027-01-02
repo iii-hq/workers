@@ -1166,6 +1166,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "provider-xai:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "provider-xai:Iii_config",
           "place": {

@@ -1,0 +1,16 @@
+iii: v1
+name: devin
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [coding-agent, devin, cloud, pr-review, agent]
+description: Devin CLI + API as an iii worker; devin::run/start/stop/status/sessions::list follow the agent-worker family and deliver AgentEvent frames on devin::on-agent-event (observed per session), devin::session::* wrap the Devin cloud session lifecycle, devin::pr-review::* exposes Devin's review surface, and devin::api reaches any Devin v1/v3 endpoint.
+scripts:
+  build: iiic build .
+  start: ./build/devin
+dependencies:
+  state: "latest"
+  configuration: "latest"
+  # shell::program runs the CLI.
+  ide: "latest"
+# session-manager is intentionally NOT a dependency: a turn is recorded there when it is installed.

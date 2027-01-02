@@ -1,0 +1,46 @@
+// `kits.lock`: the kits of this project, and what each of their files was when the kit wrote it.
+
+type LockedFile = { sha256: String, skipped: Bool?, .. }
+type LockedKit = {
+  /// What was asked for: a release tag, an exact version or a range.
+  requested: String,
+  version: String,
+  installed_at: String,
+  workers: Map<String, String>?,
+  files: Map<String, LockedFile>?,
+  ignored_versions: String[]?,
+  ..
+}
+type KitsLock = { version: Int, kits: Map<String, LockedKit>?, removed: String[]?, .. }
+const NO_KITS = KitsLock { version: 1, kits: None, removed: None }
+
+fn lock_from(text: String): KitsLock throws DirectoryError {
+  if text.trim() == "" { return NO_KITS }
+  const all = yaml_in(text) ?> { Ok(v) => v, Err(NotYaml { why, line }) => throw refused("invalid kits.lock: ${why} at line ${line}") }
+  const lock = all.read<KitsLock>() ?> { Some(l) => l, None => throw refused("invalid kits.lock: ${all.misread<KitsLock>().or("it does not fit")}") }
+  if lock.version != 1 { throw refused("kits.lock version ${lock.version} is not supported (expected 1)") }
+  return lock
+}
+/// For readers, which a broken file must not stop.
+fn kits_lock(): KitsLock {
+  const f = Project.at("kits.lock")
+  const text = f.read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => "", Err(e) => { log.warn("kits.lock unreadable; treating as empty", { error: e.message }); "" } }
+  return lock_from(text) ?> { Ok(l) => l, Err(Refused { why }) => { log.warn("kits.lock unreadable; treating as empty", { error: "${f.path}: ${why}" }); NO_KITS } }
+}
+fn kits_of(lock: KitsLock): Map<String, LockedKit> = lock.kits.or(map())
+/// Their names, `<author>/<kit>`, which is also where their skills are.
+fn kit_names(): String[] = kits_of(kits_lock()).keys().sorted()
+fn owned_files(k: LockedKit): Map<String, LockedFile> = k.files.or(map()).filter((path, f) => !f.skipped.or(false))
+/// The kit that wrote a file, by the path in the lock.
+fn owner_of(lock: KitsLock, path: String): { name: String, version: String, sha256: String }? {
+  for k in kits_of(lock).entries().sorted_by(e => e.key) { owned_files(k.value).get(path) ?> { Some(f) => { return Some({ name: k.key, version: k.value.version, sha256: f.sha256 }) }, None => {} } }
+  return None
+}
+
+test "the kits of a project" {
+  const lock = lock_from("# kits.lock\nversion: 1\nkits:\n  acme/team:\n    requested: latest\n    version: 1.3.0\n    installed_at: 2026-10-08T14:02:11Z\n    workers:\n      kanban: ^1.4\n    files:\n      agents/a.md:\n        sha256: aa\n      agents/b.md:\n        sha256: bb\n        skipped: true\nremoved:\n- iii/base\n")
+  expect owner_of(lock, "agents/a.md").map(o => o.name) == Some("acme/team") && owner_of(lock, "agents/b.md") == None
+  expect lock.removed == Some(["iii/base"])
+  expect lock_from("version: 2") throws Refused
+  expect lock_from("") == NO_KITS
+}

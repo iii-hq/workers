@@ -1,0 +1,133 @@
+// Steps that only a human can do: the call waits until somebody says that it is done.
+
+/// One step a tab waits for a human to do.
+type WaitingHandoff = {
+  /// Pass this to `browser::handoff::confirm`.
+  handoff_id: String,
+  /// What the human must do.
+  instructions: String,
+  /// The words on the button that confirms.
+  confirm_label: String,
+  /// When it was requested.
+  timestamp: Int,
+}
+type Handoff = { session_id: String, order: Int, waiting: WaitingHandoff }
+resource Handoffs = memory<Handoff>() aside
+
+/// The time in the id keeps a worker that started again from giving one twice.
+fn new_handoff(session_id: String, instructions: String, confirm_label: String): WaitingHandoff {
+  const order = next_number("handoff")
+  const waiting = WaitingHandoff { handoff_id: "h${now()}-${order}", instructions, confirm_label, timestamp: now() }
+  Handoffs.set(waiting.handoff_id, { session_id, order, waiting })
+  const _from_now = expect_it("handoff ${waiting.handoff_id}")
+  return waiting
+}
+fn waiting_handoffs(session_id: String): WaitingHandoff[] = Handoffs.list().filter(h => h.session_id == session_id).sorted_by(h => h.order).map(h => h.waiting)
+/// The tab is gone: who waits goes on.
+fn drop_handoffs(session_id: String) {
+  for h in waiting_handoffs(session_id) {
+    Handoffs.delete(h.handoff_id)
+    bring("handoff ${h.handoff_id}", { via: "cancelled" })
+  }
+}
+/// Ends the wait of one, or of the oldest of a tab. None when nobody waits for it.
+fn confirm_handoff(handoff_id: String?, session_id: String?): String? {
+  const id = (handoff_id ?> {
+    Some(h) => Some(h)
+    None => session_id.then(s => waiting_handoffs(s).get(0)).map(h => h.handoff_id)
+  })?
+  if Handoffs.get(id) == None { return None }
+  Handoffs.delete(id)
+  bring("handoff ${id}", { via: "confirm_call" })
+  return Some(id)
+}
+
+const HANDOFF_BINDING = "__iiiHandoffDone"
+/// Pause a session for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): ask for it beside the tab's live view and block until the human presses the button there, a browser::handoff::confirm call resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the expected page state after it returns.
+export fn hand_off as "handoff"(
+  session_id: String,
+  /// What the human must do before the call continues. Shown beside the live view, and in the page of a tab that has its own window.
+  instructions: String,
+  /// The words on the button that confirms, e.g. `I'm signed in`. Defaults to `Continue`.
+  confirm_label: String?,
+  /// Give up after this many ms and return `via: "timeout"` (clamped to `max_timeout_ms`); set generously, a human is slow.
+  timeout_ms: Count?,
+): {
+  /// True when a human confirmed; false when the wait timed out.
+  confirmed: Bool,
+  handoff_id: String,
+  /// How the confirmation arrived: `in_page`, `confirm_call`, or `timeout`.
+  via: String,
+  /// The page URL when the wait ended, so the caller can verify the step actually landed (human acknowledgment is not proof).
+  url: String,
+} throws BrowserError {
+  const p = awake(session_id)
+  const w = new_handoff(session_id, instructions, confirm_label.map(l => l.trim()).filter(l => l != "").or("Continue"))
+  // Told first: a page that loads, or never answers, keeps nothing from the human.
+  on_handoff_requested(session_id, w.handoff_id, w.instructions, w.confirm_label, w.timestamp)
+  if !p.headless { show_banner(p, w) with { wait: false } }
+  const a = wait_for("handoff ${w.handoff_id}", time_for(timeout_ms.map(t => int(t))))
+  Handoffs.delete(w.handoff_id)
+  const via = a.map(a => words(a, "via")).or("timeout")
+  on_handoff_resolved(session_id, w.handoff_id, via, now())
+  if !p.headless { hide_banner(p, w.handoff_id) }
+  touch(session_id)
+  return { confirmed: via == "confirm_call" || via == "in_page", handoff_id: w.handoff_id, via, url: url_of(p) }
+}
+/// Only a tab with a window of its own gets one. A headless tab is seen in a viewer, which shows the request beside it.
+fn show_banner(p: Page, w: WaitingHandoff) {
+  const _bound = cdp_try(p.to, "Runtime.addBinding", { name: HANDOFF_BINDING })
+  ask_page(p.to, filled(embed("js/banner.js"), [{ hole: "ID_HERE", value: w.handoff_id }, { hole: "WORDS_HERE", value: w.instructions }, { hole: "LABEL_HERE", value: w.confirm_label }])) ?> {
+    Ok(_) => {}
+    Err(e) => log.debug("the page took no banner", { session_id: p.id, error: e.message })
+  }
+}
+fn hide_banner(p: Page, handoff_id: String) {
+  const id: Json = "iii-handoff-${handoff_id}"
+  ask_page(p.to, "(() => { const el = document.getElementById(${id.text()}); if (el) el.remove(); return true; })()", 2000) ?> { Ok(_) => {}, Err(e) => log.debug("the banner stays", { error: e.message }) }
+}
+/// A script with its holes filled, from the front, so that no value is taken for a hole.
+fn filled(script: String, values: { hole: String, value: Json }[]): String {
+  let out = ""
+  let rest = script
+  for v in values {
+    const i = rest.index_of(v.hole) ?> { Some(i) => i, None => continue }
+    out = "${out}${rest.slice(0, i)}${v.value.text()}"
+    rest = rest.slice(i + v.hole.len(), rest.len())
+  }
+  return out + rest
+}
+/// The button in the page was pressed. It counts only for a wait of this tab.
+fn pressed_in_page(id: String, handoff_id: String) {
+  if Handoffs.get(handoff_id).map(h => h.session_id) != Some(id) { return }
+  Handoffs.delete(handoff_id)
+  bring("handoff ${handoff_id}", { via: "in_page" })
+}
+
+/// Resolve a paused browser::handoff by handoff_id, or the oldest pending handoff of a session_id. The console calls this when the human confirms outside the page.
+export fn confirm_hand_off as "handoff::confirm"(
+  /// Confirm a specific handoff by id. Omit to confirm the oldest pending handoff of `session_id`.
+  handoff_id: String?,
+  session_id: String?,
+): {
+  /// True when a pending handoff matched and was resolved.
+  ok: Bool,
+  handoff_id: String?,
+} throws BrowserError {
+  if handoff_id == None && session_id == None { throw failed("pass handoff_id or session_id") }
+  const done = confirm_handoff(handoff_id, session_id)
+  return { ok: done != None, handoff_id: done }
+}
+
+test "a value is never taken for a hole" {
+  expect filled("a(A_HERE, B_HERE)", [{ hole: "A_HERE", value: "B_HERE" }, { hole: "B_HERE", value: 1 }]) == "a(\"B_HERE\", 1)"
+}
+test "the oldest wait of a tab is confirmed first" {
+  const a = new_handoff("b1", "one", "ok")
+  const b = new_handoff("b1", "two", "ok")
+  expect confirm_handoff(None, Some("b1")) == Some(a.handoff_id)
+  expect confirm_handoff(Some(a.handoff_id), None) == None
+  expect wait_for("handoff ${a.handoff_id}", 100) == Some({ via: "confirm_call" })
+  drop_handoffs("b1")
+  expect wait_for("handoff ${b.handoff_id}", 100) == Some({ via: "cancelled" })
+}

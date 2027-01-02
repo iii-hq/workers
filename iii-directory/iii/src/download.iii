@@ -1,0 +1,335 @@
+// Skills from outside: a worker's bundle from the registry, or one folder of a repository.
+
+/// Where `git` puts what is copied from. Each download has a folder of its own in it, and removes it.
+resource Clones = folder("data/iii-directory/clones")
+
+type SkippedAgent = {
+  id: String,
+  /// The owning kit (`<handle>/<name>`), `worker <name>` for a profile another worker wrote, or `project` for one made or edited here.
+  owned_by: String,
+}
+type DownloadSource = { kind: String, repo: String?, skill: String?, branch: String?, worker: String?, version: String?, tag: String? }
+type Downloaded = {
+  namespace: String,
+  skills_written: String[],
+  system_prompts_written: String[],
+  agents_written: String[],
+  /// Agent profiles the bundle ships but that a kit, another worker or the project owns on disk: left as they are.
+  agents_skipped: SkippedAgent[]?,
+  source: DownloadSource,
+}
+/// What a download wrote, with the SHA-256 of each profile and each other file for the worker's mark.
+type Written = {
+  namespace: String, skills: String[], prompts: String[], agents: String[], skipped: SkippedAgent[],
+  agent_sums: Map<String, String>, file_sums: Map<String, String>, version: String?,
+}
+fn nothing_yet(namespace: String): Written = { namespace, skills: [], prompts: [], agents: [], skipped: [], agent_sums: map(), file_sums: map(), version: None }
+
+enum From {
+  Repo { repo: String, skill: String, branch: String }
+  OfWorker { w: Wanted }
+}
+type Choice = { repo: String?, skill: String?, branch: String?, worker: String?, version: String?, tag: String? }
+fn chosen(c: Choice): From throws DirectoryError {
+  const repo = trimmed(c.repo)
+  const skill = trimmed(c.skill)
+  const worker = trimmed(c.worker)
+  const version = trimmed(c.version)
+  const tag = trimmed(c.tag)
+  const from_repo = [repo, skill, trimmed(c.branch)].any(x => x != None)
+  const from_worker = [worker, version, tag].any(x => x != None)
+  if from_repo && from_worker { throw refused("specify either {repo, skill, branch?} OR {worker, version?|tag?}, not both") }
+  if !from_repo && !from_worker { throw refused("specify either {repo, skill, branch?} OR {worker, version?|tag?}") }
+  if from_repo {
+    const r = repo ?> { Some(r) => r, None => throw refused("repo is required when skill is set") }
+    const s = skill ?> { Some(s) => s, None => throw refused("skill is required when repo is set") }
+    return Repo { repo: r, skill: s, branch: trimmed(c.branch).or("main") }
+  }
+  const name = worker ?> { Some(w) => w, None => throw refused("worker is required when version or tag is set") }
+  if version != None && tag != None { throw refused("specify either version OR tag, not both") }
+  return OfWorker { w: version ?> { Some(v) => Wanted { name, by: "version", value: v }, None => Wanted { name, by: "tag", value: tag.or("latest") } } }
+}
+fn source_told(from: From): DownloadSource = from ?> {
+  Repo { repo, skill, branch } => DownloadSource { kind: "repo", repo: Some(repo), skill: Some(skill), branch: Some(branch), worker: None, version: None, tag: None }
+  OfWorker { w } => DownloadSource { kind: "registry", repo: None, skill: None, branch: None, worker: Some(w.name), version: if w.by == "version" { Some(w.value) } else { None }, tag: if w.by == "tag" { Some(w.value) } else { None } }
+}
+
+/// Download skills into skills_folder from exactly one source: {repo, skill, branch?} clones a GitHub skill folder; {worker, version?|tag?} pulls from the workers registry. Prefer the explicit download_from_registry / download_from_repo.
+export fn skills_download as "skills::download"(
+  /// Source A: GitHub repo URL. Pair with `skill`.
+  repo: String? = None,
+  /// Source A: subfolder under `skills/` inside the repo. Doubles as the destination namespace inside `skills_folder`.
+  skill: String? = None,
+  /// Source A: branch to clone. Defaults to `"main"`. Pass `"master"` (or any other branch name) for repos whose default branch is not `main`.
+  branch: String? = None,
+  /// Source B: workers registry name. Pair with exactly one of `version` / `tag`.
+  worker: String? = None,
+  /// Source B: explicit semver to pull. Mutually exclusive with `tag`.
+  version: String? = None,
+  /// Registry tag to pull (default `latest`); mutually exclusive with `version`.
+  tag: String? = None,
+  ..
+): Downloaded throws DirectoryError metadata { tool: { label: "Download skills" } } = downloaded(chosen({ repo, skill, branch, worker, version, tag })?)
+
+/// Download one worker's directory bundle from the workers registry into skills_folder. `worker` is required; pass `version` (exact semver) or `tag` (default "latest"), not both. Files are overwritten file-by-file (an edited one is kept as `<file>.<sha>.bak`); an agent profile made or edited in the project is left alone.
+export fn skills_from_registry as "skills::download_from_registry"(
+  /// Worker name in the registry (e.g. `"shell"`).
+  worker: String,
+  /// Explicit semver to pull. Mutually exclusive with `tag`.
+  version: String? = None,
+  /// Registry tag to pull (e.g. `"latest"`). Mutually exclusive with `version`. Defaults to `"latest"` when neither is provided.
+  tag: String? = None,
+  ..
+): Downloaded throws DirectoryError metadata { tool: { label: "Download skills (registry)" } } = downloaded(chosen({ repo: None, skill: None, branch: None, worker: Some(worker), version, tag })?)
+
+/// Download one skill folder from a GitHub repo into skills_folder: `repo` (https/ssh/git@ URL) and `skill` (subfolder under `skills/`, also the destination namespace) are required; `branch` defaults to "main".
+export fn skills_from_repo as "skills::download_from_repo"(
+  /// GitHub repo URL (validated: https / ssh / git@ only).
+  repo: String,
+  /// Subfolder under `skills/` inside the repo. Doubles as the destination namespace inside `skills_folder`.
+  skill: String,
+  /// Branch to clone. Defaults to `"main"`.
+  branch: String? = None,
+  ..
+): Downloaded throws DirectoryError metadata { tool: { label: "Download skills (repo)" } } = downloaded(chosen({ repo: Some(repo), skill: Some(skill), branch, worker: None, version: None, tag: None })?)
+
+fn downloaded(from: From): Downloaded throws DirectoryError {
+  const w = from ?> {
+    Repo { repo, skill, branch } => from_repository(repo, skill, branch)
+    OfWorker { w } => from_registry(w)
+  }
+  const source = source_told(from)
+  tell_download(w, source.kind)
+  return { namespace: w.namespace, skills_written: w.skills, system_prompts_written: w.prompts, agents_written: w.agents, agents_skipped: if w.skipped.is_empty() { None } else { Some(w.skipped) }, source }
+}
+/// Only for what was written, so that a download without news is quiet.
+fn tell_download(w: Written, source: String) {
+  const namespace = Some(w.namespace)
+  if !w.skills.is_empty() { skills_changed(op: "download", namespace, source: Some(source)) }
+  if !w.prompts.is_empty() { prompts_changed(op: "download", namespace, source: Some(source)) }
+  if !w.agents.is_empty() { agents_changed(op: "download", namespace, source: Some(source)) }
+}
+
+// ── the registry
+
+type BundleFile = { path: String, content: String, .. }
+type Bundle = { version: String?, skills: BundleFile[] }
+enum Fetch {
+  Got { bundle: Bundle }
+  /// The worker has none, which is fine.
+  NoBundle
+  /// Worth asking again later.
+  Unavailable { why: String }
+}
+fn bundle_of(w: Wanted): Fetch throws DirectoryError {
+  no_problem(worker_name_problem(w.name))
+  const said = ask_registry("/w/${w.name}/skills", [{ name: "version", value: w.value }]) ?> { Ok(s) => s, Err(_) => { return Unavailable { why: "D320 registry_error: could not reach the registry. Next: retry shortly." } } }
+  if said.status == 404 { return NoBundle }
+  if !is_fine(said.status) {
+    const why = "D320 registry_error: registry returned HTTP ${said.status}. Next: retry shortly."
+    if said.status >= 500 || said.status == 429 { return Unavailable { why } }
+    throw refused(why)
+  }
+  return Got { bundle: bundle_in(said.body, w.name) }
+}
+fn bundle_in(text: String, worker: String): Bundle throws DirectoryError {
+  const unread = refused("D320 registry_error: could not decode the registry response.")
+  const body = json_in(text) ?> { Some(b) => b, None => throw unread }
+  const files = body.get("skills") ?> { Some(s) => s.read<BundleFile[]>() ?> { Some(f) => f, None => throw unread }, None => [] }
+  const name = words(body, "name")
+  if name.map(n => n != worker).or(false) { throw refused("registry returned worker name ${quoted(name.or(""))}, expected ${quoted(worker)}") }
+  return { version: words(body, "version"), skills: files }
+}
+fn from_registry(w: Wanted): Written throws DirectoryError {
+  const answer = bundle_of(w)
+  const bundle = answer ?> {
+    Got { bundle } => bundle
+    NoBundle => throw refused("D310 not_found: registry worker ${quoted(w.name)} has no published skills bundle. Next: call directory::registry::workers::list to browse worker names.")
+    Unavailable { why } => throw refused(why)
+  }
+  const done = write_bundle(w.name, bundle)
+  write_mark(w, done)
+  return done
+}
+
+/// A path of a bundle as it lies in the worker's folder, which it can not leave.
+fn inner_path(raw: String): String throws DirectoryError {
+  if raw == "" { throw refused("invalid skill path ${quoted(raw)}: path must be non-empty") }
+  const path = raw.replace_match(r"^skills/", m => "")
+  if path == "" { throw refused("invalid skill path ${quoted(raw)}: path must be non-empty") }
+  if path.starts_with("/") { throw refused("invalid skill path ${quoted(raw)}: path may not be absolute: ${quoted(path)}") }
+  const parts = path.split("/").filter(p => p != "" && p != ".")
+  if parts.contains("..") { throw refused("invalid skill path ${quoted(raw)}: path may not contain '..': ${quoted(path)}") }
+  if parts.is_empty() { throw refused("invalid skill path ${quoted(raw)}: path resolved to empty: ${quoted(path)}") }
+  return parts.join("/")
+}
+fn sum_of(b: Bytes): String = b.sha256().hex()
+/// Its bytes, or None when it is not there. One that can not be read must not be replaced.
+fn present_bytes(f: File): Bytes? throws DirectoryError = f.read() ?> { Ok(b) => Some(b), Err(NoFile { path: _ }) => None, Err(e) => throw refused("read ${f.path}: ${e.message}") }
+
+/// Writes a bundle over what is there. The mark of the last one tells which files nobody changed: those are replaced. Another
+/// skill or system prompt is backed up first, and another profile stays.
+fn write_bundle(worker: String, bundle: Bundle): Written throws DirectoryError {
+  const root = skills_root().at(worker)
+  root.make_folder() ?> { Ok(_) => {}, Err(e) => throw refused("create_dir_all ${root.path}: ${e.message}") }
+  const marks = all_marks()
+  const kits = kits_lock()
+  let w = Written { ..nothing_yet(worker), version: bundle.version }
+  const has_skill = bundle.skills.any(f => f.path.replace_match(r"^skills/", m => "") == "SKILL.md")
+  for f in bundle.skills {
+    // An old snapshot has both overviews.
+    if has_skill && f.path.replace_match(r"^skills/", m => "") == "index.md" { continue }
+    const rel = inner_path(f.path)
+    const agent = rel.find_match(r"^agents/(?<id>[^/]+)\.md$") ?> { Some(m) => m.id, None => { write_file_of(root, rel, f.content, marks.find(m => m.worker == worker), mut w); continue } }
+    if name_problem(agent) == None { write_agent_of(worker, agent, f.content, marks, kits, mut w) }
+  }
+  return w
+}
+fn write_agent_of(worker: String, id: String, content: String, marks: Mark[], kits: KitsLock, mut w: Written) throws DirectoryError {
+  owner_of(kits, "agents/${id}.md") ?> { Some(kit) => { w.skipped.push({ id, owned_by: kit.name }); return }, None => {} }
+  const to = agents_root().at("${id}.md")
+  const now_ = present_bytes(to)
+  const same = now_ == Some(content.bytes())
+  now_ ?> {
+    Some(bytes) => {
+      const recorded = marks.find(m => m.worker == worker).then(m => m.agents).then(a => a.get(id))
+      const other = marks.find(m => m.worker != worker && m.agents.or(map()).has(id))
+      // A copy that nothing records is ours when it is the same: an older build wrote it, or a download that broke off.
+      const ours = recorded ?> { Some(sum) => same || sum == sum_of(bytes), None => same && other == None }
+      if !ours {
+        recorded ?> { Some(sum) => w.agent_sums.set(id, sum), None => {} }
+        const owner = if recorded == None { other.map(m => "worker ${m.worker}") } else { None }
+        w.skipped.push({ id, owned_by: owner.or("project") })
+        return
+      }
+    }
+    None => {}
+  }
+  if !same { put(to, content) }
+  w.agents.push(id)
+  w.agent_sums.set(id, sum_of(content.bytes()))
+}
+fn write_file_of(root: File, rel: String, content: String, before: Mark?, mut w: Written) throws DirectoryError {
+  const kind = class_of(rel) ?> { Some(k) => k, None => { return } }
+  if kind == Agent { return }
+  const to = root.at(rel)
+  const now_ = present_bytes(to)
+  if now_ != Some(content.bytes()) {
+    now_ ?> { Some(bytes) => { if before.then(m => m.files).then(f => f.get(rel)) != Some(sum_of(bytes)) { back_up(to, bytes) } }, None => {} }
+    put(to, content)
+  }
+  w.file_sums.set(rel, sum_of(content.bytes()))
+  told_as(kind, rel, mut w)
+}
+fn told_as(kind: SourceKind, rel: String, mut w: Written) {
+  if kind == SystemPrompt && rel.ends_with(".md") { w.prompts.push(stem(File { path: rel })) } else { w.skills.push(rel) }
+}
+/// Next to it, and named by what is in it, so that no copy replaces another.
+fn back_up(f: File, bytes: Bytes) throws DirectoryError {
+  const copy = f.folder().at("${f.name()}.${sum_of(bytes).take(8)}.bak")
+  copy.write(bytes) ?> { Ok(_) => {}, Err(e) => throw refused("write ${copy.path}: ${e.message}") }
+  log.warn("replacing a file that differs from what the last download wrote; kept a copy", { file: f.path, backup: copy.path })
+}
+fn write_mark(w: Wanted, done: Written) throws DirectoryError {
+  const mark = Mark {
+    worker: w.name, source: "registry", tag_or_version: w.value, schema: 3,
+    version: done.version ?> { Some(v) => Some(v), None => if w.by == "version" { Some(w.value) } else { None } },
+    agents: if done.agent_sums.is_empty() { None } else { Some(done.agent_sums) },
+    files: if done.file_sums.is_empty() { None } else { Some(done.file_sums) },
+  }
+  const whole: Json = mark
+  put(skills_root().at(w.name).at(MARK_FILE), whole.text())
+}
+
+// ── a repository
+
+fn skill_name_problem(name: String): String? {
+  if name == "" { return Some("skill name must be non-empty") }
+  if name.matches(r"[/\\]") { return Some("skill name may not contain '/' or '\\': ${quoted(name)}") }
+  if name.contains("..") { return Some("skill name may not contain '..': ${quoted(name)}") }
+  if !name.matches(r"^[A-Za-z0-9._-]+$") { return Some("skill name may only contain alphanumerics, '-', '_', '.': ${quoted(name)}") }
+  return if name.starts_with(".") { Some("skill name may not start with '.': ${quoted(name)}") } else { None }
+}
+/// Only what goes over the network, and nothing that `git` reads as an option or as a program to run.
+fn repo_problem(url: String): String? {
+  const repo = url.trim()
+  if repo == "" { return Some("repo URL must be non-empty") }
+  if repo.starts_with("-") { return Some("repo URL may not start with '-' (argument injection): ${quoted(repo)}") }
+  if repo.contains("::") { return Some("repo URL may not contain '::' (transport trick): ${quoted(repo)}") }
+  if repo.starts_with("file:") { return Some("repo URL may not use 'file:' scheme: ${quoted(repo)}") }
+  return if ["https://", "ssh://", "git@"].any(p => repo.starts_with(p)) { None } else { Some("repo URL must start with https://, ssh://, or git@ — got: ${quoted(repo)}") }
+}
+fn from_repository(repo: String, skill: String, branch: String): Written throws DirectoryError {
+  no_problem(skill_name_problem(skill))
+  no_problem(repo_problem(repo))
+  const own = Clones.at(uuid())
+  using _clone = own then own.remove() ?> { Ok(_) => {}, Err(e) => log.warn("a clone was not removed", { path: own.path, error: e.message }) }
+  clone(repo, branch, own)
+  const from = own.at("skills").at(skill)
+  if kind_itself(from) == None { throw refused("repo ${quoted(repo)} has no folder skills/${skill}/ (cloned to ${own.path})") }
+  if kind_itself(from) != Some(Folder) { throw refused("skills/${skill} in ${quoted(repo)} is not a directory") }
+  const to = skills_root().at(skill)
+  to.make_folder() ?> { Ok(_) => {}, Err(e) => throw refused("create_dir_all ${to.path}: ${e.message}") }
+  let w = nothing_yet(skill)
+  copy_folder(from, to, "", mut w)
+  return w
+}
+fn clone(repo: String, branch: String, to: File) throws DirectoryError {
+  const within = int(config.download_timeout_ms)
+  const args = ["-c", "protocol.ext.allow=never", "clone", "--depth", "1", "--branch", branch, "--quiet", repo, to.path]
+  const v = call("shell::exec", { command: "git", args, env: { GIT_TERMINAL_PROMPT: "0", GIT_PROTOCOL_FROM_USER: "0" }, timeout_ms: within }) with { timeout: within + 5000 } ?> { Ok(v) => v, Err(e) => throw refused("spawn git: ${e.message}") }
+  if v.get("timed_out").then(t => t.bool()).or(false) { throw refused("git clone timed out after ${within} ms") }
+  const code = v.get("exit_code").then(c => c.int())
+  if code != Some(0) { throw refused("git clone --branch ${branch} exited with ${code.map(c => "exit status: ${c}").or("a signal")}: ${words(v, "stderr").or("").trim()}") }
+}
+/// What is there itself. A link in somebody's repository is not followed.
+fn kind_itself(f: File): FileKind? = f.info() ?> { Ok(i) => i.map(i => i.kind), Err(_) => None }
+fn copy_folder(from: File, root: File, before: String, mut w: Written) throws DirectoryError {
+  const all = from.list() ?> { Ok(l) => l, Err(e) => throw refused("read_dir ${from.path}: ${e.message}") }
+  for f in all {
+    const name = f.name()
+    if name.starts_with(".") { continue }
+    const rel = "${before}${name}"
+    const kind = kind_itself(f)
+    if kind == Some(Folder) { copy_folder(f, root, "${rel}/", mut w) }
+    if kind != Some(Plain) { continue }
+    const class = class_of(rel) ?> { Some(c) => c, None => { continue } }
+    if class == Agent { continue }
+    const bytes = f.read() ?> { Ok(b) => b, Err(e) => throw refused("read ${f.path}: ${e.message}") }
+    const to = root.at(rel)
+    to.folder().make_folder() ?> { Ok(_) => {}, Err(e) => throw refused("create_dir_all ${to.folder().path}: ${e.message}") }
+    to.write(bytes) ?> { Ok(_) => {}, Err(e) => throw refused("write ${to.path}: ${e.message}") }
+    told_as(class, rel, mut w)
+  }
+}
+
+test "exactly one source" {
+  const none = Choice { repo: None, skill: None, branch: None, worker: None, version: None, tag: None }
+  expect chosen({ ..none, worker: Some("shell") }) == OfWorker { w: { name: "shell", by: "tag", value: "latest" } }
+  expect chosen(none) throws Refused
+  expect chosen({ ..none, repo: Some("https://a/b"), skill: Some("x"), tag: Some("latest") }) throws Refused
+  expect chosen({ ..none, worker: Some("a"), version: Some("1"), tag: Some("b") }) throws Refused
+  expect chosen({ ..none, repo: Some("https://a/b") }) throws Refused
+}
+test "no address runs a program or reads this disk" {
+  for bad in ["", "-u", "--upload-pack=x", "ext::sh -c id", "file:///etc", "http://a/b", "/etc", "git://a/b"] { expect repo_problem(bad) != None }
+  for good in ["https://github.com/a/b", "ssh://git@a/b", "git@github.com:a/b.git"] { expect repo_problem(good) == None }
+  for bad in ["", "a/b", "..", "a..b", ".hidden", "a b"] { expect skill_name_problem(bad) != None }
+}
+test "a bundle stays in its folder" {
+  expect inner_path("skills/exec.md") == "exec.md" && inner_path("./a//b.md") == "a/b.md"
+  for bad in ["", "skills/", "/etc/x.md", "skills//etc/x.md", "../x.md", "skills/../../x.md", "a/../../x.md", "."] { expect inner_path(bad) throws Refused }
+}
+test "an edited skill is kept, and an edited profile is left" {
+  const first = Bundle { version: Some("1.0.0"), skills: [{ path: "skills/SKILL.md", content: "one" }, { path: "index.md", content: "old" }, { path: "agents/helper.md", content: "---\nname: H\n---\nhi" }] }
+  const w = write_bundle("shell", first)
+  expect w.skills == ["SKILL.md"] && w.agents == ["helper"] && w.skipped == []
+  write_mark({ name: "shell", by: "tag", value: "latest" }, w)
+  expect all_marks().map(m => m.version) == [Some("1.0.0")]
+  put(skills_root().at("shell").at("SKILL.md"), "mine")
+  put(agents_root().at("helper.md"), "mine")
+  const again = write_bundle("shell", { version: Some("1.1.0"), skills: [{ path: "SKILL.md", content: "two" }, { path: "agents/helper.md", content: "new" }] })
+  expect again.skipped == [{ id: "helper", owned_by: "project" }] && raw_of(agents_root().at("helper.md")) == "mine"
+  expect raw_of(skills_root().at("shell").at("SKILL.md")) == "two"
+  expect listed(skills_root().at("shell")).filter(f => f.name().ends_with(".bak")).map(f => raw_of(f)) == ["mine"]
+}

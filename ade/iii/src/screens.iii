@@ -1,0 +1,31 @@
+// The console's own pages and settings form, which it ships in the way every worker ships its own. Built from `ui/`.
+
+const CONFIG_FORM = embed("dist/config-form.js")
+const CATALOG_PAGE = embed("dist/catalog-page.js")
+const PROPOSAL = embed("dist/workspace-proposal.js")
+const STYLES = embed("dist/styles.css")
+const SCRIPT_TYPE = "text/javascript; charset=utf-8"
+
+enum ScreenError { UnknownAsset "UNKNOWN_UI_ASSET" { path: String } says "'${path}' is not one of this worker's assets" }
+
+/// Serve the console worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String } metadata { internal: true } {
+  return path ?> {
+    "console/config-form.js" => { content: CONFIG_FORM, content_type: SCRIPT_TYPE }
+    "console/catalog-page.js" => { content: CATALOG_PAGE, content_type: SCRIPT_TYPE }
+    "console/workspace-proposal.js" => { content: PROPOSAL, content_type: SCRIPT_TYPE }
+    "console/styles.css" => { content: STYLES, content_type: "text/css; charset=utf-8" }
+    _ => throw UnknownAsset { path }
+  }
+}
+ade::ui::asset { kind: "style", path: "console/styles.css" } ~> ui_content
+ade::ui::asset { kind: "script", path: "console/config-form.js" } ~> ui_content
+ade::ui::asset { kind: "script", path: "console/catalog-page.js" } ~> ui_content
+ade::ui::asset { kind: "script", path: "console/workspace-proposal.js" } ~> ui_content
+
+test "each asset is there" {
+  expect ui_content("console/config-form.js").content.contains("http_port")
+  expect ["functions", "observers", "observability::on-span"].all(t => CATALOG_PAGE.contains(t))
+  expect PROPOSAL.contains("ade::working-directory::propose")
+  expect ui_content("console/nope.js") throws UnknownAsset
+}

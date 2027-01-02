@@ -1,0 +1,30 @@
+// The two sandboxes: V8 isolates for Node, and CPython on WebAssembly for Python. Both are native programs of other people,
+// and the language has neither. `guest` is the one place where they belong.
+
+/// Which engine backs a runtime. Only `node` and `python` are accepted.
+enum Lang { Node "node", Python "python" }
+fn name_of(lang: Lang): String = lang ?> { Node => "node", Python => "python" }
+
+enum Ask {
+  /// Runs code in the runtime, which is made when it is not there yet, and stays until `Close`.
+  Eval { code: String, payload: Json?, timeout_ms: Int }
+  Close
+}
+/// What code said. That it failed is an answer too: its own message is then at the end of `stderr`.
+type Said = { result: Json, stdout: String, stderr: String, failed: Bool }
+
+fn guest(lang: Lang, runtime: String, ask: Ask): Said throws RunnerError {
+  throw EngineFailed { why: "the ${name_of(lang)} engine is not part of this worker; the one in Rust has it" }
+}
+
+enum RunnerError {
+  InvalidRequest "code-runner::invalid_request" { why: String } says "${why}"
+  RuntimeNotFound "code-runner::runtime_not_found" { id: String } says "unknown runtime_id ${id}"
+  NamespaceNotFound "code-runner::runtime_not_found" { namespace: String } says "no runtime is registered for namespace \"${namespace}\"; register a function in it first, or pass a runtime_id instead"
+  Expired "code-runner::expired" { id: String } says "runtime ${id} expired: it was reaped or killed and its functions unregistered — call run again without this runtime_id to get a fresh one (its scratch directory starts empty)"
+  Capacity "code-runner::capacity" { why: String } says "${why}"
+  TimedOut "code-runner::timeout" says "execution exceeded its deadline"
+  HandlerError "code-runner::handler_error" { why: String } says "${why}"
+  ResourceExhausted "code-runner::resource_exhausted" { why: String } says "${why}"
+  EngineFailed "code-runner::engine" { why: String } says "${why}"
+}

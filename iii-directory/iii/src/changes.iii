@@ -1,0 +1,53 @@
+// The events that this worker tells. Each tells what it was called with, and nobody has to observe them.
+
+/// Called after a directory::skills::download or auto-download that wrote at least one skill markdown file, or a directory::skills::update, create, or delete. Also called with { op: "external" } when a watched skills root changes on disk outside this worker, including the read-only agents skills root when that root exists at startup, and with { op: "workers" } when the installed workers change. Observe it; filter on input.op, input.name (the skill id) or input.namespace.
+export event skills_changed as "skills::on-change"(
+  /// `create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).
+  op: String,
+  /// `create`, `update`, `delete`: the edited skill (its id), system prompt or agent profile.
+  name: String? = None,
+  /// `create`, `update`, `delete` of a skill: its id, the same value as `name`.
+  id: String? = None,
+  /// The namespace written: skill edits, and a `download` by `directory::skills::download` or the auto-download. A kit apply downloads the bundles of the workers it added or updated, one namespace each, and its `download` carries none.
+  namespace: String? = None,
+  /// `download`: `repo` or `registry` (`registry` for a kit apply's worker bundles).
+  source: String? = None,
+  /// `kit`: the kit applied.
+  kit: String? = None,
+  /// `kit`: the applied plan.
+  plan_id: String? = None,
+)
+/// Called after a directory::skills::download or auto-download that wrote at least one system prompt, or a directory::system-prompts::update, create, or delete. Also called with { op: "external" } when a watched system-prompts root changes on disk outside this worker. Observe it; filter on input.op or input.name.
+export event prompts_changed as "system-prompts::on-change"(
+  /// `create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).
+  op: String,
+  /// `create`, `update`, `delete`: the edited skill (its id), system prompt or agent profile.
+  name: String? = None,
+  /// `create`, `update`, `delete` of a skill: its id, the same value as `name`.
+  id: String? = None,
+  /// The namespace written: skill edits, and a `download` by `directory::skills::download` or the auto-download. A kit apply downloads the bundles of the workers it added or updated, one namespace each, and its `download` carries none.
+  namespace: String? = None,
+  /// `download`: `repo` or `registry` (`registry` for a kit apply's worker bundles).
+  source: String? = None,
+  /// `kit`: the kit applied.
+  kit: String? = None,
+  /// `kit`: the applied plan.
+  plan_id: String? = None,
+)
+/// Called after a directory::skills::download or auto-download that wrote at least one agent profile, or a directory::agents::update, create, or delete. Also called with { op: "external" } when a watched agents file changes on disk outside this worker. Observe it; filter on input.op or input.name.
+export event agents_changed as "agents::on-change"(
+  /// `create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).
+  op: String,
+  /// `create`, `update`, `delete`: the edited skill (its id), system prompt or agent profile.
+  name: String? = None,
+  /// `create`, `update`, `delete` of a skill: its id, the same value as `name`.
+  id: String? = None,
+  /// The namespace written: skill edits, and a `download` by `directory::skills::download` or the auto-download. A kit apply downloads the bundles of the workers it added or updated, one namespace each, and its `download` carries none.
+  namespace: String? = None,
+  /// `download`: `repo` or `registry` (`registry` for a kit apply's worker bundles).
+  source: String? = None,
+  /// `kit`: the kit applied.
+  kit: String? = None,
+  /// `kit`: the applied plan.
+  plan_id: String? = None,
+)

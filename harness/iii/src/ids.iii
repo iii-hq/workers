@@ -1,0 +1,61 @@
+// The ids of what the harness writes. Most are made from the turn and the step, so that the same work done twice writes one entry.
+
+fn short_uuid(): String = uuid().replace("-", "")
+fn new_session_id(): String = "s_${short_uuid()}"
+fn new_turn_id(): String = "t_${short_uuid()}"
+fn new_call_id(): String = "fc_${short_uuid()}"
+fn new_queued_id(): String = "q_${short_uuid()}"
+/// The opening task of a sub-agent. The console knows by the id that no person typed it.
+fn spawn_entry_id(): String = "e_spawn_${short_uuid()}"
+fn switch_entry_id(): String = "e_switch_${short_uuid()}"
+fn new_compaction_id(): String = "cmp_${short_uuid()}"
+
+fn queued_entry_id(queued: String): String = "e_${sanitize(queued)}"
+fn idem_user_entry_id(key: String): String = "e_idem_${sanitize(key)}"
+/// The key that an id of `idem_user_entry_id` was made from.
+fn idem_key_of(entry_id: String): String? {
+  if !entry_id.starts_with("e_idem_") { return None }
+  const encoded = entry_id.after("e_idem_")
+  if !encoded.matches("^([A-Za-z0-9_-]|~[0-9A-Fa-f]{2})*$") { return None }
+  return encoded.replace("~", "%").url_decode()
+}
+/// The reply of a step. A step that is done again streams into this entry and adds none.
+fn assistant_entry_id(turn_id: String, step: Int): String = "e_${turn_id}_${step}_assistant"
+/// The result of a call, whoever brings it.
+fn function_result_entry_id(turn_id: String, call_id: String): String = "e_${turn_id}_${sanitize(call_id)}"
+/// The observer that reports a sub-agent to its parent. Ids of calls are only known apart within a turn.
+fn child_report_binding_id(turn_id: String, call_id: String): String = "cr_${turn_id}_${sanitize(call_id)}"
+fn compaction_entry_id(turn_id: String, step: Int): String = "e_${turn_id}_${step}_compaction"
+fn notice_entry_prefix(turn_id: String, step: Int): String = "e_${turn_id}_${step}_notice_"
+/// What the model was shown at a step, so that later steps show it again.
+fn notice_entry_id(turn_id: String, step: Int, index: Int): String = "${notice_entry_prefix(turn_id, step)}${index}"
+/// The generations that a step done again wrote over.
+fn superseded_generation_entry_prefix(turn_id: String, step: Int): String = "e_${turn_id}_${step}_superseded_"
+fn order_entry_id(turn_id: String, step: Int): String = "e_${turn_id}_${step}_order"
+fn runtime_context_entry_id(turn_id: String, step: Int): String = "e_${turn_id}_${step}_runtime_context"
+fn skill_update_entry_id(turn_id: String, generation: Int): String = "e_${turn_id}_skills_${generation}"
+fn validation_nudge_entry_id(turn_id: String, attempt: Int): String = "e_${turn_id}_nudge_${attempt}"
+fn transient_resume_nudge_entry_id(turn_id: String, attempt: Int): String = "e_${turn_id}_transient_resume_${attempt}"
+fn length_cut_entry_id(turn_id: String, step: Int): String = "e_${turn_id}_${step}_length_cut"
+fn transient_recovery_entry_id(turn_id: String, attempt: Int, outcome: String): String = "e_${turn_id}_transient_recovery_${attempt}_${sanitize(outcome)}"
+/// The compaction that a step's assembly made.
+fn inline_compaction_id(turn_id: String, step: Int): String = "cmp_${sanitize(turn_id)}_${step}"
+fn model_key(provider: String, model: String): String = "${sanitize(provider)}__${sanitize(model)}"
+fn compaction_started_entry_id(id: String): String = "e_${sanitize(id)}_started"
+/// The row of a `/compact` without a key of its sender.
+fn compaction_command_entry_id(id: String): String = "e_cmd_${sanitize(id)}"
+fn compaction_outcome_entry_id(id: String): String = "e_${sanitize(id)}_outcome"
+
+/// Safe as a key and in a file name, and no two texts become one: what is no letter, digit, `_` or `-` is `~` and its byte in hex.
+fn sanitize(s: String): String = s.replace_match("[^A-Za-z0-9_-]+", m => hex_marks(m.text))
+fn hex_marks(s: String): String {
+  const h = s.bytes().hex().upper()
+  let out = ""
+  for i in 0..(h.len() / 2) { out = "${out}~${h.slice(i * 2, i * 2 + 2)}" }
+  return out
+}
+test "an id keeps texts apart, and a key comes back from it" {
+  expect sanitize("a/b") == "a~2Fb" && sanitize("a~2Fb") == "a~7E2Fb" && sanitize("é:x_-") == "~C3~A9~3Ax_-"
+  for key in ["k", "wh/é 1~", "a%20b", ""] { expect idem_key_of(idem_user_entry_id(key)) == Some(key) }
+  expect idem_key_of("e_x") == None && idem_key_of("e_idem_a~") == None && idem_key_of("e_idem_a/b") == None
+}

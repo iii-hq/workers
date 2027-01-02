@@ -254,15 +254,8 @@ export fn on_turn_completed as "on-turn-completed"(output: TurnCompletedEvent?, 
 }
 session::on-deleted ~> on_session_deleted
 harness::on-turn-completed ~> on_turn_completed
-/// The object or the list that a text is. `json()` alone also takes `<html>` and `{a:1}`, and stops the call when somebody
-/// looks into them.
-fn whole_json(text: String): Json? = text.trim().json().filter(j => (j.text().starts_with("{") || j.text().starts_with("[")) && is_json(j))
-fn is_json(j: Json): Bool throws Never {
-  const t = j.text()
-  if t.starts_with("{") { return j.read<Map<String, Json>>().map(all => all.values().all(x => is_json(x))).or(false) }
-  if t.starts_with("[") { return j.read<Json[]>().map(all => all.all(x => is_json(x))).or(false) }
-  return t.starts_with("\"") && j.read<String>() != None || t.matches(r"^(null|true|false|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)$")
-}
+/// The object or the list that a text is.
+fn whole_json(text: String): Json? = text.trim().json().filter(j => j ?> { Object(_) => true, List(_) => true, _ => false })
 test "what only looks like JSON" {
   for t in ["<html>", "{a:1}", "no", "1", "{\"a\":1,}", "{\"a\":{b}}", "{\"a\":[1,x]}", "{\"a\":\"x}", "{\"a\":01}", "{} x", ""] { expect whole_json(t) == None }
   for t in ["{}", " [1, {\"a\": [null, -2.5e3, \"x\\n\"]}]\n"] { expect whole_json(t) != None }

@@ -1,11 +1,16 @@
 // What only the observers of this worker may deliver. A direct call could read a session into any bank, or hide the lines of a ticket.
 
-/// Whether an observer of this worker made the call that runs now. The language has no way to know it, so the answer is no, and
-/// every seam below is closed. Tests open it.
-resource Delivered = memory<Bool>() aside
-fn delivered(): Bool = Delivered.get("").or(false)
-fn need_delivery(id: String) throws MemoryError {
-  if delivered() { return }
+type ObserverRow = { function_id: String, target: { function_id: String, .. }, worker: { worker_id: String, .. }, .. }
+/// Whether the call that runs now came through the observer that this worker has on `source`, for its own function `id`. Anybody
+/// may observe something and name this function as the target, so the engine is asked whose observer it is.
+fn delivered(source: String, id: String): Bool {
+  const by = observer() ?> { Some(o) => o, None => { return false } }
+  const said: Json = call("engine::observers::get", { id: by }) with { timeout: 400 } ?> { Ok(v) => v, Err(_) => { return false } }
+  const o = said.read<ObserverRow>() ?> { Some(o) => o, None => { return false } }
+  return o.function_id == source && o.target.function_id == id && hosts(o.worker.worker_id, id)
+}
+fn need_delivery(source: String, id: String) throws MemoryError {
+  if delivered(source, id) { return }
   log.warn("seam call refused: not its own delivery", { function_id: id })
   throw Forbidden { why: "`${id}` runs only on its own delivery (this worker's observer), never on a direct call" }
 }
@@ -36,7 +41,7 @@ export fn ticket_changed as "on-ticket-changed"(
   misread (why) => InvalidInput { why: unfit(why) }
   metadata { internal: true, trace_hidden: true }
 {
-  need_delivery("memory::on-ticket-changed")
+  need_delivery("kanban::on-change", "memory::on-ticket-changed")
   if event == "config.updated" {
     read_board() ?> { Ok(_) => {}, Err(e) => log.warn("closed kanban tickets not read again after a config change", { error: e.message }) }
   } else {
@@ -59,7 +64,7 @@ export fn session_deleted as "on-session-deleted"(
   misread (why) => InvalidInput { why: unfit(why) }
   metadata { internal: true, trace_hidden: true }
 {
-  need_delivery("memory::on-session-deleted")
+  need_delivery("session::on-deleted", "memory::on-session-deleted")
   output.then(o => o.session_id).filter(s => s != "") ?> { Some(s) => forget_session(s), None => {} }
   return { ok: true }
 }

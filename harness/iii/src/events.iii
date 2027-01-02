@@ -1,0 +1,174 @@
+// What the apps hear of turns. Agents can't observe these.
+
+/// The harness completed boot and can accept turns. An observer added later receives the current ready event once it is active, delivered like every call of this function.
+export event on_ready as "on-ready"(
+  /// Always `ready`.
+  status: String,
+  timestamp: Int,
+) for ()
+joins (id, _asked) => { tell_ready(id) with { wait: false } }
+
+/// A harness turn began executing (first loop step). For UIs and infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning session as a `[notification] child …` notification, except a cancelled child, and a successful one when the spawn result says only failures report.
+export event on_turn_started as "on-turn-started"(
+  session_id: String,
+  turn_id: String,
+  timestamp: Int,
+  /// 0 for a top-level turn.
+  depth: Whole,
+  /// The first characters of the message that started the turn (a sub-agent's task text for a child).
+  message_preview: String?,
+  /// That message's entry, when another harness runs the turn: one message starts each of its turns, also one that waited behind another.
+  entry_id: String?,
+  /// The spawning call, for a sub-agent turn.
+  parent: ParentLink?,
+  /// The session this one is displayed under.
+  parent_session_id: String?,
+  /// The Claude Code account the turn runs on and why (`claude-code` turns, chat-projects phase 4).
+  account: AccountRef?,
+) for ()
+joins (id, _asked) => { refuse_spawning(id) }
+
+/// A harness turn reached a terminal status (completed/cancelled/failed). For UIs and infrastructure only: agents cannot observe it. A sub-agent's end reaches its spawning session as a `[notification] child …` notification, except a cancelled child, and a successful one when the spawn result says only failures report.
+export event on_turn_completed as "on-turn-completed"(
+  session_id: String,
+  turn_id: String,
+  /// `completed`, `cancelled` or `failed`.
+  status: String,
+  /// `false` while the session is still observing (an active observer, fired or not), or when this turn drained a queued message and reseeds the session: the run continues and a later turn carries the real outcome.
+  terminal: Bool,
+  timestamp: Int,
+  open_asks: Whole?,
+  result: Json?,
+  result_error: String?,
+  reason: String?,
+  parent: ParentLink?,
+  parent_session_id: String?,
+  /// The latest generation's context accounting.
+  context: ContextSnapshot?,
+  /// The Claude Code account the turn ran on and why (`claude-code` turns, chat-projects phase 4).
+  account: AccountRef?,
+) for ()
+joins (id, _asked) => { refuse_spawning(id) }
+
+/// A message parked in a session's server-side queue while its turn streams. For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.
+export event on_message_queued as "on-message-queued"(session_id: String, entry_id: String, queued_at: Int, timestamp: Int) for ()
+
+/// Words said aloud (harness::send with options.voice.returnable) left a session's queue unread, because something began to wait for the person's tap before the agent got to them. The agent never sees them. For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.
+export event on_message_returned as "on-message-returned"(
+  session_id: String,
+  /// The transcript entry the message would have become.
+  entry_id: String,
+  timestamp: Int,
+) for ()
+
+/// A session's observer set or fire count changed: refetch harness::observers::list. For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.
+export event on_observers_changed as "on-observers-changed"(session_id: String, timestamp: Int) for ()
+
+/// A compaction of a session started (`phase: started`) or finished (`phase: completed`, with `status` ok/busy/empty/failed/cancelled and the user-facing `message`). `trigger` says what started it: command (/compact), auto (the end of a turn past the autocompact threshold), inline (a turn's assembly at the autocompact budget) or limit (at the model's limit); inline and limit emit only `completed`. For UIs and infrastructure only (filter on input.session_id or input.compaction_id): agents cannot observe it.
+export event on_compaction as "on-compaction"(
+  session_id: String,
+  compaction_id: String,
+  /// `started` or `completed`. A compaction inside a turn (`inline`, `limit`) emits only `completed`.
+  phase: String,
+  timestamp: Int,
+  /// What started it: `command`, `auto`, `inline` or `limit`.
+  trigger: CompactionCause?,
+  /// `command`, `auto`, `auto_inline` or `limit`, for older readers.
+  source: String?,
+  /// `auto` and `inline`: the threshold crossed (`effective_tokens`).
+  threshold_tokens: Whole?,
+  /// `auto` and `inline`: the rule that set the threshold.
+  rule: AutocompactRule?,
+  /// `completed` only: `ok`, `busy`, `empty`, `failed` or `cancelled` (a Stop abandoned an automatic compaction).
+  status: String?,
+  /// `completed` only: the user-facing message.
+  message: String?,
+  entry_ids: String[]?,
+  tokens_before: Whole?,
+  tokens_after: Whole?,
+  /// `completed` only: the whole context's tokens before and after.
+  context_before: Whole?,
+  context_after: Whole?,
+  /// `completed` with `failed` only: why the summariser failed, as context-manager said (1.3.0).
+  failure: CompactFailure?,
+) for ()
+
+/// The account of a turn, as the apps see it.
+type AccountRef = { id: String, source: AccountSource, family: String?, name: String?, why: String? }
+fn account_ref(a: TurnAccount): AccountRef = { id: a.id, source: a.source, family: a.family, name: a.name, why: a.why }
+/// What started a compaction.
+enum CompactionCause {
+  /// `/compact` or `harness::compact`.
+  ByCommand "command",
+  /// The end of a turn past the autocompact threshold.
+  ByThreshold "auto",
+  /// A turn's assembly, at the autocompact budget.
+  Inline "inline",
+  /// A turn's assembly, at the model's own limit (as before autocompact).
+  AtLimit "limit",
+}
+/// The name that a record's `source` has for older readers.
+fn source_of(c: CompactionCause): String = c ?> { ByCommand => "command", ByThreshold => "auto", Inline => "auto_inline", AtLimit => "limit" }
+type CompactFailure = { kind: String, message: String, error_details: ErrorDetails? }
+
+/// An observer of a turn must not be `harness::spawn`: a delivery never makes an agent. GAP: who starts to observe is known by its id only, and not by the
+/// function that it would run, so nothing is refused here yet.
+fn refuse_spawning(observer_id: String) {}
+
+// ── ready
+
+resource ReadySince = memory<Bool>() aside
+/// Once turns can run.
+fn announce_ready() {
+  ReadySince.set("", true)
+  on_ready("ready", now())
+}
+/// Who comes later hears it too, alone, as soon as it is active.
+fn tell_ready(observer_id: String) {
+  for attempt in 1..6 {
+    if ReadySince.get("") == None { return }
+    const e = call("harness::on-ready", { status: "ready", timestamp: now() }) with { through: observer_id, timeout: 5000 } ?> { Ok(_) => { return }, Err(e) => e }
+    if e.code != "OBSERVER_NOT_ACTIVE" {
+      log.warn("ready event for a new observer failed", { observer: observer_id, error: e.message })
+      return
+    }
+    sleep(100 * attempt)
+  }
+}
+
+// ── telling
+
+fn emit_queued(session_id: String, entry_id: String, queued_at: Int) {
+  log.info("message queued", { session_id, entry_id })
+  on_message_queued(session_id, entry_id, queued_at, now())
+}
+fn emit_returned(session_id: String, entry_id: String) {
+  log.info("words given back", { session_id, entry_id })
+  on_message_returned(session_id, entry_id, now())
+}
+fn emit_observers_changed(session_id: String) { on_observers_changed(session_id, now()) }
+/// `shown_under`: the session that this one is displayed under. `preview`: the first characters of the message that started it.
+type TurnBegan = { session_id: String, turn_id: String, depth: Int, parent: ParentLink?, shown_under: String?, preview: String?, entry_id: String?, account: TurnAccount? }
+fn emit_started(t: TurnBegan) {
+  log.info("turn started", { session_id: t.session_id, turn_id: t.turn_id })
+  on_turn_started(
+    session_id: t.session_id, turn_id: t.turn_id, timestamp: now(), depth: Whole(t.depth), message_preview: t.preview.filter(p => p.trim() != ""),
+    entry_id: t.entry_id, parent: t.parent, parent_session_id: t.shown_under, account: t.account.map(a => account_ref(a)),
+  )
+}
+type TurnEnded = {
+  session_id: String, turn_id: String, status: TurnStatus, terminal: Bool, open_asks: Int, result: Json?, result_error: String?, reason: String?,
+  parent: ParentLink?, shown_under: String?, context: ContextSnapshot?, account: TurnAccount?,
+}
+fn emit_completed(t: TurnEnded) {
+  log.info("turn completed", { session_id: t.session_id, turn_id: t.turn_id, status: t.status, result_error: t.result_error, terminal: t.terminal })
+  on_turn_completed(
+    session_id: t.session_id, turn_id: t.turn_id, status: "${t.status}", terminal: t.terminal, timestamp: now(), open_asks: Some(Whole(t.open_asks)),
+    result: t.result, result_error: t.result_error, reason: t.reason, parent: t.parent, parent_session_id: t.shown_under, context: t.context,
+    account: t.account.map(a => account_ref(a)),
+  )
+}
+
+test "a status is told by its name" {
+  expect "${TurnStatus::Completed}" == "completed" && source_of(CompactionCause::Inline) == "auto_inline"
+}

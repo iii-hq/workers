@@ -46,7 +46,7 @@ export fn pre_generate as "hook::pre-generate"(
   misread (why) => InvalidInput { why: unfit(why) }
   metadata { internal: true }
 {
-  const observed = delivered()
+  const observed = delivered("harness::hook::on-pre-generate", "memory::hook::pre-generate")
   const rows = recoverable(recall_context)
   if !rows.is_empty() { import_soon(session_id, turn_id, recall_context.or(null), rows, if observed { caller().then(c => c.worker_id).or("") } else { "" }) }
   return answer_step({ session_id, turn_id, step, metadata, generate, recall_context, parent, parent_session_id }, observed)

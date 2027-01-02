@@ -1,0 +1,19 @@
+iii: v1
+name: claude-code
+language: iii
+edition: 1
+functions: claude
+license: Apache-2.0
+tags: [coding-agent, claude, anthropic, cli, headless, terminal, console-ui]
+description: Claude Code as an iii worker — claude::* runs headless turns and claude::terminal::* runs the same CLI in a shell::pty session on its own console page. Both publish raw messages on the claude::on-raw-event function and AgentEvent frames on claude::on-agent-event.
+scripts:
+  build: iiic build .
+  start: ./build/claude-code
+dependencies:
+  state: "latest"
+  configuration: "latest"
+  # shell::program runs the headless turns, shell::pty the terminal, shell::exec installs the CLI and equips the
+  # workspace, coder::read-file reads the files back.
+  ide: "latest"
+  # The page this worker injects.
+  ade: "latest"

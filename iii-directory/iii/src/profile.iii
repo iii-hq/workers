@@ -1,0 +1,142 @@
+// What a profile file says: the front matter of `agents/<id>.md`, and its rules.
+
+/// A profile's enforced function policy (`functions_policy:`): the harness narrows every session running as the profile to it. A missing `allow` keeps the send's allow-list.
+type FunctionsPolicy = { allow: String[]?, deny: String[]? }
+type OptionChoice = {
+  /// `""` is a real value (`budget_tokens=` = no limit). YAML `value:`, `~`, `null` and an omitted key read as `""`.
+  value: String,
+  label: String,
+  help: String?,
+}
+/// One composer run setting a profile declares (`options:`), never inherited through `extends`.
+type AgentOption = {
+  key: String,
+  label: String,
+  /// What the agent does when the person leaves this option at Default; shown on the Default row.
+  default_help: String?,
+  choices: OptionChoice[],
+}
+type WrittenChoice = { value: String?, label: String, help: String?, .. }
+type WrittenOption = { key: String, label: String, default_help: String?, choices: WrittenChoice[], .. }
+type WrittenPolicy = { allow: String[]??, deny: String[]? }
+type ProfileFront = {
+  name: String?, description: String?, logo: String?, skills: String[]?, functions: String[]?, functions_policy: WrittenPolicy??,
+  model: String?, reasoning_effort: String?, icon: String?, color: String?, extends: String?, hidden: Bool?, skills_index: Bool?,
+  composer_placeholder: String?, options: WrittenOption[]?, ..
+}
+/// A profile as its file has it. `file`: None for one that comes with this worker.
+type Profile = {
+  id: String, name: String, description: String, logo: String?, skills: String[], functions: String[], functions_policy: FunctionsPolicy?,
+  model: String?, reasoning_effort: String?, icon: String?, color: String?, extends: String?, hidden: Bool, skills_index: Bool?,
+  composer_placeholder: String?, options: AgentOption[], file: File?,
+}
+
+const ICONS = ["agent", "code", "search", "terminal", "database", "test", "review", "docs", "design"]
+const COLORS = ["neutral", "blue", "purple", "teal", "green", "amber", "rose"]
+
+fn profile_from(id: String, text: String, file: File?): Profile throws DirectoryError {
+  const all = front_json(text)
+  const f = all.read<ProfileFront>() ?> { Some(f) => f, None => throw refused("invalid frontmatter YAML: ${all.misread<ProfileFront>().or("it does not fit")}") }
+  const name = filled(f.name) ?> { Some(n) => n, None => throw refused("frontmatter missing non-empty `name`") }
+  f.logo ?> { Some(l) => no_problem(logo_problem(l.trim())), None => {} }
+  one_of("icon", f.icon, ICONS)
+  one_of("color", f.color, COLORS)
+  for id in f.functions.or([]) { no_problem(function_problem(id, "functions")) }
+  const policy = f.functions_policy ?> {
+    None => None
+    Some(None) => throw refused("invalid frontmatter YAML: functions_policy: expected a map with `allow`, `deny` or both")
+    Some(Some(p)) => Some(policy_from(p))
+  }
+  const hint = filled(f.composer_placeholder).map(t => t.replace_match(r"\s+", m => " "))
+  const count = hint.map(t => t.char_count()).or(0)
+  if count > 200 { throw refused("`composer_placeholder` too long (${count} characters; max 200) — one short example request") }
+  const options = f.options.or([])
+  no_problem(options_problem(options))
+  return Profile {
+    id, name, description: f.description.or("").trim(), logo: f.logo.map(l => l.trim()), skills: f.skills.or([]), functions: tidy(f.functions.or([])), functions_policy: policy,
+    model: filled(f.model), reasoning_effort: filled(f.reasoning_effort), icon: filled(f.icon), color: filled(f.color), extends: filled(f.extends), hidden: f.hidden.or(false), skills_index: f.skills_index,
+    composer_placeholder: hint, file,
+    options: options.map(o => AgentOption { key: o.key, label: o.label, default_help: o.default_help, choices: o.choices.map(c => OptionChoice { value: c.value.or(""), label: c.label, help: c.help }) }),
+  }
+}
+fn policy_from(p: WrittenPolicy): FunctionsPolicy throws DirectoryError {
+  const allow = p.allow ?> { None => None, Some(None) => throw refused("invalid frontmatter YAML: functions_policy.allow: expected a list"), Some(Some(a)) => Some(a) }
+  const deny = p.deny.or([])
+  if allow == None && deny.is_empty() { throw refused("`functions_policy` must set `allow`, `deny` or both") }
+  for id in allow.or([]).concat(deny) { no_problem(function_problem(id, "functions_policy")) }
+  return FunctionsPolicy { allow: allow.map(a => tidy(a)), deny: some_of(tidy(deny)) }
+}
+/// None in place of an empty list, which answers leave out.
+fn some_of<T>(list: T[]): T[]? = if list.is_empty() { None } else { Some(list) }
+/// Each once and without blanks around it, in the order in which they were written.
+fn tidy(ids: String[]): String[] = ids.map(i => i.trim()).filter(i => i != "").unique()
+
+fn one_of(key: String, value: String?, all: String[]) throws DirectoryError {
+  filled(value) ?> { Some(v) if !all.contains(v) => throw refused("`${key}` must be one of ${all.join(", ")} (got ${quoted(v)})"), _ => {} }
+}
+fn logo_problem(logo: String): String? {
+  if logo == "" { return Some("`logo` must be non-empty when present (emoji only)") }
+  if logo.len() > 16 { return Some("`logo` too long (${logo.len()} bytes; max 16) — emoji only") }
+  if logo.matches(r"[/\\\s]") { return Some("`logo` may not contain path separators or whitespace — emoji only") }
+  return None
+}
+fn function_problem(id: String, key: String): String? {
+  if id.trim() == "" { return Some("`${key}` entries must be non-empty function ids") }
+  if id.trim().matches(r"\s") { return Some("`${key}` entry ${quoted(id)} may not contain whitespace — one engine function id per entry (e.g. `coder::tree`)") }
+  return None
+}
+fn is_label(s: String): Bool = s.trim() != "" && s.char_count() <= 40
+fn is_long(help: String?): Bool = help.map(h => h.char_count() > 200).or(false)
+fn options_problem(all: WrittenOption[]): String? {
+  if all.len() > 8 { return Some("`options`: at most 8 (got ${all.len()})") }
+  let keys: String[] = []
+  for o in all {
+    if !o.key.matches("^[a-z][a-z0-9_]{0,31}$") { return Some("`options`: key ${quoted(o.key)} must match [a-z][a-z0-9_]{0,31}") }
+    if keys.contains(o.key) { return Some("`options`: duplicate key ${quoted(o.key)}") }
+    keys.push(o.key)
+    if !is_label(o.label) { return Some("`options` ${o.key}: label must be 1-40 characters") }
+    if is_long(o.default_help) { return Some("`options` ${o.key}: default_help over 200 characters") }
+    if o.choices.is_empty() || o.choices.len() > 8 { return Some("`options` ${o.key}: 1-8 choices (got ${o.choices.len()})") }
+    let values: String[] = []
+    for c in o.choices {
+      const v = c.value.or("")
+      if !v.matches("^[A-Za-z0-9_.,:/@+-]{0,64}$") { return Some("`options` ${o.key}: value ${quoted(v)} must match [A-Za-z0-9_.,:/@+-]{0,64}") }
+      if values.contains(v) { return Some("`options` ${o.key}: duplicate value ${quoted(v)}") }
+      values.push(v)
+      if !is_label(c.label) { return Some("`options` ${o.key}=${v}: label must be 1-40 characters") }
+      if is_long(c.help) { return Some("`options` ${o.key}=${v}: help over 200 characters") }
+    }
+  }
+  return None
+}
+
+/// The text of a file with another list in one field of its front matter. Every other byte stays. An empty list takes the
+/// field away.
+fn with_list(text: String, key: String, values: String[]): String throws DirectoryError {
+  const p = split_front(text)
+  const front = p.front ?> { Some(f) => f, None => throw refused("missing YAML frontmatter (expected --- ... --- block at file start)") }
+  const eol = if text.starts_with("---\r\n") { "\r\n" } else { "\n" }
+  const lines = front.split("\n").map(l => l.replace_match(r"\r+$", m => ""))
+  const new = if values.is_empty() { [] } else { ["${key}:"].concat(values.map(v => "  - ${list_word(v)}")) }
+  const from = lines.find_index(l => l.starts_with(key) && l.slice(key.len(), l.len()).trim_start().starts_with(":")).or(lines.len())
+  let to = min(from + 1, lines.len())
+  while to < lines.len() && (lines[to].trim() == "" || lines[to].matches(r"^[ \t]")) { to += 1 }
+  while to > from + 1 && lines[to - 1].trim() == "" { to -= 1 }
+  const all = lines.take(from).concat(new).concat(lines.skip(to))
+  return "---${eol}${all.join(eol)}${eol}---${eol}${p.body}"
+}
+
+test "the front matter of a profile" {
+  const p = profile_from("a", "---\nname: Captain\nlogo: 🚢\nfunctions: [a::b, a::b, ' c ']\nfunctions_policy:\n  deny: [x::*]\ncomposer_placeholder: \"Ship\\n  it\"\noptions:\n  - key: effort\n    label: Effort\n    choices: [{value: ~, label: None}, {value: high, label: High}]\n---\nhi", None)
+  expect p.name == "Captain" && p.functions == ["a::b", "c"] && p.composer_placeholder == Some("Ship it") && p.options[0].choices[0].value == ""
+  expect p.functions_policy == Some(FunctionsPolicy { allow: None, deny: Some(["x::*"]) })
+  for bad in ["a: 1", "name: ' '", "name: a\nlogo: a/b", "name: a\nicon: nope", "name: a\ncolor: red", "name: a\nfunctions: ['a b']", "name: a\nfunctions_policy:", "name: a\nfunctions_policy:\n  alow: [x]", "name: a\nfunctions_policy:\n  allow:", "name: a\noptions: [{key: A, label: x, choices: [{label: x}]}]", "name: a\noptions: [{key: a, label: x, choices: []}]"] {
+    expect profile_from("a", "---\n${bad}\n---\n", None) throws Refused
+  }
+}
+test "one field is replaced and the rest stays" {
+  const text = "---\nname: A # keep\nfunctions:\n  - old\n\nmodel: m\n---\nbody\n"
+  expect with_list(text, "functions", ["a::b", "c d"]) == "---\nname: A # keep\nfunctions:\n  - a::b\n  - \"c d\"\n\nmodel: m\n---\nbody\n"
+  expect with_list(text, "functions", []) == "---\nname: A # keep\n\nmodel: m\n---\nbody\n"
+  expect with_list("---\r\nname: A\r\n---\r\nx", "functions", ["a"]) == "---\r\nname: A\r\nfunctions:\r\n  - a\r\n---\r\nx"
+}

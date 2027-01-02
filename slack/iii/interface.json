@@ -11519,6 +11519,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "slack:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "slack:Iii_config",
           "place": {

@@ -7,7 +7,7 @@ export fn join(
   /// Instead of an invite, the server's address: this machine comes with the account of the `provider` in this worker's configuration.
   url: String?,
   ..
-): Server throws IdentityError misread (why) => unfit(why) metadata { title: "Join a team" } {
+): Server throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { title: "Join a team" } {
   persons_only()
   const by = invite.map(i => i.trim()).filter(i => i != "")
   const to = url.map(u => u.trim()).filter(u => u != "")
@@ -80,15 +80,13 @@ export fn leave(
   /// The `host[:port]` or the address of a server in `identity::servers::list`.
   server: String,
   ..
-): LeftServer throws IdentityError misread (why) => unfit(why) metadata { title: "Leave a team" } {
+): LeftServer throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { title: "Leave a team" } {
   persons_only()
   const s = server_in(servers_now(), server)
   const told = ask_server(s, "leave", {}) ?> {
     Ok(_) => true
     // Removed there already.
     Err(NotAMember { why }) => true
-    // It was never asked. To drop the token here now would leave it good over there.
-    Err(Failed { why }) => throw Failed { why }
     Err(_) => false
   }
   drop_server(s)
@@ -103,7 +101,7 @@ fn drop_server(s: Joined) throws IdentityError {
 }
 
 /// The teams on other engines that this machine joined, and what each calls its person.
-export fn servers_list as "servers::list"(): { servers: Server[] } throws IdentityError metadata { title: "List the teams this machine joined" } {
+export fn servers_list as "servers::list"(): { servers: Server[] } throws IdentityError execution { unobservable } metadata { title: "List the teams this machine joined" } {
   return { servers: servers_now().map(s => shown(s)) }
 }
 
@@ -112,9 +110,9 @@ export fn token(
   /// The `host[:port]` or the address of a server in `identity::servers::list`.
   server: String,
   ..
-): Token throws IdentityError misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
+): Token throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
   const who = calling_worker().or("")
-  if !in_use().token_consumers.contains(who) { throw NotAllowed { why: "\"${who}\" is not one of the workers that get this machine's tokens (token_consumers in the identity settings)" } }
+  if !config.token_consumers.contains(who) { throw NotAllowed { why: "\"${who}\" is not one of the workers that get this machine's tokens (token_consumers in the identity settings)" } }
   return token_for(server_in(servers_now(), server))
 }
 
@@ -138,21 +136,15 @@ fn or_default(namespace: String): String = if namespace.trim() == "" { "default"
 /// along from call to call, and in the metadata of the calls it makes itself. The permission files are only advice to a gate;
 /// this holds without one. A command that an agent runs has no such mark.
 fn persons_only() throws IdentityError {
-  if by_agent(baggage(), metadata()) { throw PersonOnly { why: "who comes into a team and who goes is for a person to say: ask them to do it" } }
+  if by_agent(baggage("iii.session.id"), metadata()) { throw PersonOnly { why: "who comes into a team and who goes is for a person to say: ask them to do it" } }
 }
-fn by_agent(baggage: String, given: Json?): Bool {
-  const in_a_turn = baggage.split(",").map(e => e.before(";")).any(e => e.contains("=") && e.before("=").trim() == "iii.session.id" && e.after("=").trim() != "")
-  return in_a_turn || given.then(g => g.get("__harness_session")).map(s => s != null).or(false)
-}
-/// The baggage of the call that runs now. The language does not give it, so `start` refuses to run.
-fn baggage(): String = ""
+fn by_agent(chat: String?, given: Json?): Bool = chat.map(c => c != "").or(false) || given.then(g => g.get("__harness_session")).map(s => s != null).or(false)
 
 test "an agent's turn is told by the marks of the harness" {
-  expect by_agent("iii.session.id=s-1", None)
-  expect by_agent("a=b, iii.session.id=s%201;x=y,c=d", None)
-  expect by_agent("", Some({ __harness_session: "s-1" }))
-  for person in ["", "iii.session.id=,iii.session.name=x", "x=iii.session.id"] { expect !by_agent(person, Some({ other: 1 })) }
-  expect !by_agent("", Some("text"))
+  expect by_agent(Some("s-1"), None)
+  expect by_agent(None, Some({ __harness_session: "s-1" }))
+  expect !by_agent(None, Some({ other: 1 })) && !by_agent(Some(""), None)
+  expect !by_agent(None, Some("text"))
 }
 test "a worker of another namespace is not the one of that name" {
   const all: Json = { workers: [{ id: "1", name: "kanban", namespace: "default" }, { id: "2", name: "kanban", namespace: "other" }, { id: "3", name: null }] }

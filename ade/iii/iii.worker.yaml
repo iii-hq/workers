@@ -1,0 +1,12 @@
+iii: v1
+name: ade
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [ade, console, dashboard, ui, web, admin]
+description: Web console for iii — bundles the React UI and proxies the engine WebSocket on a single port.
+scripts:
+  build: sh build.sh
+  start: ./build/ade
+dependencies:
+  configuration: "latest"

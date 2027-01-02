@@ -1,0 +1,281 @@
+// The limits of one conversation: a policy that asks, and what the person always allows in it.
+//
+// A call the policy runs runs; one it asks about is held, and the person gets a permission card in the conversation,
+// answered on any device. This comes after the `pre_call` hooks: approval-gate denies and holds first, and a call the
+// person has just allowed there is not asked about again. `deny` still wins over a yes: the policy is read again when a
+// held call is released.
+//
+// "Always allow this here" keeps one function, by its id and namespace, for this conversation alone. It is no part of the
+// policy, so another policy does not lose it, and it speaks only for what the policy asks about: not for a function
+// `ask_each` names, nor for one that is denied. A sub-agent starts without it.
+
+/// Who holds a call that waits for the person's card, and the `deliver_to` of its cards: the answer comes back here.
+const LIMITS_HOLDER = "harness::limits"
+/// State: what is always allowed, by session id.
+const LIMITS_SCOPE = "harness_limits"
+const NOBODY_TO_ASK = "The person would have to allow this, and cannot be asked from here."
+
+/// The functions, as `function_name` writes them.
+type AlwaysAllowed = { always: String[]? }
+/// A call before it runs.
+type PreCall = { step: Int, call_id: String, function_id: String, namespace: String, arguments: Json, description: String? }
+
+/// The functions the person always allows in the conversation, as they read.
+fn always_allowed(session_id: String): String[] throws HarnessError {
+  const stored = state_get(LIMITS_SCOPE, session_id)
+  if stored == null { return [] }
+  return stored.read<AlwaysAllowed>() ?> {
+    Some(a) => a.always.or([])
+    None => throw State { why: "what a conversation always allows: ${stored.misread<AlwaysAllowed>().or("unreadable")}" }
+  }
+}
+/// The same, and none when it can't be read: the person is then asked.
+fn always_or_none(session_id: String): String[] = always_allowed(session_id) ?> {
+  Ok(always) => always
+  Err(e) => {
+    log.warn("could not read what a conversation always allows; the person is asked", { session_id, error: e.message })
+    []
+  }
+}
+fn keep_always(session_id: String, name: String) throws HarnessError {
+  using t = turn("${LIMITS_SCOPE}:${session_id}") then t.give()
+  const always = always_allowed(session_id)
+  if !always.contains(name) { state_set(LIMITS_SCOPE, session_id, { always: always.concat([name]) }) }
+}
+/// Forgets what the person always allows here: every one is asked about again.
+fn forget_always(session_id: String) throws HarnessError {
+  using t = turn("${LIMITS_SCOPE}:${session_id}") then t.give()
+  // The delete is a compare-and-set write: an absent key would get a null row.
+  if state_get(LIMITS_SCOPE, session_id) != null { state_delete(LIMITS_SCOPE, session_id) }
+}
+/// The choice that keeps the function `named`.
+fn always_here(named: String): AlwaysChoice = {
+  id: "always_here",
+  label: "Always allow this here",
+  scope: "session",
+  offered: "session_only",
+  rule: { text: named, plain: "every call of ${named} in this conversation" },
+}
+
+/// The policy a conversation has now, when it asks: this harness's own, or another's.
+fn limits_policy(session_id: String): FunctionPolicy? throws HarnessError {
+  get_external(session_id)? ?> {
+    Some(record) => return record.limits
+    None => {}
+  }
+  return get_turn_unhydrated(session_id).then(t => t.options.functions).filter(p => p.stays())
+}
+/// The policy the conversation of `b` has by now. While the state can't be read, the one it set the binding up with says
+/// whether it has limits: without them nothing of its waits for this.
+fn by_now(b: Binding): FunctionPolicy? throws HarnessError {
+  const session_id = b.owner.session_id
+  for tried in 1..4 {
+    limits_policy(session_id) ?> {
+      Ok(policy) => return policy
+      Err(e) => {
+        if tried < 3 {
+          sleep(200 * tried)
+        } else {
+          if b.capability.map(c => c.asks()).or(false) { throw e }
+          log.warn("could not read whether a conversation has limits; what it observes goes on as without them", { session_id, error: e.message })
+        }
+      }
+    }
+  }
+  return None
+}
+/// Why something the conversation set up earlier (an observer's call, its condition) may not call `function_id` any more
+/// with nobody there: under `now`, the policy the conversation has by the time it fires. None: it may.
+fn still_runs(now: FunctionPolicy?, function_id: String, payload: Json): String? {
+  const limits = now.filter(p => p.asks())?
+  return judged(limits, { function_id, namespace: resolve_namespace(function_id, None), payload }, [], true) ?> {
+    Runs => None
+    Refused(why) => Some(why)
+    Asks(a) => Some("`${if a.itself { function_id } else { a.inside.join("`, `") }}` does not run by itself in this conversation any more")
+  }
+}
+
+/// What the person can be, or was, asked about this very call. `Nobody`: nobody could be shown a card, so a yes would have
+/// to be there already.
+enum AskedPerson { NotYet, Allowed, Nobody }
+
+/// The hooks (and a side chat's own judge before them), then these limits on the call as the hooks left it. `may_hold` is
+/// false where nothing could be shown to the person: what they would be asked about is then refused.
+fn limits_pre_call(record: TurnRecord, call: PreCall, may_hold: Bool): PreCallOutcome =
+  within_limits(record, call, consult_pre_call(record, call, may_hold), if may_hold { AskedPerson::NotYet } else { AskedPerson::Nobody })
+
+/// A held call the person or a hook let go, about to run: what refuses it by now, then the hooks after the one that held
+/// it, then these limits. A call another hook let go is asked about here: that is no yes of the person's.
+fn limits_release(record: TurnRecord, held_by: String, held: PreCall): PreCallOutcome {
+  const call = consult_release(record, held) ?> {
+    Released { arguments } => PreCall { ..held, arguments, step: record.step }
+    Kept { why } => return PreCallOutcome::Deny { why }
+  }
+  // Held here after the whole chain: no hook is left to run.
+  const hooked = if held_by == LIMITS_HOLDER { PreCallOutcome::Continue { arguments: call.arguments, annotations: map() } } else { run_pre_call(record, call, resumes_after(held_by)) }
+  const by_person = [LIMITS_HOLDER, CONSULT_HOLDER, APPROVAL_GATE_ID].contains(held_by)
+  return within_limits(record, call, hooked, if by_person { AskedPerson::Allowed } else { AskedPerson::NotYet })
+}
+
+fn within_limits(record: TurnRecord, call: PreCall, hooked: PreCallOutcome, asked: AskedPerson): PreCallOutcome {
+  const kept = hooked ?> { Continue { arguments, annotations } => { arguments, annotations }, _ => return hooked }
+  const policy = record.options.functions.filter(p => p.asks()) ?> { Some(p) => p, None => return hooked }
+  // A tool of the turn, which reaches nothing but it.
+  if [TODO_ID, SET_DESCRIPTION_ID].contains(call.function_id) && is_here(call.function_id, call.namespace) && permits_own(Some(policy), call.function_id) { return hooked }
+  const called = CalledFunction { function_id: call.function_id, namespace: call.namespace, payload: kept.arguments }
+  let ruling = judged(policy, called, [], false)
+  if asked != AskedPerson::Allowed && is_asked(ruling) { ruling = judged(policy, called, always_or_none(record.session_id), false) }
+  const asks = ruling ?> {
+    Runs => return hooked
+    Refused(why) => return PreCallOutcome::Deny { why }
+    Asks(a) => a
+  }
+  if asked == AskedPerson::Allowed { return hooked }
+  if asked == AskedPerson::Nobody { return PreCallOutcome::Deny { why: NOBODY_TO_ASK } }
+  return open_card(limits_card(record, call, kept.arguments, asks)) ?> {
+    Ok(_) => PreCallOutcome::Held { held_by: LIMITS_HOLDER, arguments: kept.arguments, annotations: kept.annotations }
+    Err(e) => PreCallOutcome::Deny { why: "The person would have to allow this, and could not be asked: ${e.message}" }
+  }
+}
+fn is_asked(r: Ruling): Bool = r ?> { Asks(_) => true, _ => false }
+fn limits_card(record: TurnRecord, call: PreCall, arguments: Json, asks: Asks): CallCard {
+  const named = function_name(call.function_id, call.namespace)
+  let card = function_card(call.function_id, call.namespace, arguments)
+  asks_plainly(named, asks) ?> {
+    Some(plain) => { card = card.and("plain", plain) }
+    None => {}
+  }
+  // Whoever wrote the policy would not have a yes stand for it.
+  if asks.each { card = card.and("risk", { level: "high", marks: [{ mark: "every_time", tone: "caution", text: "Asks every time" }] }) }
+  return CallCard {
+    session_id: record.session_id,
+    turn_id: record.turn_id,
+    call_id: call.call_id,
+    question_id: card_id("lm_", record, call.call_id),
+    card,
+    always: if asks.each { None } else { Some(always_here(named)) },
+    asker: "The agent asks",
+    on_deny: "The agent goes on without it",
+    deliver_to: LIMITS_HOLDER,
+  }
+}
+/// What a card says of a call that makes others the person is asked about.
+fn asks_plainly(named: String, asks: Asks): String? {
+  const last = asks.inside.last()?
+  const before = asks.inside.take(asks.inside.len() - 1)
+  return Some("Call ${named}, which uses ${if before.is_empty() { last } else { "${before.join(", ")} and ${last}" }}")
+}
+
+/// The person answered a card of these limits. `false`: nothing waits for it any more.
+fn limits_answered(entry: AskEntry): Bool {
+  const answer = card_answer(entry) ?> { Some(a) => a, None => return false }
+  answer.always ?> {
+    Some(name) => keep_always(entry.session_id, name) ?> {
+      Ok(_) => {}
+      // It still runs this once: the person said yes to it.
+      Err(e) => log.warn("could not keep what the person always allows here", { session_id: entry.session_id, error: e.message })
+    }
+    None => {}
+  }
+  settle_card(entry, answer)
+  return true
+}
+/// A turn ended: its open cards, a side chat's too, ask about nothing any more.
+fn withdraw_limits_cards(record: TurnRecord) {
+  withdraw_consult_cards(record.session_id, record.turn_id)
+  if record.options.functions.map(p => p.asks()).or(false) { withdraw_cards(record.session_id, record.turn_id, LIMITS_HOLDER) }
+}
+
+// ── what the worker of another harness and the person's client call
+
+const HOW_TO_CALL = "Write one `iii call` as the whole command: `iii call <function::id> --json '{…}'`, the values in single quotes, with no pipe, `&&`, redirect, variable, other command or path to iii around it. Make one command of each call."
+
+enum Decision { Allow "allow", Ask "ask", Deny "deny" }
+type CheckedCommand = {
+  /// `false`: not for these limits to judge.
+  calls_iii: Bool,
+  decision: Decision,
+  /// The function a plain call names.
+  function_id: String?,
+  /// Its namespace, when that is not the engine's `default` one.
+  namespace: String?,
+  /// Why, for the agent (`deny`) or the person (`ask`).
+  reason: String?,
+  /// With `ask`: the choice the card may offer beside this once and no (`choices[]` of a permission card). The person's yes to it goes to `harness::limits::always`.
+  choice: Json?,
+}
+type LimitsState = {
+  /// The conversation's policy asks the person.
+  limited: Bool,
+  /// The functions the person always allows in it, as a card names them.
+  always: String[],
+}
+
+/// The conversation's policy, or `not_limited`.
+fn limits_of(session_id: String): FunctionPolicy throws HarnessError = limits_policy(session_id)? ?> {
+  Some(p) => p
+  None => throw rejected("not_limited", "conversation `${session_id}` has no limits: the agent's own rules are all there is", { session_id })
+}
+fn decided(decision: Decision, reason: String? = None): CheckedCommand = { calls_iii: true, decision, reason }
+
+/// Internal: the worker of another harness asks what a shell command of its agent may do with iii in a conversation with limits (its turns carry `limited: true`). `calls_iii: false`: the command does nothing with iii that can be read, and the agent's own permission rules judge it. Else `allow` runs it, `ask` shows the person the command, `deny` refuses it with `reason` for the agent. A conversation without limits is refused as `not_limited`.
+export fn limits_check as "limits::check"(
+  session_id: String,
+  /// The whole command, as the agent wrote it.
+  command: String,
+  ..
+): CheckedCommand throws HarnessError metadata { internal: true } {
+  const policy = limits_of(session_id)
+  return read_shell(command) ?> {
+    Elsewhere => { ..decided(Decision::Ask), calls_iii: false }
+    Help => decided(Decision::Allow)
+    Tangled => decided(Decision::Deny, Some(HOW_TO_CALL))
+    NameHidden => decided(Decision::Ask, Some(UNNAMED_COMMAND))
+    Other => ids_named(command).find(id => agents_never_call(id)) ?> {
+      Some(id) => decided(Decision::Deny, Some(never_called(id)))
+      None => decided(Decision::Ask, Some(OTHER_WAY))
+    }
+    PlainCall(c) => checked_call(policy, c, always_or_none(session_id))
+  }
+}
+fn checked_call(policy: FunctionPolicy, c: IiiCall, always: String[]): CheckedCommand {
+  const named = function_name(c.function_id, namespace_of(c))
+  const answer = judged(policy, { function_id: c.function_id, namespace: namespace_of(c), payload: payload_of(c) }, always, true) ?> {
+    Runs => decided(Decision::Allow)
+    Refused(why) => decided(Decision::Deny, Some(why))
+    Asks(a) => { ..decided(Decision::Ask, asks_plainly(named, a)), choice: if a.each { None } else { Some(choice_of(always_here(named))) } }
+  }
+  return { ..answer, function_id: Some(c.function_id), namespace: c.namespace.filter(n => n != COMMAND_LINE_NAMESPACE) }
+}
+
+/// Internal: the worker of another harness hands over the person's "always" on the card of a command `harness::limits::check` answered with a `choice`: that function runs by itself in this conversation from now on. Refused (`asked_every_time`) for one without that choice.
+export fn limits_always as "limits::always"(
+  session_id: String,
+  /// As `harness::limits::check` answered them.
+  function_id: String,
+  namespace: String?,
+  ..
+): LimitsState throws HarnessError metadata { internal: true } {
+  const where = namespace.or(COMMAND_LINE_NAMESPACE)
+  // Judged again here, by the policy the conversation has now.
+  rule_itself(limits_of(session_id), function_id, where, [], true) ?> {
+    Runs => {}
+    Asks(a) if !a.each => keep_always(session_id, function_name(function_id, where))
+    _ => throw rejected("asked_every_time", "`${function_id}` is not one the person can always allow in this conversation", { function_id })
+  }
+  return limits_state(session_id)
+}
+fn limits_state(session_id: String): LimitsState throws HarnessError = { limited: limits_policy(session_id) != None, always: always_allowed(session_id) }
+
+/// Whether a conversation has limits (a function policy that asks the person), and the functions the person always allows in it.
+export fn limits_get as "limits::get"(session_id: String, ..): LimitsState throws HarnessError metadata { internal: true } = limits_state(session_id)
+
+/// Forget what the person always allows in a conversation: every one of those functions is asked about again. For the person's clients: an agent's call is refused.
+export fn limits_forget as "limits::forget"(session_id: String, ..): {
+  /// How many were forgotten.
+  forgotten: Int,
+} throws HarnessError metadata { internal: true } {
+  const forgotten = always_allowed(session_id).len()
+  if forgotten > 0 { forget_always(session_id) }
+  return { forgotten }
+}

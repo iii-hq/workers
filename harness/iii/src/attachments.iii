@@ -1,0 +1,255 @@
+// A message holds `@attachment(id="a_…")` where the person put a file. A model reads the file's name there, and a note tells it how
+// to read the file. A name reads as one name: neither markup nor a line of its own, and nothing that its reader acts on.
+
+const READ_ATTACHMENT = "session::read-attachment"
+/// How much of the names a conversation remembers, in bytes of ids and names. The compaction record carries them.
+const REMEMBERED_BYTES = 16384
+
+enum Reader {
+  /// A model, in a message.
+  ModelReads
+  /// An agent, in its prompt, where a `/` may begin a command or a path, and an `@` opens a file.
+  AgentReads
+}
+type FileName = { attachment_id: String, name: String, .. }
+
+// ── tokens
+
+/// One mention in a text: from where up to where, and of which id.
+type Mention = { from: Int, to: Int, name: String, id: String, token: String }
+fn mentions(text: String): Mention[] = text.match_all("@(?P<name>[a-z][a-z0-9-]{0,39})\\(id=\"(?:(?P<strict>(?:[^\"\\\\\\x00-\\x1f]|\\\\[\"\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*)\"\\)|(?P<open>[^\"\\\\)\\x00-\\x1f\\x7f]+)\\))").map(m => {
+  const id = m.strict ?> { Some(s) => "\"${s}\"".json().then(j => j.string()).or(""), None => m.open.or("") }
+  if id == "" || id.char_count() > 512 || text.slice(0, m.start).matches(r"[\p{L}\p{N}_]$") { None } else { Some(Mention { from: m.start, to: m.end, name: m.name, id, token: m.text }) }
+}).compact()
+/// Those outside of code: the apps show no name there either.
+fn prose_mentions(text: String): Mention[] = prose(text).flat_map(part => mentions(text.slice(part.from, part.to)).map(m => { ..m, from: m.from + part.from, to: m.to + part.from }))
+type Stretch = { from: Int, to: Int }
+/// What is not between a run of backticks and the next one of the same length. A run without another is text.
+fn prose(text: String): Stretch[] {
+  const runs = text.match_all("`+")
+  let parts: Stretch[] = []
+  let from = 0
+  let i = 0
+  while i < runs.len() {
+    const len = runs[i].text.len()
+    const end = runs.skip(i + 1).find_index(r => r.text.len() == len)
+    end ?> {
+      Some(n) => {
+        parts.push({ from, to: runs[i].start })
+        from = runs[i + 1 + n].end
+        i = i + n + 2
+      }
+      None => { i += 1 }
+    }
+  }
+  parts.push({ from, to: text.len() })
+  return parts
+}
+fn attachment_mentions(text: String): Mention[] = prose_mentions(text).filter(m => m.name == "attachment")
+
+// ── names
+
+/// Draws nothing: a control character, one that Unicode says to ignore, or a mark of a note between lines or of how hieroglyphs are laid out.
+fn unseen(c: String): Bool {
+  const n = c.code()
+  return n < 32 || n >= 127 && n < 160 || n == 173 || n == 847 || n == 1564 || n == 4447 || n == 4448 || n == 6068 || n == 6069 || n >= 6155 && n <= 6159 || n >= 8203 && n <= 8207 || n >= 8234 && n <= 8238 || n >= 8288 && n <= 8303 || n == 12644 || n >= 65024 && n <= 65039 || n == 65279 || n == 65440 || n >= 65520 && n <= 65531 || n >= 78896 && n <= 78911 || n >= 113824 && n <= 113827 || n >= 119155 && n <= 119162 || n >= 917504 && n <= 921599
+}
+/// What words and emoji need, and nobody sees by itself.
+fn joins(c: String): Bool {
+  const n = c.code()
+  return n == 8204 || n == 8205 || n >= 65024 && n <= 65039
+}
+/// Whether a character begins markup, code, a mention (none does after a letter: `logo@2x.png`) or a path, ends a line, or doesn't show.
+fn acts_on(before: String, c: String, reader: Reader): Bool {
+  const n = c.code()
+  if c == "<" || c == ">" || c == "`" || n == 8232 || n == 8233 || unseen(c) && !joins(c) { return true }
+  return reader == AgentReads && (c == "/" || c == "@" && !before.matches(r"[\p{L}\p{N}_]$"))
+}
+fn as_quoted(name: String, reader: Reader): String {
+  let out = ""
+  for c in quoted(name).chars() { out = "${out}${if acts_on(out, c, reader) { escaped(c) } else { c }}" }
+  return out
+}
+/// As JSON writes a character by its number.
+fn escaped(c: String): String {
+  const n = c.code()
+  if n < 65536 { return "\\u${hex4(n)}" }
+  const rest = n - 65536
+  return "\\u${hex4(55296 + rest / 1024)}\\u${hex4(56320 + rest % 1024)}"
+}
+fn hex4(n: Int): String {
+  const digits = "0123456789abcdef"
+  return [n / 4096, n / 256 % 16, n / 16 % 16, n % 16].map(d => digits.slice(d, d + 1)).join("")
+}
+/// A name where a text has the file. A plain one that stands `apart` from the words goes as it is (`report.pdf`), any other in quotes.
+fn written(name: String, apart: Bool, reader: Reader): String {
+  const as_it_is = apart && name.contains(".") && name.matches(r"^[\p{L}\p{N}._-]+$") && name.matches(r"^[\p{L}\p{N}]") && name.matches(r"[\p{L}\p{N}]$") && !name.chars().any(c => unseen(c))
+  return if as_it_is { name } else { as_quoted(name, reader) }
+}
+/// With the id of its file behind it, for two files that go by one name.
+fn with_id(name: String, id: String, reader: Reader): String = "${name} (${if id.matches("^[A-Za-z0-9_-]*$") { id } else { as_quoted(id, reader) }})"
+/// What a person tells two names apart by: all blanks look alike.
+fn look_of(name: String): String = name.chars().filter(c => !unseen(c)).join("").replace_match(r"\s", m => " ").lower()
+
+fn opens(before: String): Bool = before == "" || before.matches("[\\s(\\[{\"'“‘«]$")
+fn closes(after: String): Bool = after.matches("^[.,;:!?…)\\]}\"'”’»]*(\\s|$)")
+/// A text with what `f` has for each token, given whether it stands apart from the words around it.
+fn with_names(text: String, reader: Reader, f: (Mention, Bool) => String?): String {
+  let out = ""
+  let at = 0
+  for m in attachment_mentions(text) {
+    const before = text.slice(0, m.from)
+    // `@` and a name would be a file to open.
+    const is_opened = reader == AgentReads && before.ends_with("@")
+    f(m, (is_opened || opens(before)) && closes(text.slice(m.to, text.len()))) ?> {
+      Some(name) => {
+        out = "${out}${text.slice(at, m.from)}${if is_opened { " " } else { "" }}${name}"
+        at = m.to
+      }
+      None => {}
+    }
+  }
+  return "${out}${text.slice(at, text.len())}"
+}
+
+// ── the files of messages
+
+fn with_files(known: FileName[], blocks: ContentBlock[]): FileName[] {
+  let all = known
+  for b in blocks {
+    b ?> {
+      Attached { attachment_id, name } => { all = all.filter(f => f.attachment_id != attachment_id).concat([{ attachment_id, name }]) }
+      _ => {}
+    }
+  }
+  return all
+}
+/// With the files of one more message of the conversation; the oldest are forgotten past `REMEMBERED_BYTES`.
+fn remembered(known: FileName[], blocks: ContentBlock[]): FileName[] {
+  const all = with_files(known, blocks)
+  let over = all.map(f => f.attachment_id.len() + f.name.len()).sum()
+  let gone = 0
+  for f in all {
+    if over <= REMEMBERED_BYTES { break }
+    over -= f.attachment_id.len() + f.name.len()
+    gone += 1
+  }
+  return all.skip(gone)
+}
+fn name_in(files: FileName[], id: String): String? = files.find(f => f.attachment_id == id).map(f => f.name)
+/// Whether another file goes by this name.
+fn shares(files: FileName[], id: String, name: String): Bool = files.any(f => f.attachment_id != id && look_of(f.name) == look_of(name))
+/// A text with names for its tokens. A file of the message: its name, and its id too when another one has that name. One of an earlier message: the name and the token, whose id reads it.
+fn named(text: String, carried: FileName[], earlier: FileName[], reader: Reader): String = with_names(text, reader, (m, apart) => {
+  const here = name_in(carried, m.id)
+  here ?> {
+    Some(name) => Some(if shares(carried, m.id, name) || shares(earlier, m.id, name) { with_id(written(name, apart, reader), m.id, reader) } else { written(name, apart, reader) })
+    None => name_in(earlier, m.id).map(name => "${written(name, apart, reader)} (${m.token})")
+  }
+})
+
+fn escape_xml_attribute(value: String): String = value.replace_match("[&<>\"'\\x00-\\x1f\\x7f]|\\xc2[\\x80-\\x9f]", m => m.text ?> {
+  "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;", "'" => "&apos;"
+  c => "&#${c.code()};"
+})
+/// The text in the place of a `file` block: what the file is, and the call that reads it. `picture`: where the message has its picture.
+fn attachment_note(id: String, name: String, mime: String, size: Int, session_id: String?, picture: String?): String {
+  const args = session_id ?> { Some(s) => "{\"session_id\":${quoted(s)},\"attachment_id\":${quoted(id)}}", None => "{\"attachment_id\":${quoted(id)}}" }
+  const body = picture ?> { Some(p) => "${p}; read the file with ${READ_ATTACHMENT} ${args}", None => "Read it with ${READ_ATTACHMENT} ${args}" }
+  return "<attachment id=\"${escape_xml_attribute(id)}\" name=\"${escape_xml_attribute(name)}\" mime=\"${escape_xml_attribute(mime)}\" size=\"${size}\">\n${body}\n</attachment>"
+}
+fn attachment_text(id: String, name: String, mime: String, size: Int, session_id: String?, has_picture: Bool): String =
+  attachment_note(id, name, mime, size, session_id, if has_picture { Some("The picture is in this message") } else { None })
+fn which_picture(number: Int, of: Int): String = if of == 1 { "The picture is in this message" } else { "The picture is number ${number} of the ${of} in this message" }
+
+/// The files whose picture the message has.
+fn pictured(blocks: ContentBlock[]): String[] throws Never = blocks.flat_map(b => b ?> {
+  Image { attachment_id: Some(id) } => [id]
+  FunctionResult { content } => pictured(content)
+  _ => []
+})
+fn refers_to_files(blocks: ContentBlock[]): Bool throws Never = blocks.any(b => b ?> {
+  Attached => true
+  Image { attachment_id } => attachment_id != None
+  FunctionResult { content } => refers_to_files(content)
+  _ => false
+})
+/// As a model gets them: a note for each file, in its place, and pictures without the link to their original.
+fn without_files(blocks: ContentBlock[], session_id: String?): ContentBlock[] = noted(blocks, session_id, pictured(blocks))
+fn noted(blocks: ContentBlock[], session_id: String?, pictures: String[]): ContentBlock[] throws Never = blocks.map(b => b ?> {
+  Attached { attachment_id, name, mime, size } => said(attachment_text(attachment_id, name, mime, size, session_id, pictures.contains(attachment_id)))
+  Image { mime, data } => Image { mime, data, attachment_id: None }
+  FunctionResult { function_call_id, content, is_error } => FunctionResult { function_call_id, content: noted(content, session_id, pictures), is_error }
+  other => other
+})
+/// A message whose words name files, as a model gets it; None when they name none. The note of each picture stands right before it and says which of the message's pictures it is, for many providers send the pictures after all the text. The files without a picture stay for `without_files`.
+fn placed(blocks: ContentBlock[], session_id: String?, earlier: FileName[]): ContentBlock[]? {
+  const ids = blocks.map(b => text_in(b)).compact().flat_map(t => attachment_mentions(t)).map(m => m.id).unique()
+  if ids.is_empty() { return None }
+  const carried = with_files([], blocks)
+  const pictures = blocks.map(b => b ?> { Image { attachment_id } => Some(attachment_id.or("")), _ => None }).compact()
+  const told_apart = ids.any(id => name_in(carried, id) != None || pictures.contains(id))
+  let out: ContentBlock[] = []
+  let number = 0
+  for b in blocks {
+    b ?> {
+      Text { text } => { out.push(said(named(text, carried, earlier, ModelReads))) }
+      Attached { attachment_id } if told_apart && pictures.contains(attachment_id) => {}
+      Image { mime, data, attachment_id } if told_apart => {
+        number += 1
+        attachment_id ?> { Some(id) => { out.push(picture_note(blocks, id, mime, which_picture(number, pictures.len()), session_id)) }, None => {} }
+        out.push(Image { mime, data, attachment_id: None })
+      }
+      other => { out.push(other) }
+    }
+  }
+  return Some(out)
+}
+/// Without its `file` block a picture has no name, only the id of its token.
+fn picture_note(blocks: ContentBlock[], id: String, picture_mime: String, which: String, session_id: String?): ContentBlock {
+  const note = blocks.map(b => b ?> {
+    Attached { attachment_id, name, mime, size } if attachment_id == id => Some(attachment_note(id, name, mime, size, session_id, Some(which)))
+    _ => None
+  }).compact().first()
+  return said(note.or("<attachment id=\"${escape_xml_attribute(id)}\" mime=\"${escape_xml_attribute(picture_mime)}\">\n${which}\n</attachment>"))
+}
+/// A message as a model gets it: names for its tokens, notes for its files, and nothing blank of what a person sent. What is stored stays as it is.
+fn for_model(m: Message, session_id: String?, earlier: FileName[]): Message {
+  let content = m.content
+  if m.role == User { content = placed(content, session_id, earlier).or(content) }
+  if m.role == User || m.role == Custom { content = without_blanks(content) }
+  return { ..m, content: if refers_to_files(content) { without_files(content, session_id) } else { content } }
+}
+/// What a message says, with the names of its files.
+fn words_of(blocks: ContentBlock[]): String = named(joined(blocks), with_files([], blocks), [], ModelReads)
+/// A message for a record that holds only text: names for the tokens, and the id beside the name of each file, as the words no longer hold it.
+fn listed(blocks: ContentBlock[], earlier: FileName[], reader: Reader): ContentBlock[] {
+  const carried = with_files([], blocks)
+  const changes = blocks.any(b => text_in(b).map(t => named(t, carried, earlier, reader) != t).or(false))
+  if !changes { return blocks }
+  return blocks.map(b => b ?> {
+    Text { text } => said(named(text, carried, earlier, reader))
+    Attached { attachment_id, name, mime, size } => Attached { attachment_id, name: with_id(written(name, true, reader), attachment_id, reader), mime, size }
+    other => other
+  })
+}
+
+test "a token reads as the name of its file" {
+  const token = "@attachment(id=\"a_1\")"
+  const pdf = Attached { attachment_id: "a_1", name: "report.pdf", mime: "application/pdf", size: 7 }
+  const m = Message { role: User, content: [said("compare ${token} with `${token}`"), pdf], timestamp: 1 }
+  expect for_model(m, Some("s_1"), []).content == [
+    said("compare report.pdf with `${token}`"),
+    said("<attachment id=\"a_1\" name=\"report.pdf\" mime=\"application/pdf\" size=\"7\">\nRead it with session::read-attachment {\"session_id\":\"s_1\",\"attachment_id\":\"a_1\"}\n</attachment>")
+  ]
+  expect named("see ${token}", [], [{ attachment_id: "a_1", name: "a b.png" }], ModelReads) == "see \"a b.png\" (${token})"
+  expect escape_xml_attribute("q\"&<x>'\n.txt") == "q&quot;&amp;&lt;x&gt;&apos;&#10;.txt"
+}
+test "each picture follows its note" {
+  const words = said("make @attachment(id=\"a_2\") look like @attachment(id=\"a_1\")")
+  const files = [Attached { attachment_id: "a_1", name: "login.png", mime: "image/png", size: 7 }, Attached { attachment_id: "a_2", name: "home.png", mime: "image/png", size: 7 }]
+  const pictures = [Image { mime: "image/png", data: "1", attachment_id: Some("a_1") }, Image { mime: "image/png", data: "2", attachment_id: Some("a_2") }]
+  const out = placed([words].concat(files).concat(pictures), None, [])?
+  expect out.len() == 5 && out[0] == said("make home.png look like login.png") && out[2] == Image { mime: "image/png", data: "1", attachment_id: None }
+  expect text_in(out[1])?.contains("number 1 of the 2") && text_in(out[3])?.contains("name=\"home.png\"")
+}

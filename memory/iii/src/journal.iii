@@ -57,7 +57,7 @@ fn as_line(l: JournalLine): String {
 
 /// Every line that can be read; one that a crash tore is passed over.
 fn journal_lines(text: String): JournalLine[] = text.lines().map(l => journal_read(l)).compact()
-fn journal_read(line: String): JournalLine? = json_in(line).then(j => j.read<JournalLine>())
+fn journal_read(line: String): JournalLine? = line.json().then(j => j.read<JournalLine>())
 /// The journal of a bank from a time on, oldest first. None that can be read is an empty one.
 fn journal_since(folder: File, since: Int): JournalLine[] = journal_lines(folder.at(JOURNAL).read_text() ?> { Ok(t) => t, Err(_) => "" }).filter(l => l.at >= since)
 

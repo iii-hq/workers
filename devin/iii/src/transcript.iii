@@ -1,0 +1,123 @@
+// A turn as a session of `session-manager`, as the harness writes its own: the feeds keep nothing, and the console reads there.
+// Nothing of it is needed to run Devin, so what fails here is only logged.
+
+const SESSIONS_WITHIN = 15000
+/// The CLI writes line by line. One write for each would be too many.
+const WRITE_EVERY = 500
+/// So long a worker that is not there is not asked again.
+const ASK_AGAIN = 60000
+const LONGEST_REASON = 200
+
+/// Since when `session-manager` is missing.
+resource Missing = memory<Int>() aside
+
+type Transcript = { session_id: String, turn_id: String, model: String, written_at: Int, written: Int }
+
+/// While it is missing, one caller a minute looks whether it has come.
+fn may_ask(at: Int): Bool {
+  const since = Missing.get("since") ?> { Some(s) => s, None => { return true } }
+  if at - since < ASK_AGAIN { return false }
+  Missing.set("since", at)
+  return true
+}
+/// Whether it was not there. Any other failure says that it is.
+fn noted(code: String?, at: Int): Bool {
+  if code == Some("function_not_found") {
+    if Missing.get("since") == None { log.warn("session-manager (session::*) is not there, so turns are not recorded until it is", { retry_after_ms: ASK_AGAIN }) }
+    Missing.set("since", at)
+    return true
+  }
+  if Missing.delete("since") { log.info("session-manager (session::*) is there again") }
+  return false
+}
+/// False when it did not work.
+fn told(session: String, id: String, failure: CallFailure?): Bool {
+  const missing = noted(failure.map(f => f.code), now())
+  failure ?> {
+    Some(f) => {
+      if !missing { log.warn("session-manager write failed", { session_id: session, function_id: id, error: f.why }) }
+      return false
+    }
+    None => { return true }
+  }
+}
+type CallFailure = { code: String, why: String }
+fn ensure(session: String, data: Json): Bool = told(session, "session::ensure", call("session::ensure", data) with { timeout: SESSIONS_WITHIN } ?> { Ok(_) => None, Err(e) => Some({ code: e.code, why: e.message }) })
+fn append(session: String, data: Json): Bool = told(session, "session::append", call("session::append", data) with { timeout: SESSIONS_WITHIN } ?> { Ok(_) => None, Err(e) => Some({ code: e.code, why: e.message }) })
+fn update(session: String, data: Json): Bool = told(session, "session::update-message", call("session::update-message", data) with { timeout: SESSIONS_WITHIN } ?> { Ok(_) => None, Err(e) => Some({ code: e.code, why: e.message }) })
+fn set_status(session: String, state: String, reason: String?): Bool = told(session, "session::set-status", call("session::set-status", status_request(session, state, reason)) with { timeout: SESSIONS_WITHIN } ?> { Ok(_) => None, Err(e) => Some({ code: e.code, why: e.message }) })
+
+/// The session and its first entries. None when it can not be recorded, and the turn goes on without.
+fn open_transcript(session: String, parent: String?, prompt: String, model: String): Transcript? {
+  if !may_ask(now()) || !ensure(session, ensure_request(session, prompt, parent)) { return None }
+  const t = Transcript { session_id: session, turn_id: "t_${uuid().replace("-", "")}", model, written_at: 0, written: 0 }
+  const _told = set_status(session, "working", None)
+  const asked: Json = { role: "user", content: text_content(prompt), timestamp: now() }
+  if !append(session, entry(t, "user", { message: asked })) { return None }
+  // An empty answer, which fills as the CLI writes.
+  if !append(session, entry(t, "assistant", { message: assistant_message([], model, "end") })) { return None }
+  return Some(t)
+}
+/// Puts the answer so far in the session, now and then.
+fn stream_transcript(mut t: Transcript, parts: String[], length: Int) {
+  const at = now()
+  if length == t.written || at - t.written_at < WRITE_EVERY { return }
+  t.written_at = at
+  t.written = length
+  write_text(t, parts.join("\n"))
+}
+fn write_text(t: Transcript, text_: String) { const _told = update(t.session_id, entry(t, "assistant", { content: text_content(text_) })) }
+fn finish_transcript(t: Transcript, text_: String, stop_reason: String, is_error: Bool) {
+  write_text(t, text_)
+  const end = last_status(stop_reason, is_error, text_)
+  if is_error { const _told = append(t.session_id, entry(t, "error", { custom: { custom_type: "error", data: error_record(end.reason.or(""), t.model) } })) }
+  const _told = set_status(t.session_id, end.status, end.reason)
+}
+
+/// Title, metadata and kind count only when the session is new. A run with a parent lies below it in the console; one
+/// without is no chat of a person.
+fn ensure_request(session: String, prompt: String, parent: String?): Json = parent.filter(p => p != "") ?> {
+  Some(p) => { session_id: session, title: title_of(prompt), metadata: { agent: AGENT, parent_session_id: p, spawned_by: "agent" } }
+  None => { session_id: session, title: title_of(prompt), metadata: { agent: AGENT }, kind: "automation" }
+}
+fn status_request(session: String, state: String, reason: String?): Json = { session_id: session, status: state, reason }
+/// An entry of this turn, whose id follows from the turn.
+fn entry(t: Transcript, what: String, more: Json): Json = more.over({ session_id: t.session_id, entry_id: "e_${t.turn_id}_${what}", origin: { turn_id: t.turn_id, agent: AGENT } })
+fn text_content(s: String): Json = if s == "" { [] } else { [{ type: "text", text: s }] }
+
+/// One line of the prompt, of 60 characters at most.
+fn title_of(prompt: String): String {
+  const line = prompt.trim().split_match(r"\s+").join(" ")
+  if line == "" { return "devin run" }
+  return if line.char_count() > 60 { "${first_chars(line, 59)}…" } else { line }
+}
+/// The last line that says something.
+fn short_reason(s: String): String = first_chars(s.split("\n").map(l => l.trim()).filter(l => l != "").last().or("devin CLI run failed"), LONGEST_REASON)
+fn last_status(stop_reason: String, is_error: Bool, s: String): { status: String, reason: String? } {
+  if is_error { return { status: "error", reason: Some(short_reason(s)) } }
+  return { status: "done", reason: if stop_reason == "aborted" { Some("stopped") } else { None } }
+}
+/// What the console shows as a failure.
+fn error_record(reason: String, model: String): Json = { status: "error", summary: reason, reason, message: "devin run failed — ${reason}", provider: AGENT, model, timestamp: now() }
+
+test "titles and reasons" {
+  expect title_of("  fix\nthe   tests ") == "fix the tests" && title_of("") == "devin run"
+  expect title_of("x".repeat(80)) == "${"x".repeat(59)}…"
+  expect short_reason("e".repeat(500)).len() == LONGEST_REASON && short_reason("") == "devin CLI run failed"
+  expect last_status("end", false, "ok") == { status: "done", reason: None } && last_status("aborted", false, "") == { status: "done", reason: Some("stopped") }
+  expect last_status("error", true, "working...\nUser rejected tool permission\n") == { status: "error", reason: Some("User rejected tool permission") }
+}
+test "a run with a parent lies below it" {
+  expect ensure_request("s1", "do X", Some("p")) == { session_id: "s1", title: "do X", metadata: { agent: "devin", parent_session_id: "p", spawned_by: "agent" } }
+  for none in ["", " "].map(s => if s == "" { Some(s) } else { None }) { expect ensure_request("s1", "do X", none) == { session_id: "s1", title: "do X", metadata: { agent: "devin" }, kind: "automation" } }
+}
+test "what is sent of a turn" {
+  const t = Transcript { session_id: "s1", turn_id: "t_1", model: "", written_at: 0, written: 0 }
+  expect entry(t, "assistant", { content: text_content("partial") }) == { session_id: "s1", entry_id: "e_t_1_assistant", content: [{ type: "text", text: "partial" }], origin: { turn_id: "t_1", agent: "devin" } }
+  expect status_request("s1", "working", None) == { session_id: "s1", status: "working" } && text_content("") == []
+}
+test "a worker that is missing is asked once a minute" {
+  expect may_ask(1000) && noted(Some("function_not_found"), 1000) && !may_ask(1001) && !may_ask(60999)
+  expect may_ask(61000) && !may_ask(61000)
+  expect !noted(None, 61001) && may_ask(61002) && !noted(Some("TIMEOUT"), 61003) && may_ask(61004)
+}

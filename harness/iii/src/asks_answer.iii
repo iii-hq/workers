@@ -1,0 +1,200 @@
+// What people and workers do with a card: answer, dismiss, withdraw and list it, and what closes it without a call.
+
+/// Answer a durable ask; only human console/operator calls may answer.
+export fn ask_answer as "ask::answer"(session_id: String, question_id: String, answers: AskAnswer[]?, dismissed: Bool = false, by: AnswerBy, ..): AskEntry
+  throws HarnessError metadata { internal: true } {
+  while true {
+    const before = get_ask(session_id, question_id)
+    refuse_message_channel(by)
+    const next = reserved(before, answers, dismissed, by)
+    if swap_ask(Some(before), next) {
+      cancel_ask_timer("ask-expiry:${ask_key(next)}")
+      note_ask(session_id, question_id)
+      return deliver_ask(next)
+    }
+  }
+}
+
+/// Dismiss a stale ask without telling the agent; only human console/operator calls may dismiss.
+export fn ask_dismiss as "ask::dismiss"(session_id: String, question_id: String, by: AnswerBy, ..): AskEntry throws HarnessError metadata { internal: true } {
+  // Any class may go this way: the agent gets no decision to act on.
+  refuse_message_channel(by)
+  const next = close_open(session_id, question_id, { state: Dismissed, outcome: EndDismissed, by: Some(by) })
+  release_awaiting(session_id, None) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("ask dismissed; awaiting-answer status not cleared", { session_id, error: e.message })
+  }
+  return next
+}
+
+/// Withdraw a question that no longer needs an answer. Agent calls always target their own session.
+export fn ask_withdraw as "ask::withdraw"(
+  /// Stamped by the harness for an agent call; operators supply it explicitly.
+  session_id: String = "",
+  question_id: String,
+  /// Why a harness worker withdraws its card: `answered_in_terminal`, `turn_stopped`, `hook_gone` or `expired`. Kept on the entry as `withdraw`.
+  reason: String?,
+  /// `allowed` or `denied` with `answered_in_terminal` (`delivered` or `declined` for a held message), when known.
+  detail: String?,
+  ..
+): AskEntry throws HarnessError = withdraw_ask(session_id, question_id, reason.map(r => withdraw_reason(r)), detail)
+fn withdraw_ask(session_id: String, question_id: String, reason: WithdrawReason?, detail: String?): AskEntry throws HarnessError {
+  relay_text_misfit("detail", detail) ?> {
+    Some(why) => throw invalid(why)
+    None => {}
+  }
+  const withdraw = if reason == None && detail == None { None } else { Some(Withdrawal { reason, detail }) }
+  return close_open(session_id, question_id, { state: Withdrawn, outcome: EndWithdrawn, withdraw })
+}
+
+type Closing = { state: AskState, outcome: AskEnd, by: AnswerBy?, withdraw: Withdrawal? }
+/// Closes an open card with nothing delivered.
+fn close_open(session_id: String, question_id: String, c: Closing): AskEntry throws HarnessError {
+  const before = get_ask(session_id, question_id)
+  if !is_open(before) { throw already_answered(before) }
+  const next = AskEntry { ..before, state: c.state, answers: None, answer_text: None, by: c.by, outcome: Some(c.outcome), settled_at: Some(now()), withdraw: c.withdraw ?> { Some(w) => Some(w), None => if c.state == Withdrawn { None } else { before.withdraw } } }
+  if !swap_ask(Some(before), next) { throw already_answered(get_ask(session_id, question_id)) }
+  note_settled(next)
+  return next
+}
+
+/// List durable asks, including closed entries, with optional session and state filters.
+export fn ask_list as "ask::list"(
+  session_id: String?,
+  state: AskState?,
+  limit: Whole?,
+  /// The last key returned by the previous page (exclusive).
+  cursor: String?,
+  ..
+): { entries: AskEntry[], cursor: String? } throws HarnessError {
+  const most = limit.or(100)
+  if most < 1 || most > 200 { throw invalid("limit must be 1-200") }
+  const found = all_asks().filter(e => session_id.map(s => s == e.session_id).or(true) && state.map(s => s == e.state).or(true) && cursor.map(c => ask_key(e) > c).or(true))
+    .sorted_by(e => ask_key(e))
+  const entries = found.take(most)
+  return { entries, cursor: if found.len() > most { entries.last().map(e => ask_key(e)) } else { None } }
+}
+fn open_asks(session_id: String): Int throws HarnessError = all_asks().count(e => e.session_id == session_id && holds_session(e))
+/// Whether a card that the worker of `namespace` opened in the session waits for the person, or its answer is on its way.
+fn waits_on_worker(session_id: String, namespace: String): Bool throws HarnessError =
+  all_asks().any(e => e.session_id == session_id && e.deliver_to == Some(namespace) && holds_session(e))
+/// The person's answer to each settled card of the session, by question id. An undelivered reservation and the notice of a
+/// blocking expiry carry text that is not an answer.
+fn answer_texts(session_id: String): Map<String, String> throws HarnessError {
+  let texts: Map<String, String> = map()
+  for e in all_asks() {
+    const told = e.outcome.map(o => [EndAnswered, EndDismissed, ExpiredDefault].contains(o)).or(false)
+    if e.session_id == session_id && e.state != Answering && told && e.answer_text != None { texts.set(e.question_id, e.answer_text.or("")) }
+  }
+  return texts
+}
+
+/// Clears the "ended on a question" marker of a turn that is over once no question in the session is open any more, and
+/// shows its status again. `turn_id` limits it to that turn. Under the session's turn: one starting meanwhile owns the
+/// status.
+fn release_awaiting(session_id: String, turn_id: String?) throws HarnessError {
+  using t = turn(session_id) then t.give()
+  const record = get_turn_unhydrated(session_id)? ?> { Some(r) => r, None => return }
+  if !is_over(record.status) || turn_id.map(id => id != record.turn_id).or(false) || record.ask_step != Some(record.step) { return }
+  if open_asks(session_id) > 0 { return }
+  const next = TurnRecord { ..record, ask_step: None }
+  put_turn(next)
+  project_status(next)
+}
+
+// ── a card that the person's next message answers
+
+/// Whether the person's next message answers `e`: the iii model's own card, whose result tells the agent so. A worker's
+/// card takes its answer through `harness::ask::answer` only.
+fn answered_by_message(e: AskEntry): Bool = e.deliver_to == None && named_objects(card_of(e)).is_empty()
+fn closed_by_message(e: AskEntry, text: String): AskEntry {
+  const said = text.trim()
+  const kept = if said.len() <= MOST_MESSAGE_ANSWER { said } else { "${said.take(MOST_MESSAGE_ANSWER - 3)}…" }
+  return { ..e, state: Answered, answers: None, answer_text: Some(kept), by: Some({ channel: ByMessage }), outcome: Some(EndAnswered), settled_at: Some(now()) }
+}
+/// Closed the way `harness::ask::settle` recorded it: answered through the console's own send, whose text that call does
+/// not carry, or dismissed.
+fn closed_by_console(e: AskEntry, outcome: AskOutcome): AskEntry {
+  const answered = outcome == CardAnswered
+  return {
+    ..e,
+    state: if answered { Answered } else { Dismissed },
+    answers: None,
+    answer_text: if answered { Some("(answered in the chat)") } else { None },
+    by: Some({ channel: Chat }),
+    outcome: Some(if answered { EndAnswered } else { EndDismissed }),
+    settled_at: Some(now()),
+  }
+}
+/// Closes one entry with what `close` makes of it as it is now, delivering nothing. None: it moved on meanwhile.
+fn close_quietly(session_id: String, question_id: String, close: (AskEntry) => AskEntry?): AskEntry? {
+  for _ in 0..CLOSE_TRIES {
+    const before = find_ask(session_id, question_id)? ?> { Some(e) => e, None => return None }
+    const next = close(before) ?> { Some(e) => e, None => return None }
+    if swap_ask(Some(before), next) {
+      note_settled(next)
+      return Some(next)
+    }
+  }
+  log.warn("the card kept changing while it was being closed", { session_id, question_id, attempts: CLOSE_TRIES })
+  throw State { why: "ask entry ${session_id}/${question_id} kept changing; not closed after ${CLOSE_TRIES} tries" }
+}
+/// Settles every open card that the person's message `text`, sent at `sent_at`, answers: the iii model's, asked before it.
+/// Nothing is delivered: the message itself is the answer. It reads every card, so it runs after the send has answered.
+fn settle_by_message(session_id: String, sent_at: Int, text: String) throws HarnessError {
+  for e in all_asks().filter(e => e.session_id == session_id && is_answered_at(e, sent_at)) {
+    close_quietly(session_id, e.question_id, now_ => if is_answered_at(now_, sent_at) { Some(closed_by_message(now_, text)) } else { None })
+  }
+}
+fn is_answered_at(e: AskEntry, sent_at: Int): Bool = is_open(e) && answered_by_message(e) && e.asked_at < sent_at
+
+/// The same for a send that already landed: never an error, and tried again in the background.
+fn note_message(session_id: String, sent_at: Int, text: String) {
+  settle_by_message(session_id, sent_at, text) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.warn("a message could not settle the cards it answers; trying again", { session_id, error: e.message })
+      settle_message_later(session_id, sent_at, text) with { wait: false }
+    }
+  }
+}
+fn settle_message_later(session_id: String, sent_at: Int, text: String) {
+  let wait = RETRY_FIRST
+  for _ in 1..SETTLE_TRIES {
+    sleep(wait)
+    wait = min(wait * 2, RETRY_MOST)
+    settle_by_message(session_id, sent_at, text) ?> {
+      Ok(_) => return
+      Err(e) => log.warn("a message could not settle the cards it answers", { session_id, error: e.message })
+    }
+  }
+  log.warn("leaving the cards that a message answers to the boot heal", { session_id, attempts: SETTLE_TRIES })
+}
+
+/// A `harness::ask::settle` whose entry is still to close: its `attempt`th try.
+type LegacySettle = { session_id: String, question_id: String, outcome: AskOutcome, turn_id: String?, attempt: Int, wait: Int }
+/// Closes the entry; a dismissal that names its turn then releases it. True when one was open.
+fn run_legacy_settle(s: LegacySettle): Bool throws HarnessError {
+  const closed = close_quietly(s.session_id, s.question_id, e => if is_open(e) && answered_by_message(e) { Some(closed_by_console(e, s.outcome)) } else { None })
+  if s.outcome == CardDismissed && s.turn_id != None {
+    release_awaiting(s.session_id, s.turn_id) ?> {
+      Ok(_) => {}
+      Err(e) => log.warn("ask settled; awaiting-answer status not cleared", { session_id: s.session_id, error: e.message })
+    }
+  }
+  return closed != None
+}
+/// Never an error: what fails is tried again in the background.
+fn note_legacy_settle(s: LegacySettle) throws Never {
+  run_legacy_settle(s) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.warn("ask settled; its entry stays open for now", { session_id: s.session_id, question_id: s.question_id, attempts: s.attempt, error: e.message })
+      if s.attempt < SETTLE_TRIES { settle_legacy_later({ ..s, attempt: s.attempt + 1, wait: min(s.wait * 2, RETRY_MOST) }, s.wait) with { wait: false } }
+    }
+  }
+}
+fn settle_legacy_later(s: LegacySettle, wait: Int) throws Never {
+  sleep(wait)
+  note_legacy_settle(s)
+}

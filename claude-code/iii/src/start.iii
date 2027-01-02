@@ -1,0 +1,9 @@
+// The start of this worker and its end.
+
+fn start() {
+  prepare_host_soon()
+  spawn scan_until_done()
+  spawn settle_old_turns()
+}
+/// The programs of the turns that still run end with this worker.
+fn stop() { end_all_talks() }

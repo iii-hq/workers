@@ -1,0 +1,33 @@
+// The command line of one headless turn: `grok --single <prompt> --output-format streaming-json`.
+
+type Options = { model: String, cwd: String, always_approve: Bool, with_context: Bool }
+
+fn filled(given: String?, before: String, otherwise: String): String = [given.or(""), before].find(s => s != "").or(otherwise)
+fn options_of(r: RunRequest, c: Config, prior: SessionRecord?): Options = {
+  model: filled(r.model, prior.map(p => p.model).or(""), c.defaults.model.or("")),
+  cwd: filled(r.cwd, prior.map(p => p.cwd).or(""), c.defaults.cwd.or("")),
+  always_approve: r.always_approve.or(c.defaults.always_approve.or(true)),
+  with_context: r.iii_context.or(c.iii_context),
+}
+
+fn args_of(prompt: String, o: Options, thread: String?): String[] {
+  // Grok takes no instructions beside the prompt, and a thread that goes on has them in its history.
+  const whole = if o.with_context && thread == None { "${CONTEXT}\n\n${prompt}" } else { prompt }
+  let args = ["--single", whole, "--output-format", "streaming-json", "--no-alt-screen"]
+  if o.model != "" { args = args.concat(["--model", o.model]) }
+  if o.cwd != "" { args = args.concat(["--cwd", o.cwd]) }
+  if o.always_approve { args.push("--always-approve") }
+  thread ?> { Some(t) => { args = args.concat(["--resume", t]) }, None => {} }
+  return args
+}
+
+test "the command line" {
+  const o = Options { model: "", cwd: "", always_approve: true, with_context: true }
+  expect args_of("hi", o, None) == ["--single", "${CONTEXT}\n\nhi", "--output-format", "streaming-json", "--no-alt-screen", "--always-approve"]
+  expect args_of("hi", Options { ..o, model: "grok-4", cwd: "/r", always_approve: false }, Some("g-1")) == ["--single", "hi", "--output-format", "streaming-json", "--no-alt-screen", "--model", "grok-4", "--cwd", "/r", "--resume", "g-1"]
+}
+test "what the caller says comes before what is stored" {
+  const old = SessionRecord { session_id: "s", grok_thread_id: None, cwd: "/old", model: "old", status: Done, turns: 1, updated_at_ms: 0 }
+  const o = options_of(RunRequest { cwd: Some("/new"), model: Some(""), always_approve: Some(false) }, config, Some(old))
+  expect o == Options { model: "old", cwd: "/new", always_approve: false, with_context: true }
+}

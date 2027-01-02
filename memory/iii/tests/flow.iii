@@ -108,13 +108,12 @@ test "a run that another job left goes first" {
 }
 test "the end of a turn goes into the queue" {
   ready()
-  Delivered.set("", true)
   speak([says("1", "user", "hello", None), replied("2", "t", "main")])
   with session::messages-tail = (session_id, limit, include_custom, include_image_data) => page_after(None)
-  turn_completed(Some({ session_id: Some("s"), turn_id: Some("t"), parent: None, parent_session_id: None }))
+  turn_ended({ session_id: Some("s"), turn_id: Some("t"), parent: None, parent_session_id: None })
   expect holds_job(a_job("t", "2"))
   // That of a sub-agent does not.
-  turn_completed(Some({ session_id: Some("other"), turn_id: Some("t"), parent: Some({}), parent_session_id: None }))
+  turn_ended({ session_id: Some("other"), turn_id: Some("t"), parent: Some({}), parent_session_id: None })
   expect !holds_job(Job { ..a_job("t", "2"), session_id: "other" })
 }
 test "past conversations" {

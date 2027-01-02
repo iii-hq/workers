@@ -1,0 +1,18 @@
+iii: v1
+name: browser
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [browser, chromium, automation, web, cdp, scraping, extraction, parsing]
+description: A browser on the iii bus - shared Chromium with persistent, restorable tabs and incognito tabs. Navigate, act, read the page console, pick elements. Also parses HTML natively without a browser (browser::* - css/xpath/regex, element search, markdown).
+resources:
+  memory: 4096
+  cpus: 2
+scripts:
+  build: iiic build .
+  start: ./build/browser
+dependencies:
+  configuration: "latest"
+  ui-runtime: "latest"
+  # Chromium runs as a program of this one.
+  shell: "latest"

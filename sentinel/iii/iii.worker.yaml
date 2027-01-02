@@ -13,5 +13,7 @@ dependencies:
   harness: "latest"
   session-manager: "latest"
   ide: "latest"
+  # Runs git, for the commit of a checkout.
+  shell: "latest"
   iii-observability: "latest"
   ui-runtime: "latest"

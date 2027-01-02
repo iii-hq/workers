@@ -1,0 +1,404 @@
+// What the harness asks of the llm-router: a reply that streams, and what is known about models.
+
+/// What one generation is asked with.
+type ChatRequest = {
+  turn_id: String,
+  step: Int,
+  request_id: String,
+  session_id: String,
+  model: String,
+  provider: String?,
+  system_prompt: String?,
+  /// As they go over the mesh, without links to files yet.
+  messages: Message[],
+  tools: AgentFunction[],
+  response_format: Json?,
+  max_output_tokens: Int?,
+  thinking_level: ThinkingLevel?,
+  provider_options: Json?,
+  /// The parts behind `system_prompt`, the one that stays first: `{text, cache_boundary}`. Joined with an empty line they are the prompt.
+  system_sections: Json?,
+  /// `{surface_digest}`, which names the part that stays.
+  cache_intent: Json?,
+}
+/// `message` is for people. `detail` is what the provider said, for who runs this.
+type ChatError = { code: String?, message: String, detail: String?, kind: ErrorKind?, retryable: Bool?, error_details: ErrorDetails? }
+/// `streamed`: something came before the end, a ping counts: the provider took the request and may have spent tokens.
+/// `retried_usage`: of the tries that the router made again.
+type ChatOutcome = { message: Message, ok: Bool, stop_reason: StopReason?, error: ChatError?, streamed: Bool, retried_usage: Usage? }
+
+/// A usage limit never passes by trying again, though its kind is `rate_limited`.
+fn retryable(kind: ErrorKind?, details: ErrorDetails?): Bool? = kind.map(k => may_pass(k) && !is_usage_limit(details))
+fn says_no_usage(u: Usage?): Bool = u.map(x => x.input == None && x.output == None && x.cache_read == None && x.cache_write == None && x.reasoning == None && x.cost_usd == None).or(true)
+fn produced_nothing(o: ChatOutcome): Bool = !o.ok && !o.streamed && o.retried_usage == None && says_no_usage(o.message.usage) && o.message.content.is_empty()
+/// The provider refused before it took the request: a sign-in, a rate or the size. It spent nothing, so what was set aside of the budget goes back.
+fn refused_before_generation(o: ChatOutcome): Bool {
+  const kind = o.error.then(e => e.kind)
+  return o.produced_nothing() && (kind == Some(AuthExpired) || kind == Some(RateLimited) || kind == Some(ContextOverflow))
+}
+/// The provider itself refused the request as wrong, before it did anything. With a JSON schema, it is the schema.
+fn refused_as_invalid(o: ChatOutcome): Bool {
+  const code = o.error.then(e => e.code)
+  return o.produced_nothing() && o.error.then(e => e.kind) == Some(Permanent) && (code == Some("router/provider_rejected") || code == Some("provider/invalid_request"))
+}
+
+// ── one reply
+
+/// A frame of the router's stream. Those that are not named here carry nothing that is needed.
+type StreamFrame = {
+  type: String,
+  /// The message up to here. A lean router sends it only where a block begins or ends.
+  partial: Message?,
+  delta: String?,
+  /// The call that a piece of arguments belongs to.
+  id: String?,
+  arguments_preview: ArgumentsPreview?,
+  message: Message?,
+  error: Message?,
+  error_message: String?,
+  ..
+}
+/// What the router could read so far in the arguments of `agent_call`.
+type ArgumentsPreview = { function: String?, description: String?, .. }
+enum OpenKind { NoBlock, TextBlock, ThinkingBlock }
+type CallArguments = { raw: String, preview: ArgumentsPreview? }
+/// The message as it is so far: `base` is the last whole one that came, and `open` is the text of the block that is being written.
+type Partial = { base: Message?, kind: OpenKind, open: String, arguments: Map<String, CallArguments> }
+fn no_partial(): Partial = { kind: NoBlock, open: "", arguments: map() }
+
+const CONTENT_FRAMES = ["start", "text_start", "text_delta", "text_end", "thinking_start", "thinking_delta", "thinking_end", "functioncall_start", "functioncall_delta", "functioncall_end"]
+fn with_frame(p: Partial, f: StreamFrame): Partial = f.type ?> {
+  "start" | "text_end" | "thinking_end" | "functioncall_start" | "functioncall_end" => f.partial ?> { Some(m) => at_rest(p, m), None => p }
+  "text_start" => f.partial ?> { Some(m) => begun(p, m, TextBlock), None => p }
+  "thinking_start" => f.partial ?> { Some(m) => begun(p, m, ThinkingBlock), None => p }
+  "text_delta" => f.partial ?> { Some(m) => at_rest(p, m), None => longer(p, TextBlock, f.delta.or("")) }
+  "thinking_delta" => f.partial ?> { Some(m) => at_rest(p, m), None => longer(p, ThinkingBlock, f.delta.or("")) }
+  "functioncall_delta" => with_arguments(f.partial ?> { Some(m) => at_rest(p, m), None => p }, p, f)
+  _ => p
+}
+fn at_rest(p: Partial, m: Message): Partial = { ..p, base: Some(m), kind: NoBlock, open: "" }
+fn longer(p: Partial, kind: OpenKind, delta: String): Partial = { ..p, kind, open: if p.kind == kind { "${p.open}${delta}" } else { delta } }
+/// The last block goes into `open`, when it is the one that begins.
+fn begun(p: Partial, m: Message, kind: OpenKind): Partial {
+  const own = m.content.last() ?> {
+    Some(Text { text }) if kind == TextBlock => Some(text)
+    Some(Thinking { text }) if kind == ThinkingBlock => Some(text)
+    _ => None
+  }
+  return own ?> {
+    Some(text) => { ..p, base: Some({ ..m, content: m.content.take(m.content.len() - 1) }), kind, open: text }
+    None => { ..p, base: Some(m), kind, open: "" }
+  }
+}
+/// An older router does not say whose arguments these are: then they are the last call's.
+fn with_arguments(next: Partial, was: Partial, f: StreamFrame): Partial {
+  const whole = if f.partial != None { f.partial } else { was.base }
+  const last_call = whole.then(m => m.content.map(b => b ?> { FunctionCall { id } => Some(id), _ => None }).compact().last())
+  const id = f.id.filter(i => i != "").or(last_call.or(""))
+  if id == "" { return next }
+  let all = next.arguments
+  const so_far = all.get(id).or({ raw: "" })
+  all.set(id, { raw: "${so_far.raw}${f.delta.or("")}", preview: if f.arguments_preview != None { f.arguments_preview } else { so_far.preview } })
+  return { ..next, arguments: all }
+}
+/// The message so far, with the open block.
+fn so_far(p: Partial): Message? = p.base.map(m => {
+  const open = p.kind ?> {
+    TextBlock if p.open != "" => [said(p.open)]
+    ThinkingBlock if p.open != "" => [Thinking { text: p.open, signature: None }]
+    _ => []
+  }
+  { ..m, content: m.content.concat(open) }
+})
+/// As the person sees it while it comes: what is known of the arguments of a call that is being written. `_partial` keeps anybody from running it.
+fn shown_so_far(p: Partial): Message? = so_far(p).map(m => { ..m, content: m.content.map(b => b ?> {
+  FunctionCall { id, function_id, arguments } => p.arguments.get(id).filter(a => a.raw != "") ?> {
+    Some(a) => FunctionCall { id, function_id, arguments: Some(Some(arguments_so_far(a, given(arguments)))) }
+    None => b
+  }
+  other => other
+}) })
+fn arguments_so_far(a: CallArguments, known: Json): Json {
+  const whole = if a.raw.trim_end().ends_with("}") { json_in(a.raw).filter(j => is_object(j)) } else { None }
+  if whole != None { return whole.or(null) }
+  const base: Json = fields_of(known)
+  return base.also("function", a.preview.then(x => x.function)).also("description", a.preview.then(x => x.description)).and("_partial", true).and("_streaming", last_bytes(a.raw, 1500))
+}
+/// The end of a text, and never half of a character.
+fn last_bytes(s: String, most: Int): String {
+  let from = max(0, s.len() - most)
+  while from < s.len() && s.byte(from) >= 128 && s.byte(from) < 192 { from += 1 }
+  return s.slice(from, s.len())
+}
+
+/// What the call of `router::chat` answered, beside the stream. `bell` wakes who reads.
+enum RouterSaid { Nothing, Answered { value: Json }, Refused { code: String, message: String } }
+resource RouterAnswers = memory<RouterSaid>() aside
+/// How long what still comes may take after the answer, and how long one silence.
+const DRAIN = 10000
+const DRAIN_STEP = 750
+
+fn ask_router(pipe: String, bell: String, input: Json) {
+  const heard = call("router::chat", input) with { timeout: int(config.router_timeout_ms) } ?> {
+    Ok(v) => Answered { value: v }
+    Err(e) => Refused { code: e.code, message: e.message }
+  }
+  // Nobody waits any more when the turn was stopped.
+  if Pipes.get(pipe) == None { return }
+  RouterAnswers.set(pipe, heard)
+  ring(bell)
+}
+fn chat_input(q: ChatRequest, writer_ref: Json): Json {
+  const one: Json = { writer_ref, request_id: q.request_id, session_id: q.session_id, model: q.model, messages: q.messages.map(m => for_model(m, Some(q.session_id), [])), tools: q.tools }
+  return one.also("provider", q.provider).also("system_prompt", q.system_prompt).also("system_sections", q.system_sections).also("cache_intent", q.cache_intent).also("response_format", q.response_format).also("max_output_tokens", q.max_output_tokens).also("thinking_level", q.thinking_level).also("provider_options", q.provider_options)
+}
+/// One reply. `show` gets what is there so far, not more often than the settings say, and the whole at its end. A stop of the turn
+/// ends it at once: the router is told too, and may not have begun with it yet.
+fn chat(q: ChatRequest, show: (Message) => Unit): ChatOutcome {
+  const pipe = "chat ${short_uuid()}"
+  using bell = hung_up("bell of ${pipe}") then put_away(bell)
+  const writer = open_pipe(pipe, bell) ?> { Some(w) => w, None => throw Dependency { why: "create_channel: the engine gives none" } }
+  using held = pipe then forget_pipe(held)
+  RouterAnswers.set(pipe, Nothing)
+  ring_on_stop(q.turn_id, bell)
+  using stoppable = q.turn_id then no_ring(stoppable)
+  ask_router(pipe, bell, chat_input(q, writer)) with { wait: false }
+
+  let partial = no_partial()
+  let last: Message? = None
+  let trouble: String? = None
+  let streamed = false
+  let shown_at = 0 - 1000000
+  let drain_until: Int? = None
+  while true {
+    if drain_until == None && is_fired(q.turn_id) {
+      shut_pipe(pipe, true)
+      abort_chat(q.request_id) with { wait: false }
+      const m = last.or(so_far(partial).or(empty_assistant(q.provider.or(""), q.model)))
+      return { message: { ..m, stop_reason: Some(Aborted) }, ok: false, stop_reason: Some(Aborted), streamed }
+    }
+    if drain_until == None && RouterAnswers.get(pipe).or(Nothing) != Nothing { drain_until = Some(uptime() + DRAIN) }
+    const frames = take_frames(pipe)
+    for text in frames {
+      const f = text.json().then(j => j.read<StreamFrame>()) ?> { Some(f) => f, None => { continue } }
+      if f.type == "done" && f.message != None {
+        last = f.message
+        f.message ?> { Some(m) => show(m), None => {} }
+        continue
+      }
+      if f.type == "error" && f.error != None {
+        trouble = Some(f.error.then(m => m.error_message).or("stream error"))
+        last = f.error
+        continue
+      }
+      if f.type == "stop" && f.error_message != None {
+        if trouble == None { trouble = f.error_message }
+        continue
+      }
+      streamed = true
+      partial = with_frame(partial, f)
+      if CONTENT_FRAMES.contains(f.type) && uptime() - shown_at >= int(config.stream_coalesce_ms) {
+        shown_so_far(partial) ?> {
+          Some(m) => {
+            show(m)
+            shown_at = uptime()
+          }
+          None => {}
+        }
+      }
+    }
+    if !frames.is_empty() { continue }
+    if is_drained(pipe) && drain_until != None { break }
+    drain_until ?> {
+      None => nap(bell, uptime() + int(config.router_timeout_ms) + DRAIN)
+      Some(until) => {
+        const from = uptime()
+        nap_short(bell, from + DRAIN_STEP)
+        if uptime() - from >= DRAIN_STEP && (last != None || uptime() >= until || !answered_well(RouterAnswers.get(pipe).or(Nothing))) { break }
+      }
+    }
+  }
+  const s = settled(last, trouble, RouterAnswers.get(pipe).or(Nothing), q.provider.or(""), q.model)
+  return { message: s.message, ok: s.error == None, stop_reason: s.message.stop_reason, error: s.error, streamed, retried_usage: answer_in(RouterAnswers.get(pipe).or(Nothing)).then(v => v.get("retried_usage")).then(u => u.read<Usage>()) }
+}
+fn hung_up(bell: String): String {
+  hang_up(bell)
+  return bell
+}
+/// What came and nobody took.
+fn take_frames(pipe: String): String[] = Pipes.get(pipe) ?> {
+  Some(p) => {
+    if !p.frames.is_empty() { Pipes.set(pipe, { ..p, frames: [] }) }
+    p.frames
+  }
+  None => []
+}
+fn is_drained(pipe: String): Bool = Pipes.get(pipe).map(p => p.over || p.shut).or(true)
+/// The reader of the pipe sees that it is gone and stops.
+fn forget_pipe(pipe: String) {
+  Pipes.delete(pipe)
+  RouterAnswers.delete(pipe)
+}
+fn answer_in(r: RouterSaid): Json? = r ?> { Answered { value } => Some(value), _ => None }
+fn answered_well(r: RouterSaid): Bool = r ?> { Answered { value } => value.bool_at("ok").or(true), _ => false }
+
+/// Stops a reply that is on its way.
+fn abort_chat(request_id: String): Bool = call("router::abort", { request_id }) with { timeout: int(config.router_timeout_ms) } ?> {
+  Ok(v) => v.bool_at("aborted").or(false)
+  Err(e) => {
+    log.warn("router::abort failed", { request_id, error: in_words(e.code, e.message) })
+    false
+  }
+}
+
+// ── how a reply ended
+
+type Settled = { message: Message, error: ChatError? }
+/// The error that `router::chat` answered, or failed with.
+fn router_error(r: RouterSaid): ChatError? = r ?> {
+  Nothing => None
+  Answered { value } => value.within("error").filter(e => e.text_at("message") != None).map(e => {
+    code: e.text_at("code"), message: e.text_at("message").or(""), detail: e.text_at("detail"), kind: e.within("kind").then(k => k.read<ErrorKind>()), retryable: e.bool_at("retryable"),
+    error_details: e.within("error_details").then(d => d.read<ErrorDetails>()),
+  })
+  Refused { code, message } => {
+    const raw = in_words(code, message)
+    if code == "TIMEOUT" || code == "engine_lost" || code == "not_connected" {
+      Some({ message: "The model request could not be completed.", detail: Some(raw) })
+    } else {
+      const shape = json_in(message).filter(j => is_object(j)).or({})
+      Some({
+        code: Some(code), message: shape.text_at("message").or(message), detail: Some(raw), kind: shape.within("kind").then(k => k.read<ErrorKind>()), retryable: shape.bool_at("retryable"),
+        error_details: shape.within("error_details").then(d => d.read<ErrorDetails>()),
+      })
+    }
+  }
+}
+/// With what the last frame said, where the router did not say it.
+fn completed_by(e: ChatError, detail: String?, kind: ErrorKind?, details: ErrorDetails?): ChatError {
+  const k = if e.kind != None { e.kind } else { kind }
+  const d = if e.error_details != None { e.error_details } else { details }
+  return {
+    ..e, detail: if e.detail != None { e.detail } else { detail }, kind: k, error_details: d,
+    retryable: if is_usage_limit(d) { Some(false) } else if e.retryable != None { e.retryable } else { retryable(k, d) },
+  }
+}
+fn settled(last: Message?, trouble: String?, r: RouterSaid, provider: String, model: String): Settled {
+  const error = router_error(r).map(e => e.completed_by(trouble, last.then(m => m.error_kind), last.then(m => m.error_details)))
+  let m = last.or({
+    ..empty_assistant(provider, model), stop_reason: Some(Error),
+    error_message: Some(error.map(e => e.message).or(trouble.or("The provider rejected this request."))),
+    error_kind: Some(error.map(e => e.kind.or(if e.retryable == Some(true) { Transient } else { Permanent })).or(Transient)),
+    error_details: error.then(e => e.error_details),
+  })
+  if m.stop_reason == Some(Error) {
+    error ?> {
+      Some(e) => { m = { ..m, error_message: Some(e.message), error_kind: if e.kind != None { e.kind } else { m.error_kind }, error_details: if e.error_details != None { e.error_details } else { m.error_details } } }
+      None => {}
+    }
+  }
+  if answered_well(r) && m.stop_reason != Some(Error) { return { message: m } }
+  const own = ChatError { message: words_for(m.error_kind), detail: if trouble != None { trouble } else { m.error_message }, kind: m.error_kind, retryable: retryable(m.error_kind, m.error_details), error_details: m.error_details }
+  return { message: m, error: Some(error.or(own)) }
+}
+fn words_for(kind: ErrorKind?): String = kind ?> {
+  Some(AuthExpired) => "The provider needs to be configured again."
+  Some(RateLimited) => "The provider is rate-limiting requests. Try again shortly."
+  Some(ContextOverflow) => "The conversation is too large for the selected model."
+  Some(Transient) => "The provider was temporarily interrupted. Try again."
+  Some(Permanent) | None => "The provider rejected this request."
+}
+
+// ── what is known about models
+
+/// A count is no generation: what takes longer is not worth the wait, and the estimate stays.
+const COUNT_WITHIN = 10000
+/// A look at the catalog when a turn fails already, or before its first step.
+const LOOK_WITHIN = 5000
+fn router_within(most: Int): Int = min(int(config.router_timeout_ms), most)
+
+type TokenCount = { tokens: Int, estimator: String }
+/// What the provider's own tokenizer says. None when nobody can say.
+fn count_tokens(model: String, provider: String?, system_prompt: String?, tools: AgentFunction[]?, messages: Message[]): TokenCount? {
+  const one: Json = { model, messages }
+  const v = call("router::count_tokens", one.also("provider", provider).also("system_prompt", system_prompt).also("tools", tools)) with { timeout: router_within(COUNT_WITHIN) } ?> { Ok(v) => v, Err(_) => { return None } }
+  return v.int_at("tokens").map(tokens => { tokens, estimator: v.text_at("estimator").or("provider") })
+}
+/// None when the router does not know it, or is not there.
+fn model_info(provider: String?, id: String): Model? {
+  const one: Json = { id }
+  const v = call("router::models::get", one.also("provider", provider)) with { timeout: int(config.router_timeout_ms) } ?> { Ok(v) => v, Err(_) => { return None } }
+  return v.within("model").then(m => m.read<Model>())
+}
+enum ModelLookup {
+  Found { model: Model }
+  /// Several providers have this id, and none was named.
+  Shared { models: Model[] }
+  /// The router answered that it does not have it.
+  Unlisted
+  /// Nobody answered, or nothing that can be read.
+  NoCatalog { why: String }
+}
+type CatalogAnswer = { value: Json, why: String? }
+fn catalog(id: String, input: Json): CatalogAnswer = call(id, input) with { timeout: router_within(LOOK_WITHIN) } ?> {
+  Ok(v) => { value: v }
+  Err(e) => { value: null, why: Some("${id}: ${in_words(e.code, e.message)}") }
+}
+/// For who must tell a model that is not listed from a router that does not answer.
+fn model_lookup(provider: String?, id: String): ModelLookup {
+  const one: Json = { id }
+  const got = catalog("router::models::get", one.also("provider", provider))
+  if got.why != None { return NoCatalog { why: got.why.or("") } }
+  got.value.within("model") ?> {
+    Some(m) => { return m.read<Model>() ?> { Some(model) => Found { model }, None => NoCatalog { why: "unreadable catalog row: ${m.misread<Model>().or("it does not fit")}" } } }
+    None => {}
+  }
+  if provider != None { return Unlisted }
+  const all = catalog("router::models::list", { modality: "any" })
+  if all.why != None { return NoCatalog { why: all.why.or("") } }
+  const rows = all.value.get("models").filter(m => is_list(m)) ?> { Some(r) => r.items().filter(m => m.text_at("id") == Some(id)), None => { return NoCatalog { why: "router::models::list answered no models" } } }
+  if rows.is_empty() { return Unlisted }
+  const models = rows.map(m => m.read<Model>()).compact()
+  if models.is_empty() { return NoCatalog { why: "unreadable catalog rows for ${id}" } }
+  return if models.len() == 1 { Found { model: models[0] } } else { Shared { models } }
+}
+/// Whether the catalog has it, bare or as `provider/model`. None when nobody answered.
+fn model_listed(provider: String?, id: String): Bool? {
+  const one: Json = { id }
+  const got = catalog("router::models::get", one.also("provider", provider))
+  if got.why != None { return None }
+  if got.value.within("model") != None { return Some(true) }
+  if provider != None { return Some(false) }
+  const all = catalog("router::models::list", { modality: "any" })
+  return all.value.get("models").filter(m => is_list(m)).map(m => m.items().any(row => {
+    const name = row.text_at("id")
+    name == Some(id) || row.text_at("provider").map(p => "${p}/${name.or("")}" == id).or(false)
+  }))
+}
+/// What a provider says to start with.
+fn provider_defaults(provider: String): ProviderDefaults? {
+  const v = call("router::provider::list", {}) with { timeout: int(config.router_timeout_ms) } ?> { Ok(v) => v, Err(_) => { return None } }
+  return v.items_at("providers").find(p => p.text_at("id") == Some(provider)).then(p => p.read<ProviderDefaults>())
+}
+fn model_supports(provider: String, id: String, capability: String): Bool =
+  call("router::models::supports", { provider, id, capability }) with { timeout: int(config.router_timeout_ms) } ?> { Ok(v) => v.bool_at("supported").or(false), Err(_) => false }
+
+test "a reply grows by its frames" {
+  const m = Message { ..empty_assistant("p", "m"), timestamp: 1 }
+  let p = with_frame(no_partial(), StreamFrame { type: "text_start", partial: Some({ ..m, content: [said("")] }) })
+  p = with_frame(p, StreamFrame { type: "text_delta", delta: Some("hel") })
+  p = with_frame(p, StreamFrame { type: "text_delta", delta: Some("lo") })
+  expect so_far(p)?.content == [said("hello")]
+  p = with_frame(p, StreamFrame { type: "functioncall_start", partial: Some({ ..m, content: [said("hello"), FunctionCall { id: "c", function_id: "agent_call", arguments: Some(Some({})) }] }) })
+  p = with_frame(p, StreamFrame { type: "functioncall_delta", delta: Some("{\"function\":\"a::"), arguments_preview: Some({ function: Some("a::b") }) })
+  expect shown_so_far(p)?.content[1] == FunctionCall { id: "c", function_id: "agent_call", arguments: Some(Some({ function: "a::b", _partial: true, _streaming: "{\"function\":\"a::" })) }
+  p = with_frame(p, StreamFrame { type: "functioncall_delta", id: Some("c"), delta: Some("b\"}") })
+  expect shown_so_far(p)?.content[1] == FunctionCall { id: "c", function_id: "agent_call", arguments: Some(Some({ function: "a::b" })) }
+  expect last_bytes("aéé", 3) == "é"
+}
+test "a usage limit is never tried again" {
+  const s = settled(None, None, Refused { code: "router/rate_limited", message: "{\"message\":\"limit\",\"kind\":\"rate_limited\",\"retryable\":true,\"error_details\":{\"usage_limit\":true}}" }, "p", "m")
+  expect s.error?.retryable == Some(false) && s.error?.message == "limit" && s.message.error_kind == Some(RateLimited) && s.message.stop_reason == Some(Error)
+  expect settled(None, None, Answered { value: { ok: true } }, "p", "m").error != None
+  expect settled(Some(empty_assistant("p", "m")), None, Answered { value: {} }, "p", "m").error == None
+}

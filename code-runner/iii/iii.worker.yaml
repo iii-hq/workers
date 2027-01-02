@@ -1,0 +1,12 @@
+iii: v1
+name: code-runner
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [javascript, python, run, sandbox, v8, wasm]
+description: Run untrusted Node.js and Python in-process — V8 isolates and CPython-on-WebAssembly behind one run/register_function/teardown API, with no microVM and no /dev/kvm. Code gets a global `iii` and a private scratch directory.
+scripts:
+  build: iiic build .
+  start: ./build/code-runner
+dependencies:
+  configuration: "latest"

@@ -1,0 +1,306 @@
+// iii Cloud: sign in, see the computers of a team, and open the engine of one. A page can not put the session on a socket, so
+// it never has it: this worker keeps it, and relays. It is in `~/.iii/ade/cloud-session.json`, one for each person on this
+// machine.
+
+const CLOUD_URL = "https://cloud.iii.dev"
+/// A page of another site can not send it without asking first, and nobody answers that.
+const CALLER_HEADER = "x-iii-ade"
+const CLOUD_WITHIN = 20000
+const MOST_CLOUD = 67108864
+const SESSION_FILE = ".iii/ade/cloud-session.json"
+const UNREADABLE = "iii Cloud answered something the ADE can't read."
+const EXPIRED = "The code expired. Start again."
+
+type Account = { token: String, expires_at: String?, user: Json, teams: Json[], team_id: String? }
+/// `until`: on the clock of `uptime`. `error`: why it stopped without a session.
+type Pending = { generation: String, user_code: String, verification_uri: String, verification_uri_complete: String?, until: Int, error: String? }
+type Address = { console: String, engine: String }
+resource Accounts = memory<Account>() aside
+resource Signing = memory<Pending>() aside
+resource Addresses = memory<Address>() aside
+
+/// `status` 0: no answer at all.
+enum CloudError { Failed { status: Int, code: String, message: String, fix: String? } says "${message}" }
+fn failure(status: Int, code: String, message: String): CloudError = Failed { status, code, message, fix: None }
+fn signed_out(): CloudError = failure(401, "SIGNED_OUT", "Sign in to iii Cloud first.")
+fn trouble(status: Int, code: String, message: String, fix: String?): Page = json_page(if status < 200 || status > 999 { 502 } else { status }, { code, message, fix })
+
+fn cloud_base(): String = env("III_CLOUD_URL").filter(u => u.trim() != "").or(CLOUD_URL).replace_match("/+$", m => "")
+/// Who is signed in. The file is read once, when somebody asks first.
+fn account(): Account? {
+  if Accounts.get("read") == None && Accounts.get("") == None {
+    const kept = Home.at(SESSION_FILE).read_text() ?> { Ok(t) => json_in(t).then(v => account_in(v)), Err(_) => None }
+    Accounts.set("read", Account { token: "", expires_at: None, user: null, teams: [], team_id: None })
+    kept ?> { Some(k) => { Accounts.set("", k) }, None => {} }
+  }
+  return Accounts.get("")
+}
+fn account_in(v: Json): Account? = Some({
+  token: text_field(v, "token").filter(t => t != "")?, expires_at: text_field(v, "expires_at"), user: v.get("user").or(null),
+  teams: v.get("teams").or([]).items(), team_id: text_field(v, "team_id"),
+})
+fn text_field(v: Json, key: String): String? = v.get(key).then(t => t.string())
+/// For its owner only, in a folder for its owner only.
+fn keep(a: Account) {
+  Accounts.set("", a)
+  const f = Home.at(SESSION_FILE)
+  f.folder().make_folder() ?> { Ok(_) => {}, Err(e) => { log.warn("cannot keep the iii Cloud session on disk", { error: e.message }); return } }
+  f.folder().allow(448) ?> { Ok(_) => {}, Err(_) => {} }
+  f.write_text(pretty(a), 384) ?> { Ok(_) => {}, Err(e) => log.warn("cannot keep the iii Cloud session on disk", { error: e.message }) }
+}
+/// `token`: only when it is still this one.
+fn forget(token: String?) {
+  if token != None && account().map(a => a.token) != token { return }
+  Accounts.delete("")
+  for k in Addresses.keys() { Addresses.delete(k) }
+  Home.at(SESSION_FILE).remove() ?> { Ok(_) => {}, Err(_) => {} }
+}
+/// What a page may know, which is never the token.
+fn summary(): Json {
+  const pending = Signing.get("").map(p => {
+    const j: Json = { user_code: p.user_code, verification_uri: p.verification_uri, verification_uri_complete: p.verification_uri_complete, expires_in: max(p.until - uptime(), 0) / 1000, error: p.error }
+    j
+  })
+  return account() ?> {
+    Some(a) => { signed_in: true, user: a.user, teams: a.teams, team_id: a.team_id, pending }
+    None => { signed_in: false, pending }
+  }
+}
+
+// ── its API
+
+fn cloud_call(method: String, path: String, body: Json?, token: String?): Json throws CloudError {
+  const url = web_of("${cloud_base()}/api/v1/${path}") ?> { Some(u) => u, None => throw failure(0, "OFFLINE", "Can't reach iii Cloud: III_CLOUD_URL is no address") }
+  let headers = [head("accept", "application/json")]
+  token ?> { Some(t) => headers.push(head("authorization", "Bearer ${t}")), None => {} }
+  if method != "GET" { headers.push(head("idempotency-key", uuid())) }
+  if method == "POST" { headers.push(head("content-type", "application/json")) }
+  const sent_ = if method == "POST" { Some(body.or({}).text()) } else { None }
+  const r = fetch({ method, url, headers, body: sent_ }, CLOUD_WITHIN, MOST_CLOUD) ?> { Ok(r) => r, Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
+  const v = r.body.text().then(t => json_in(t)).or(null)
+  if r.status >= 200 && r.status < 300 { return v }
+  if r.status == 401 && token != None { forget(token) }
+  throw cloud_failure(r.status, v)
+}
+fn cloud_failure(status: Int, v: Json): CloudError {
+  const code = text_field(v, "code")
+  const message = text_field(v, "message")
+  if code != None && message != None { return Failed { status, code: code.or(""), message: message.or(""), fix: text_field(v, "fix") } }
+  return failure(status, "HTTP_${status}", status ?> {
+    401 => "Sign in to iii Cloud again."
+    403 => "Your account can't do that on this team."
+    404 => "iii Cloud doesn't know that any more."
+    429 => "Too many tries. Wait a minute."
+    503 => "iii Cloud runs no computers right now."
+    _ => "iii Cloud couldn't do that."
+  })
+}
+fn token_now(): String throws CloudError = account() ?> { Some(a) => a.token, None => throw signed_out() }
+fn signed_call(method: String, path: String, body: Json?): Json throws CloudError = cloud_call(method, path, body, Some(token_now()?))?
+
+// ── signing in: the page shows a code, and this worker asks until the person said yes. A page that is closed loses nothing.
+
+fn sign_in(): Json throws CloudError {
+  const v = cloud_call("POST", "auth/device", Some({ name: "iii ADE", platform: "worker" }), None)?
+  const device = text_field(v, "device_code") ?> { Some(d) => d, None => throw failure(502, "BAD_ANSWER", UNREADABLE) }
+  const user_code = text_field(v, "user_code") ?> { Some(d) => d, None => throw failure(502, "BAD_ANSWER", UNREADABLE) }
+  const verification_uri = text_field(v, "verification_uri") ?> { Some(d) => d, None => throw failure(502, "BAD_ANSWER", UNREADABLE) }
+  const generation = uuid()
+  const lasts = v.get("expires_in").then(s => s.int()).filter(s => s >= 0).or(600)
+  const every = max(v.get("interval").then(s => s.int()).filter(s => s >= 0).or(5), 1)
+  Signing.set("", { generation, user_code, verification_uri, verification_uri_complete: text_field(v, "verification_uri_complete"), until: uptime() + lasts * 1000, error: None })
+  wait_for_yes(generation, device, every) with { wait: false }
+  return summary()
+}
+fn is_signing(generation: String): Bool = Signing.get("").map(p => p.generation) == Some(generation)
+fn stop_signing(generation: String, why: String) { Signing.get("") ?> { Some(p) if p.generation == generation => { Signing.set("", Pending { ..p, error: Some(why) }) }, _ => {} } }
+fn wait_for_yes(generation: String, device: String, first: Int) execution { in_order } {
+  let every = first
+  while true {
+    sleep(every * 1000)
+    if !is_signing(generation) { return }
+    if Signing.get("").map(p => uptime() >= p.until).or(true) { stop_signing(generation, EXPIRED); return }
+    const v = cloud_call("POST", "auth/device/token", Some({ device_code: device }), None) ?> {
+      Ok(v) => v
+      Err(Failed { status: _, code: "AUTHORIZATION_PENDING", message: _, fix: _ }) => continue
+      Err(Failed { status: 429, code: _, message: _, fix: _ }) => { every += 5; continue }
+      Err(Failed { status: 0, code: _, message: _, fix: _ }) => continue
+      Err(Failed { status: _, code: "DEVICE_CODE_EXPIRED", message: _, fix: _ }) => { stop_signing(generation, EXPIRED); return }
+      Err(e) => { stop_signing(generation, e.message); return }
+    }
+    const token = text_field(v, "token") ?> { Some(t) => t, None => { stop_signing(generation, UNREADABLE); return } }
+    let a = Account { token, expires_at: text_field(v, "expires_at"), user: v.get("user").or(null), teams: [], team_id: None }
+    cloud_call("GET", "me", None, Some(token)) ?> { Ok(me) => { a = with_me(a, me) }, Err(_) => {} }
+    // Who signed out or gave up meanwhile does not want it any more.
+    if !is_signing(generation) { return }
+    Signing.delete("")
+    keep(a)
+    return
+  }
+}
+/// The team that was chosen stays while it is there, else it is the personal one, else the first.
+fn with_me(a: Account, me: Json): Account {
+  const teams = me.get("teams").or([]).items()
+  const kept = a.team_id.filter(id => teams.any(t => text_field(t, "id") == Some(id)))
+  const usual = teams.find(t => t.get("personal") == Some(true)) ?> { Some(t) => Some(t), None => teams.first() }
+  return Account { ..a, user: me.get("user").or(a.user), teams, team_id: kept ?> { Some(id) => Some(id), None => usual.then(t => text_field(t, "id")) } }
+}
+fn look_again() throws CloudError {
+  const token = token_now()?
+  const me = cloud_call("GET", "me", None, Some(token))?
+  // The answer is for who was signed in when it was asked.
+  account() ?> { Some(a) if a.token == token => keep(with_me(a, me)), _ => {} }
+}
+fn sign_out() {
+  const was = account()
+  Signing.delete("")
+  forget(None)
+  was ?> { Some(a) => { cloud_call("POST", "auth/sign-out", None, Some(a.token)) ?> { Ok(_) => {}, Err(_) => {} } }, None => {} }
+}
+fn choose_team(team: String) throws CloudError {
+  const a = account() ?> { Some(a) => a, None => throw signed_out() }
+  if !a.teams.any(t => text_field(t, "id") == Some(team)) { throw failure(404, "UNKNOWN_TEAM", "You're not on that team.") }
+  keep(Account { ..a, team_id: Some(team) })
+}
+
+// ── computers
+
+fn remember(team: String, v: Json) {
+  for c in v.get("computers") ?> { Some(List(all)) => all, _ => [v] } {
+    const id = text_field(c, "id") ?> { Some(t) => t, None => continue }
+    const console = text_field(c, "url") ?> { Some(t) => t, None => continue }
+    const engine = text_field(c, "engine_url") ?> { Some(t) => t, None => continue }
+    Addresses.set("${team}/${id}", { console, engine })
+  }
+}
+fn address_of(team: String, id: String): Address throws CloudError {
+  Addresses.get("${team}/${id}") ?> { Some(a) => { return a }, None => {} }
+  remember(team, signed_call("GET", "teams/${team}/computers/${id}", None)?)
+  return Addresses.get("${team}/${id}") ?> { Some(a) => a, None => throw failure(502, "BAD_ANSWER", "iii Cloud gave no address for that computer.") }
+}
+fn is_cloud_id(id: String): Bool = id.matches(r"^[A-Za-z0-9_-]{1,64}$")
+/// The session goes over a hidden connection only, unless the cloud itself is one of this machine, for development.
+fn may_have_session(url: String, hidden_: String, open: String): Bool {
+  const scheme = web_of(url).map(u => u.scheme).or("")
+  return scheme == hidden_ || scheme == open && cloud_base().starts_with("http://")
+}
+
+// ── its routes: `/cloud/session`, `/cloud/teams/<team>/computers/<id>/..`
+
+fn cloud_methods(parts: String[]): String[] {
+  const team = parts.get(1) == Some("teams") && parts.get(2).or("") != ""
+  return parts.skip(1).join("/") ?> {
+    "session" => ["GET", "HEAD"]
+    "sign-in" | "sign-in/cancel" | "sign-out" | "team" => ["POST"]
+    _ if team && parts.len() == 4 && parts[3] == "computers" => ["GET", "HEAD", "POST"]
+    _ if team && parts.len() == 4 && parts[3] == "computer-sizes" => ["GET", "HEAD"]
+    _ if !team || parts.len() < 5 || parts[3] != "computers" || parts[4] == "" => []
+    _ if parts.len() == 5 => ["GET", "HEAD", "DELETE"]
+    _ if parts.len() == 7 && parts[5] == "power" && parts[6] != "" => ["POST"]
+    _ if parts.len() > 6 && parts[5] == "console" && parts[6] != "" => ["GET", "HEAD"]
+    _ => []
+  }
+}
+/// Whether a POST there has a body that is read.
+fn cloud_reads(parts: String[]): Bool = parts == ["cloud", "team"] || parts.len() == 4 && parts[3] == "computers"
+fn is_cloud_socket(parts: String[]): Bool = parts.len() > 5 && parts[0] == "cloud" && parts[1] == "teams" && parts[3] == "computers" && parts[5] == "ws" && (parts.len() == 6 || parts.len() == 9 && parts[6] == "ws" && parts[7] == "channels" && parts[8] != "")
+
+fn bad_id(): CloudError = failure(400, "BAD_ID", "That's not a team or computer id.")
+fn cloud_upstream(a: Asked, parts: String[]): Upstream throws NoSocketFor {
+  const at = engine_of(parts[2], parts[4]) ?> { Ok(at) => at, Err(Failed { status, code, message, fix }) => throw Refused { page: trouble(status, code, message, fix) } }
+  if parts.len() == 6 { return Cloud { url: at.url, bearer: at.token } }
+  return stream_end(a, at.url, parts[8], Some(at.token))?
+}
+fn engine_of(team: String, id: String): { url: String, token: String } throws CloudError {
+  if !is_cloud_id(team) || !is_cloud_id(id) { throw bad_id() }
+  const token = token_now()?
+  const at = address_of(team, id)?
+  if !may_have_session(at.engine, "wss", "ws") { throw failure(502, "BAD_ADDRESS", "iii Cloud gave an engine address the ADE won't send the session to.") }
+  return { url: at.engine, token }
+}
+
+fn cloud_page(a: Asked, parts: String[], body: Json): Page {
+  const console = parts.len() > 6 && parts[5] == "console"
+  // A module that a page imports has no header of its own. Its origin and the list of paths hold it to what pages read.
+  if !origin_allowed(a, allowed_origins()) || !console && header(a, CALLER_HEADER) == None { return plain(403, "same-origin callers only") }
+  return cloud_answer(a, parts, body) ?> { Ok(p) => p, Err(Failed { status, code, message, fix }) => trouble(status, code, message, fix) }
+}
+fn cloud_answer(a: Asked, parts: String[], body: Json): Page throws CloudError execution { in_order } {
+  parts.skip(1).join("/") ?> {
+    "session" => {
+      if account() != None { look_again() ?> { Ok(_) => {}, Err(e) => log.debug("iii Cloud was not asked again; answering the kept session", { error: e.message }) } }
+      return json_page(200, summary())
+    }
+    "sign-in" => { return json_page(200, sign_in()?) }
+    "sign-in/cancel" => { Signing.delete(""); return json_page(200, summary()) }
+    "sign-out" => { sign_out(); return json_page(200, summary()) }
+    "team" => {
+      const team = text_field(body, "team_id") ?> { Some(t) => t, None => { return unfit(Some("missing field `team_id`")) } }
+      choose_team(team)?
+      return json_page(200, summary())
+    }
+    _ => {}
+  }
+  const team = parts[2]
+  if !is_cloud_id(team) || parts.len() > 4 && !is_cloud_id(parts[4]) { throw bad_id() }
+  if parts[3] == "computer-sizes" { return json_page(200, signed_call("GET", "teams/${team}/computer-sizes", None)?) }
+  if parts.len() == 4 {
+    if a.method == "POST" && text_field(body, "name") == None { return unfit(Some("missing field `name`")) }
+    const v = if a.method == "POST" { signed_call("POST", "teams/${team}/computers", Some(new_computer(body)))? } else { signed_call("GET", "teams/${team}/computers", None)? }
+    remember(team, v)
+    return json_page(200, v)
+  }
+  const id = parts[4]
+  const there = "teams/${team}/computers/${id}"
+  if parts.len() == 5 && a.method == "DELETE" {
+    signed_call("DELETE", there, None)?
+    Addresses.delete("${team}/${id}")
+    return json_page(200, { deleted: true })
+  }
+  if parts.len() == 5 {
+    const v = signed_call("GET", there, None)?
+    remember(team, v)
+    return json_page(200, v)
+  }
+  if parts[5] == "console" { return computer_console(a, team, id, parts.skip(6).join("/"))? }
+  if parts[6] != "start" && parts[6] != "stop" { return not_found() }
+  return json_page(200, signed_call("POST", "${there}/${parts[6]}", None)?)
+}
+fn new_computer(body: Json): Json {
+  const name: Json = { name: body.get("name") }
+  return text_field(body, "size") ?> { Some(size) => name.over({ size }), None => name }
+}
+/// What workers ship there for the console, and nothing else of that computer.
+fn computer_console(a: Asked, team: String, id: String, path: String): Page throws CloudError {
+  if !is_plain_path(path) || !path.starts_with("ui/") && !path.starts_with("ui-files/") { return not_found() }
+  const token = token_now()?
+  const at = address_of(team, id)?
+  const base = web_of(at.console) ?> { Some(u) => u, None => throw failure(502, "BAD_ADDRESS", "iii Cloud gave no console address.") }
+  if !may_have_session(at.console, "https", "http") { throw failure(502, "BAD_ADDRESS", "The console isn't on https.") }
+  const url = Web { ..base, path: "/${path.split("/").map(s => s.url_encode()).join("/")}", query: a.query.filter(q => q != ""), fragment: None }
+  const r = fetch({ method: "GET", url, headers: [head("authorization", "Bearer ${token}")], body: None }, CLOUD_WITHIN, MOST_CLOUD) ?> { Ok(r) if !r.cut => r, Ok(_) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: the answer broke off"), Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
+  if r.status == 401 { throw failure(401, "COMPUTER_REFUSED", "The computer refused this session.") }
+  const kind = head("content-type", value_in(r.headers, "content-type").or("application/octet-stream"))
+  return { status: r.status, headers: [kind, head("cache-control", "no-cache")].concat(if path.starts_with("ui-files/") { FRAMED } else { [] }), body: r.body }
+}
+
+test "who was chosen stays, else the personal team" {
+  const a = Account { token: "t", expires_at: None, user: null, teams: [], team_id: Some("b") }
+  const me: Json = { user: { name: "x" }, teams: [{ id: "a" }, { id: "b" }, { id: "c", personal: true }] }
+  expect with_me(a, me).team_id == Some("b")
+  expect with_me(Account { ..a, team_id: Some("gone") }, me).team_id == Some("c")
+  expect with_me(Account { ..a, team_id: None }, { teams: [{ id: "a" }] }).team_id == Some("a")
+}
+test "the session goes nowhere that others can listen to" {
+  expect may_have_session("wss://a.iii.cloud/_iii/ws", "wss", "ws") && !may_have_session("ws://a.iii.cloud/_iii/ws", "wss", "ws") && !may_have_session("https://a", "wss", "ws") && !may_have_session("", "wss", "ws")
+}
+test "what a page may ask of the cloud" {
+  expect cloud_page(asked_in("GET /cloud/session HTTP/1.1\r\nhost: localhost:1\r\n\r\n")?, ["cloud", "session"], null).status == 403
+  const ok = asked_in("GET /cloud/session HTTP/1.1\r\nhost: localhost:1\r\nx-iii-ade: 1\r\n\r\n")?
+  expect cloud_page(ok, ["cloud", "session"], null).body.text()?.json()?.get("signed_in") == Some(false)
+  expect cloud_page(ok, ["cloud", "teams", "a b", "computers"], null).status == 400
+  expect cloud_page(ok, ["cloud", "teams", "a", "computers"], null).status == 401
+  expect cloud_page(ok, ["cloud", "teams", "a", "computers", "b", "console", "runtime"], null).status == 404
+  expect cloud_methods(["cloud", "teams", "a", "computers", "b"]).contains("DELETE") && cloud_methods(["cloud", "teams", "a"]).is_empty()
+  expect is_cloud_socket(["cloud", "teams", "a", "computers", "b", "ws"]) && !is_cloud_socket(["cloud", "teams", "a", "computers", "b", "wsx"])
+}

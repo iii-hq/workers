@@ -1,11 +1,11 @@
-// What an investigation writes: a diagnosis, and notes along the way. Who calls comes from the mark that the harness puts on the call, which
-// an agent can't write, and never from what the call says. Without it there is no way in.
+// What an investigation writes: a diagnosis, and notes along the way. Who calls comes from the baggage that the harness gives each step of a
+// turn, which an agent can't write, and never from what the call says. Without it there is no way in.
 
 const NOTES_MOST = 20
 const NOTE_CHARS = 300
 /// The investigation that this call comes from.
 fn calling_investigation(): InvestigationSummary throws Refusal {
-  const session_id = filled(asking_agent()) ?> { Some(s) => s, None => throw NoInvestigation { why: "this call carries no session; a diagnosis can only be recorded from inside an investigation" } }
+  const session_id = calling_chat() ?> { Some(s) => s, None => throw NoInvestigation { why: "this call carries no session; a diagnosis can only be recorded from inside an investigation" } }
   if !is_investigation_session(session_id) { throw NoInvestigation { why: "session ${session_id} is not a sentinel investigation" } }
   return investigation_of_chat(session_id)? ?> { Some(i) => i, None => throw NoInvestigation { why: "session ${session_id} names no investigation this worker opened" } }
 }
@@ -27,15 +27,15 @@ fn record_finding(group_id: String, diagnosis: Diagnosis): RecordedNow throws Re
   const members = members_of(i.id)?
   if i.group_id != group_id && !members.contains(group_id) { throw NotThisGroup { why: "this session investigates ${i.group_id}, not ${group_id}" } }
   // While the first pass runs it is that pass's, on whichever turn its chat is. What comes later is of the conversation.
-  const source: DiagnosisSource = if is_running(i) { FirstPass } else { Conversation }
+  const source: DiagnosisSource = if is_running(i) && calling_turn().is_some() { FirstPass } else { Conversation }
   const w = if members.len() > 1 { write_joint_diagnosis(i, group_id, calling_turn(), source, diagnosis)? } else { write_diagnosis(i, calling_turn(), source, diagnosis)? }
   log.info("a diagnosis was recorded", { investigation_id: i.id, group_id: i.group_id, version: w.version, source, status: w.group_status })
   const moved = if w.group_moved { Some(GroupStateResponse { group_id, status: w.group_status, reason: Some(Diagnosed) }) } else { None }
   return { answer: { diagnosis_id: w.diagnosis_id, version: w.version, group_status: w.group_status }, news: [news_of(Recorded, { ..i, group_id }, i.status)].concat(moved_news(moved)) }
 }
-/// Stands for the turn that calls, which the harness says in the baggage `iii.message.id`. The language can't read baggage, so a diagnosis
-/// has no turn. See gaps/sentinel.md.
-fn calling_turn(): String? = None
+/// The chat and the turn that the call comes from, also through another function.
+fn calling_chat(): String? = filled(baggage("iii.session.id"))
+fn calling_turn(): String? = filled(baggage("iii.message.id"))
 
 // What an investigation reads of the live engine. Everything goes through the same redactor as a capture: a token in another span of the
 // same trace never gets to a model.

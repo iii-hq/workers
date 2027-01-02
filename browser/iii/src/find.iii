@@ -1,0 +1,151 @@
+// Which Chromium this machine has. What runs is a program of the `shell` worker, so that worker looks for it too.
+
+/// Where the one that was found came from.
+enum Source {
+  /// The setting `executable`.
+  Configured "configured"
+  /// The `CHROME` environment variable.
+  Env "env"
+  /// A system Chrome/Chromium/Edge.
+  System "system"
+  /// The copy `browser::chromium::install` downloaded.
+  Managed "managed"
+  /// A Playwright-installed Chromium.
+  Playwright "playwright"
+  /// A Puppeteer-installed Chrome.
+  Puppeteer "puppeteer"
+}
+type Found = { path: String, source: Source }
+
+const PATH_NAMES = ["chrome", "chrome-browser", "google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "msedge", "microsoft-edge", "microsoft-edge-stable"]
+const LINUX_PLACES = ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable", "/opt/google/chrome/chrome", "/opt/chromium.org/chromium/chrome", "/snap/bin/chromium"]
+const MAC_PLACES = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+const LINUX_LAYOUTS = ["chrome-linux64/chrome", "chrome-linux-arm64/chrome", "chrome-linux/chrome"]
+const MAC_LAYOUTS = ["chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing", "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing", "chrome-mac/Chromium.app/Contents/MacOS/Chromium"]
+const CURRENT_FILE = "current.json"
+
+/// What a short command says, and None when it fails.
+fn said_by(command: String, args: String[], within: Int = 10000): String? {
+  const a: Json = call("shell::exec", { command, args, timeout_ms: within }) with { timeout: within + 5000 } ?> {
+    Ok(v) => v
+    Err(e) => {
+      log.debug("a command did not run", { command, code: e.code, error: e.message })
+      return None
+    }
+  }
+  if a.get("exit_code") != Some(0) { return None }
+  return a.get("stdout").then(s => s.string())
+}
+fn is_mac(): Bool = said_by("uname", ["-s"]).map(s => s.trim()) == Some("Darwin")
+fn given_env(name: String): String? = (name ?> {
+  "HOME" => env("HOME")
+  "XDG_CACHE_HOME" => env("XDG_CACHE_HOME")
+  _ => None
+}).filter(v => v != "")
+fn user_cache(): String = given_env("XDG_CACHE_HOME").filter(p => p.starts_with("/")).or("${given_env("HOME").or("/tmp")}/.cache")
+/// Where this worker keeps what it downloads.
+fn cache_root(): String = env("III_BROWSER_CACHE_DIR").filter(p => p != "").or("${user_cache()}/iii/browser")
+fn install_dir(): String = "${cache_root()}/chrome"
+/// The Obscura of `browser::obscura::install`, and where it is.
+const OBSCURA = "0.2.8"
+fn obscura_dir(): String = "${cache_root()}/obscura"
+fn playwright_dir(mac: Bool): String? {
+  const given = env("PLAYWRIGHT_BROWSERS_PATH").filter(p => p != "")
+  // `0` means inside `node_modules`, which nobody can find from here.
+  if given == Some("0") { return None }
+  return Some(given.or(if mac { "${given_env("HOME").or("")}/Library/Caches/ms-playwright" } else { "${user_cache()}/ms-playwright" }))
+}
+fn puppeteer_dir(): String = env("PUPPETEER_CACHE_DIR").filter(p => p != "").or("${given_env("HOME").or("")}/.cache/puppeteer")
+
+/// Says the first of the files that can run, as `kind` and `path`. In the folders of Playwright and Puppeteer the newest
+/// counts, and `current.json` names the one that was installed.
+const LOOK = embed("sh/look.sh")
+
+fn chromium_places(mac: Bool): String[] {
+  const home = given_env("HOME").or("")
+  const system = if mac { MAC_PLACES.concat(["${home}/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]) } else { LINUX_PLACES }
+  const layouts = (if mac { MAC_LAYOUTS } else { LINUX_LAYOUTS }).join("|")
+  const on_path = PATH_NAMES.flat_map(n => path_folders().map(d => "${d}/${n}"))
+  let out: String[] = []
+  env("CHROME").filter(p => p != "") ?> { Some(p) => { out = out.concat(["file", "env", p]) }, None => {} }
+  for p in on_path.concat(system) { out = out.concat(["file", "system", p]) }
+  managed_executable() ?> { Some(p) => { out = out.concat(["file", "managed", p]) }, None => {} }
+  playwright_dir(mac) ?> { Some(d) => { out = out.concat(["newest", "playwright", d, layouts]) }, None => {} }
+  return out.concat(["newest", "puppeteer", "${puppeteer_dir()}/chrome", layouts])
+}
+fn path_folders(): String[] = env("PATH").or("").split(":").filter(d => d != "")
+
+/// What `browser::chromium::install` wrote down.
+type Installed = { version: String, platform: String, executable: String, installed_at: Int }
+fn managed_executable(): String? {
+  const text = said_by("cat", ["${install_dir()}/${CURRENT_FILE}"])?
+  const i = text.json()?.read<Installed>()?
+  return Some("${install_dir()}/${installed_path(i)?}")
+}
+/// None for a path that could lead out of the folder.
+fn installed_path(i: Installed): String? {
+  const plain = i.version != "" && !i.version.starts_with(".") && !i.version.matches(r"[/\\]")
+  const inside = i.executable != "" && i.executable.split("/").all(p => p != "" && p != "." && p != "..")
+  return if plain && inside { Some("${i.version}/${i.executable}") } else { None }
+}
+
+/// The Chromium that would start. A wrong `executable` is told, and never another one taken for it.
+fn find_chromium(): Found? {
+  if config.executable != "" { return runs(["file", "configured", config.executable]) }
+  return runs(chromium_places(is_mac()))
+}
+fn runs(places: String[]): Found? {
+  const lines = said_by("/bin/sh", ["-c", LOOK, "look"].concat(places), 20000)?.split("\n")
+  const source = lines.get(0)? ?> { "configured" => Configured, "env" => Env, "system" => System, "managed" => Managed, "playwright" => Playwright, _ => Puppeteer }
+  return Some({ path: lines.get(1)?, source })
+}
+/// The program of `engine`, with where it came from when that is known.
+fn find_engine(engine: Engine): { path: String, source: Source? }? {
+  if engine == Chromium { return find_chromium().map(f => { path: f.path, source: Some(f.source) }) }
+  const name = engine_name(engine)
+  const installed = if engine == Obscura { ["${obscura_dir()}/${OBSCURA}/obscura"] } else { [] }
+  const places = if config.executable != "" { [config.executable] } else { path_folders().map(d => "${d}/${name}").concat(installed) }
+  return runs(places.flat_map(p => ["file", "system", p])).map(f => { path: f.path, source: None })
+}
+
+// ── what to say when there is none
+
+type Issue = { what: String, enable_how: String }
+fn install_advice(): String = "install it from the ADE (Set up the harness → Browser → Download Chromium), call browser::chromium::install (about 200 MB, kept in ${install_dir()}), install Google Chrome or Chromium, or point the worker config `executable` at a browser binary"
+/// The marker in front lets a screen offer the install.
+fn missing_chromium(): String {
+  if config.executable != "" { return "configured executable '${config.executable}' does not exist or is not executable; fix or clear the worker config `executable`" }
+  return "chromium_missing: no Chromium or Chrome found on this machine. To fix it, ${install_advice()}."
+}
+fn missing_engine(engine: Engine): Issue {
+  const configured = if config.executable == "" { None } else { Some("configured executable '${config.executable}' does not exist") }
+  return engine ?> {
+    Chromium => configured ?> {
+      Some(what) => { what, enable_how: "fix or clear the worker config `executable` (empty auto-detects)" }
+      None => { what: "chromium_missing: no Chromium/Chrome install found", enable_how: install_advice() }
+    }
+    Lightpanda => { what: configured.or("no `lightpanda` binary found on PATH"), enable_how: "install it with `brew install lightpanda-io/browser/lightpanda` or download the nightly binary from https://github.com/lightpanda-io/browser/releases/tag/nightly and put it on PATH, or point the worker config `executable` at it" }
+    Obscura => { what: configured.or("no `obscura` binary found on PATH"), enable_how: "call browser::obscura::install (the worker also installs it on the first Obscura launch), or download a release archive from https://github.com/h4ckf0r0day/obscura/releases (the default build, which renders) and put `obscura` on PATH, or point the worker config `executable` at it" }
+  }
+}
+
+// ── the sandbox
+
+/// Set once a Chromium ended for want of a sandbox, although this machine seemed to have one.
+resource NoSandbox = memory<Bool>() aside
+/// Whether this Linux keeps user namespaces, the sandbox of Chromium, from a program without an AppArmor profile.
+fn sandbox_blocked(): Bool {
+  if NoSandbox.get("") == Some(true) { return true }
+  return said_by("/bin/sh", ["-c", embed("sh/sandbox_blocked.sh")]) != None
+}
+/// The copies in a user's cache have no profile, and end at once where namespaces are blocked. What the system or the
+/// operator brought keeps its sandbox.
+fn is_cache_copy(s: Source): Bool = s == Managed || s == Playwright || s == Puppeteer
+
+test "an installed path stays in its folder" {
+  const i = Installed { version: "131.0.1", platform: "linux64", executable: "chrome-linux64/chrome", installed_at: 0 }
+  expect installed_path(i) == Some("131.0.1/chrome-linux64/chrome")
+  expect installed_path({ ..i, version: ".." }) == None
+  expect installed_path({ ..i, executable: "../x" }) == None
+  expect installed_path({ ..i, executable: "/bin/sh" }) == None
+}

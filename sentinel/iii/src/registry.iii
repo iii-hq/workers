@@ -39,9 +39,9 @@ fn runs_of(s: Snapshot, worker: String): Running[] = if worker == "" { [] } else
 
 fn list_functions(): Json throws Refusal =
   // Internal functions have owners too, and a failure inside one is still its worker's.
-  call("engine::functions::list", { include_internal: true }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::functions::list", e.code, e.message) }
+  call("engine::functions::list", { include_internal: true }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::functions::list", e.code, e.message) }
 fn list_workers(): Json throws Refusal =
-  call("engine::workers::list", {}) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::workers::list", e.code, e.message) }
+  call("engine::workers::list", {}) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::workers::list", e.code, e.message) }
 /// The registry as it is known, read again when it is old or doesn't know what is asked for.
 fn registry(function_id: String, service: String): Snapshot {
   const known = Registry.get("")

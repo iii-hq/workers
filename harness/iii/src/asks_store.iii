@@ -1,0 +1,421 @@
+// Durable human questions. Every change of an entry is a compare-and-set on the harness's private state; an answer goes out
+// under the idempotency key of `harness::send`, so a restart in the middle delivers it once.
+
+const ASKS_SCOPE = "harness_ask"
+/// Of a `choice` or `detail` that a relay state or a withdrawal keeps.
+const MOST_RELAY_BYTES = 2048
+const MOST_ATTACH_BYTES = 512
+/// How long a relay may stay `applying` with no further state before the harness calls it `failed`.
+const RELAY_STALE_MS = 120_000
+const RETRY_FIRST = 1000
+const RETRY_MOST = 60_000
+/// Of the tries of a settle before it is left to the boot heal, and of the boot heal before it waits for the next boot.
+const SETTLE_TRIES = 10
+/// How many times one card is read and swapped while other writers keep changing it.
+const CLOSE_TRIES = 16
+const WORKER_ANSWER_MS = 10_000
+const RELAY_OWNER_MS = 5000
+const MOST_MESSAGE_ANSWER = 4096
+const MOST_LEAD_CHARS = 120
+
+enum RelayState {
+  /// The worker took the answer and is handing it to its agent.
+  Applying "applying"
+  /// The agent took it.
+  Applied "applied"
+  /// The agent still waits: answer it in its terminal (`attach`).
+  RelayFailed "failed"
+}
+/// An answered card's relay state, set by the worker its answer went to through `harness::ask::relay`.
+type Relay = {
+  state: RelayState,
+  /// When the harness took this state (epoch ms).
+  at_ms: Int,
+  /// The option label the answer chose.
+  choice: String?,
+  /// The command that opens the agent's terminal, on `failed`.
+  attach: String?,
+  /// `allowed`, `denied`, `answered_in_terminal`, `delivered` or `declined` for a held message, or the worker's words.
+  detail: String?,
+  ..
+}
+enum WithdrawReason {
+  /// The person answered in the agent's terminal first.
+  AnsweredInTerminal "answered_in_terminal"
+  /// The turn was stopped while the card was open.
+  TurnStopped "turn_stopped"
+  /// The agent stopped asking (it exited or restarted).
+  HookGone "hook_gone"
+  /// Nobody answered before the agent's own deadline, and it went on without an answer (a held message it dropped).
+  DeadlinePassed "expired"
+  /// A reason this harness does not know, kept so the card still closes.
+  OtherReason "other"
+}
+fn withdraw_reason(text: String): WithdrawReason = text ?> {
+  "answered_in_terminal" => AnsweredInTerminal
+  "turn_stopped" => TurnStopped
+  "hook_gone" => HookGone
+  "expired" => DeadlinePassed
+  _ => OtherReason
+}
+/// `detail`: `allowed` or `denied` for `answered_in_terminal` (`delivered` or `declined` for a held message), when known.
+type Withdrawal = { reason: WithdrawReason?, detail: String?, .. }
+enum AskState { Open "open", Answering "answering", Answered "answered", Dismissed "dismissed", Withdrawn "withdrawn", Expired "expired" }
+enum AskEnd { EndAnswered "answered", EndDismissed "dismissed", EndWithdrawn "withdrawn", ExpiredDefault "expired_default", NotDelivered "not_delivered" }
+/// `notification`: a phone or desktop notification's action. `message`: the person's next message answered the iii model's
+/// card; only the harness sets it.
+enum AnswerChannel { Chat "chat", ControlPlane "control-plane", Kanban "kanban", ByExpiry "expiry", FromNotification "notification", ByMessage "message" }
+fn channel_name(c: AnswerChannel): String = c ?> {
+  Chat => "chat"
+  ControlPlane => "control-plane"
+  Kanban => "kanban"
+  ByExpiry => "expiry"
+  FromNotification => "notification"
+  ByMessage => "message"
+}
+type AnswerBy = { channel: AnswerChannel, user: String?, .. }
+type AskAnswer = { header: String, choice: String?, choices: String[]?, other: String?, skipped: Bool? }
+
+type AskEntry = CardObjects & {
+  session_id: String,
+  question_id: String,
+  turn_id: String,
+  /// Asking agent profile id, when the session has a frozen profile.
+  asked_by: String?,
+  questions: AskQuestion[],
+  about: AskAbout,
+  asked_at: Int,
+  expires_in_min: Whole?,
+  expires_at: Int?,
+  on_expiry: Json,
+  state: AskState,
+  answers: AskAnswer[]?,
+  answer_text: String?,
+  by: AnswerBy?,
+  outcome: AskEnd?,
+  settled_at: Int?,
+  /// The namespace of the harness worker that opened the card: its `<namespace>::harness::answer` takes the answer, never a send.
+  deliver_to: String?,
+  /// How the answer is reaching the worker's agent (`harness::ask::relay`).
+  relay: Relay?,
+  /// Why the card was withdrawn, when its worker said.
+  withdraw: Withdrawal?,
+  ..
+}
+fn ask_key(e: AskEntry): String = "${e.session_id}/${e.question_id}"
+/// Open, or expired with the blocking notice delivered: the card still takes an answer.
+fn is_open(e: AskEntry): Bool = e.state == Open || e.state == Expired
+/// An answer being delivered still holds the session.
+fn holds_session(e: AskEntry): Bool = is_open(e) || e.state == Answering
+fn invalid(why: String): HarnessError = InvalidRequest { why }
+fn already_answered(e: AskEntry): HarnessError {
+  if e.state == Answering && e.outcome == None { return invalid("ask_busy: expiry notice in delivery, retry") }
+  return e.by ?> {
+    Some(by) => invalid("already answered by ${channel_name(by.channel)}")
+    None => invalid(if e.state == Withdrawn { "question withdrawn by the asker" } else { "already answered" })
+  }
+}
+
+// ── reading and swapping
+
+/// The entry, or None when there is none (purged, or never asked).
+fn find_ask(session_id: String, question_id: String): AskEntry? throws HarnessError {
+  const stored = state_get(ASKS_SCOPE, "${session_id}/${question_id}")
+  if stored == null { return None }
+  return stored.read<AskEntry>() ?> {
+    Some(e) => Some(e)
+    None => throw State { why: "ask entry: ${stored.misread<AskEntry>().or("unreadable")}" }
+  }
+}
+fn get_ask(session_id: String, question_id: String): AskEntry throws HarnessError = find_ask(session_id, question_id)? ?> {
+  Some(e) => e
+  None => throw invalid("ask entry not found")
+}
+/// Every entry. This scope also has the settlements of each session, which are lists, and the mark of the person stamps.
+fn all_asks(): AskEntry[] throws HarnessError {
+  const rows = state_list(ASKS_SCOPE).filter(r => !is_list(r) && r.get(PERSON_STAMPS_FIELD) == None)
+  return rows.map(r => {
+    const entry = r.read<AskEntry>()
+    if entry == None { log.warn("skipping unreadable ask entry", { error: r.misread<AskEntry>() }) }
+    return entry
+  }).compact()
+}
+/// True when nobody else changed it in between.
+fn swap_ask(before: AskEntry?, after: AskEntry): Bool throws HarnessError {
+  const expected: Json? = before.map(b => ask_json(b))
+  return cas_value(ASKS_SCOPE, ask_key(after), expected, ask_json(after)) == None
+}
+fn ask_json(e: AskEntry): Json = e
+
+/// What follows every change that closes or moves a card.
+fn note_settled(e: AskEntry) {
+  cancel_ask_timer("ask-expiry:${ask_key(e)}")
+  announce_settled(e)
+  note_ask(e.session_id, e.question_id)
+}
+
+/// Keeps a new card and shows it. The stored entry: the one written now, or the one the question id already had (kept as it
+/// is: a second open never replaces it). `deliver_to`: whose `harness::answer` takes the answer instead of a send.
+fn accept_card(session_id: String, turn_id: String, question_id: String, r: AskRequest, card: CardObjects, deliver_to: String?): AskEntry throws HarnessError {
+  const meta: Json = session_metadata(session_id).or(map())
+  const about = stored_about(r.about)
+  const asked_at = now()
+  if r.expires_in_min.or(0) > MOST_MINUTES { throw invalid("expires_in_min is too large") }
+  const entry = AskEntry {
+    session_id, question_id, turn_id,
+    asked_by: meta.text_at("agent_profile.id"),
+    questions: r.questions.map(q => stored_question(q)),
+    about: { ..about, ticket: about.ticket ?> { Some(t) => Some(t), None => meta.text_at("kanban_ticket") } },
+    asked_at,
+    expires_in_min: r.expires_in_min,
+    expires_at: r.expires_in_min.map(m => asked_at + m * 60_000),
+    on_expiry: stored_expiry(r.on_expiry),
+    state: Open,
+    deliver_to,
+    permission: card.permission, trust: card.trust, terminal: card.terminal, held_message: card.held_message,
+  }
+  if swap_ask(None, entry) {
+    arm_expiry(entry)
+    announce_asked(entry)
+    note_ask(session_id, question_id)
+    return entry
+  }
+  const kept = get_ask(session_id, question_id)
+  arm_expiry(kept)
+  return kept
+}
+/// Whether `entry` is the card that this request would store, but for the ticket that the session's metadata may have
+/// filled in.
+fn is_same_card(entry: AskEntry, turn_id: String, r: AskRequest, card: CardObjects, deliver_to: String?): Bool {
+  const about = stored_about(r.about)
+  const kept = if about.ticket == None { { ..entry.about, ticket: None } } else { entry.about }
+  return entry.turn_id == turn_id && entry.questions == r.questions.map(q => stored_question(q)) && kept == about &&
+    entry.expires_in_min == r.expires_in_min && entry.on_expiry == stored_expiry(r.on_expiry) && card_of(entry) == card && entry.deliver_to == deliver_to
+}
+fn card_of(e: AskEntry): CardObjects = { permission: e.permission, trust: e.trust, terminal: e.terminal, held_message: e.held_message }
+
+// ── what an answer says
+
+/// Exactly the text of the chat card: question and option order, trimmed free text last on a multi-select, and
+/// `(skipped)` on skipped questions.
+fn answer_lines(entry: AskEntry, answers: AskAnswer[]): String throws HarnessError {
+  if answers.len() != entry.questions.len() { throw invalid("answers must have one entry per question in question order") }
+  let lines: String[] = []
+  for p in entry.questions.zip(answers) { lines.push("${p.left.header}: ${answer_line(p.left, p.right)}") }
+  return lines.join("\n")
+}
+fn answer_line(q: AskQuestion, a: AskAnswer): String throws HarnessError {
+  const other = a.other.or("").trim()
+  if a.header != q.header { throw invalid("answer header must be ${quoted(q.header)}") }
+  if !takes_free_text(q) && other != "" { throw invalid("${quoted(q.header)} takes one of its options, not other text") }
+  if is_set(a.skipped) {
+    if a.choice != None || a.choices != None || a.other != None { throw invalid("skipped cannot be combined with an answer") }
+    return "(skipped)"
+  }
+  if a.choice != None && (takes_several(q) || a.choices != None || other != "") { throw invalid("choice is only for a single-select answer without other") }
+  if !takes_several(q) && a.choices != None { throw invalid("choices is only for a multi-select question") }
+  const labels = [a.choice].compact().concat(a.choices.or([]))
+  const known = q.options.map(o => o.label)
+  if labels.any(l => !known.contains(l)) || labels.unique().len() != labels.len() { throw invalid("answer choices must be distinct existing option labels") }
+  const parts = known.filter(l => labels.contains(l)).concat(if other == "" { [] } else { [other] })
+  if parts.is_empty() { throw invalid("each question needs an answer or skipped: true") }
+  return parts.join(", ")
+}
+/// What the agent reads when a card is dismissed ("Let the agent decide"). It names the card's questions, so an agent with
+/// several cards open knows which one. The chat card builds the same text for a card without an entry: keep the two in step.
+fn dismiss_text(questions: AskQuestion[]): String {
+  const lines = questions.map(q => "- ${q.header.trim()}: \"${question_lead(q.question)}\"\n").join("")
+  return "I dismissed your question card without answering it:\n${lines}Go on with your best judgement on these; ask again later only if you really must."
+}
+/// The question itself, without the context an agent puts after it.
+fn question_lead(question: String): String {
+  const flat = question.words().join(" ")
+  const lead = flat.index_of("? ") ?> { Some(at) => flat.slice(0, at + 1), None => flat }
+  return if lead.char_count() <= MOST_LEAD_CHARS { lead } else { "${lead.chars().take(MOST_LEAD_CHARS - 1).join("").trim_end()}…" }
+}
+/// Only the harness sees the person's next message arrive: a caller cannot claim it.
+fn refuse_message_channel(by: AnswerBy) throws HarnessError {
+  if by.channel == ByMessage { throw invalid("by.channel message is set by the harness only, when the person's next message answers a card") }
+}
+/// The entry with this answer, on its way out.
+fn reserved(entry: AskEntry, answers: AskAnswer[]?, dismissed: Bool, by: AnswerBy): AskEntry throws HarnessError {
+  if !is_open(entry) { throw already_answered(entry) }
+  if dismissed == (answers != None) { throw invalid("provide answers or dismissed: true, exclusively") }
+  if dismissed && ![Scope, Routine, RunHealth].contains(class_of(entry.about)) { throw invalid("dismissed is only allowed for scope, routine or run_health questions") }
+  const text = if dismissed { dismiss_text(entry.questions) } else { answer_lines(entry, answers.or([])) }
+  return { ..entry, state: Answering, answers, answer_text: Some(text), by: Some(by), outcome: Some(if dismissed { EndDismissed } else { EndAnswered }) }
+}
+
+// ── delivering
+
+/// An `answering` entry has everything that a replay after a crash needs. Without an outcome it is the notice of a blocking
+/// expiry, which opens again as `expired`.
+fn deliver_ask(entry: AskEntry): AskEntry throws HarnessError = deliver_once(entry) ?> {
+  Ok(done) => done
+  Err(e) => {
+    arm_retry(entry.session_id, entry.question_id, RETRY_FIRST)
+    throw e
+  }
+}
+fn deliver_once(entry: AskEntry): AskEntry throws HarnessError {
+  const block = entry.outcome == None
+  const delivered = entry.deliver_to ?> {
+    // A side chat's own card, and the one a conversation's limits ask about: their calls are held here.
+    Some(to) if to == CONSULT_HOLDER => consult_answered(entry)
+    Some(to) if to == LIMITS_HOLDER => limits_answered(entry)
+    Some(namespace) => answer_worker(entry, namespace)
+    None => send_answer(entry, block)
+  }
+  let before = entry
+  while true {
+    const closed = AskEntry {
+      ..before,
+      state: if block { Expired } else if before.outcome == Some(EndDismissed) { Dismissed } else { Answered },
+      outcome: if delivered { before.outcome } else { Some(NotDelivered) },
+      settled_at: if block { before.settled_at } else { Some(now()) },
+    }
+    if swap_ask(Some(before), closed) {
+      if !block { announce_settled(closed) }
+      note_ask(closed.session_id, closed.question_id)
+      return closed
+    }
+    const current = get_ask(before.session_id, before.question_id)
+    // The worker reported a relay state while its answer was being handed over: the same reservation, closed with that
+    // state kept. Anything else closed it already.
+    if current.state != Answering || without_relay(current) != without_relay(before) { return current }
+    before = current
+  }
+}
+fn without_relay(e: AskEntry): AskEntry = { ..e, relay: None }
+/// Delivers an iii card's answer as the session's next message. `false` when the session is gone; an error is retried.
+fn send_answer(entry: AskEntry, block: Bool): Bool throws HarnessError {
+  if !session_exists(entry.session_id) { return false }
+  const request: Json = {
+    session_id: entry.session_id,
+    message: entry.answer_text,
+    idempotency_key: "${if block { "ask-expiry" } else { "ask" }}:${ask_key(entry)}",
+    options: { require_existing_session: true },
+  }
+  return send_ask(request) ?> {
+    Ok(_) => true
+    Err(e) => {
+      if session_exists(entry.session_id) { throw Dependency { why: "harness::send ask: ${e.message}" } }
+      false
+    }
+  }
+}
+/// Hands a worker's card answer to `<namespace>::harness::answer`. Any answer but `delivered: true` is final: the agent
+/// request it answers ends with the agent's prompt, so it is never retried and never becomes a send.
+fn answer_worker(entry: AskEntry, namespace: String): Bool {
+  const function_id = "${namespace}::harness::answer"
+  return call(function_id, {
+    session_id: entry.session_id,
+    turn_id: entry.turn_id,
+    question_id: entry.question_id,
+    answers: entry.answers.or([]),
+    answer_text: entry.answer_text,
+    dismissed: entry.outcome == Some(EndDismissed),
+    by: entry.by,
+  }) with { timeout: WORKER_ANSWER_MS } ?> {
+    Ok(answer) => answer.bool_at("delivered") == Some(true)
+    Err(e) => {
+      log.warn("a worker's question answer failed", { function_id, error: e.message })
+      false
+    }
+  }
+}
+
+// ── what becomes of a card later: its expiry, and what is tried again
+
+enum AskJob {
+  Expire { due: Int }
+  Retry { wait: Int }
+  FailQuiet { since: Int, wait: Int }
+  Rewatch { wait: Int }
+}
+/// Which waiting job an id stands for: one that is replaced or cancelled meanwhile does nothing. In this process only, and
+/// armed again from the state at the start.
+resource AskTimers = memory<String>() aside
+
+fn arm_ask(id: String, session_id: String, question_id: String, at: Int, job: AskJob) throws Never {
+  const token = uuid()
+  AskTimers.set(id, token)
+  run_ask_job(id, token, session_id, question_id, at, job) with { wait: false }
+}
+fn cancel_ask_timer(id: String) { AskTimers.delete(id) }
+fn is_ask_armed(id: String): Bool = AskTimers.get(id) != None
+fn run_ask_job(id: String, token: String, session_id: String, question_id: String, at: Int, job: AskJob) throws Never {
+  sleep(max(at - now(), 0))
+  if AskTimers.get(id) != Some(token) { return }
+  AskTimers.delete(id)
+  job ?> {
+    Expire { due } => expire_ask(session_id, question_id, due) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        log.warn("ask expiry failed; retrying", { error: e.message })
+        arm_retry(session_id, question_id, RETRY_FIRST)
+      }
+    }
+    Retry { wait } => retry_ask(session_id, question_id) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        log.warn("ask delivery retry failed", { error: e.message })
+        arm_retry(session_id, question_id, min(wait * 2, RETRY_MOST))
+      }
+    }
+    FailQuiet { since, wait } => relay_went_quiet(session_id, question_id, since) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        log.warn("could not fail a relay that went quiet; trying again", { session_id, question_id, error: e.message })
+        // A newer state has its own watch by then.
+        if !is_ask_armed(id) { arm_ask(id, session_id, question_id, now() + wait, AskJob::FailQuiet { since, wait: min(wait * 2, RETRY_MOST) }) }
+      }
+    }
+    Rewatch { wait } => rewatch_relay(session_id, question_id) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        log.warn("could not watch a relay again; trying again", { error: e.message })
+        arm_ask(id, session_id, question_id, now() + min(wait * 2, RETRY_MOST), AskJob::Rewatch { wait: min(wait * 2, RETRY_MOST) })
+      }
+    }
+  }
+}
+fn arm_expiry(entry: AskEntry) throws Never {
+  const due = entry.expires_at ?> { Some(at) => at, None => return }
+  const id = "ask-expiry:${ask_key(entry)}"
+  if entry.state == Open && !is_ask_armed(id) { arm_ask(id, entry.session_id, entry.question_id, due, AskJob::Expire { due }) }
+}
+fn arm_retry(session_id: String, question_id: String, wait: Int) throws Never {
+  const id = "ask-retry:${session_id}/${question_id}"
+  if !is_ask_armed(id) { arm_ask(id, session_id, question_id, now() + wait, AskJob::Retry { wait }) }
+}
+fn retry_ask(session_id: String, question_id: String) throws HarnessError {
+  const current = find_ask(session_id, question_id)? ?> { Some(e) => e, None => return }
+  if current.state == Answering {
+    deliver_once(current)
+  } else if current.state == Open && current.expires_at != None {
+    expire_ask(session_id, question_id, current.expires_at.or(0))
+  }
+}
+fn expire_ask(session_id: String, question_id: String, due: Int) throws HarnessError {
+  const entry = get_ask(session_id, question_id)
+  if entry.state != Open || entry.expires_at.map(at => at > due).or(true) { return }
+  const next = expiring(entry)
+  if swap_ask(Some(entry), next) { deliver_once(next) }
+}
+/// The entry with its expiry on the way: the default that it named, or the notice that the agent must not decide.
+fn expiring(entry: AskEntry): AskEntry throws HarnessError {
+  const minutes = entry.expires_in_min ?> { Some(m) => m, None => throw invalid("ask has no expiry") }
+  const by = AnswerBy { channel: ByExpiry }
+  return expiry_answer(Some(entry.on_expiry)) ?> {
+    Some(answer) => {
+      const next = reserved(entry, Some([{ header: entry.questions[0].header, choice: Some(answer) }]), false, by)
+      { ..next, outcome: Some(ExpiredDefault), answer_text: next.answer_text.map(t => "${t} (no answer within ${minutes} min; default applied)") }
+    }
+    None => {
+      const headers = entry.questions.map(q => q.header).join(", ")
+      const text = "No answer within ${minutes} min to: ${headers}. Do not decide it yourself. If you cannot go on without it, finish blocked; the answer will arrive as a message."
+      { ..entry, state: Answering, outcome: None, by: Some(by), answer_text: Some(text) }
+    }
+  }
+}

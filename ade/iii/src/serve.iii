@@ -1,0 +1,249 @@
+// HTTP/1.1 for who connects to this worker. This file is the same in each worker that has a door of its own, because iii
+// has no packages: change it in `http/iii` and copy it. Whoever connects can send anything, so nothing here is taken that
+// two readers could read in two ways, and everything has an end.
+
+/// The most a request may have before its body: all of it in bytes, and how many headers.
+const HEAD_MOST = 417792
+const HEADERS_MOST = 100
+/// How long the other side may take for one step, once it began: the rest of a head, a part of a body, or to take a part of
+/// an answer.
+const STEP = 60000
+const WRITE_PART = 65536
+
+type Header = { name: String, value: String }
+/// How a request starts. `length`: of its body, and -1 when it comes in chunks. `waits`: the other side sends the body when
+/// it is told to go on. `keep`: another request can follow on this connection.
+type Asked = { method: String, target: String, path: String, query: String?, headers: Header[], minor: Int, length: Int, waits: Bool, keep: Bool }
+
+enum BadRequest {
+  /// It went away, or said nothing in time.
+  Gone
+  NoRequest { why: String } says "${why}"
+  HeadTooLarge says "the request has too much before its body"
+  BodyTooLarge { most: Int } says "the body has more than ${most} bytes"
+}
+
+// ── what it asks
+
+/// The next request of a connection. `quiet`: how long it may wait before it says anything, -1 is for ever. `within`: how
+/// long it then has for all of its head.
+fn next_request(c: Connection, quiet: Int, within: Int = STEP): Asked throws BadRequest {
+  const first = c.read_exact(1, within: quiet) ?> { Ok(b) => b, Err(_) => throw Gone }
+  const rest = c.read_until("\r\n\r\n".bytes(), most: HEAD_MOST, within) ?> {
+    Ok(b) => b
+    Err(Disconnected { why }) if why == "it is longer than it may be" => throw HeadTooLarge
+    Err(NoAnswer) => throw NoRequest { why: "the request did not come in time" }
+    Err(_) => throw Gone
+  }
+  return asked_in(readable(first.concat(rest)))
+}
+/// As text. A byte that is no ASCII can only stand in a value, and nobody here takes such a value for what it is.
+fn readable(b: Bytes): String {
+  b.text() ?> { Some(t) => { return t }, None => {} }
+  return b.list().map(n => if int(n) < 128 { int(n).char() } else { "\u{FFFD}" }).join("")
+}
+fn asked_in(head: String): Asked throws BadRequest {
+  const all = head.trim_start().split("\r\n").filter(l => l != "")
+  const m = all.first().or("").find_match(r"^(?<method>[!#$%&'*+.^_`|~0-9A-Za-z-]{1,32}) (?<target>[\x21-\x7e]+) HTTP/1\.(?<minor>[01])$") ?> { Some(m) => m, None => throw NoRequest { why: "this is no HTTP/1.1 request" } }
+  if all.len() > HEADERS_MOST + 1 { throw HeadTooLarge }
+  let headers: Header[] = []
+  for l in all.skip(1) {
+    // A line that goes on in the next one, a blank before the colon and a lone line end are how one request hides in another.
+    const h = l.find_match(r"^(?<name>[!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*(?<value>[^\x00-\x08\x0a-\x1f\x7f]*)$") ?> { Some(h) => h, None => throw NoRequest { why: "a header is not one" } }
+    headers.push({ name: h.name.lower(), value: h.value.trim() })
+  }
+  const minor = m.minor.int().or(0)
+  const length = length_in(headers, minor)?
+  const target = path_of(m.target) ?> { Some(t) => t, None => throw NoRequest { why: "the target is not one" } }
+  // Who names one machine in the target and another one in `Host` wants to be read in two ways.
+  const named = m.target.find_match(r"^https?://([^/?#@]*@)?(?<at>[^/?#]+)")
+  if named.map(n => headers.any(h => h.name == "host" && h.value.lower() != n.at.lower())).or(false) { throw NoRequest { why: "the target names another machine than Host" } }
+  const q = target.split_once("?")
+  const says = said(headers, "connection").lower()
+  return {
+    method: m.method, target, path: q ?> { Some(p) => p.before, None => target }, query: q.map(p => p.after), headers, minor, length,
+    waits: minor == 1 && said(headers, "expect").lower() == "100-continue",
+    keep: if minor == 1 { !has_word(says, "close") } else { has_word(says, "keep-alive") },
+  }
+}
+/// The part of a target that names something here: who speaks to a proxy sends the whole URL.
+fn path_of(target: String): String? {
+  const t = target.before("#")
+  if t.starts_with("/") || t == "*" { return Some(t) }
+  const m = t.find_match(r"^https?://[^/?]+(?<rest>.*)$")?
+  return Some(if m.rest.starts_with("/") { m.rest } else { "/${m.rest}" })
+}
+/// How long the body is. A request that says it twice in two ways is refused: who stands before this door may read the
+/// other one.
+fn length_in(headers: Header[], minor: Int): Int throws BadRequest {
+  const coded = headers.filter(h => h.name == "transfer-encoding").map(h => h.value.lower())
+  const lengths = headers.filter(h => h.name == "content-length").flat_map(h => h.value.split(",").map(v => v.trim())).unique()
+  if !coded.is_empty() {
+    if coded != ["chunked"] || !lengths.is_empty() || minor == 0 { throw NoRequest { why: "how long the body is can not be told" } }
+    return -1
+  }
+  if lengths.is_empty() { return 0 }
+  if lengths.len() > 1 || !lengths[0].matches(r"^\d{1,15}$") { throw NoRequest { why: "how long the body is can not be told" } }
+  return lengths[0].int().or(0)
+}
+/// What a header says, with a comma between when there is more than one of it. Empty when there is none.
+fn said(headers: Header[], name: String): String = headers.filter(h => h.name == name).map(h => h.value).join(", ")
+fn header(a: Asked, name: String): String? = a.headers.find(h => h.name == name).map(h => h.value)
+fn has_word(list: String, word: String): Bool = list.split(",").any(w => w.trim() == word)
+
+/// All of its body. Nothing of it is read when it says that it is too long.
+fn body_of(c: Connection, a: Asked, most: Int): Bytes throws BadRequest {
+  if a.length > most { throw BodyTooLarge { most } }
+  if a.length == 0 { return "".bytes() }
+  if a.waits { c.write_text("HTTP/1.1 100 Continue\r\n\r\n", within: STEP) ?> { Ok(_) => {}, Err(_) => throw Gone } }
+  let all: Bytes[] = []
+  if a.length > 0 {
+    let left = a.length
+    while left > 0 {
+      const b = c.read(min(left, WRITE_PART), within: STEP) ?> { Ok(b) if b.len() > 0 => b, _ => throw Gone }
+      all.push(b)
+      left -= b.len()
+    }
+    return joined(all)
+  }
+  let size = 0
+  while true {
+    const line = line_of(c, 1024)?.before(";").trim_end()
+    if !line.matches(r"^[0-9a-fA-F]{1,12}$") { throw NoRequest { why: "a chunk has no length" } }
+    const n = line.int_of(16).or(0)
+    if n == 0 { break }
+    size += n
+    if size > most { throw BodyTooLarge { most } }
+    const b = c.read_exact(n + 2, within: STEP) ?> { Ok(b) => b, Err(_) => throw Gone }
+    if b.at(n) != 13 || b.at(n + 1) != 10 { throw NoRequest { why: "a chunk is longer than it says" } }
+    all.push(b.slice(0, n))
+  }
+  // What can follow are headers, which nobody here reads.
+  for _ in 0..HEADERS_MOST { if line_of(c, 8192)? == "" { return joined(all) } }
+  throw HeadTooLarge
+}
+fn line_of(c: Connection, most: Int): String throws BadRequest {
+  const b = c.read_until("\r\n".bytes(), most, within: STEP) ?> { Ok(b) => b, Err(Disconnected { why }) if why == "it is longer than it may be" => throw NoRequest { why: "a line of the body is too long" }, Err(_) => throw Gone }
+  return readable(b.slice(0, b.len() - 2))
+}
+fn joined(all: Bytes[]): Bytes {
+  // Two by two, so that many pieces do not cost their square.
+  let now_ = all
+  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
+  return now_.first().or("".bytes())
+}
+/// Each name of a query once, with the last value it was given. A `+` is a blank.
+fn query_of(a: Asked): Map<String, String> {
+  let all: Map<String, String> = map()
+  for p in a.query.or("").split("&").filter(p => p != "") { all.set(unquoted(p.before("=")), unquoted(p.after("="))) }
+  return all
+}
+fn unquoted(s: String): String {
+  const t = s.replace("+", " ")
+  return t.url_decode().or(t)
+}
+/// Whether the other side is still there. What it sent in the meantime stays for the next request: this waits for a text
+/// that nobody sends.
+fn is_there(c: Connection, within: Int = 0): Bool = c.read_until(uuid().bytes(), most: HEAD_MOST, within) ?> { Ok(_) => false, Err(NoAnswer) => true, Err(Disconnected { why }) => why == "it is longer than it may be", Err(_) => false }
+
+// ── what it hears
+
+/// Sends all of it, as long as the other side takes some of it from time to time. False when it does not.
+fn sent(c: Connection, b: Bytes): Bool {
+  let at = 0
+  while at < b.len() {
+    const to = min(at + WRITE_PART, b.len())
+    c.write(b.slice(at, to), within: STEP) ?> { Ok(_) => {}, Err(_) => { return false } }
+    at = to
+  }
+  return true
+}
+/// These have no body, whatever somebody wants to send with them.
+fn is_bare(status: Int): Bool = status < 200 || status == 204 || status == 205 || status == 304
+fn is_header(h: Header): Bool = h.name.matches(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$") && !h.value.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]")
+/// How long an answer is and how it comes is for this file to say: anything else could make two answers of one.
+fn is_ours(a: Asked, name: String): Bool = name == "transfer-encoding" || name == "content-length" && a.method != "HEAD"
+fn head_text(a: Asked, status: Int, headers: Header[], more: String[]): String {
+  let out = ["HTTP/1.1 ${status} ${reason_of(status)}\r\n"]
+  for h in headers { if is_header(h) && !is_ours(a, h.name.lower()) { out.push("${h.name.lower()}: ${h.value}\r\n") } else if !is_header(h) { log.warn("Skipping invalid response header", { header_name: h.name }) } }
+  for m in more { out.push("${m}\r\n") }
+  if !a.keep { out.push("connection: close\r\n") }
+  out.push("date: ${http_date(now())}\r\n\r\n")
+  return out.join("")
+}
+/// A whole answer. False when it did not arrive.
+fn answer(c: Connection, a: Asked, status: Int, headers: Header[], body: Bytes): Bool {
+  const bare = is_bare(status)
+  const told = a.method == "HEAD" && headers.any(h => h.name.lower() == "content-length")
+  const more = if bare && status != 205 || told { [] } else { ["content-length: ${if bare { 0 } else { body.len() }}"] }
+  const head = head_text(a, status, headers, more).bytes()
+  return sent(c, if bare || a.method == "HEAD" { head } else { head.concat(body) })
+}
+fn answer_json(c: Connection, a: Asked, status: Int, headers: Header[], body: Json): Bool =
+  answer(c, a, status, if headers.any(h => h.name.lower() == "content-type") { headers } else { headers.concat([{ name: "content-type", value: "application/json" }]) }, body.text().bytes())
+/// The start of an answer whose end nobody knows yet.
+fn begin_answer(c: Connection, a: Asked, status: Int, headers: Header[]): Bool =
+  sent(c, head_text(a, status, headers, if is_bare(status) || a.minor == 0 { [] } else { ["transfer-encoding: chunked"] }).bytes())
+/// One more part of it. False when nobody takes it any more.
+fn add_answer(c: Connection, a: Asked, part: Bytes): Bool {
+  if part.len() == 0 || a.method == "HEAD" { return true }
+  return sent(c, if a.minor == 0 { part } else { joined(["${part.len().text(16)}\r\n".bytes(), part, "\r\n".bytes()]) })
+}
+fn end_answer(c: Connection, a: Asked): Bool = if a.minor == 0 || a.method == "HEAD" { true } else { sent(c, "0\r\n\r\n".bytes()) }
+/// Says what was wrong with a request that could not be read, and ends the connection: where the next one would start,
+/// nobody knows.
+fn refuse(c: Connection, e: BadRequest) {
+  const status = e ?> { Gone => 0, NoRequest { why: _ } => 400, HeadTooLarge => 431, BodyTooLarge { most: _ } => 413 }
+  if status > 0 { sent(c, "HTTP/1.1 ${status} ${reason_of(status)}\r\ncontent-length: 0\r\nconnection: close\r\ndate: ${http_date(now())}\r\n\r\n".bytes()) }
+  c.close()
+}
+/// One event of an event stream.
+fn event_text(data: String, event: String? = None, id: String? = None): String {
+  let out = ""
+  event ?> { Some(e) => { out = "event: ${e}\n" }, None => {} }
+  id ?> { Some(i) => { out = "${out}id: ${i}\n" }, None => {} }
+  return "${out}${data.replace("\r\n", "\n").split("\n").map(l => "data: ${l}\n").join("")}\n"
+}
+
+fn reason_of(status: Int): String = status ?> {
+  100 => "Continue", 101 => "Switching Protocols", 200 => "OK", 201 => "Created", 202 => "Accepted", 203 => "Non Authoritative Information", 204 => "No Content", 205 => "Reset Content", 206 => "Partial Content"
+  300 => "Multiple Choices", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect"
+  400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable", 408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 411 => "Length Required", 412 => "Precondition Failed", 413 => "Payload Too Large", 415 => "Unsupported Media Type", 418 => "I'm a teapot", 421 => "Misdirected Request", 422 => "Unprocessable Entity", 426 => "Upgrade Required", 428 => "Precondition Required", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large"
+  500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout"
+  _ => "Status"
+}
+/// `Sun, 06 Nov 1994 08:49:37 GMT`
+fn http_date(at: Int): String {
+  const m = at.at("UTC") ?> { Some(m) => m, None => { return "" } }
+  const day = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][m.date.weekday() - 1]
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m.date.month - 1]
+  return "${day}, ${two(m.date.day)} ${month} ${m.date.year} ${two(m.hour)}:${two(m.minute)}:${two(m.second)} GMT"
+}
+fn two(n: Int): String = "${n}".pad_start(2, "0")
+
+test "what a request asks" {
+  const a = asked_in("POST /a%20b?x=1&y=a+b&x=2 HTTP/1.1\r\nHost: h\r\nX-A:  v \r\nContent-Length: 3\r\n\r\n")?
+  expect a.path == "/a%20b"
+  expect query_of(a).get("x") == Some("2")
+  expect query_of(a).get("y") == Some("a b")
+  expect header(a, "x-a") == Some("v")
+  expect a.length == 3 && a.keep && !a.waits
+  expect asked_in("GET http://h:80?q HTTP/1.0\r\n\r\n")?.target == "/?q"
+  expect !asked_in("GET / HTTP/1.1\r\nConnection: Close, x\r\n\r\n")?.keep
+}
+test "what could be read in two ways is refused" {
+  for h in ["Content-Length: 3\r\nContent-Length: 4", "Content-Length: 3\r\nTransfer-Encoding: chunked", "Transfer-Encoding: gzip, chunked", "Content-Length: +3", "A : b", "A: b\r\n c", "A: b\nC: d", "A: \u{0}"] {
+    expect asked_in("POST / HTTP/1.1\r\n${h}\r\n\r\n") throws NoRequest
+  }
+  expect asked_in("GET /a b HTTP/1.1\r\n\r\n") throws NoRequest
+  expect asked_in("GET / HTTP/2.0\r\n\r\n") throws NoRequest
+  expect asked_in("GET http://a/ HTTP/1.1\r\nHost: b\r\n\r\n") throws NoRequest
+  expect asked_in("GET / HTTP/1.1\r\n${"a: b\r\n".repeat(101)}\r\n") throws HeadTooLarge
+}
+test "how an answer is written" {
+  expect http_date(784111777000) == "Sun, 06 Nov 1994 08:49:37 GMT"
+  const a = asked_in("GET / HTTP/1.1\r\n\r\n")?
+  const t = head_text(a, 200, [{ name: "X", value: "a\r\nSet-Cookie: b" }, { name: "Transfer-Encoding", value: "chunked" }, { name: "Y", value: "1" }], [])
+  expect !t.contains("cookie") && !t.contains("transfer") && t.contains("\r\ny: 1\r\n")
+  expect event_text("a\nb", event: Some("e"), id: Some("1")) == "event: e\nid: 1\ndata: a\ndata: b\n\n"
+}

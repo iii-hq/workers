@@ -1,0 +1,80 @@
+// What this worker tells of its runtimes, and the one reader of the daemon's list of VMs.
+
+enum EventKind { RuntimeCreated "runtime_created", RunSettled "run_settled", FunctionRegistered "function_registered", Teardown "teardown", Fleet "fleet" }
+
+resource Watchers = memory<Bool>() aside
+/// Which of the readers is the one that goes on: each new one has the next number.
+resource Reader = memory<Int>() aside
+
+/// Called on runtime lifecycle changes: a persistent runtime came up (runtime_created), a run finished (run_settled), a bus function was registered (function_registered), a teardown landed (teardown), or the daemon fleet changed (fleet — carries the full sandbox::list snapshot, pushed so observers never poll). No args; filter on input.kind. Event: { kind, runtime_id?, lang?, sandbox_id?, function_id?, daemon_absent?, sandboxes? }.
+export event on_event as "on-event"(
+  kind: EventKind,
+  runtime_id: String?,
+  lang: Lang?,
+  sandbox_id: String?,
+  function_id: String?,
+  daemon_absent: Bool?,
+  sandboxes: Json?,
+) for ()
+joins (id, asked) => {
+  const first = Watchers.len() == 0
+  Watchers.set(id, true)
+  if first { watch_fleet(next_reader()) with { wait: false } }
+}
+leaves (id, asked) => {
+  Watchers.delete(id)
+  if Watchers.len() == 0 { const ended = next_reader() }
+}
+fn next_reader(): Int {
+  const n = Reader.get("number").or(0) + 1
+  Reader.set("number", n)
+  return n
+}
+
+const SETTLE = 250
+const EVERY = 2000
+const EVERY_ABSENT = 10000
+
+enum Reported { Nothing, Absent, Fleet_(Json) }
+
+/// Reads the list while somebody observes, and tells only what changed. The daemon has no events of its own.
+fn watch_fleet(number: Int) {
+  // Who just came hears only what is told after it was accepted.
+  sleep(SETTLE)
+  let told = Nothing
+  while Reader.get("number") == Some(number) {
+    const { now, rows, wait } = looked(told)
+    if Reader.get("number") != Some(number) { return }
+    if now != told { on_event(Fleet, None, None, None, None, Some(now == Absent), Some(rows)) }
+    told = now
+    sleep(wait)
+  }
+}
+/// A list that can not be read for a moment changes nothing.
+fn looked(was: Reported): { now: Reported, rows: Json, wait: Int } = call("sandbox::list", {}) with { timeout: 10000, namespace: "default" } ?> {
+  Ok(v) => rows_of(v) ?> { Some(rows) => { now: Fleet_(without_ages(rows)), rows, wait: EVERY }, None => { now: was, rows: [], wait: EVERY } }
+  Err(e) => if is_absent(e.code, e.message) { { now: Absent, rows: [], wait: EVERY_ABSENT } } else { { now: was, rows: [], wait: EVERY } }
+}
+fn rows_of(v: Json): Json? = v.get("sandboxes")? ?> { List(all) => Some(all.sorted_by(s => text_at(s, "sandbox_id"))), _ => None }
+/// The age grows with every look, and is no change.
+fn without_ages(rows: Json): Json = rows.items().map(r => r ?> {
+  Object(fields) => {
+    const rest: Json = fields.filter((k, v) => k != "age_secs")
+    rest
+  }
+  other => other
+})
+fn is_absent(code: String, message: String): Bool {
+  const low = "${code}: ${message}".lower()
+  return low.contains("function_not_found") || low.contains("not found") || ["S301", "S302", "S303"].any(c => message.contains("\"code\":\"${c}\""))
+}
+
+test "a fleet is the same when only its ages and its order differ" {
+  const a = rows_of({ sandboxes: [{ sandbox_id: "b", age_secs: 1 }, { sandbox_id: "a", age_secs: 9 }] })?
+  const b = rows_of({ sandboxes: [{ sandbox_id: "a", age_secs: 11 }, { sandbox_id: "b", age_secs: 3 }] })?
+  expect a != b && without_ages(a) == without_ages(b)
+  expect rows_of(null) == None
+}
+test "a daemon that is not there" {
+  expect is_absent("function_not_found", "x") && is_absent("x", "e {\"code\":\"S301\"}") && !is_absent("TIMEOUT", "late")
+}

@@ -1,6 +1,10 @@
 // What the memories mean, as numbers: a file beside the log that can be made again, and the comparison.
 
 const SIDECAR = "vectors.jsonl"
+/// One process at a time writes that file.
+const SIDECAR_LOCK = "vectors.lock"
+/// A rewrite is a second or two, and a process that hangs would have it for good.
+const LOCK_WAIT = 10000
 type Vector = { model: String, v: Float[] }
 resource Vectors = groups<Vector>() aside
 /// A line of the file is of words that no live memory has any more.
@@ -20,7 +24,7 @@ fn read_sidecar(bank: String, memories: Map<String, Memory>): VectorFile throws 
   for line in text.split("\n") {
     if line.trim() == "" { continue }
     count += 1
-    const r = json_in(line).then(j => j.read<VectorLine>()).filter(x => memories.get(x.id).map(m => m.is_live() && m.text == x.text).or(false))
+    const r = line.json().then(j => j.read<VectorLine>()).filter(x => memories.get(x.id).map(m => m.is_live() && m.text == x.text).or(false))
     r ?> { Some(x) => kept.set(x.id, x), None => { outdated = true } }
   }
   return { lines: kept.values(), count, outdated }
@@ -31,12 +35,29 @@ fn vector_line(l: VectorLine): String {
 }
 fn write_sidecar(bank: String, lines: VectorLine[]) throws FileError { folder_of(bank).at(SIDECAR).write_text(lines.map(l => vector_line(l)).join("")) }
 
+enum Alone { Got { l: FileLock? }, Busy }
+/// None on a disk that has no locks: then the turn in this process is all there is.
+fn other_processes_out(bank: String, within: Int = LOCK_WAIT): FileLock? throws MemoryError = folder_of(bank).at(SIDECAR_LOCK).lock(within) ?> {
+  Ok(Some(l)) => Some(l)
+  Ok(None) => throw Storage { why: "another process holds ${SIDECAR_LOCK}" }
+  Err(_) => None
+}
+fn can_take_vectors(bank: String) throws MemoryError {
+  using t = turn("vectors ${bank}") then t.give()
+  using l = other_processes_out(bank) then let_go(l)
+}
+fn let_go(l: FileLock?) { l ?> { Some(x) => { x.release() }, None => {} } }
+
 /// For the start of a bank. A file that can not be read costs new embeddings and no memory.
 fn read_vectors(bank: String, memories: Map<String, Memory>): VectorLine[] throws MemoryError {
   using t = turn("vectors ${bank}") then t.give()
+  // A start does not wait for another process that has the file, and leaves the rewrite for later.
+  const free = other_processes_out(bank, 0) ?> { Ok(l) => Got { l }, Err(_) => Busy }
+  using l = free then (l ?> { Got { l } => let_go(l), Busy => {} })
   const f = read_sidecar(bank, memories) ?> { Ok(x) => x, Err(e) => throw Storage { why: e.message } }
   // Embeddings of the same text again only take room. They go once they are more than the others.
-  if f.outdated || f.count > 2 * f.lines.len() {
+  if f.outdated && free == Busy { Outdated.set(bank, true) }
+  if free != Busy && (f.outdated || f.count > 2 * f.lines.len()) {
     write_sidecar(bank, f.lines) ?> { Ok(_) => {}, Err(e) => { log.warn("vector sidecar compaction failed; it is tried again", { bank, error: e.message }); Outdated.set(bank, true) } }
   }
   return f.lines
@@ -76,6 +97,7 @@ fn sweep_bank(bank: String) {
 /// By the two files and not by what is in the process.
 fn rewrite(bank: String) throws MemoryError {
   using t = turn("vectors ${bank}") then t.give()
+  using l = other_processes_out(bank) then let_go(l)
   if !folder_of(bank).at(SIDECAR).exists() { return }
   const memories = replay(bank, false).memories
   const f = read_sidecar(bank, memories) ?> { Ok(x) => x, Err(e) => throw Storage { why: e.message } }
@@ -85,6 +107,7 @@ fn rewrite(bank: String) throws MemoryError {
 /// False when the memory went, or got another text, while it was embedded.
 fn set_vector(bank: String, id: String, model: String, text: String, v: Float[]): Bool throws MemoryError {
   using t = turn("vectors ${bank}") then t.give()
+  using l = other_processes_out(bank) then let_go(l)
   if !is_text_of(bank, id, text) { return false }
   const line = vector_line({ id, model, text, v: v.map(x => x.round(9)) })
   stored(folder_of(bank).at(SIDECAR).append(line.bytes()) ?> { Ok(_) => None, Err(e) => Some(e.message) })

@@ -1,0 +1,391 @@
+// The runtimes: VMs that somebody kept, with an id that only they have, and one for each namespace and language, which
+// nobody is told of. The daemon refuses two programs at once in one VM, so each runtime does one thing at a time.
+
+type Runtime = { sandbox_id: String, lang: Lang, created_at: Int, functions: String[] }
+resource Runtimes = memory<Runtime>()
+/// The runtime of each namespace, by language: `python app::`.
+resource Namespaces = memory<String>()
+/// Function ids that are taken, also by one that is being published now. Only other programs are asked about on the mesh.
+resource Claims = memory<Bool>()
+
+const MOST_FUNCTIONS = 64
+const OWN = ["run", "teardown", "register_function", "list_runtimes", "inject-guidance", "on-event", "ui-content", "on-config-change"]
+const ABOUT = "Registered at runtime by sandbox-code-runner; the handler runs inside an iii-sandbox microVM."
+const LOST = "the run's VM was reaped or lost mid-run; retry"
+const TORN_DOWN = "this namespace's runtime was torn down while the registration was in flight; register again"
+
+fn start() {
+  read_limits()
+  for f in OWN { Claims.set("sandbox-code-runner::${f}", true) }
+  spawn look_for_daemon()
+  log.info("sandbox-code-runner ready", { idle_ttl_secs: limits().idle_ttl_secs, default_timeout_ms: limits().default_timeout_ms })
+}
+
+fn held(id: String): Runtime throws RunnerError = Runtimes.get(id) ?> { Some(r) => r, None => throw RuntimeNotFound { id } }
+/// Errors that name a runtime, which only who had its id before may read.
+fn names_runtime(code: String): Bool = code == "sandbox-code-runner::expired" || code == "sandbox-code-runner::runtime_not_found"
+
+/// What a VM of a runtime answered. When the VM is gone, so is its runtime, with all that it published.
+fn said(id: String, h: Heard): Json throws RunnerError = h ?> {
+  Said(v) => v
+  Gone => {
+    expire(id)
+    throw Expired { id }
+  }
+  Slow => throw TimedOut
+  Full(why) => throw Capacity { why }
+  Broken(why) => throw EngineFailed { why }
+}
+fn expire(id: String) {
+  const r = forgotten(id) ?> { Some(r) => r, None => return }
+  unpublish(r)
+  log.warn("the VM of a runtime is gone, and so are its functions", { functions: r.functions })
+  on_event(Teardown, Some(id), None, None, None, None, None)
+}
+fn forgotten(id: String): Runtime? {
+  const r = Runtimes.get(id)?
+  Runtimes.delete(id)
+  for k in Namespaces.keys() { if Namespaces.get(k) == Some(id) { Namespaces.delete(k) } }
+  return Some(r)
+}
+fn unpublish(r: Runtime) {
+  for f in r.functions {
+    const gone = withdraw(f)
+    Claims.delete(f)
+  }
+}
+
+/// A new VM with its programs, and the client for iii. Nobody has its id yet, so what fails here stops it.
+fn create(lang: Lang): String throws RunnerError {
+  const made = while_creating(create_vm(lang))?
+  const sandbox_id = made.get("sandbox_id").then(s => s.string()) ?> { Some(s) => s, None => throw EngineFailed { why: "sandbox::create returned no sandbox_id" } }
+  for f in guest_files(lang) {
+    while_creating(write_in(sandbox_id, f.path, f.content)) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        stop_vm(sandbox_id)
+        throw e
+      }
+    }
+  }
+  if lang == Python { install_client(sandbox_id) }
+  const id = "rt-${uuid()}"
+  Runtimes.set(id, Runtime { sandbox_id, lang, created_at: now(), functions: [] })
+  return id
+}
+fn while_creating(h: Heard): Json throws RunnerError = h ?> {
+  Said(v) => v
+  Gone => throw EngineFailed { why: "the sandbox was reaped or lost during creation; retry" }
+  Slow => throw TimedOut
+  Full(why) => throw Capacity { why }
+  Broken(why) => throw EngineFailed { why }
+}
+/// The client for Python has parts for each kind of machine, so it is not among the files. Without it code runs all the same,
+/// and `iii` says what is missing when it is used.
+fn install_client(sandbox_id: String) {
+  const wrong = exec_in(sandbox_id, { cmd: "python3", args: ["-m", "pip", "install", "--quiet", "--disable-pip-version-check", PYTHON_SDK] }, INSTALL_TIME) ?> {
+    Said(v) => if v.get("exit_code") == Some(0) { return } else { text_at(v, "stderr") }
+    Broken(why) => why
+    _ => "the VM did not answer"
+  }
+  log.warn("pip install iii-sdk failed; this Python runtime's `iii` global will error on first use", { error: tail(wrong) })
+}
+/// The last 500 bytes or so, and never half of a character.
+fn tail(s: String): String {
+  let from = max(s.len() - 500, 0)
+  while from < s.len() && s.byte(from) >= 128 && s.byte(from) < 192 { from += 1 }
+  return s.slice(from, s.len())
+}
+/// Runs one of the programs of `guest/`. Who calls has the turn of the runtime.
+fn exec_guest(id: String, r: Runtime, args: String[], stdin: String?, worker: String, timeout_ms: Int): Json throws RunnerError {
+  const command: Json = { cmd: interpreter(r.lang), args, env: { III_WORKER_NAME: worker } }
+  const all = stdin ?> { Some(s) => command.over({ stdin: s }), None => command }
+  const out = said(id, exec_in(r.sandbox_id, all, timeout_ms))?
+  if out.get("timed_out") == Some(true) { throw TimedOut }
+  return out
+}
+
+type Count = Int where it >= 0
+type Ran = {
+  /// Present when this run addresses a runtime that outlives the call: the `runtime_id` you passed in, or — when you passed `keep: true` with no `runtime_id` — the one just minted for the VM this call left running. `None` on the default one-shot path: the VM is already gone by the time this response is sent, so there is nothing to address. Treat a present value as a secret: it is the capability to run into or tear down that runtime.
+  runtime_id: String?,
+  stdout: String,
+  stderr: String,
+  exit_code: Int,
+  success: Bool,
+  duration_ms: Count,
+}
+/// Run code in an isolated microVM with outbound network. One-shot by default: nothing persists and no runtime_id is returned. keep: true keeps the VM and returns its runtime_id to reuse until sandbox-code-runner::teardown or the idle TTL reaps it. A failing script is a response, not an error.
+export fn run(
+  /// Source run as a file by a fresh interpreter process; variables do not survive between runs. A global `iii` (iii-sdk client) is in scope.
+  code: String,
+  /// Run in this existing runtime (from a keep: true run), sharing its filesystem; it is not stopped afterwards. Omit to run one-shot.
+  runtime_id: String?,
+  /// Required when `runtime_id` is omitted; on an existing runtime omit it or pass the runtime's own language.
+  lang: Lang?,
+  /// When `runtime_id` is omitted: `true` leaves the VM running and returns its `runtime_id`; `false` destroys it after the run.
+  keep: Bool = false,
+  /// Wall-clock budget in milliseconds, clamped to the configured maximum.
+  timeout_ms: Count?,
+  ..
+): Ran throws RunnerError execution { unobservable } {
+  if code == "" { throw InvalidRequest { why: "code must not be empty" } }
+  if code.len() > MOST_SOURCE { throw InvalidRequest { why: "code is ${code.len()} bytes; the limit is ${MOST_SOURCE}" } }
+  const time = time_for(timeout_ms.map(t => int(t)))
+  runtime_id ?> {
+    Some(id) => {
+      const r = held(id)?
+      if lang.or(r.lang) != r.lang { throw InvalidRequest { why: "this runtime runs ${title_of(r.lang)}; omit `lang` or pass the matching one — languages cannot be mixed in one runtime" } }
+      const ran = run_into(id, r, code, time)?
+      on_event(RunSettled, Some(id), Some(r.lang), None, None, None, None)
+      return Ran { ..ran, runtime_id: Some(id) }
+    }
+    None => {}
+  }
+  const own = lang ?> { Some(l) => l, None => throw InvalidRequest { why: "`lang` is required when there is no `runtime_id`: \"node\" or \"python\"" } }
+  return run_in_new(own, code, keep, time)?
+}
+/// Only a run that went well, and was to be kept, leaves its VM: nobody has the id of another one.
+fn run_in_new(lang: Lang, code: String, keep: Bool, time: Int): Ran throws RunnerError {
+  const id = create(lang)?
+  const r = held(id)?
+  const ran = run_into(id, r, code, time) ?> {
+    Ok(ran) => ran
+    Err(e) => {
+      const gone = destroy(id)
+      if names_runtime(e.code) { throw EngineFailed { why: LOST } }
+      throw e
+    }
+  }
+  if keep {
+    on_event(RuntimeCreated, Some(id), Some(lang), Some(r.sandbox_id), None, None, None)
+  } else {
+    const gone = destroy(id)
+  }
+  const shown = if keep { Some(id) } else { None }
+  on_event(RunSettled, shown, Some(lang), None, None, None, None)
+  return Ran { ..ran, runtime_id: shown }
+}
+fn run_into(id: String, r: Runtime, code: String, time: Int): Ran throws RunnerError {
+  using t = turn(id) then t.give()
+  const file = "/tmp/sandbox-code-runner/run-${uuid()}.${ending(r.lang)}"
+  const written = said(id, write_in(r.sandbox_id, file, code))?
+  const out = exec_guest(id, r, [wrapper(r.lang), file], None, "sandbox-code-runner:run", time)?
+  return {
+    runtime_id: None,
+    stdout: text_at(out, "stdout"),
+    stderr: text_at(out, "stderr"),
+    exit_code: out.get("exit_code").then(c => c.int()).or(-1),
+    success: out.get("success") == Some(true),
+    duration_ms: Count(max(out.get("duration_ms").then(d => d.int()).or(0), 0)),
+  }
+}
+
+/// The functions that went with it, or None when somebody else took it away before. Nobody finds it any more from now on, and
+/// what runs in it comes to its end first.
+fn destroy(id: String): String[]? {
+  const r = forgotten(id)?
+  const t = turn(id)
+  unpublish(r)
+  stop_vm(r.sandbox_id)
+  t.give()
+  return Some(r.functions)
+}
+
+/// Publish a bus function whose handler runs in a microVM; no runtime_id needed. source must define handler(payload) in lang; each call runs it and returns its JSON result. The namespace (function_id before `::`) shares one runtime per lang; its functions stop resolving once torn down or idle-reaped.
+export fn register_function(
+  /// Bus id, e.g. `my-app::greet`; the segment before the first `::` is the namespace, which holds one persistent runtime per lang.
+  function_id: String,
+  /// Source that defines `handler(payload)` in `lang`: `export function handler(payload) {…}` (node) or `def handler(payload): …` (python).
+  source: String,
+  /// What `engine::functions::info` shows a caller — write one.
+  description: String?,
+  /// Language of the namespace runtime this handler runs in.
+  lang: Lang,
+  ..
+): { function_id: String, registered: Bool } throws RunnerError {
+  if source == "" { throw InvalidRequest { why: "source must not be empty; it must define handler(payload)" } }
+  if source.len() > MOST_SOURCE { throw InvalidRequest { why: "source is ${source.len()} bytes; the limit is ${MOST_SOURCE}" } }
+  if function_id.len() > MOST_ID { throw InvalidRequest { why: "function id is longer than ${MOST_ID} bytes" } }
+  if description.or("").len() > MOST_ABOUT { throw InvalidRequest { why: "description is longer than ${MOST_ABOUT} bytes" } }
+  const namespace = namespace_of(function_id)?
+  check_free(function_id)?
+  can_publish()?
+  const runtime = runtime_for(namespace, lang)?
+  reserve(function_id, runtime)?
+  publish(function_id, runtime, source, description.or(ABOUT)) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      Claims.delete(function_id)
+      if names_runtime(e.code) { throw EngineFailed { why: TORN_DOWN } }
+      throw e
+    }
+  }
+  on_event(FunctionRegistered, Some(runtime), Some(lang), None, Some(function_id), None, None)
+  return { function_id, registered: true }
+}
+/// A function of a worker written in iii says which arguments it has, and refuses others. What is published here has to take
+/// whatever its `handler` takes, so until there is a way to say that, nothing is published, and no VM starts for it.
+fn can_publish() throws RunnerError { throw EngineFailed { why: "this worker can not publish functions yet; the one in Rust can" } }
+
+fn check_free(id: String) throws RunnerError { if Claims.get(id) != None { throw InvalidRequest { why: "function id ${id} is already registered on the bus" } } }
+/// Two who ask for one id at the same time: nothing waits between the look and the claim, so one of them gets it.
+fn reserve(id: String, runtime: String) throws RunnerError {
+  check_free(id)?
+  const has = Runtimes.get(runtime) ?> { Some(r) => r.functions.len(), None => throw EngineFailed { why: TORN_DOWN } }
+  if has >= MOST_FUNCTIONS { throw InvalidRequest { why: "this runtime already holds ${MOST_FUNCTIONS} functions" } }
+  Claims.set(id, true)
+}
+/// Two first functions of a namespace share one VM.
+fn runtime_for(namespace: String, lang: Lang): String throws RunnerError {
+  const key = "${name_of(lang)} ${namespace}"
+  using t = turn("namespace ${key}") then t.give()
+  const there = Namespaces.get(key)
+  there ?> { Some(id) => return id, None => {} }
+  const id = create(lang)?
+  Namespaces.set(key, id)
+  on_event(RuntimeCreated, Some(id), Some(lang), Runtimes.get(id).map(r => r.sandbox_id), None, None, None)
+  return id
+}
+fn publish(function_id: String, id: String, source: String, about: String) throws RunnerError {
+  check_mesh(function_id)?
+  using t = turn(id) then t.give()
+  const r = held(id)?
+  const path = "${ROOT}/fns/${uuid()}.${ending(r.lang)}"
+  const written = said(id, write_in(r.sandbox_id, path, source))?
+  // Somebody can have taken the runtime away meanwhile.
+  const still = held(id)?
+  Runtimes.set(id, Runtime { ..still, functions: still.functions.concat([function_id]) })
+  offer(invoke, function_id, given: { runtime: id, function_id, path }, about)
+}
+/// Whether another program on the mesh has this id. When nobody can say, it is not published.
+fn check_mesh(id: String) throws RunnerError {
+  call("engine::functions::info", { function_id: id }) with { timeout: 5000 } ?> {
+    Ok(_) => throw InvalidRequest { why: "function id ${id} is already registered on the bus" }
+    Err(e) => if is_free("${e.code}: ${e.message}", id) { return } else { throw EngineFailed { why: "could not verify that ${id} is free: remote error (${e.code}): ${e.message}" } }
+  }
+}
+/// What everybody calls who calls a function that was published. They never had the id of its runtime, and are not told it.
+fn invoke(runtime: String, function_id: String, path: String, payload: Json): Json throws RunnerError {
+  return answer_of(runtime, function_id, path, payload) ?> { Ok(v) => v, Err(e) => if names_runtime(e.code) { throw Unbacked } else { throw e } }
+}
+fn answer_of(id: String, function_id: String, path: String, payload: Json): Json throws RunnerError {
+  const r = held(id)?
+  using t = turn(id) then t.give()
+  // The mark comes over the input and is read before the handler is there, so that what it prints is not taken for its result.
+  const mark = uuid()
+  const envelope: Json = { sentinel: mark, payload }
+  const out = exec_guest(id, r, [invoker(r.lang), path], Some("${envelope}".bytes().base64()), "sandbox-code-runner:${function_id}", limits().default_timeout_ms)?
+  const f = framed(text_at(out, "stdout"), mark)
+  if f.logs != "" { log.debug("handler prints", { function_id, logs: f.logs }) }
+  return result_of(f.result, out.get("exit_code") == Some(0), text_at(out, "stderr"))?
+}
+fn result_of(line: String?, well: Bool, stderr: String): Json throws RunnerError {
+  const raw = line ?> { Some(l) => l, None => throw HandlerError { why: "the runner produced no result (interpreter crash?); stderr: ${tail(stderr)}" } }
+  const v = json_in(raw)
+  if !well { throw HandlerError { why: v.then(v => v.get("error")).then(e => e.string()).or(raw) } }
+  return v ?> { Some(v) => v, None => throw HandlerError { why: "handler result is not valid JSON — return only JSON-serializable values" } }
+}
+
+/// One live runtime, exactly as this worker tracks it.
+type RuntimeSummary = {
+  /// Treat as a secret: it is the capability to run into or tear down this runtime (`sandbox-code-runner::run` / `teardown`).
+  runtime_id: String,
+  lang: Lang,
+  /// The backing iii-sandbox VM's id.
+  sandbox_id: String,
+  /// Wall-clock creation time, epoch milliseconds.
+  created_at_ms: Count,
+  /// Bus function ids registered onto this runtime, in registration order. Always empty for a kept-run runtime — nothing is ever registered onto one.
+  registered_functions: String[],
+  /// `true` when the backing VM no longer appears in `sandbox::list` — the daemon's idle reaper (or an out-of-band stop) took it and this worker has not yet observed the loss through a failed use. Absent when the reconciliation read itself failed, so absence means "unknown", never "alive".
+  vm_gone: Bool?,
+}
+type RuntimeList = {
+  /// Every live runtime — kept-run and namespace runtimes alike — newest first. One-shot run VMs never appear: they are destroyed before their run's response is sent.
+  runtimes: RuntimeSummary[],
+}
+/// List every runtime this worker holds (kept runs and register_function namespaces), newest first, with runtime_id, lang, sandbox_id, created_at_ms and registered function ids. One-shot runs never appear.
+export fn list_runtimes(): RuntimeList {
+  const ids = Runtimes.keys()
+  const all = ids.map(id => Runtimes.get(id)).compact()
+  const alive = call("sandbox::list", {}) with { timeout: FILE_TIME, namespace: "default" } ?> { Ok(v) => living(v), Err(_) => None }
+  const rows = ids.zip(all).map(p => RuntimeSummary {
+    runtime_id: p.left,
+    lang: p.right.lang,
+    sandbox_id: p.right.sandbox_id,
+    created_at_ms: Count(p.right.created_at),
+    registered_functions: p.right.functions,
+    vm_gone: alive.map(a => !a.contains(p.right.sandbox_id)),
+  })
+  return { runtimes: rows.sorted_by(r => r.runtime_id).sorted_by(r => -int(r.created_at_ms)) }
+}
+fn living(v: Json): String[]? = v.get("sandboxes")? ?> {
+  List(all) => Some(all.filter(s => s.get("stopped") != Some(true)).map(s => text_at(s, "sandbox_id")))
+  _ => None
+}
+
+type Gone_ = {
+  /// Set when this teardown was addressed by `runtime_id` (never present alongside `namespace`).
+  runtime_id: String?,
+  /// Set when this teardown was addressed by `namespace` — echoes the namespace, since more than one runtime (one per language) can back it and there is no single `runtime_id` to report.
+  namespace: String?,
+  torn_down: Bool,
+  /// Bus function ids this teardown unregistered, across every runtime it destroyed.
+  unregistered: String[],
+}
+/// Destroy a runtime: unregister its bus functions, stop its microVM(s) and free the slot. Pass exactly one of runtime_id (from a keep: true run) or namespace (a register_function namespace, e.g. "app" for app::greet).
+export fn teardown(runtime_id: String?, namespace: String?, ..): Gone_ throws RunnerError execution { unobservable } {
+  if runtime_id != None && namespace != None { throw InvalidRequest { why: "pass exactly one of runtime_id or namespace, not both: runtime_id tears down a single kept-run runtime (from sandbox-code-runner::run keep=true), namespace tears down every runtime backing a register_function namespace" } }
+  runtime_id ?> {
+    Some(id) => {
+      const gone = destroy(id) ?> { Some(all) => all, None => throw RuntimeNotFound { id } }
+      on_event(Teardown, Some(id), None, None, None, None, None)
+      return { runtime_id: Some(id), namespace: None, torn_down: true, unregistered: gone }
+    }
+    None => {}
+  }
+  const asked = namespace ?> { Some(n) => n, None => throw InvalidRequest { why: "pass exactly one of runtime_id (a kept run's runtime) or namespace (a register_function namespace, e.g. \"app\" for ids like app::greet)" } }
+  const ns = checked_namespace(asked)?
+  const backing = ["node", "python"].map(l => Namespaces.get("${l} ${ns}")).compact()
+  if backing.is_empty() { throw NamespaceNotFound { namespace: ns } }
+  let gone: String[] = []
+  for id in backing {
+    destroy(id) ?> {
+      Some(all) => {
+        gone = gone.concat(all)
+        on_event(Teardown, Some(id), None, None, None, None, None)
+      }
+      None => {}
+    }
+  }
+  return { runtime_id: None, namespace: Some(ns), torn_down: true, unregistered: gone }
+}
+
+test "what a function gave back" {
+  expect result_of(Some("{\"a\":1}"), true, "")? == { a: 1 }
+  expect result_of(Some("undefined"), true, "") throws HandlerError
+  expect result_of(Some("{\"error\":\"boom\"}"), false, "") throws HandlerError
+  expect result_of(None, false, "Killed") throws HandlerError
+}
+test "only one gets an id, and nobody one of this worker" {
+  Runtimes.set("rt-1", Runtime { sandbox_id: "sb-1", lang: Node, created_at: 0, functions: [] })
+  reserve("app::x", "rt-1")
+  expect reserve("app::x", "rt-1") throws InvalidRequest
+  Claims.set("sandbox-code-runner::run", true)
+  expect register_function("sandbox-code-runner::run", "x", None, Node) throws InvalidRequest
+}
+test "a VM that is gone takes its runtime along" {
+  Runtimes.set("rt-1", Runtime { sandbox_id: "sb-1", lang: Node, created_at: 0, functions: [] })
+  Namespaces.set("node app::", "rt-1")
+  expect said("rt-1", Gone) throws Expired
+  expect Runtimes.len() == 0 && Namespaces.len() == 0
+  expect teardown(None, Some("app")) throws NamespaceNotFound
+}
+test "requests that say nothing that can be done" {
+  expect run("", None, Some(Node)) throws InvalidRequest
+  expect run("x") throws InvalidRequest
+  expect run("x", Some("rt-9")) throws RuntimeNotFound
+  expect teardown(None, None) throws InvalidRequest
+  expect teardown(Some("a"), Some("b")) throws InvalidRequest
+}

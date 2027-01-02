@@ -1,0 +1,36 @@
+// Which ids a function may have that somebody publishes here.
+
+const MOST_SOURCE = 1048576
+const MOST_ID = 256
+const MOST_ABOUT = 4096
+
+fn quoted(s: String): String {
+  const j: Json = s
+  return "${j}"
+}
+/// The namespace of `app::greet`, as `app::`. It is the name of a worker on the mesh, and held to what such a name may be.
+fn namespace_of(id: String): String throws RunnerError {
+  const p = id.split_once("::") ?> { Some(p) => p, None => throw InvalidRequest { why: "function id ${quoted(id)} must look like \"app::name\"" } }
+  if p.after == "" { throw InvalidRequest { why: "function id ${quoted(id)} has nothing after its namespace" } }
+  return checked_namespace(p.before)?
+}
+/// `app` and `app::` are the same.
+fn checked_namespace(given: String): String throws RunnerError {
+  const name = if given.ends_with("::") { given.slice(0, given.len() - 2) } else { given }
+  wrong_with(name) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  return "${name}::"
+}
+fn wrong_with(name: String): String? {
+  if name == "" { return Some("name must not be empty") }
+  if name.len() > 64 { return Some("name ${quoted(name)} is longer than 64 bytes") }
+  if name.contains("::") { return Some("name ${quoted(name)} must not contain \"::\"") }
+  if name.contains("..") { return Some("name ${quoted(name)} must not contain \"..\"") }
+  if name.starts_with(".") { return Some("name ${quoted(name)} must not start with '.'") }
+  const bad = name.find_match("[^a-z0-9._-]")?
+  return Some("name ${quoted(name)} contains '${bad.text}'; allowed: lowercase letters, digits, '.', '_', '-'")
+}
+
+test "a namespace is one worker name" {
+  expect namespace_of("app::v2::save")? == "app::" && checked_namespace("app")? == "app::" && checked_namespace("app::")? == "app::"
+  for id in ["greet", "app::", "::x", "My::x", "a b::x", ".a::x", "a..b::x", "${"a".repeat(65)}::x"] { expect namespace_of(id) throws InvalidRequest }
+}

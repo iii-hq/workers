@@ -1,0 +1,39 @@
+/// Translated AgentEvent frames of one devin session. Args: { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral (not stored, not replayed); order by (epoch, seq).
+export event on_agent_event as "on-agent-event"(
+  session_id: String,
+  /// `<session_id>-<epoch>-<seq:08>`: dedup key.
+  event_id: String,
+  /// Contiguous per (feed, session, epoch), from 0.
+  seq: Int,
+  /// Per-process uuid; a restart starts a new epoch.
+  epoch: String,
+  /// The producing worker.
+  source: String,
+  /// The frame, unchanged.
+  event: Json,
+) for (
+  /// The iii session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("devin::on-agent-event", id) }
+leaves (id, asked) => { let_go("devin::on-agent-event", id) }
+
+/// Raw Devin CLI stdout lines ({ type: stdout, line }, verbatim) of one devin session. Args: { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral (not stored, not replayed); order by (epoch, seq).
+export event on_raw_event as "on-raw-event"(
+  session_id: String,
+  /// `<session_id>-<epoch>-<seq:08>`: dedup key.
+  event_id: String,
+  /// Contiguous per (feed, session, epoch), from 0.
+  seq: Int,
+  /// Per-process uuid; a restart starts a new epoch.
+  epoch: String,
+  /// The producing worker.
+  source: String,
+  /// The frame, unchanged.
+  event: Json,
+) for (
+  /// The iii session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("devin::on-raw-event", id) }
+leaves (id, asked) => { let_go("devin::on-raw-event", id) }

@@ -418,22 +418,25 @@ test "a person saves, edits and forgets" {
   expect update_it(UpdateAsked { ..ask_update(a.memory.id), again: true }).is_live()
   expect journal_since(folder_of("main"), 0).map(l => l.kind) == [Learnt, Said, Changed, Forgotten, Back]
 }
+enum FromTurn { SavedIt { r: SaveResponse }, Not { why: String } }
+/// All errors of this worker have one code on the mesh, and say which one it is in their text.
+fn save_from(turn_id: String, text: String, bank: String? = None): FromTurn = save(bank, text, [], [], false, None) with { baggage: { "iii.session.id": "s", "iii.message.id": turn_id } } ?> { Ok(r) => SavedIt { r }, Err(e) => Not { why: e.message.before(":") } }
+fn update_from(turn_id: String, u: UpdateAsked): String =
+  update(u.bank, u.id, u.text, u.entities, u.tags, u.pinned, u.again, u.week, u.expected, u.reason) with { baggage: { "iii.session.id": "s", "iii.message.id": turn_id } } ?> { Ok(r) => r.memory.text, Err(e) => e.message.before(":") }
 test "what a turn may not do" {
   InUse.set("", { ..config, embeddings_enabled: false, max_memories_per_turn: 1 })
   const mine = save_text("the user lives in Lisbon").memory
-  Baggage.set("iii.session.id", "s")
-  Baggage.set("iii.message.id", "t")
   SessionCapture.set("s", Save)
   remember_turn("t", Some(named_scope("main")))
-  const note = save_text("the build needs node 22")
+  const note = save_from("t", "the build needs node 22") ?> { SavedIt { r } => r, Not { why } => { expect why == ""; return } }
   expect note.created && note.memory.is_agent_note() && note.memory.entities == []
-  expect save_text("another note here") throws Forbidden
-  expect !save_text("the user lives in Lisbon").created
-  expect update_it(UpdateAsked { ..ask_update(mine.id), text: Some("the user lives in Porto") }) throws Forbidden
-  expect update_it(UpdateAsked { ..ask_update(note.memory.id), pinned: Some(true) }) throws Forbidden
-  expect update_it(UpdateAsked { ..ask_update(note.memory.id), entities: Some(["User"]) }) throws Forbidden
-  expect update_it(UpdateAsked { ..ask_update(note.memory.id), text: Some("the build needs node 24") }).confidence == Stated
-  expect save_in({ bank: Some("other"), text: "abc", entities: [], tags: [], pinned: false, session_id: None }, false) throws Forbidden
+  expect save_from("t", "another note here") == Not { why: "forbidden" }
+  expect save_from("t", "the user lives in Lisbon") ?> { SavedIt { r } => !r.created, _ => false }
+  expect update_from("t", UpdateAsked { ..ask_update(mine.id), text: Some("the user lives in Porto") }) == "forbidden"
+  expect update_from("t", UpdateAsked { ..ask_update(note.memory.id), pinned: Some(true) }) == "forbidden"
+  expect update_from("t", UpdateAsked { ..ask_update(note.memory.id), entities: Some(["User"]) }) == "forbidden"
+  expect update_from("t", UpdateAsked { ..ask_update(note.memory.id), text: Some("the build needs node 24") }) == "the build needs node 24"
+  expect save_from("t", "abc", Some("other")) == Not { why: "forbidden" }
   SessionCapture.set("s", Scripted)
-  expect save_text("abcdef") throws Forbidden
+  expect save_from("t", "abcdef") == Not { why: "forbidden" }
 }

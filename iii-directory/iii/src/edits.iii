@@ -1,0 +1,133 @@
+// Writing skills: `directory::skills::update`, `create` and `delete`. What is accepted here can be read again, and nothing
+// is written that the readers would hide.
+
+const SKILL_WRITE_NEXT = [Next { id: "directory::skills::list", why: "browse skill ids" }, Next { id: "directory::skills::download", why: "materialize a missing bundle first" }, Next { id: "directory::skills::create", why: "author a new skill" }]
+const SKILL_TAKEN_NEXT = [Next { id: "directory::skills::update", why: "edit the existing skill" }, Next { id: "directory::skills::list", why: "browse skill ids" }]
+
+type SkillWritten = {
+  /// The skill's id (normalized form of the input id).
+  id: String,
+  /// Title resolved from the new content (frontmatter `title:`, then `name:`, then body H1, then the id) — what `list` rows will show.
+  title: String,
+  /// Frontmatter `type:` of the content, `null` when absent.
+  type: String?,
+  /// Frontmatter `function_id:` of the content, `null` when absent.
+  function_id: String?,
+  /// Bytes written.
+  bytes: Int,
+  /// File mtime after the write, RFC 3339.
+  modified_at: String,
+}
+fn write_skill(id: String, f: File, content: String): SkillWritten throws DirectoryError {
+  put(f, content)
+  const p = split_front(content)
+  const front = skill_front(p)
+  return SkillWritten { id, title: title_of(front, p.body, id), type: filled(front.type_), function_id: filled(front.function_id), bytes: content.len(), modified_at: changed_at(f) }
+}
+fn tell_skill(op: String, id: String) { skills_changed(op, name: Some(id), id: Some(id), namespace: Some(top_of(id))) }
+
+/// The skill that may be changed: one that the readers see, and that belongs to no other program.
+fn own_skill(id: String): Skill throws DirectoryError {
+  const all = visible_skills()
+  const s = find_skill(all, id) ?> { Some(s) => s, None => throw not_found("D110", "skill", id, closest(all.map(s => s.id), id), SKILL_WRITE_NEXT) }
+  foreign_roots().find(r => is_in(s.file, r)) ?> {
+    Some(r) => throw invalid("D116", "skill ${quoted(s.id)} is system-installed under an agents skills root (${r.path}) and read-only; edit it with its owning tool, or copy it into skills_folder on disk to fork it.", [])
+    None => {}
+  }
+  return s
+}
+
+/// Overwrite one existing skill with full-file markdown (pass back the `raw` from directory::skills::get { raw: true }, edited). Never creates files; refuses read-only system-installed skills.
+export fn skills_update as "skills::update"(
+  /// Skill id to overwrite (same forms directory::skills::get accepts); the file must already exist.
+  id: String,
+  /// FULL new file content, frontmatter block included — the string `directory::skills::get { raw: true }` returns, edited.
+  content: String,
+  ..
+): SkillWritten throws DirectoryError metadata { tool: { label: "Update skill" } } {
+  const wanted = id_from(id)
+  check_text(content)
+  const done = write_skill(wanted, own_skill(wanted).file, content)
+  tell_skill("update", wanted)
+  return done
+}
+
+/// Create a new skill at <skills_folder>/<id>.md from full-file markdown (frontmatter optional, non-empty body). Rejects ids or paths that already exist, including system-installed skills. Use directory::skills::update to edit existing skills.
+export fn skills_create as "skills::create"(
+  /// New skill id, used as the file path under skills_folder (`/`-separated segments of `[a-z0-9_-]`), not already taken.
+  id: String,
+  /// Full file content, frontmatter optional; only the size cap and a non-empty body are enforced.
+  content: String,
+  ..
+): SkillWritten throws DirectoryError metadata { tool: { label: "Create skill" } } {
+  const wanted = id_from(id)
+  check_place(wanted)
+  if find_skill(visible_skills(), wanted) != None { throw invalid("D114", "skill ${quoted(wanted)} already exists.", SKILL_TAKEN_NEXT) }
+  const f = skills_root().at("${wanted}.md")
+  if f.exists() { throw invalid("D114", "a file already exists at ${f.path} (currently skipped by the scanner); edit or remove it on disk.", SKILL_TAKEN_NEXT) }
+  check_text(content)
+  const done = write_skill(wanted, f, content)
+  tell_skill("create", wanted)
+  return done
+}
+/// Refuses an id whose file no reader would show as a skill.
+fn check_place(id: String) throws DirectoryError {
+  class_of("${id}.md") ?> {
+    Some(Skill) => {}
+    None => throw invalid("D115", "id ${quoted(id)} contains the reserved `prompts` path segment; rename that segment before creating the skill.", [])
+    Some(SystemPrompt) => throw invalid("D115", "id ${quoted(id)} contains a `system-prompts` path segment, which the scanner classifies as a prompt — the created file would be invisible to directory::skills::list. Use directory::system-prompts::create for prompt files.", [])
+    Some(Agent) => throw invalid("D115", "id ${quoted(id)} contains an `agents` path segment, which the scanner classifies as an agent — the created file would be invisible to directory::skills::list. Use directory::agents::create for agent profiles.", [])
+  }
+  const top = top_of(id)
+  let foreign: String[] = []
+  for r in foreign_roots() {
+    const names = foreign_skills(r).map(s => top_of(s.id))
+    if id.contains("/") && names.contains(top) { throw invalid("D115", "namespace ${quoted(top)} is reserved by a system-installed skill under an agents skills root (${r.path}); edit it with its owning tool, or copy it into skills_folder on disk to fork it.", []) }
+    foreign = foreign.concat(names)
+  }
+  if !config.filter_unregistered { return }
+  const workers = known_workers() ?> { Some(w) => w, None => { return } }
+  if !belongs(id, workers, foreign, kit_names()) { throw invalid("D115", "id ${quoted(id)} would be hidden by filter_unregistered: its top namespace segment ${quoted(top)} is not an installed worker. Use a single-segment id, install the worker first, or set filter_unregistered: false.", []) }
+}
+
+/// Delete one existing skill's markdown file by id (same id forms as directory::skills::get); refuses read-only system-installed skills.
+export fn skills_delete as "skills::delete"(
+  /// Existing skill id — the same forms `directory::skills::get` accepts (bare id, `<id>.md`, `SKILL(S).md`, `iii://<id>`).
+  id: String,
+  ..
+): {
+  /// Id of the skill whose file was removed — the RESOLVED on-disk id (e.g. `ns/index` for input `ns`), not the input form.
+  id: String,
+} throws DirectoryError metadata { tool: { label: "Delete skill" } } {
+  const s = own_skill(id_from(id))
+  take_away(s.file)
+  remove_empty(s.file.folder())
+  tell_skill("delete", s.id)
+  return { id: s.id }
+}
+/// An empty folder would go on standing in front of one with its name, so it goes, and those that it was in.
+fn remove_empty(folder: File) {
+  const roots = [skills_root(), local_root()]
+  let f = folder
+  while !roots.any(r => r.path == f.path) && roots.any(r => is_in(f, r)) {
+    const empty = f.list() ?> { Ok(all) => all.is_empty(), Err(_) => false }
+    if !empty { return }
+    f.remove() ?> { Ok(_) => {}, Err(_) => { return } }
+    f = f.folder()
+  }
+}
+
+test "a skill from its making to its end" {
+  const said = skills_create(id: "iii://notes/today.md", content: "---\ntype: how-to\n---\n# Today\n\nDo it.")
+  expect said.id == "notes/today" && said.title == "Today" && said.type == Some("how-to")
+  expect skills_create(id: "notes/today", content: "x") throws Refused
+  expect skills_create(id: "a/prompts/b", content: "x") throws Refused
+  expect skills_create(id: "a/b", content: "---\ntitle: x\n---\n\n") throws Refused
+  expect skills_get(id: "notes/today").body == "# Today\n\nDo it."
+  expect skills_update(id: "notes/today", content: "# New").title == "New"
+  expect skills_list(search: Some("NEW")).skills.map(s => s.id) == ["notes/today"]
+  expect skills_list(type: Some("how-to")).skills.is_empty()
+  expect skills_delete(id: "notes/today").id == "notes/today"
+  expect !Skills.at("notes").exists() && Skills.exists()
+  expect skills_update(id: "notes/today", content: "x") throws Refused
+}

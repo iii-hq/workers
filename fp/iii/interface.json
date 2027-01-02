@@ -1827,6 +1827,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "fp:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "fp:Iii_config",
           "place": {

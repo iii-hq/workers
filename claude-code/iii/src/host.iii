@@ -1,0 +1,46 @@
+// Programs and files on the machine where Claude Code runs. All of it goes through the `shell` functions of the `ide` worker,
+// so the program, its folder and its login are on one machine, whichever this worker is on.
+
+const EXEC_MS = 300000
+type Ran = { stdout: String, stderr: String, exit_code: Int }
+
+/// A program with its arguments as they are, with no shell in between. Without `args` the command is split into words.
+fn exec(command: String, args: String[]?, cwd: String, env: Map<String, String>, within: Int): Ran throws Trouble {
+  let input: Json = { command, timeout_ms: within }
+  if args != None { input = input.and("args", args) }
+  if cwd != "" { input = input.and("cwd", cwd) }
+  if !env.is_empty() { input = input.and("env", env) }
+  const v = ask("shell::exec", input, within + 30000)
+  // No exit code: it was killed at its limit of time or by a signal, and that is never a success.
+  return { stdout: words(v, "stdout").or(""), stderr: words(v, "stderr").or(""), exit_code: v.get("exit_code").then(c => c.int()).or(-1) }
+}
+/// The same, where a call that fails is a program that failed.
+fn run_in(program: String, args: String[], cwd: String): Ran = exec(program, args, cwd, map(), EXEC_MS) ?> {
+  Ok(r) => r
+  Err(e) => { stdout: "", stderr: e.message, exit_code: 127 }
+}
+/// What a command prints, and nothing when it fails.
+fn probe(command: String): String = exec(command, None, "", map(), 15000) ?> {
+  Ok(r) => if r.exit_code == 0 { r.stdout.trim() } else { "" }
+  Err(e) => { log.warn("probe failed (${command}): ${e.message}"); "" }
+}
+/// One word for the shell, whatever is in it.
+fn quoted(value: String): String = "'${value.replace("'", "'\\''")}'"
+fn write_file(folder: String, path: String, content: String): Unit throws Trouble {
+  ask("shell::fs::mkdir", { path: folder, parents: true }, 30000)
+  ask("shell::fs::write", { path, content, parents: true }, 60000)
+}
+fn is_file(path: String): Bool = exec("test -f ${quoted(path)}", None, "", map(), 15000) ?> { Ok(r) => r.exit_code == 0, Err(_) => false }
+/// The last lines that a program said, for who reads why it failed.
+fn last_words(r: Ran): String {
+  const text = if r.stderr != "" { r.stderr } else { r.stdout }
+  const lines = text.trim().split("\n")
+  const tail = lines.skip(max(lines.len() - 3, 0)).join(" ")
+  return if tail == "" { "exit ${r.exit_code}" } else { tail }
+}
+
+test "one word for the shell" { expect quoted("a'b c") == "'a'\\''b c'" }
+test "the last lines" {
+  expect last_words({ stdout: "x", stderr: "1\n2\n3\n4\n", exit_code: 1 }) == "2 3 4"
+  expect last_words({ stdout: "", stderr: "", exit_code: 3 }) == "exit 3"
+}

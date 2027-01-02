@@ -1,0 +1,223 @@
+// Kits in the public registry: `directory::registry::kits::list` and `info`. Neither needs a project or a plan.
+
+type Author = { handle: String, name: String?, verified: Bool }
+type KitCounts = { agents: Int, skills: Int, workers: Int }
+type KitSummary = { id: String, author: Author, name: String, description: String?, tags: String[], version: String, counts: KitCounts, published_at: String?, total_downloads: Int? }
+type KitPage = { kits: KitSummary[], pagination: Pagination }
+type Deprecation = { message: String?, replaced_by: String? }
+/// Parsed frontmatter of `agents/<id>.md`.
+type KitAgent = {
+  id: String, path: String, sha256: String, size_bytes: Int?, name: String?, description: String?, logo: String?, icon: String?, color: String?,
+  model: String?, reasoning_effort: String?, extends: String?, hidden: Bool?, skills: String[], functions: String[],
+}
+type KitSkill = { id: String, path: String, sha256: String, size_bytes: Int?, title: String?, description: String?, type: String?, used_by: String[] }
+type KitWorker = { name: String, range: String, resolved: String?, type: String?, description: String? }
+type KitDetail = {
+  id: String, author: Author, name: String, description: String?, tags: String[], version: String, repo: String?, license: String?, notes: String?,
+  published_at: String?, release_tags: Map<String, String>, counts: KitCounts, deprecation: Deprecation?, experimental: Bool?,
+  workers: KitWorker[], agents: KitAgent[], skills: KitSkill[], total_downloads: Int?,
+}
+type KitVersion = { version: String, published_at: String?, license: String?, tags: String[] }
+type KitVersions = { release_tags: Map<String, String>, versions: KitVersion[] }
+
+/// Each object of a list with these values where it has none. What is no list stays, and then does not fit.
+fn each_filled(v: Json, key: String, base: Json): Json {
+  const all = v.get(key) ?> { Some(List(l)) => l, _ => { return v } }
+  const one: Map<String, Json> = with_field(key, all.map(x => filled_up(x, base)))
+  const more: Json = one
+  return more.over(v)
+}
+fn with_field(key: String, value: Json): Map<String, Json> {
+  let m: Map<String, Json> = map()
+  m.set(key, value)
+  return m
+}
+fn head_filled(v: Json): Json {
+  const named: Json = { author: filled_up(v.get("author").or({}), { handle: "", verified: false }), counts: filled_up(v.get("counts").or({}), { agents: 0, skills: 0, workers: 0 }) }
+  return named.over(v)
+}
+/// A field that the registry stops sending makes a preview poorer, and nothing else.
+fn kit_detail(v: Json): KitDetail? {
+  let d = filled_up(head_filled(v), { id: "", name: "", tags: [], version: "", release_tags: {}, workers: [], agents: [], skills: [] })
+  d = each_filled(d, "workers", { name: "", range: "" })
+  d = each_filled(d, "agents", { id: "", path: "", sha256: "", skills: [], functions: [] })
+  d = each_filled(d, "skills", { id: "", path: "", sha256: "", used_by: [] })
+  return d.read()
+}
+fn kit_versions(v: Json): KitVersions? = each_filled(filled_up(v, { release_tags: {}, versions: [] }), "versions", { version: "", tags: [] }).read()
+fn kit_page(v: Json): KitPage? {
+  const kits = v.get("kits") ?> { Some(List(all)) => all.map(k => filled_up(head_filled(k), { tags: [] })), _ => { return None } }
+  // A page names its author and its counts, as it names its id.
+  if !v.get("kits").or(null).items().all(k => k.get("author") != None && k.get("counts") != None) { return None }
+  const whole: Json = { kits, pagination: filled_up(v.get("pagination")?, { has_more: false, page_size: 0 }) }
+  return whole.read()
+}
+
+/// The registry leaves out what this engine can not run.
+resource EngineVersion = memory<Kept>() aside
+const VERSION_AGAIN_AFTER = 30000
+/// The version of the engine's own workers. A connection that reports one has a UUID for its id, and they have a name.
+fn version_in(list: Json): String? = list.get("workers").map(w => w.items()).or([])
+  .filter(r => words(r, "runtime") == Some("engine") && words(r, "id").map(i => !i.matches(r"^[0-9a-fA-F]{8}-?([0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12}$")).or(false))
+  .map(r => words(r, "version")).compact().first()
+fn engine_version(): String? {
+  EngineVersion.get("") ?> { Some(k) => { if k.value != null || uptime() - k.at < VERSION_AGAIN_AFTER { return k.value.string() } }, None => {} }
+  // Open to a sealed worker, and `engine::health::check` is not.
+  const found = call("engine::workers::list", { runtime: "engine" }) with { timeout: 5000 } ?> {
+    Ok(v) => version_in(v)
+    Err(e) => { log.warn("could not read the engine version; the registry will treat this iii as old", { error: e.message }); None }
+  }
+  const value: Json = found ?> { Some(v) => v, None => null }
+  EngineVersion.set("", Kept { value, at: uptime() })
+  return found
+}
+
+fn kit_failure(status: Int): DirectoryError = refused("D520 registry_error: registry returned HTTP ${status}. Next: retry shortly.")
+/// None when it is not there. `version`: of this engine, which the registry compares with what a kit needs.
+fn kit_answer(path: String, query: Param[], version: String?): Json? throws DirectoryError {
+  const own = if query.any(p => p.name == "iii_version") { None } else { version.map(v => Param { name: "iii_version", value: v }) }
+  const said = ask_registry(path, query.concat([own].compact())) ?> { Ok(s) => s, Err(_) => throw refused("D520 registry_error: could not reach the registry. Next: retry shortly.") }
+  if said.status == 404 { return None }
+  const body = json_in(said.body)
+  if said.status == 409 && body.then(b => words(b, "code")) == Some("incompatible_engine") {
+    // The engine may be another one since its version was read.
+    EngineVersion.delete("")
+    throw refused("D521 incompatible_engine: ${body.then(b => words(b, "error")).or("this kit needs a newer iii")}")
+  }
+  if !is_fine(said.status) { throw kit_failure(said.status) }
+  return body ?> { Some(b) => Some(b), None => throw undecoded(path) }
+}
+fn undecoded(path: String): DirectoryError = refused("D520 registry_error: could not decode the registry response for ${path}")
+fn detail_of(kit: String, version: String, engine: String?): KitDetail? throws DirectoryError {
+  const path = "/k/${kit}"
+  const v = kit_answer(path, [{ name: "version", value: version }], engine) ?> { Ok(v) => v?, Err(e) => throw e }
+  return v.get("kit").then(k => kit_detail(k)) ?> { Some(d) => Some(d), None => throw undecoded(path) }
+}
+fn versions_of(kit: String, engine: String?, all: Bool = false): KitVersions? throws DirectoryError {
+  const path = "/k/${kit}/versions"
+  const v = kit_answer(path, if all { [Param { name: "iii_version", value: "any" }] } else { [] }, engine) ?> { Ok(v) => v?, Err(e) => throw e }
+  return kit_versions(v) ?> { Some(d) => Some(d), None => throw undecoded(path) }
+}
+
+/// What follows the `@` of a kit.
+enum VersionRef {
+  Exact { text: String }
+  /// `latest`, `next`.
+  Tag { text: String }
+  Range { text: String }
+}
+fn ref_text(r: VersionRef): String = r ?> { Exact { text } => text, Tag { text } => text, Range { text } => text }
+fn version_ref(raw: String): VersionRef throws DirectoryError {
+  const text = raw.trim()
+  if text == "" { throw refused("the version after '@' is empty") }
+  const plain = text.replace_match(r"^v+", m => "")
+  if version_of(plain) != None { return Exact { text: plain } }
+  if text.matches(r"^[0-9^~><=*]") {
+    if rules_of(text) == None { throw refused("${quoted(text)} is neither a version nor a valid range") }
+    return Range { text }
+  }
+  if text.matches(r"^[A-Za-z0-9._-]+$") { return Tag { text } }
+  throw refused("${quoted(text)} is not a version, a release tag or a range")
+}
+fn kit_id_problem(kit: String): String? {
+  if kit.contains("@") { return Some("${quoted(kit)} must not carry a version here") }
+  if !kit.contains("/") { return Some("${quoted(kit)} is not <author>/<kit>") }
+  const handle = kit.before("/")
+  const name = kit.after("/")
+  if !handle.matches(r"^[a-z0-9][a-z0-9-]{0,38}$") { return Some("author handle ${quoted(handle)} must match ^[a-z0-9][a-z0-9-]{0,38}$") }
+  return if name.matches(r"^[a-z0-9][a-z0-9-]{0,63}$") { None } else { Some("kit name ${quoted(name)} must match ^[a-z0-9][a-z0-9-]{0,63}$") }
+}
+fn kit_not_found(kit: String): DirectoryError = refused("D510 not_found: kit ${quoted(kit)} does not exist in the registry. Next: check the <author>/<kit> spelling on the registry's kits page.")
+fn newest(all: KitVersions, rules: Rule[]): String? {
+  let best: Version? = None
+  for v in all.versions.map(v => version_of(v.version)).compact() { if all_met(rules, v) && best.map(b => compared(v, b) >= 0).or(true) { best = Some(v) } }
+  return best.map(v => version_text(v))
+}
+/// The one release that is meant.
+fn resolved(kit: String, r: VersionRef, engine: String?): KitDetail throws DirectoryError {
+  const wanted_ = r ?> {
+    Range { text } => {
+      const rules = rules_of(text).or([])
+      const known = versions_of(kit, engine)
+      const offered = known ?> { Some(v) => v, None => throw kit_not_found(kit) }
+      newest(offered, rules) ?> {
+        Some(v) => v
+        // One that this engine can not run: asking for it says so, which is better than that there is none.
+        None => {
+          const every = versions_of(kit, engine, all: true)
+          every.then(v => newest(v, rules)) ?> { Some(v) => v, None => throw refused("D510 not_found: no version of ${kit} satisfies ${quoted(text)}. Next: open the kit's versions in the registry.") }
+        }
+      }
+    }
+    _ => ref_text(r)
+  }
+  const found = detail_of(kit, wanted_, engine)
+  found ?> { Some(d) => { return if d.id == "" { KitDetail { ..d, id: kit } } else { d } }, None => {} }
+  const latest = detail_of(kit, "latest", engine)
+  if latest == None { throw kit_not_found(kit) }
+  throw refused("D510 not_found: ${kit} has no version or tag ${quoted(wanted_)}. Next: call directory::download-kit kit=${kit} for the latest release.")
+}
+
+/// Browse published kits by optional search. Pass pagination.next_cursor as cursor for the next page.
+export fn registry_kits as "registry::kits::list"(
+  search: String? = None,
+  /// Opaque pagination.next_cursor from the same search.
+  cursor: String? = None,
+  ..
+): KitPage throws DirectoryError {
+  const s = trimmed(search)
+  const c = cursor.filter(c => c != "")
+  const asked: Json = ["kit-list", registry_base(), s, c]
+  const before: KitPage? = kept(asked.text())
+  before ?> { Some(p) => { return p }, None => {} }
+  const answer = kit_answer("/k", [s.map(x => Param { name: "search", value: x }), c.map(x => Param { name: "cursor", value: x })].compact(), None)
+  const body = answer ?> { Some(b) => b, None => throw kit_failure(404) }
+  const page = kit_page(body) ?> { Some(p) => p, None => throw undecoded("/k") }
+  keep(asked.text(), page)
+  return page
+}
+
+type KitInfo = { kit: KitDetail, versions: KitVersion[] }
+/// Read a published author/name kit's selected release and versions for this engine, without planning or installing.
+export fn registry_kit as "registry::kits::info"(
+  /// author/name, without a version suffix.
+  kit: String,
+  /// Exact version, tag or range. Defaults to latest.
+  version: String? = None,
+  ..
+): KitInfo throws DirectoryError {
+  const engine = engine_version()
+  const id = kit.trim()
+  kit_id_problem(id) ?> { Some(p) => throw refused("D511 invalid_input: ${p}"), None => {} }
+  const r = version_ref(version.or("latest")) ?> { Ok(r) => r, Err(Refused { why }) => throw refused("D511 invalid_input: ${why}") }
+  const asked: Json = ["kit-info", registry_base(), engine, id, ref_text(r)]
+  const before: KitInfo? = kept(asked.text())
+  before ?> { Some(i) => { return i }, None => {} }
+  const detail = resolved(id, r, engine)
+  if detail.id != id || !answers(r, detail.version) { throw refused("D520 registry_error: unexpected kit or release in registry response.") }
+  const versions = versions_of(id, engine) ?> { Ok(Some(v)) => v.versions, Ok(None) => throw refused("D510 not_found: no versions for ${id}."), Err(e) => throw e }
+  const info = KitInfo { kit: detail, versions }
+  keep(asked.text(), info)
+  return info
+}
+/// Whether this release can be what was asked for. What a tag stands for only the registry knows.
+fn answers(r: VersionRef, version: String): Bool {
+  const v = version_of(version) ?> { Some(v) => v, None => { return false } }
+  return r ?> { Exact { text } => version_of(text).map(e => compared(e, v) == 0).or(false), Range { text } => all_met(rules_of(text).or([]), v), Tag { text: _ } => true }
+}
+
+test "a poor answer still makes a card" {
+  const d = kit_detail({ name: "base", version: "1.0.0", workers: [{ name: "shell" }], agents: [{ id: "a" }], author: { handle: "iii" } })
+  expect d.map(d => d.author) == Some({ handle: "iii", name: None, verified: false }) && d.map(d => d.workers[0].range) == Some("") && d.map(d => d.counts.agents) == Some(0)
+  expect kit_page({ kits: [{ id: "iii/base" }], pagination: {} }) == None
+}
+test "how a kit and its version are named" {
+  expect version_ref("v1.3.0") == Exact { text: "1.3.0" } && version_ref("^1.3") == Range { text: "^1.3" } && version_ref("next") == Tag { text: "next" }
+  for bad in ["", "1..2", "a b"] { expect version_ref(bad) throws Refused }
+  expect kit_id_problem("iii/base") == None
+  for bad in ["iii", "iii/base@1", "../x", "iii/a/b", "III/base"] { expect kit_id_problem(bad) != None }
+  expect answers(Range { text: "^1" }, "1.4.0") && !answers(Exact { text: "1.0.0" }, "1.0.1") && !answers(Tag { text: "latest" }, "x")
+}
+test "the engine among the connected workers" {
+  expect version_in({ workers: [{ id: "0b7e2c0a-1111-4222-8333-123456789abc", runtime: "engine", version: "9" }, { id: "configuration", runtime: "engine", version: "0.28.1" }] }) == Some("0.28.1")
+}

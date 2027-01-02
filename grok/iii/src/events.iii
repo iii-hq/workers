@@ -1,0 +1,59 @@
+// The lines that `grok --output-format streaming-json` writes, and what an observer of `grok::on-agent-event` sees of them. The
+// text comes in small parts, and `end` closes the turn. What nobody knows is left out.
+
+enum GrokEvent by "type" {
+  Part "text" { data: String, .. }
+  Thought "thought" { data: String, .. }
+  End "end" { stopReason: String?, sessionId: String?, .. }
+  Failed "error" { message: String, .. }
+}
+
+/// A turn as far as its events went. `thought` is no part of the answer.
+type Turned = { thread_id: String?, result: String, thought: String, stop_reason: String, is_error: Bool, model: String }
+fn new_turn(model: String): Turned = { thread_id: None, result: "", thought: "", stop_reason: "end", is_error: false, model }
+
+fn assistant_message(content: Json, model: String, stop_reason: String): Json = { role: "assistant", content, stop_reason, model, provider: AGENT, timestamp: now() }
+
+fn stop_reason_of(raw: String): String = raw ?> { "EndTurn" | "" => "end", "MaxTokens" => "max_tokens", "Aborted" | "Cancelled" => "aborted", other => other }
+
+/// One event further: the frames to tell, in their order.
+fn step(mut t: Turned, line: Json): Json[] {
+  const e = line.read<GrokEvent>() ?> { Some(e) => e, None => { return [] } }
+  e ?> {
+    Part { data } => { t.result = "${t.result}${data}" }
+    Thought { data } => { t.thought = "${t.thought}${data}" }
+    Failed { message } => {
+      t.is_error = true
+      t.stop_reason = "error"
+      t.result = message
+    }
+    End { stopReason, sessionId } => {
+      if sessionId.or("") != "" { t.thread_id = sessionId }
+      t.stop_reason = stop_reason_of(stopReason.or(""))
+      const answer: Json = { type: "text", text: t.result }
+      const thought: Json = { type: "thinking", text: t.thought }
+      const content: Json = if t.thought == "" { [answer] } else { [thought, answer] }
+      return [{ type: "message_complete", message: assistant_message(content, t.model, t.stop_reason) }]
+    }
+  }
+  return []
+}
+
+fn played(lines: Json[]): { turn: Turned, frames: Json[] } {
+  let turn = new_turn("grok-build-0.1")
+  let frames: Json[] = []
+  for l in lines { frames = frames.concat(step(mut turn, l)) }
+  return { turn, frames }
+}
+test "parts become one message" {
+  const { turn: t, frames } = played([{ type: "thought", data: "hm" }, { type: "text", data: "Hel" }, { type: "text", data: "lo" }, { type: "new" }, { type: "end", stopReason: "EndTurn", sessionId: "g-1" }])
+  expect frames.len() == 1 && frames[0].get("type") == Some("message_complete")
+  const m = frames[0].get("message")?
+  expect m.get("content") == Some([{ type: "thinking", text: "hm" }, { type: "text", text: "Hello" }]) && m.get("stop_reason") == Some("end") && m.get("provider") == Some("grok")
+  expect t.result == "Hello" && t.thread_id == Some("g-1") && !t.is_error
+}
+test "why it stopped, and a failure" {
+  expect played([{ type: "end", stopReason: "MaxTokens" }]).turn.stop_reason == "max_tokens" && played([{ type: "end", stopReason: "Cancelled" }]).turn.stop_reason == "aborted"
+  const { turn: t, frames } = played([{ type: "text", data: "x" }, { type: "error", message: "no login" }])
+  expect frames.is_empty() && t.is_error && t.result == "no login" && t.stop_reason == "error" && t.thread_id == None
+}

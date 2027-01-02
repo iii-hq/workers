@@ -7098,6 +7098,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "tailscale:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "tailscale:Iii_config",
           "place": {

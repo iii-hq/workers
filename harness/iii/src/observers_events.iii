@@ -1,0 +1,23 @@
+// What a worker that comes or goes can leave behind is looked for then, and never by the clock.
+
+type EngineChangeEvent = { event: String?, worker_id: String?, .. }
+/// Internal: re-run the harness's recovery passes (binding reconciliation, orphaned-turn re-drive, catalog refresh) when engine workers connect, disconnect, or announce their registrations.
+export fn on_engine_change as "on-engine-change"(output: EngineChangeEvent?, ..): { ok: Bool } metadata { internal: true } {
+  const event = output.then(e => e.event).or("")
+  log.debug("engine worker change; kicking recovery passes", { event, worker_id: output.then(e => e.worker_id).or("") })
+  kick_bindings()
+  kick_turns()
+  kick_foreign_turns()
+  kick_needs_you()
+  // Only then there can be new functions.
+  if event == "worker_metadata_updated" { refresh_catalog() with { wait: false } }
+  return { ok: true }
+}
+engine::on-workers-changed ~> on_engine_change
+compose::on-operation-progress ~> (e: ComposeOperationEvent) if e.terminal == Some(true) => { on_compose_operation(Some(e)) }
+
+/// The bindings after a start: what earlier runs left, then the first pass. Runs aside, once the worker can be called.
+fn start_bindings() {
+  restore_bindings()
+  kick_bindings()
+}

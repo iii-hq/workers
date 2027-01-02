@@ -1,0 +1,100 @@
+// The workers that are installed, as `compose::status` last said. Functions only read this. It is asked at the start, from
+// time to time, and when a worker connects or goes away. An old answer stays until the next one.
+
+type Answer = { request: Int, at: Int, workers: String[] }
+resource Installed = memory<Answer>() aside
+/// `requests`: how many started. `no_answer`: 1 after one that gave neither an answer nor `PROJECT_BUSY`.
+resource Asking = memory<Int>() aside
+
+enum Asked { Answered, Busy, NoAnswer, Closed }
+
+const FIRST_ANSWER_WITHIN = 3000
+
+/// Their names, or None when nobody has said them yet. Only for a moment after the start does this wait for them.
+fn known_workers(): String[]? {
+  const until = Asking.get("first_by").or(0)
+  while Installed.get("") == None && Asking.get("no_answer") != Some(1) && uptime() < until { sleep(20) }
+  return Installed.get("").map(a => a.workers)
+}
+
+fn of_env(name: String?): String? = name.filter(v => v.trim() != "")
+fn compose_status(): Json throws DirectoryError {
+  const namespace = of_env(env("III_COMPOSE_NAMESPACE"))
+  let args: Map<String, Json> = map()
+  of_env(env("III_COMPOSE_FILE")) ?> { Some(f) => args.set("file", f), None => {} }
+  const answer: Json = namespace ?> {
+    Some(n) => {
+      args.set("namespace", n)
+      call("compose::status", args) with { namespace: n, timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw refused("${e.code}\n${e.message}") }
+    }
+    None => call("compose::status", args) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw refused("${e.code}\n${e.message}") }
+  }
+  return answer
+}
+fn worker_names(status: Json): String[]? = status.get("containers") ?> {
+  Some(List(all)) => Some(all.map(c => c.get("container").then(n => n.string())).compact().unique().sorted())
+  _ => None
+}
+
+/// Asks one time and keeps the answer. Another set of names shows other skills, so it is told as a change of them.
+fn ask_compose(): Asked {
+  const request = Asking.get("requests").or(0) + 1
+  Asking.set("requests", request)
+  const names = compose_status() ?> {
+    Ok(status) => worker_names(status)
+    Err(Refused { why }) => {
+      const code = why.before("\n")
+      if code == "PROJECT_BUSY" { return Busy }
+      tell_no_answer(why.after("\n"))
+      return if code == "FORBIDDEN" { Closed } else { NoAnswer }
+    }
+  }
+  const workers = names ?> { Some(w) => w, None => { tell_no_answer("the reply has no `containers` array"); return NoAnswer } }
+  const last = Installed.get("")
+  if last.map(l => l.request > request).or(false) { return Answered }
+  Installed.set("", Answer { request, at: uptime(), workers })
+  Asking.set("no_answer", 0)
+  if last.map(l => l.workers) != Some(workers) { skills_changed(op: "workers") }
+  return Answered
+}
+fn tell_no_answer(why: String) {
+  const text = "compose::status failed; using last-known registered set"
+  if Asking.get("no_answer") == Some(1) { log.debug(text, { error: why }) } else { log.warn(text, { error: why }) }
+  Asking.set("no_answer", 1)
+}
+/// Asks until no operation holds the project. Who waited for its turn takes an answer that is newer than its own start.
+fn ask_until_free(): Asked {
+  const started = Asking.get("requests").or(0)
+  using t = turn("compose") then t.give()
+  let pause = 1000
+  while true {
+    if Installed.get("").map(a => a.request > started).or(false) { return Answered }
+    const a = ask_compose()
+    if a != Busy { return a }
+    sleep(pause)
+    pause = min(pause * 2, 4000)
+  }
+}
+/// Finds what no event tells, such as a worker that never started. Ends when the engine does not allow the question.
+fn keep_current() {
+  let again = 1000
+  while true {
+    ask_until_free() ?> {
+      Closed => { return }
+      NoAnswer => {
+        sleep(again)
+        again = min(again * 2, 300000)
+      }
+      _ => {
+        again = 1000
+        sleep(max(int(config.registry_cache_ttl_ms), 5000))
+      }
+    }
+  }
+}
+
+test "the names of the installed workers" {
+  expect worker_names({ containers: [{ container: "shell" }, { container: "a", state: "stopped" }, {}] }) == Some(["a", "shell"])
+  expect worker_names({ containers: [] }) == Some([])
+  expect worker_names(null) == None && worker_names({ containers: "x" }) == None
+}

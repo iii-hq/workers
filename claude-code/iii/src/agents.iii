@@ -1,0 +1,223 @@
+// The sessions of Claude Code that this worker can see, in one list: its own headless runs, and those on the terminal host as
+// `claude agents --json` prints them. Nobody promises how that looks, so every field of it may be missing.
+
+enum AgentKind { HeadlessRun "headless", Interactive "interactive", Background "background" }
+enum AgentStatus { Busy "busy", Idle "idle", Waiting "waiting", Ended "done", Broken "error", Halted "stopped", Unclear "unknown" }
+type Agent = {
+  /// iii session_id for a headless run; the Claude Code session id otherwise
+  id: String,
+  kind: AgentKind,
+  status: AgentStatus,
+  /// A process is running the session now
+  alive: Bool,
+  session_id: String?,
+  claude_session_id: String?,
+  /// The CLI short id of a background session; only with external_sessions on
+  short_id: String?,
+  /// The console terminal (shell::pty) that runs this session
+  pty_session_id: String?,
+  name: String?,
+  cwd: String?,
+  waiting_for: String?,
+  started_at_ms: Int?,
+  /// When a headless run last changed
+  updated_at_ms: Int?,
+}
+type Seen = { agents: Agent[], hidden: Int }
+type Listing = { rows: Json[], detail: String }
+
+fn pid_of(row: Json): Int? = row.get("pid").then(p => p.int())
+fn status_of_row(row: Json): AgentStatus = words(row, "state").or("") ?> {
+  "done" => Ended
+  "failed" => Broken
+  "stopped" => Halted
+  "blocked" => Waiting
+  state => words(row, "status").or("") ?> {
+    "waiting" => Waiting
+    "busy" | "shell" => Busy
+    "idle" => Idle
+    _ => if state == "working" { Busy } else { Unclear }
+  }
+}
+/// `working` with no run here is a last state that was lost, and no turn that runs.
+fn status_of_record(r: SessionRecord, alive: Bool): AgentStatus =
+  if alive { Busy } else if r.status == RunState::Failed { Broken } else if r.status == RunState::Working { Unclear } else if r.stop_reason == Some("interrupted") { Halted } else { Ended }
+
+/// What is known beside the two lists. `running`: the sessions whose run is here. `known`: those whose hooks came here.
+type Around = { running: String[], known: String[], terminals: Map<String, String>, external: Bool }
+
+fn all_agents(records: SessionRecord[], rows: Json[], a: Around): Seen {
+  const ours = records.map(r => claude_id(r)).compact()
+  const running = records.filter(r => a.running.contains(r.session_id)).map(r => claude_id(r)).compact()
+  // Ours, but another process has them open. A message would make a second writer, so the row of the CLI stands for them.
+  const elsewhere = rows.filter(r => pid_of(r) != None).map(r => filled(r, "sessionId")).compact().filter(id => ours.contains(id) && !running.contains(id))
+  let headless = records.filter(r => !claude_id(r).map(id => elsewhere.contains(id)).or(false)).map(r => headless_agent(r, a.running.contains(r.session_id)))
+  headless.sort_by(h => 0 - h.updated_at_ms.or(0))
+
+  let found: Map<String, Agent> = map()
+  for row in rows {
+    const id = filled(row, "sessionId") ?> { Some(id) => id, None => continue }
+    // A headless run is in the list of the CLI too.
+    if ours.contains(id) && !elsewhere.contains(id) { continue }
+    const agent = agent_of_row(row, id, a)
+    const seen = found.get(id)
+    if seen == None || (agent.alive && !seen.map(s => s.alive).or(false)) { found.set(id, agent) }
+  }
+  const shown = found.values().partition(g => a.external || ours.contains(g.id) || g.pty_session_id != None || a.known.contains(g.id))
+  return { agents: headless.concat(shown.yes), hidden: shown.no.len() }
+}
+fn headless_agent(r: SessionRecord, alive: Bool): Agent = {
+  id: r.session_id,
+  kind: HeadlessRun,
+  status: status_of_record(r, alive),
+  alive,
+  session_id: r.session_id,
+  claude_session_id: claude_id(r),
+  cwd: Some(r.cwd).filter(c => c != ""),
+  updated_at_ms: r.updated_at_ms,
+}
+fn agent_of_row(row: Json, id: String, a: Around): Agent {
+  const kind: AgentKind = if is(row, "kind", "background") { Background } else { Interactive }
+  const status = status_of_row(row)
+  return {
+    id,
+    kind,
+    status,
+    alive: pid_of(row) != None,
+    claude_session_id: id,
+    // Only where claude::agents::stop would act on it.
+    short_id: if a.external && kind == Background { filled(row, "id") } else { None },
+    pty_session_id: pid_of(row).then(p => a.terminals.get("${p}")),
+    name: filled(row, "name"),
+    cwd: filled(row, "cwd"),
+    waiting_for: if status == Waiting { filled(row, "waitingFor") } else { None },
+    started_at_ms: row.get("startedAt").then(t => t.int()),
+  }
+}
+
+/// `claude agents --json` of the terminal host, or why there is none.
+fn list_cli(all: Bool): Listing {
+  const h = host_now()
+  if h.executable == "" { return { rows: [], detail: if h.detail == "" { "claude is not available on the terminal host" } else { h.detail } } }
+  const r = exec("${quoted(h.executable)} agents --json${if all { " --all" } else { "" }}", None, "", h.env, 15000) ?> {
+    Ok(r) => r
+    Err(e) => { return { rows: [], detail: "claude agents --json failed: ${e.message}" } }
+  }
+  if r.exit_code == 0 {
+    const rows = json_in(r.stdout).filter(j => is_list(j))
+    return rows ?> { Some(l) => { rows: l.items().filter(x => is_object(x)), detail: "" }, None => { rows: [], detail: failed_listing("output is not a JSON array", r) } }
+  }
+  return { rows: [], detail: failed_listing("exit ${r.exit_code}", r) }
+}
+fn failed_listing(why: String, r: Ran): String = "claude agents --json failed: ${with_errors(why, r)}"
+fn with_errors(why: String, r: Ran): String {
+  const errors = r.stderr.trim().take(200)
+  return if errors == "" { why } else { "${why}: ${errors}" }
+}
+/// Sessions whose hooks reached this worker before: they have a settle from a hook.
+fn hooked_sessions(): String[] = ask("state::list", { scope: TURNS }, 15000) ?> {
+  Ok(v) => v.items().filter(s => is(s, "source", "hook")).map(s => filled(s, "id")).compact()
+  Err(e) => { log.warn("claude-code: could not list hook settles: ${e.message}"); [] }
+}
+/// The terminals of the claude page, by the pid of their process.
+fn claude_terminals(): Map<String, String> {
+  let out: Map<String, String> = map()
+  const v = ask("shell::pty::sessions", {}, 15000) ?> { Ok(v) => v, Err(e) => { log.warn("claude-code: could not list the console terminals: ${e.message}"); return out } }
+  for s in v.get("sessions").or(null).items().filter(s => is(s, "ui", "claude")) {
+    pid_of(s) ?> { Some(p) => { filled(s, "session_id") ?> { Some(id) => out.set("${p}", id), None => {} } }, None => {} }
+  }
+  return out
+}
+type Inventory = { seen: Seen, detail: String }
+fn inventory(all: Bool): Inventory throws Trouble {
+  const external = config.external_sessions
+  const records = list_sessions()
+  const listing = list_cli(all)
+  const known = Activities.keys().concat(if external { [] } else { hooked_sessions() })
+  const around = Around { running: Live.keys(), known, terminals: claude_terminals(), external }
+  return { seen: all_agents(records, listing.rows, around), detail: listing.detail }
+}
+
+/// List Claude Code sessions: this worker's headless runs (claude_sessions) plus the interactive and background sessions on the terminal host, read from its `claude agents --json`. Host sessions this worker never saw are hidden unless the external_sessions setting is on.
+export fn agents_list as "agents::list"(
+  /// Also list completed background sessions (`claude agents --json --all`)
+  all: Bool?,
+  ..
+): { agents: Agent[], detail: String? } throws Trouble {
+  const i = inventory(all.or(false))
+  const n = i.seen.hidden
+  const hidden = if n == 0 { "" } else { "${n} ${if n == 1 { "session on the terminal host is" } else { "sessions on the terminal host are" }} hidden; set external_sessions: true to list them" }
+  return { agents: i.seen.agents, detail: Some(joined([i.detail, hidden], "; ")).filter(d => d != "") }
+}
+
+/// The id of a background session, as the CLI makes it. Nothing else reaches the command.
+fn is_short_id(id: String): Bool = id.matches(r"^[0-9a-f]{8}$")
+type HostSession = String where it.char_count() >= 1 && it.char_count() <= 200
+type StopAnswer = { id: String, stopped: Bool, reason: String? }
+
+/// Stop a background Claude Code session on the terminal host (`claude stop <short id>`); its conversation is kept. Only background sessions with a live process, and only with the external_sessions setting on. A headless run of this worker stops through claude::stop.
+export fn agents_stop as "agents::stop"(
+  /// The Claude Code session id, as claude::agents::list gives it
+  id: HostSession,
+  ..
+): StopAnswer {
+  if !config.external_sessions { return not_stopped(id, "external_sessions is off: this worker does not stop host sessions") }
+  // Listed anew: an old short id can be of another session by now.
+  const listing = list_cli(false)
+  const row = listing.rows.find(r => is(r, "sessionId", id) && is(r, "kind", "background")) ?> {
+    Some(r) => r
+    None => { return not_stopped(id, if listing.detail == "" { "no background session with that id on the terminal host" } else { listing.detail }) }
+  }
+  if pid_of(row) == None { return not_stopped(id, "the background session is not running") }
+  const short = filled(row, "id").filter(s => is_short_id(s)) ?> { Some(s) => s, None => { return not_stopped(id, "the background session has no short id to stop it by") } }
+  const h = host_now()
+  const r = exec("${quoted(h.executable)} stop ${short}", None, "", h.env, 30000) ?> { Ok(r) => r, Err(e) => { return not_stopped(id, "claude stop failed: ${e.message}") } }
+  return if r.exit_code == 0 { { id, stopped: true } } else { not_stopped(id, "claude stop failed: ${with_errors("exit ${r.exit_code}", r)}") }
+}
+fn not_stopped(id: String, reason: String): StopAnswer = { id, stopped: false, reason }
+
+// ── opening a listed session in a terminal
+
+/// How long a conversation counts as open after a terminal was told to resume it: the CLI lists it only when its process is up.
+const OPENING_MS = 15000
+resource Opening = memory<Int>() aside
+fn is_opening(claude: String): Bool = Opening.get(claude).or(0) > now()
+
+/// `joins`: it goes into a running session, and takes no other argument.
+type Opened = { args: String[], cwd: String, copy: Bool, joins: Bool }
+fn open_listed(id: String): Opened throws Trouble {
+  const i = inventory(true)
+  // Without the list of the CLI a session that is open elsewhere looks closed, and would get a second writer.
+  if i.detail != "" { throw Trouble { why: i.detail } }
+  const row = i.seen.agents.find(a => a.id == id) ?> { Some(a) => a, None => throw Trouble { why: "no session with that id is listed" } }
+  if row.kind == Background {
+    if !config.external_sessions { throw Trouble { why: "external_sessions is off: this worker does not open host sessions" } }
+    const short = row.short_id.filter(s => is_short_id(s)) ?> { Some(s) => s, None => throw Trouble { why: "the background session has no short id to open it by" } }
+    return { args: ["attach", short], cwd: row.cwd.or(""), copy: false, joins: true }
+  }
+  // It becomes an argument: anything but a UUID could be read as a flag.
+  const claude = row.claude_session_id.filter(c => is_uuid(c)) ?> { Some(c) => c, None => throw Trouble { why: "this session has no Claude Code conversation to open" } }
+  const cwd = row.cwd ?> { Some(c) => c, None => throw Trouble { why: "this session has no recorded working directory" } }
+  // By conversation and not by row: two runs can have the same one.
+  if is_opening(claude) || i.seen.agents.any(a => a.alive && a.claude_session_id == Some(claude)) {
+    return { args: ["--resume", claude, "--fork-session"], cwd, copy: true, joins: false }
+  }
+  Opening.set(claude, now() + OPENING_MS)
+  return { args: ["--resume", claude], cwd, copy: false, joins: false }
+}
+fn is_uuid(id: String): Bool = id.matches(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+/// Whether another process has a conversation open, or is about to. A host without a list has nothing open.
+fn is_held_elsewhere(claude: String): Bool = is_opening(claude) || list_cli(false).rows.any(r => pid_of(r) != None && is(r, "sessionId", claude))
+
+test "one list from two" {
+  const r = SessionRecord { session_id: "s", claude_session_id: Some(Some("c")), cwd: "/a", model: "", status: Done, turns: 1, total_cost_usd: 0.0, usage: Some(None), updated_at_ms: 5 }
+  const a = Around { running: [], known: [], terminals: map(), external: false }
+  const open: Json = { pid: 7, sessionId: "c", kind: "interactive", status: "idle" }
+  const other: Json = { pid: 8, sessionId: "x", kind: "background", id: "0a1b2c3d", state: "blocked", waitingFor: "you" }
+  // Open in a terminal: the row of the CLI stands for it.
+  const one = all_agents([r], [open, other], a)
+  expect one.hidden == 1 && one.agents.map(g => g.kind) == [Interactive]
+  const two = all_agents([r], [open, other], { ..a, running: ["s"], external: true })
+  expect two.hidden == 0 && two.agents.map(g => g.status) == [Busy, Waiting]
+  expect two.agents[1].short_id == Some("0a1b2c3d") && two.agents[1].waiting_for == Some("you")
+}

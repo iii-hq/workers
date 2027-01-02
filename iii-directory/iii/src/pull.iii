@@ -1,0 +1,108 @@
+// The skills of the workers that are installed, brought by themselves: at the start, and when a worker connects.
+
+/// The skills of the engine itself. They come before everybody's, also when Compose does not answer yet.
+const ENGINE_SKILLS = "iii"
+/// Waits before each new question to a registry that could not answer.
+const UNAVAILABLE_WAITS = [2000, 4000, 8000, 16000, 32000]
+/// Each worker and version that this process asked for. One without skills is asked for again only in another version.
+resource Tried = memory<Bool>() aside
+/// What is being brought now.
+resource Bringing = memory<Bool>() aside
+
+type Installed = { name: String, version: String }
+fn versions_in(status: Json): Installed[]? = status.get("containers") ?> {
+  Some(List(all)) => Some(all.map(c => words(c, "container").map(name => Installed { name, version: words(c, "version").or("") })).compact())
+  _ => None
+}
+/// What to ask for, or None when its skills are right as they are. Skills of one's own in the local folder are never replaced.
+fn to_bring(name: String, version: String): Wanted? {
+  const installed = if version == "local" { "" } else { version }
+  if worker_name_problem(name) != None || is_folder(local_root().at(name)) { return None }
+  const folder = skills_root().at(name)
+  const exact = Wanted { name, by: "version", value: installed }
+  if !folder.at(MARK_FILE).exists() { return Some(if installed == "" { Wanted { name, by: "tag", value: "latest" } } else { exact }) }
+  return if installed == "" || mark_in(folder).then(m => m.version) == Some(installed) { None } else { Some(exact) }
+}
+fn bring_all(workers: Installed[]): Int {
+  let done = 0
+  for w in workers {
+    const wanted_ = to_bring(w.name, w.version) ?> { Some(x) => x, None => { continue } }
+    const key = "${w.name}@${w.version}"
+    if Tried.get(key) != None { continue }
+    Tried.set(key, true)
+    if bring(wanted_) { done += 1 }
+  }
+  return done
+}
+/// Whether something was written. A failure is logged: the next worker still gets its skills.
+fn bring(w: Wanted): Bool {
+  if Bringing.get(w.name) != None { return false }
+  Bringing.set(w.name, true)
+  const got = fresh(w) ?> { Ok(g) => g, Err(e) => { log.warn("auto-download: download failed", { worker: w.name, error: e.message }); None } }
+  Bringing.delete(w.name)
+  const done = got ?> { Some(d) => d, None => { return false } }
+  log.info("auto-download: downloaded skills", { worker: w.name, skills: done.skills.len(), agents: done.agents.len() })
+  tell_download(done, "registry")
+  return true
+}
+/// The bundle when its version is new here. An edit made since the last one stays otherwise.
+fn fresh(w: Wanted): Written? throws DirectoryError {
+  let tries = 0
+  while true {
+    const answer = bundle_of(w)
+    answer ?> {
+      Got { bundle } => {
+        const here = mark_in(skills_root().at(w.name)).then(m => m.version)
+        if here != None && here == bundle.version { return None }
+        const done = write_bundle(w.name, bundle)
+        write_mark(w, done)
+        return Some(done)
+      }
+      NoBundle => { return None }
+      Unavailable { why } => {
+        if tries >= UNAVAILABLE_WAITS.len() { throw refused(why) }
+        sleep(UNAVAILABLE_WAITS[tries])
+        tries += 1
+      }
+    }
+  }
+}
+/// What is there at the start. Compose may come up later than this worker.
+fn bring_at_start() {
+  sleep(2000)
+  if !is_folder(local_root().at(ENGINE_SKILLS)) { bring({ name: ENGINE_SKILLS, by: "tag", value: "latest" }) }
+  for attempt in 1..7 {
+    compose_status() ?> {
+      Ok(status) => {
+        versions_in(status) ?> { Some(all) => { bring_all(all) }, None => log.warn("compose::status returned no `containers` array, so no worker's skills are brought") }
+        return
+      }
+      Err(e) => { if attempt == 6 { log.warn("compose::status does not answer, so no worker's skills are brought", { error: e.message }) } else { sleep(attempt * 2000) } }
+    }
+  }
+}
+
+type WorkersChange = { event: String?, .. }
+/// Internal: read the installed workers again, and auto-download the skills of workers added after boot.
+export fn on_workers_changed as "__on_workers_changed"(output: WorkersChange? = None, ..): { ok: Bool } metadata { internal: true } {
+  const what = output.then(o => o.event)
+  if what == Some("worker_connected") || what == Some("worker_disconnected") { look_again(what == Some("worker_connected")) with { wait: false } }
+  return { ok: true }
+}
+/// An operation of Compose and a download take longer than an observer may.
+fn look_again(connected: Bool) {
+  let asked = ask_compose()
+  if asked == Busy { asked = ask_until_free() }
+  if asked != Answered || !connected || !config.auto_download { return }
+  compose_status() ?> { Ok(status) => { bring_all(versions_in(status).or([])) }, Err(_) => {} }
+}
+engine::on-workers-changed ~> on_workers_changed
+
+test "what is brought" {
+  expect to_bring("shell", "1.2.0") == Some({ name: "shell", by: "version", value: "1.2.0" }) && to_bring("shell", "local") == Some({ name: "shell", by: "tag", value: "latest" })
+  expect to_bring("../x", "1") == None
+  write_mark({ name: "shell", by: "version", value: "1.2.0" }, nothing_yet("shell"))
+  expect to_bring("shell", "1.2.0") == None && to_bring("shell", "local") == None && to_bring("shell", "1.3.0").map(w => w.value) == Some("1.3.0")
+  local_root().at("mine").make_folder()
+  expect to_bring("mine", "1") == None
+}

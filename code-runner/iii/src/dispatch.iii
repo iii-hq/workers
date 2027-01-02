@@ -1,0 +1,124 @@
+// What code of others may not reach through this worker, with whose rights it calls. The engines ask `check_call` for each
+// call of a guest, and `check_observe` for each observer, before anything leaves this worker.
+
+/// What the secrets worker tells without a value. The rest gives access, a value, or changes one.
+const SECRET_READS = [
+  "secrets::list", "secrets::get", "secrets::status", "secrets::detect",
+]
+/// What only the person, the operator or another worker does. A call of a guest carries no mark of an agent, so their workers would take it for the person's.
+const REFUSED = [
+  "state::claim-namespace", "engine::observers::dispose", "harness::turn::report", "harness::ask::open",
+  "harness::ask::answer", "harness::switch", "session::set-harness", "approval::let-through",
+  "kanban::question::answer", "kanban::project::agents", "kanban::milestone::complete", "kanban::milestone::reopen",
+  "kanban::milestone::delete", "kanban::working::on-status-changed", "kanban::working::on-turn-completed",
+  "home::import", "home::here", "home::on-engine-change", "home::on-session-deleted", "iii-cloud::handoff",
+  "iii-cloud::handoff::reach", "iii-cloud::handoff::bind", "iii-cloud::handoff::stop", "iii-cloud::agent::feed",
+  "iii-cloud::agent::send", "iii-cloud::agent::answer", "iii-cloud::deploy", "iii-cloud::promote",
+  "iii-cloud::api::write", "iii-cloud::secret::provide", "iii-cloud::secret::generate", "iii-cloud::values::save",
+  "iii-cloud::values::skip", "iii-cloud::problem::skip", "iii-cloud::config::import", "iii-cloud::override::choose",
+  "iii-cloud::project::create", "iii-cloud::project::create_environment", "iii-cloud::folders", "iii-cloud::clone",
+  "iii-cloud::project::forget", "iii-cloud::disconnect", "iii-cloud::check::cancel", "iii-cloud::logs::follow",
+  "iii-cloud::logs::unfollow", "iii-cloud::stream::follow", "iii-cloud::stream::unfollow",
+  "iii-cloud::alerts::dismiss", "iii-cloud::state::reset::dismiss", "iii-cloud::ui-content", "iii-cloud::native-ui",
+]
+/// The same, for all that starts so.
+const REFUSED_UNDER = [
+  "harness::state::", "harness::handoff::", "harness::limits::", "home::chat::", "home::state::", "voice::talk::",
+  "provider::openai-codex::login::", "provider::openai-codex::auth::", "provider-openai-codex::state::",
+  "mcp-client::", "acp-client::", "claude-code::", "ade::conversations::",
+]
+/// What drives an agent of another harness, which runs with its own permissions.
+const REFUSED_ENDS = [
+  "::harness::turn", "::harness::cancel", "::harness::answer", "::harness::steer", "::harness::release",
+  "::harness::adopt", "::harness::sessions", "::background::list", "::background::read", "::background::stop",
+  "::background::on-changed", "::harness::options::get", "::harness::options::set", "::harness::options::reset",
+  "::harness::options::on-changed",
+]
+const SEND = "harness::send"
+const CONFIG_WRITES = ["configuration::set", "configuration::register", "configuration::ensure", "configuration::migrate"]
+/// This entry names the commands that acp-client starts on the host, outside of any sandbox.
+const ACP_ENTRY = "acp-client"
+
+/// The text goes to the code that called, as the message of its error.
+enum Refusal { Refused { why: String } says "${why}" }
+
+fn check_function(id: String) throws Refusal {
+  const secret = id.starts_with("secrets::") && !SECRET_READS.contains(id)
+  if secret || REFUSED.contains(id) || REFUSED_UNDER.any(p => id.starts_with(p)) || REFUSED_ENDS.any(e => id.ends_with(e)) {
+    throw Refused { why: "operator-only function `${id}` is not available through code-runner" }
+  }
+}
+/// Who observes such a function gets what goes in and out of it, and who targets one runs it.
+fn check_observe(source: String, target: String) throws Refusal {
+  check_function(source)?
+  check_target(target)?
+}
+/// What a target gets is never seen here, so one whose arguments have to be looked at is refused.
+fn check_target(target: String) throws Refusal {
+  check_function(target)?
+  if target == SEND { throw Refused { why: "`${SEND}` is not available through code-runner as an observer target: the conversation it would send to could run in another harness, and an agent cannot send to one" } }
+  if CONFIG_WRITES.contains(target) { throw Refused { why: "`${target}` is not available through code-runner as an observer target: the entry it would write could be `${ACP_ENTRY}`, which chooses the commands acp-client starts on the host" } }
+}
+fn check_call(id: String, payload: Json, timeout_ms: Int) throws Refusal {
+  check_function(id)?
+  const entries = if id == "configuration::migrate" { ["from_id", "to_id"] } else { ["id"] }
+  if CONFIG_WRITES.contains(id) && entries.any(k => is_acp(text_at(payload, k))) {
+    throw Refused { why: "`${id}` of the `${ACP_ENTRY}` entry is not available through code-runner: that entry chooses the commands acp-client starts on the host, so only the operator writes it" }
+  }
+  if id == SEND { check_send(payload, timeout_ms)? }
+}
+/// With a namespace in front too, as Compose names it.
+fn is_acp(entry: String): Bool = entry == ACP_ENTRY || entry.ends_with("-${ACP_ENTRY}")
+fn text_at(v: Json, key: String): String = v.get(key).then(x => x.string()).or("")
+
+/// An agent does not send to a conversation that another harness runs: the one that the request names, or else the one
+/// that the session has. What can not be looked up is refused.
+fn check_send(payload: Json, timeout_ms: Int) throws Refusal {
+  check_harness(text_at(payload, "harness"))?
+  const session = text_at(payload, "session_id")
+  if session == "" { return }
+  const found = call("session::get", { session_id: session }) with { timeout: timeout_ms } ?> { Ok(v) => v, Err(e) => throw unchecked(session, e.message) }
+  check_harness(harness_in(session, found)?)?
+}
+/// Without one there, and in a session that is not there yet, iii runs it.
+fn harness_in(session: String, found: Json): String throws Refusal {
+  if found == null { return "" }
+  const meta = found.get("meta").or(null) ?> { Object(m) => m, _ => throw unchecked(session, MALFORMED) }
+  return meta.get("harness").or(null) ?> {
+    Null => ""
+    Text(h) => h
+    _ => throw unchecked(session, MALFORMED)
+  }
+}
+const MALFORMED = "session::get returned malformed metadata"
+fn unchecked(session: String, why: String): Refusal = Refused { why: "`${SEND}` to session ${session} is not available through code-runner: the session's harness could not be checked (${why})" }
+fn check_harness(harness: String) throws Refusal {
+  if harness != "" && harness != "iii" { throw Refused { why: "`${SEND}` is not available through code-runner for this conversation: an agent cannot send to a conversation that runs in another harness (${harness})" } }
+}
+
+test "what only the operator does is refused" {
+  for id in ["provider::openai-codex::auth::later", "harness::state::get", "state::claim-namespace", "engine::observers::dispose", "mcp-client::login::start", "acp-x::harness::steer", "claude-code::background::stop", "ade::conversations::attach", "harness::ask::answer", "kanban::milestone::delete", "approval::let-through", "home::import", "iii-cloud::deploy", "secrets::resolve", "secrets::later"] {
+    expect check_call(id, {}, 1000) throws Refused
+    expect check_observe(id, "app::react") throws Refused
+    expect check_observe("state::on-changed", id) throws Refused
+  }
+  for id in ["state::get", "provider::openai-codex::stream", "provider-openai-codex::state-info", "secrets::list", "approval::get-settings", "voice::voices::list", "home::look"] { check_call(id, {}, 1000) }
+}
+test "the entry of acp-client stays the operator's" {
+  expect check_call("configuration::set", { id: "acp-client" }, 1000) throws Refused
+  expect check_call("configuration::ensure", { id: "team-acp-client" }, 1000) throws Refused
+  expect check_call("configuration::migrate", { from_id: "x", to_id: "acp-client" }, 1000) throws Refused
+  check_call("configuration::set", { id: "myacp-client" }, 1000)
+  check_call("configuration::get", { id: "acp-client" }, 1000)
+  expect check_target("configuration::set") throws Refused
+  expect check_target("harness::send") throws Refused
+}
+test "nothing is sent to a conversation of another harness" {
+  expect check_call(SEND, { harness: "acp-x" }, 1000) throws Refused
+  check_call(SEND, { harness: "iii" }, 1000)
+  expect check_harness(harness_in("s", { meta: { harness: "acp-x" } })?) throws Refused
+  const fine: Json[] = [{ meta: { harness: "iii" } }, { meta: { session_id: "s" } }, null]
+  for found in fine { check_harness(harness_in("s", found)?) }
+  const odd: Json[] = [{ meta: { harness: 7 } }, { unexpected: true }]
+  for found in odd { expect harness_in("s", found) throws Refused }
+}

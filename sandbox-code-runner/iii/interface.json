@@ -1,0 +1,1550 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "sandbox-code-runner",
+  "source": {
+    "iii.worker.yaml": "sha256:05358a7d9a6a621506d10b141f6d2fca5f5094aab922e2af5fca612dc99fe472",
+    "src/events.iii": "sha256:36f8e0f5bf4f6c31455511b04db11d301d75a5ecc89cc50b3cdf889da1cca89d",
+    "src/guidance.iii": "sha256:27ca2d5a9e193d5a50fc931f5f6fda7c344040bb424ce250ac5e6f5f4a7e8bac",
+    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
+    "src/languages.iii": "sha256:f01e94365575f28bcb5c60972026eaac3eba16ad4f2174d9a1dcdf0708543e47",
+    "src/names.iii": "sha256:9048f87c75f0026f7f6a022d89e7a5a8cfc7eacd572a0faaadbd5dfff6824497",
+    "src/runner.iii": "sha256:5372df5f07bd7e1dbaa129eaa8ff1f9ffcb137abd5a10f607baecc74c325bf99",
+    "src/sandboxes.iii": "sha256:bda4e1ee74fb31c4fe61dac3c1789826cdc68622558ca1703143af6baa4ffc67",
+    "src/screens.iii": "sha256:8d5254d98c3cde6a0c25688b056ead4e66a6c8aaca4a02340bb64fd2b58e0351",
+    "src/settings.iii": "sha256:1f5da061c34d1d249e7cc9883bfd5cab42e4a5233324f319671494881a87a5e4",
+    "dist/iii-sdk-guest-package.json": "sha256:25b391c7ab61dc0eeb50dd7e1cf8ddecceb81a551f4cee8a77f3b0c91efcd150",
+    "dist/iii-sdk-guest.mjs": "sha256:9e712dde8b544ed7265198fc720ff35dae158a404c80d7c7c799a56436cc52e8",
+    "dist/page.js": "sha256:13f6692a0d7d4274ca58fb42e95e57ae266fb0a61d243452843e5c34e3e0ef8e",
+    "dist/styles.css": "sha256:bafdcf68c888380a2c292972b6ef344657d56756d9ecf5e20b6360af4e5cdb2c",
+    "guest/iii.mjs": "sha256:9c39a02d2443f6e7c291431314c197b9402741d2eab48bdc8cfa71048ae0d422",
+    "guest/invoke.mjs": "sha256:66534dc7f0b40220a9fe6be204b4b72c6674bb37ce4c2ca23af199a62db0968b",
+    "guest/invoke.py": "sha256:728c9f2fd045d5e578d84081efd742be6c454f78a60c3095580412e01200b761",
+    "guest/run.mjs": "sha256:0bccc1b9f71d64bed46511e1a2e97b2f1b54f4c58dc4343ac7b927708c8d95ca",
+    "guest/run.py": "sha256:b5e4481e7006ffb05a34463bd8f74e1b28c91105d506ef85cfc13c55141dadc4",
+    "guest/sandbox_code_runner_iii.py": "sha256:c02c1e8d43b90c13708da3e3bd2b7fedb19cdf857885557246898756bea337c8"
+  },
+  "functions": [
+    {
+      "id": "sandbox-code-runner::inject-guidance",
+      "description": "Internal pre_generate hook: appends sandbox-code-runner usage guidance to the agent system prompt. Observes harness::hook::on-pre-generate while inject_guidance is on; not called directly.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "generate": {
+            "type": "object",
+            "properties": {
+              "system_prompt": {
+                "type": "string",
+                "description": "The system prompt assembled so far (base + any prior hook's mutation)."
+              }
+            },
+            "required": []
+          }
+        },
+        "required": [],
+        "title": "inject_guidance input",
+        "x-iii-args": [
+          "generate"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "mutations": {
+            "type": "object",
+            "properties": {
+              "system_prompt": {
+                "type": "string",
+                "description": "Full replacement system prompt (base + appended guidance). The harness overwrites, it does not merge."
+              }
+            },
+            "required": [],
+            "title": "Mutations"
+          }
+        },
+        "required": [
+          "mutations"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "sandbox-code-runner::list_runtimes",
+      "description": "List every runtime this worker holds (kept runs and register_function namespaces), newest first, with runtime_id, lang, sandbox_id, created_at_ms and registered function ids. One-shot runs never appear.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "list_runtimes input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "runtimes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "runtime_id": {
+                  "type": "string",
+                  "description": "Treat as a secret: it is the capability to run into or tear down this runtime (`sandbox-code-runner::run` / `teardown`)."
+                },
+                "lang": {
+                  "title": "Lang",
+                  "type": "string",
+                  "enum": [
+                    "node",
+                    "python"
+                  ]
+                },
+                "sandbox_id": {
+                  "type": "string",
+                  "description": "The backing iii-sandbox VM's id."
+                },
+                "created_at_ms": {
+                  "type": "integer",
+                  "title": "Count",
+                  "minimum": 0,
+                  "x-iii-rule": "it >= 0",
+                  "description": "Wall-clock creation time, epoch milliseconds."
+                },
+                "registered_functions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Bus function ids registered onto this runtime, in registration order. Always empty for a kept-run runtime — nothing is ever registered onto one."
+                },
+                "vm_gone": {
+                  "type": "boolean",
+                  "description": "`true` when the backing VM no longer appears in `sandbox::list` — the daemon's idle reaper (or an out-of-band stop) took it and this worker has not yet observed the loss through a failed use. Absent when the reconciliation read itself failed, so absence means \"unknown\", never \"alive\"."
+                }
+              },
+              "required": [
+                "runtime_id",
+                "lang",
+                "sandbox_id",
+                "created_at_ms",
+                "registered_functions"
+              ],
+              "title": "RuntimeSummary"
+            },
+            "description": "Every live runtime — kept-run and namespace runtimes alike — newest first. One-shot run VMs never appear: they are destroyed before their run's response is sent."
+          }
+        },
+        "required": [
+          "runtimes"
+        ],
+        "title": "RuntimeList"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `sandbox::list` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::list",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::list",
+          "from": {
+            "function": "sandbox::list",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sandbox-code-runner::on-config-change",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `configuration::get` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "sandbox-code-runner:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "sandbox-code-runner::on-event",
+      "description": "Called on runtime lifecycle changes: a persistent runtime came up (runtime_created), a run finished (run_settled), a bus function was registered (function_registered), a teardown landed (teardown), or the daemon fleet changed (fleet — carries the full sandbox::list snapshot, pushed so observers never poll). No args; filter on input.kind. Event: { kind, runtime_id?, lang?, sandbox_id?, function_id?, daemon_absent?, sandboxes? }.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "title": "EventKind",
+            "type": "string",
+            "enum": [
+              "runtime_created",
+              "run_settled",
+              "function_registered",
+              "teardown",
+              "fleet"
+            ]
+          },
+          "runtime_id": {
+            "type": "string"
+          },
+          "lang": {
+            "title": "Lang",
+            "type": "string",
+            "enum": [
+              "node",
+              "python"
+            ]
+          },
+          "sandbox_id": {
+            "type": "string"
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "daemon_absent": {
+            "type": "boolean"
+          },
+          "sandboxes": {}
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "on_event input",
+        "x-iii-args": [
+          "kind",
+          "runtime_id",
+          "lang",
+          "sandbox_id",
+          "function_id",
+          "daemon_absent",
+          "sandboxes"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "title": "EventKind",
+            "type": "string",
+            "enum": [
+              "runtime_created",
+              "run_settled",
+              "function_registered",
+              "teardown",
+              "fleet"
+            ]
+          },
+          "runtime_id": {
+            "type": "string"
+          },
+          "lang": {
+            "title": "Lang",
+            "type": "string",
+            "enum": [
+              "node",
+              "python"
+            ]
+          },
+          "sandbox_id": {
+            "type": "string"
+          },
+          "function_id": {
+            "type": "string"
+          },
+          "daemon_absent": {
+            "type": "boolean"
+          },
+          "sandboxes": {}
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "on_event args"
+      },
+      "observer_args": true
+    },
+    {
+      "id": "sandbox-code-runner::register_function",
+      "description": "Publish a bus function whose handler runs in a microVM; no runtime_id needed. source must define handler(payload) in lang; each call runs it and returns its JSON result. The namespace (function_id before `::`) shares one runtime per lang; its functions stop resolving once torn down or idle-reaped.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "function_id": {
+            "type": "string",
+            "description": "Bus id, e.g. `my-app::greet`; the segment before the first `::` is the namespace, which holds one persistent runtime per lang."
+          },
+          "source": {
+            "type": "string",
+            "description": "Source that defines `handler(payload)` in `lang`: `export function handler(payload) {…}` (node) or `def handler(payload): …` (python)."
+          },
+          "description": {
+            "type": "string",
+            "description": "What `engine::functions::info` shows a caller — write one."
+          },
+          "lang": {
+            "title": "Lang",
+            "type": "string",
+            "enum": [
+              "node",
+              "python"
+            ],
+            "description": "Language of the namespace runtime this handler runs in."
+          }
+        },
+        "required": [
+          "function_id",
+          "source",
+          "lang"
+        ],
+        "title": "register_function input",
+        "x-iii-args": [
+          "function_id",
+          "source",
+          "description",
+          "lang"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "function_id": {
+            "type": "string"
+          },
+          "registered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "function_id",
+          "registered"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `sandbox::create` does",
+          "nobody says what `sandbox::exec` does",
+          "nobody says what `sandbox::fs::write` does",
+          "nobody says what `sandbox::stop` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "delete",
+          "name": "sandbox-code-runner:Claims",
+          "place": {
+            "memory": "Claims"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox-code-runner::on-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Claims",
+          "place": {
+            "memory": "Claims"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Namespaces",
+          "place": {
+            "memory": "Namespaces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "sandbox-code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "sandbox-code-runner:Namespaces",
+          "place": {
+            "memory": "Namespaces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "sandbox-code-runner:Claims",
+          "place": {
+            "memory": "Claims"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::create",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::create",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::fs::write",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::fs::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::stop",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:env.III_URL",
+          "place": {
+            "variable": "III_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Read",
+          "place": {
+            "memory": "Read"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::exec",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::exec",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "sandbox-code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "sandbox-code-runner:Namespaces",
+          "place": {
+            "memory": "Namespaces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::create",
+          "from": {
+            "function": "sandbox::create",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::exec",
+          "from": {
+            "function": "sandbox::exec",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::fs::write",
+          "from": {
+            "function": "sandbox::fs::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::stop",
+          "from": {
+            "function": "sandbox::stop",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "sandbox-code-runner::invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::runtime_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::runtime_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "namespace"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::expired",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::expired",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "sandbox-code-runner::capacity",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::timeout",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "sandbox-code-runner::handler_error",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::engine",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "sandbox-code-runner::run",
+      "description": "Run code in an isolated microVM with outbound network. One-shot by default: nothing persists and no runtime_id is returned. keep: true keeps the VM and returns its runtime_id to reuse until sandbox-code-runner::teardown or the idle TTL reaps it. A failing script is a response, not an error.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Source run as a file by a fresh interpreter process; variables do not survive between runs. A global `iii` (iii-sdk client) is in scope."
+          },
+          "runtime_id": {
+            "type": "string",
+            "description": "Run in this existing runtime (from a keep: true run), sharing its filesystem; it is not stopped afterwards. Omit to run one-shot."
+          },
+          "lang": {
+            "title": "Lang",
+            "type": "string",
+            "enum": [
+              "node",
+              "python"
+            ],
+            "description": "Required when `runtime_id` is omitted; on an existing runtime omit it or pass the runtime's own language."
+          },
+          "keep": {
+            "type": "boolean",
+            "description": "When `runtime_id` is omitted: `true` leaves the VM running and returns its `runtime_id`; `false` destroys it after the run.. false when it is left out"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "title": "Count",
+            "minimum": 0,
+            "x-iii-rule": "it >= 0",
+            "description": "Wall-clock budget in milliseconds, clamped to the configured maximum."
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "run input",
+        "x-iii-args": [
+          "code",
+          "runtime_id",
+          "lang",
+          "keep",
+          "timeout_ms"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "runtime_id": {
+            "type": "string",
+            "description": "Present when this run addresses a runtime that outlives the call: the `runtime_id` you passed in, or — when you passed `keep: true` with no `runtime_id` — the one just minted for the VM this call left running. `None` on the default one-shot path: the VM is already gone by the time this response is sent, so there is nothing to address. Treat a present value as a secret: it is the capability to run into or tear down that runtime."
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "success": {
+            "type": "boolean"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "title": "Count",
+            "minimum": 0,
+            "x-iii-rule": "it >= 0"
+          }
+        },
+        "required": [
+          "stdout",
+          "stderr",
+          "exit_code",
+          "success",
+          "duration_ms"
+        ],
+        "title": "Ran"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `sandbox::create` does",
+          "nobody says what `sandbox::exec` does",
+          "nobody says what `sandbox::fs::write` does",
+          "nobody says what `sandbox::stop` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox-code-runner::on-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Read",
+          "place": {
+            "memory": "Read"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "sandbox-code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::fs::write",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::fs::write",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::exec",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::exec",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::create",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::create",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::stop",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "sandbox-code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Namespaces",
+          "place": {
+            "memory": "Namespaces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "sandbox-code-runner:Namespaces",
+          "place": {
+            "memory": "Namespaces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "sandbox-code-runner:Claims",
+          "place": {
+            "memory": "Claims"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:env.III_URL",
+          "place": {
+            "variable": "III_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::create",
+          "from": {
+            "function": "sandbox::create",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::exec",
+          "from": {
+            "function": "sandbox::exec",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::fs::write",
+          "from": {
+            "function": "sandbox::fs::write",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::stop",
+          "from": {
+            "function": "sandbox::stop",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "sandbox-code-runner::invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::runtime_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::runtime_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "namespace"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::expired",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::expired",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "sandbox-code-runner::capacity",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::timeout",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "sandbox-code-runner::handler_error",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::engine",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ],
+      "observable": false
+    },
+    {
+      "id": "sandbox-code-runner::teardown",
+      "description": "Destroy a runtime: unregister its bus functions, stop its microVM(s) and free the slot. Pass exactly one of runtime_id (from a keep: true run) or namespace (a register_function namespace, e.g. \"app\" for app::greet).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "runtime_id": {
+            "type": "string"
+          },
+          "namespace": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "title": "teardown input",
+        "x-iii-args": [
+          "runtime_id",
+          "namespace"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "runtime_id": {
+            "type": "string",
+            "description": "Set when this teardown was addressed by `runtime_id` (never present alongside `namespace`)."
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Set when this teardown was addressed by `namespace` — echoes the namespace, since more than one runtime (one per language) can back it and there is no single `runtime_id` to report."
+          },
+          "torn_down": {
+            "type": "boolean"
+          },
+          "unregistered": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Bus function ids this teardown unregistered, across every runtime it destroyed."
+          }
+        },
+        "required": [
+          "torn_down",
+          "unregistered"
+        ],
+        "title": "Gone_"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `sandbox::stop` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "sandbox-code-runner:Runtimes",
+          "place": {
+            "memory": "Runtimes"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Namespaces",
+          "place": {
+            "memory": "Namespaces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "sandbox-code-runner:Namespaces",
+          "place": {
+            "memory": "Namespaces"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "iii:functions",
+          "place": {
+            "engine": "functions"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "sandbox-code-runner:Claims",
+          "place": {
+            "memory": "Claims"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox-code-runner::on-event",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::stop",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::stop",
+          "from": {
+            "function": "sandbox::stop",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "sandbox-code-runner::invalid_request",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::runtime_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::runtime_not_found",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "namespace"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::expired",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::expired",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "sandbox-code-runner::capacity",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::timeout",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "sandbox-code-runner::handler_error",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "sandbox-code-runner::engine",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        }
+      ],
+      "observable": false
+    },
+    {
+      "id": "sandbox-code-runner::ui-content",
+      "description": "Serve the sandbox-code-runner worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ui_content input",
+        "x-iii-args": [
+          "path"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "content_type"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "error_codes": [
+        {
+          "code": "UNKNOWN_UI_ASSET",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "sandbox-code-runner:Here",
+      "place": {
+        "folder": "."
+      },
+      "access": "read"
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "write",
+          "name": "sandbox-code-runner:Claims",
+          "place": {
+            "memory": "Claims"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "sandbox-code-runner:Read",
+          "place": {
+            "memory": "Read"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "sandbox::adapter::info",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "sandbox::adapter::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Read",
+          "place": {
+            "memory": "Read"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "sandbox-code-runner:Here",
+          "place": {
+            "folder": "."
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "sandbox::adapter::info",
+          "from": {
+            "function": "sandbox::adapter::info",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `sandbox::adapter::info` does"
+        ],
+        "varies": true
+      }
+    }
+  },
+  "observes": [
+    "ade::ui::asset",
+    "configuration::on-updated",
+    "harness::hook::on-pre-generate"
+  ]
+}

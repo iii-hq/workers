@@ -1,0 +1,217 @@
+// The terminal of the console. The page opens what `claude::terminal::describe` answers, and nothing else: always Claude, and
+// never a shell.
+//
+// Two steps. The machine is prepared at the start and when a setting changes: the program, its user, the `iii` CLI. That can
+// take minutes, and is the same for all sessions. What a session stands on is prepared just before it: its folder, the plugin
+// in it, the address of mcp-server and the default profile.
+
+const INSTALL = "curl -fsSL https://claude.ai/install.sh | bash"
+const PROFILE_FILE = "iii-profile.md"
+
+type Host = {
+  /// The folder of this worker there, for the file with the profile. No session runs in it.
+  home: String,
+  executable: String,
+  env: Map<String, String>,
+  /// The `iii` CLI, by which the hooks of the plugin reach the engine. Empty: they look for one themselves.
+  bridge: String,
+  /// Why the machine is not ready. Empty when it is.
+  detail: String,
+}
+resource HostNow = memory<Host>() aside
+/// Each preparation has a number, and only the newest one counts.
+resource Preparations = memory<Int>() aside
+
+fn host_now(): Host = HostNow.get("").or({ home: config.terminal.workspace_dir.or(""), executable: "", env: map(), bridge: "", detail: "the terminal host has not been prepared yet" })
+fn iii_cli(): String {
+  const own = env("III_CLI").or("").trim()
+  if own != "" { return own }
+  const known = host_now().bridge
+  return if known == "" { probe("command -v iii") } else { known }
+}
+fn prepare_host_soon() {
+  const n = Preparations.get("").or(0) + 1
+  Preparations.set("", n)
+  prepare_host(n) with { wait: false }
+}
+fn prepare_host(n: Int) {
+  using t = turn("prepare host") then t.give()
+  const h = look_at_host(config.terminal)
+  if Preparations.get("") != Some(n) { return }
+  HostNow.set("", h)
+  if h.detail != "" { log.warn("claude-code terminal: ${h.detail}") } else { log.info("claude-code terminal: ${h.executable} ready") }
+}
+fn look_at_host(t: TerminalSettings): Host {
+  const own_home = t.workspace_dir.or("")
+  const home = if own_home != "" { own_home } else { "${Some(probe("pwd")).filter(p => p != "").or(".")}/claude-code" }
+  const env_ = session_env()
+  const executable = find_claude(t)
+  const bridge = probe("command -v iii")
+  const no_claude = if executable != "" { "" } else if installs(t) { "claude could not be installed on the terminal host" } else { "claude is not on the terminal host and auto_install is off" }
+  const no_bridge = if bridge != "" || !equips(t) { "" } else { "the `iii` CLI is not on the terminal host, so the plugin activity hooks cannot reach the bus: the terminal works, but no turn will reach claude::on-agent-event" }
+  return { home, executable, env: env_, bridge, detail: joined([no_claude, no_bridge], "; ") }
+}
+/// Claude Code finds its login in the keychain by the user of the process, and a worker that compose started has none in its
+/// environment. So the machine is asked who it is. `COLORFGBG` says that the page is dark.
+fn session_env(): Map<String, String> {
+  let e: Map<String, String> = map()
+  e.set("III_URL", engine_url())
+  e.set("COLORFGBG", "15;0")
+  const user = probe("id -un")
+  if user == "" {
+    log.warn("claude-code terminal: the terminal host did not name its user; a keychain login may read as signed out")
+  } else {
+    e.set("USER", user)
+    e.set("LOGNAME", user)
+  }
+  return e
+}
+fn find_claude(t: TerminalSettings): String {
+  const own = t.executable.or("")
+  if own != "" { return own }
+  const found = probe("command -v claude")
+  if found != "" || !installs(t) { return found }
+  log.info("claude not found on the terminal host — installing: ${INSTALL}")
+  exec("bash", Some(["-c", INSTALL]), "", map(), 600000) ?> { Ok(_) => {}, Err(e) => { log.warn("claude install failed: ${e.message}"); return "" } }
+  // It lands in a folder that a shell without a login may not have on its PATH yet.
+  const there = probe("command -v claude")
+  return if there == "" { probe("ls ~/.local/bin/claude") } else { there }
+}
+
+/// The folder of the compose project that this worker runs in, or of the first one. Empty without compose.
+fn project_folder(): String {
+  const v = ask("compose::list", {}, 15000) ?> { Ok(v) => v, Err(e) => { log.warn("claude-code terminal: compose::list did not answer: ${e.message}"); return "" } }
+  const all = v.get("projects").or(null).items().filter(p => filled(p, "file") != None)
+  const mine = all.find(p => p.get("containers").or(null).items().any(c => is(c, "container", "claude-code")))
+  const file = if mine != None { mine } else { all.first() } ?> { Some(p) => words(p, "file").or(""), None => { return "" } }
+  const cut = file.last_index_of("/").or(0)
+  return if cut > 0 { file.slice(0, cut) } else { "/" }
+}
+
+type Cwd = String where it.char_count() <= 4096
+type Spec = {
+  program: String,
+  args: String[],
+  /// The folder, resolved (symlinks followed).
+  cwd: String,
+  env: Map<String, String>,
+  /// The `iii` CLI on the terminal host that carries this session's activity to the bus (III_CLI). Empty means the hooks use `iii` on PATH.
+  activity_bridge: String,
+  /// Anything wrong that does not stop a session from opening.
+  detail: String,
+  /// The iii plugin check in cwd: state present, installed, enabled or failed; null when setup_workspace is off.
+  plugin: PluginStatus??,
+  /// The compose project's folder, the default when no cwd is given.
+  project_dir: String,
+  /// True when the asked session is running elsewhere, so this opens a copy of its conversation under a new id.
+  copy: Bool?,
+}
+
+/// Prepare and describe one Claude terminal session: the claude binary, its argv, the folder it runs in (cwd, else the compose project folder), and its environment. Installs the iii Claude Code plugin in that folder when it is missing. With `session`, the argv and folder that open that listed session, or an error that says why it cannot be opened. The console page passes the result straight to shell::pty::open.
+export fn describe as "terminal::describe"(
+  /// Folder the session runs in, on the terminal host. Empty: the compose project's folder. With `session`, the session's own folder wins.
+  cwd: Cwd?,
+  /// The session to open: a row id of claude::agents::list. Omitted = a new session.
+  session: HostSession?,
+  ..
+): Spec throws Trouble metadata { internal: true, trace_hidden: true } {
+  const h = host_now()
+  if h.executable == "" { throw Trouble { why: if h.detail == "" { "claude is not available on the terminal host" } else { h.detail } } }
+  const open = session ?> { Some(id) => Some(open_listed(id)), None => None }
+  const given_cwd: String = cwd ?> { Some(c) => c, None => "" }
+  const wanted = open.map(o => o.cwd).filter(c => c != "").or(given_cwd)
+  const spec = prepare_session(h, wanted.trim())
+  if spec.detail != "" { log.warn("claude-code terminal: ${spec.detail}") }
+  return open ?> {
+    Some(o) => { ..spec, args: if o.joins { o.args } else { spec.args.concat(o.args) }, copy: if o.copy { Some(true) } else { None } }
+    None => spec
+  }
+}
+fn prepare_session(h: Host, asked: String): Spec throws Trouble {
+  const project = project_folder()
+  const wanted = if asked == "" { project } else { asked }
+  if wanted == "" { throw Trouble { why: "no folder to run Claude in: pass `cwd`, or run the worker in a compose project (compose::list names none)" } }
+  // Claude Code knows its local plugins by the real path, so the session runs in that one.
+  const real = run_in("pwd", ["-P"], wanted)
+  const folder = if real.exit_code == 0 { real.stdout.trim() } else { "" }
+  if folder == "" { throw Trouble { why: "the folder ${wanted} is not reachable on the terminal host: ${real.stderr.trim()}" } }
+  const mcp = find_mcp()
+  const t = config.terminal
+  let details = [mcp.detail]
+  let args = t.args.or([])
+  let plugin: PluginStatus? = None
+  if equips(t) {
+    const p = ensure_plugin(h.executable, folder)
+    plugin = p
+    details.push(p.detail)
+    // What the operator appends stays, and ours is left out.
+    if mcp.available && args.any(a => a.starts_with("--append-system-prompt")) {
+      details.push("the default profile was not appended: the terminal args already carry an --append-system-prompt")
+    } else if mcp.available {
+      const file = write_profile(h.home)
+      if file.detail == "" { args = args.concat(["--append-system-prompt-file", file.text]) } else { details.push("the default profile was not appended: ${file.detail}") }
+    }
+  }
+  return {
+    program: h.executable,
+    args,
+    cwd: folder,
+    env: h.env.merge(mcp_env(mcp.url, h.bridge)),
+    activity_bridge: h.bridge,
+    detail: joined(details, "; "),
+    plugin: Some(plugin),
+    project_dir: project,
+  }
+}
+/// The path of the file with the profile. It is looked for after it was written: no session starts with a path to nothing.
+fn write_profile(home: String): Told {
+  const profile = default_profile()
+  if profile.text == "" { return profile }
+  const file = "${home}/${PROFILE_FILE}"
+  write_file(home, file, "${profile.text.trim()}\n") ?> { Ok(_) => {}, Err(e) => { return { text: "", detail: "${file} could not be written (${e.message})" } } }
+  return if is_file(file) { { text: file, detail: "" } } else { { text: "", detail: "${file} is not there after writing it" } }
+}
+
+// ── who pays
+
+enum Billing { Subscription "subscription", ApiKey "api-key", Nobody "none", NotKnown "unknown" }
+type AuthStatus = { billing: Billing, label: String, detail: String, logged_in: Bool?, method: String?, email: String?, organization: String?, subscription_type: String?, api_key_source: String? }
+fn no_status(): AuthStatus = { billing: NotKnown, label: "billing unknown", detail: "claude auth status did not answer on the terminal host", logged_in: false, method: "", email: "", organization: "", subscription_type: "", api_key_source: "" }
+
+/// With an API key the CLI still names the login as its method, while the key is what is billed. So the key is looked at first.
+fn auth_in(raw: String): AuthStatus {
+  const v = json_in(raw).filter(j => is_object(j)) ?> { Some(v) => v, None => { return no_status() } }
+  const key = words(v, "apiKeySource").or("")
+  const plan_type = words(v, "subscriptionType").or("")
+  const email = words(v, "email").or("")
+  const organization = words(v, "orgName").or("")
+  const logged_in = v.get("loggedIn") == Some(true)
+  const all = AuthStatus { ..no_status(), logged_in, method: words(v, "authMethod").or(""), email, organization, subscription_type: plan_type, api_key_source: key }
+  if key != "" {
+    const via = if key == "ANTHROPIC_API_KEY" { key } else { "${key} (api key)" }
+    const login = if logged_in { " The claude.ai login${if email == "" { "" } else { " (${email})" }} is signed in but NOT billed — unset the key to use the subscription." } else { "" }
+    return { ..all, billing: ApiKey, label: "API key billing · ${via}", detail: "Billing to the API key from ${via}.${login}" }
+  }
+  if logged_in {
+    const plan = if plan_type == "" { "Claude subscription" } else { "${plan_type} subscription" }
+    const who = joined([email, organization], " · ")
+    return { ..all, billing: Subscription, label: joined([plan, who], " · "), detail: "Billing to the ${plan}${if who == "" { "" } else { " of ${who}" }}. No API key is set on the terminal host." }
+  }
+  return { ..all, billing: Nobody, label: "not signed in", detail: "No credentials on the terminal host: run /login in this terminal, or set ANTHROPIC_API_KEY for API billing." }
+}
+/// Check who pays for a Claude terminal session on this host. Reports a Claude subscription, an API key (which overrides the login), or nothing yet; read from `claude auth status` on the host.
+export fn auth_status as "auth::status"(): AuthStatus metadata { trace_hidden: true } {
+  const h = host_now()
+  if h.executable == "" { return no_status() }
+  // It ends with 1 when nobody is signed in, and still prints what says so.
+  return exec("${quoted(h.executable)} auth status", None, "", h.env, 20000) ?> {
+    Ok(r) => auth_in(if r.stdout.trim() == "" { r.stderr } else { r.stdout })
+    Err(e) => { log.warn("claude auth status failed: ${e.message}"); no_status() }
+  }
+}
+
+test "a key is billed before a login" {
+  expect auth_in("{\"loggedIn\":true,\"apiKeySource\":\"ANTHROPIC_API_KEY\",\"email\":\"a@b\"}").detail == "Billing to the API key from ANTHROPIC_API_KEY. The claude.ai login (a@b) is signed in but NOT billed — unset the key to use the subscription."
+  expect auth_in("{\"loggedIn\":true,\"subscriptionType\":\"max\",\"email\":\"a@b\",\"orgName\":null}").label == "max subscription · a@b"
+  expect auth_in("{\"loggedIn\":false}").billing == Nobody && auth_in("nope").billing == NotKnown
+}

@@ -1,0 +1,59 @@
+// The limits of the file of the operator, and the one setting that changes while the worker runs.
+
+/// How agents learn to use sandboxes.
+config "sandbox-code-runner" metadata { ui_form: "sandbox-code-runner" } {
+  /// Append the sandbox-code-runner usage guidance to every agent system prompt via the harness `pre-generate` hook. On by default; turn it off to shrink prompts (the harness's `# Granted functions` catalog still advertises the `sandbox-code-runner::*` ids). Hot-applies — the worker observes the hook point or disposes its observer on change.
+  inject_guidance: Bool = true,
+}
+
+/// `idle_ttl_secs` goes to `sandbox::create`: its daemon is the only one that takes idle VMs away.
+type Limits = { default_timeout_ms: Int, max_timeout_ms: Int, idle_ttl_secs: Int }
+const DEFAULTS = Limits { default_timeout_ms: 5000, max_timeout_ms: 30000, idle_ttl_secs: 900 }
+/// A VM has to outlive at least the writing of its first files.
+const LEAST_IDLE = 30
+resource Here = folder(".") read
+resource Read = memory<Limits>()
+fn limits(): Limits = Read.get("limits").or(DEFAULTS)
+/// Nothing, and 0, is the default.
+fn time_for(asked: Int?): Int = asked.filter(t => t != 0) ?> { Some(t) => min(t, limits().max_timeout_ms), None => limits().default_timeout_ms }
+
+fn read_limits() {
+  const path = flag("--config").or("config.yaml")
+  const text = Here.at(path).read_text() ?> {
+    Ok(t) => t
+    Err(e) => {
+      log.warn("failed to load config, using defaults", { path, error: "${e}" })
+      return
+    }
+  }
+  limits_in(text) ?> { Some(l) => Read.set("limits", l), None => log.warn("failed to load config, using defaults", { path, error: "a limit is no whole number" }) }
+}
+/// The file has one number on a line, as `idle_ttl_secs: 900  # why`.
+fn limits_in(yaml: String): Limits? {
+  let l = DEFAULTS
+  for line in yaml.lines() {
+    const m = line.find_match(r"^(?<key>default_timeout_ms|max_timeout_ms|idle_ttl_secs)\s*:(?<value>[^#]*)") ?> { Some(m) => m, None => continue }
+    const n = m.value.trim().int()?
+    if n < 0 { return None }
+    l = m.key ?> {
+      "default_timeout_ms" => Limits { ..l, default_timeout_ms: n }
+      "max_timeout_ms" => Limits { ..l, max_timeout_ms: n }
+      _ => Limits { ..l, idle_ttl_secs: n }
+    }
+  }
+  return Some(l)
+}
+fn flag(name: String): String? {
+  const all = args()
+  const same = all.find(a => a.starts_with("${name}=")).map(a => a.after("="))
+  return if same != None { same } else { all.index_of(name).then(i => all.get(i + 1)) }
+}
+
+test "the file of the operator" {
+  expect limits_in("") == Some(DEFAULTS)
+  expect limits_in("idle_ttl_secs: 5 # short\n# max_timeout_ms: 1\nother: x") == Some(Limits { ..DEFAULTS, idle_ttl_secs: 5 })
+  expect limits_in("max_timeout_ms: soon") == None
+}
+test "0 is the default, and more than the most is the most" {
+  expect [time_for(None), time_for(Some(0)), time_for(Some(7)), time_for(Some(99999))] == [5000, 5000, 7, 30000]
+}

@@ -58,7 +58,7 @@ fn replay(bank: String, tell: Bool): Replayed throws MemoryError {
   for line in text.split("\n") {
     n += 1
     if line.trim() == "" { continue }
-    const v = json_in(line)
+    const v = line.json()
     const m = v.then(j => j.read<MemoryLine>())
     m ?> {
       Some(l) => { if memories.get(l.id).map(p => l.revision.or(0) >= p.revision).or(true) { memories.set(l.id, memory_of(l)) } }
@@ -315,7 +315,7 @@ fn at_revision(bank: String, id: String, revision: Int): Memory? throws MemoryEr
   let found: Memory? = None
   for line in text.split("\n") {
     if !line.contains(id) { continue }
-    const m = json_in(line).then(j => j.read<MemoryLine>())
+    const m = line.json().then(j => j.read<MemoryLine>())
     if m.map(l => l.id == id && l.revision.or(0) == revision).or(false) { found = m.map(l => memory_of(l)) }
   }
   return found

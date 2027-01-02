@@ -1,0 +1,181 @@
+/// Skills, the worker registry and function search.
+config "iii-directory" metadata { ui_form: "iii-directory" } {
+  /// Folder that backs every read (`directory::skills::list`,
+  /// `directory::skills::get`, `directory::system-prompts::*`) and every
+  /// write from `directory::skills::download`. Supports three forms:
+  ///
+  /// - Absolute path — used as-is.
+  /// - `~`-prefixed — expands leading `~` via `dirs::home_dir()`.
+  /// - Relative — resolved against `III_COMPOSE_DIR` when available.
+  skills_folder: String = "skills",
+  /// Folder for local (project-scoped) skill overrides. A namespace
+  /// directory present under this root shadows the same namespace in
+  /// the global `skills_folder` entirely (whole-namespace override).
+  /// Supports the same three resolution forms as `skills_folder`.
+  local_skills_folder: String = "skills/iii",
+  /// Read-write root for reusable agent profile Markdown files. Supports
+  /// the same three resolution forms as `skills_folder`.
+  agents_folder: String = "agents",
+  /// USER-GLOBAL root for reusable agent profiles (`~/.iii/agents`),
+  /// shared by every project on the machine. Same direct `<id>.md` scan as
+  /// `agents_folder`; an id present under `agents_folder` shadows the same
+  /// id here. Profiles resolved here are updated and deleted IN PLACE
+  /// (this is iii's own directory, unlike the external-tooling skills
+  /// roots); `create` still writes `agents_folder` only. A missing
+  /// directory is silently treated as empty and never materialized.
+  /// Supports the same three resolution forms as `skills_folder`.
+  global_agents_folder: String = "~/.iii/agents",
+  /// Read-only root for system-installed agent skills (the
+  /// `~/.agents/skills` convention: one directory per skill, each
+  /// containing a `SKILL.md`). Scanned shallowly — only
+  /// `<skill>/SKILL.md`, never the skill's `reference/`/`scripts/`
+  /// payload. A missing directory is silently treated as empty; the
+  /// worker never creates or writes under this root. Namespaces here
+  /// are shadowed by the same namespace under `skills_folder` or
+  /// `local_skills_folder`. Supports the same three resolution forms
+  /// as `skills_folder`.
+  agents_skills_folder: String = ".agents/skills",
+  /// Root for reading USER-GLOBAL agent skills — the home-directory side
+  /// of the `~/.agents/skills` convention, shared by every project on the
+  /// machine. Same shallow `<skill>/SKILL.md` scan as
+  /// `agents_skills_folder`; a namespace present there (or under
+  /// `skills_folder` / `local_skills_folder`) shadows the same namespace
+  /// here. The copies kits install there (`kit_agents_skills_folder`) are
+  /// not listed: a project sees a kit's skills through its own install.
+  /// Supports the same three resolution forms as `skills_folder`.
+  global_agents_skills_folder: String = "~/.agents/skills",
+  /// Where kits install their Claude Code skills (a kit's
+  /// `skills/claude-code/<name>/` folders become `<this>/<name>/SKILL.md`
+  /// plus the skill's other files, recorded in `kits.lock` as
+  /// `claude-skills/<name>/…`). Default `~/.claude/skills`, Claude Code's
+  /// user-level folder on the host this worker runs on, used only when
+  /// Claude Code is on that machine (`~/.claude` exists); any other folder
+  /// is always used. `null` or `""`
+  /// disables the target: plans then leave those files out. Supports the
+  /// same three resolution forms as `skills_folder` (a relative path such
+  /// as `.claude/skills` gives project-scoped Claude Code skills).
+  /// Hot-reloadable.
+  claude_skills_folder: String? = Some("~/.claude/skills"),
+  /// Where kits install the same skills for the other coding agents on
+  /// this machine (Codex, OpenCode, Gemini CLI, GitHub Copilot CLI, pi, …):
+  /// the folder of the `~/.agents/skills` convention, recorded in
+  /// `kits.lock` as `agents-skills/<name>/…`. The default is used only when
+  /// one of them (or `~/.agents`) is on the machine; any other folder is
+  /// always used. `null` or `""` disables the target. Supports the same
+  /// three resolution forms as `skills_folder`. Hot-reloadable.
+  kit_agents_skills_folder: String? = Some("~/.agents/skills"),
+  /// Workers registry base URL — used by `directory::skills::download`
+  /// and the `directory::registry::*` proxies when a `worker=` source
+  /// is specified. Stored without a trailing slash.
+  registry_url: String = "https://api.workers.iii.dev",
+  /// Base URL of the registry's web app, used for the "open in registry"
+  /// links of kits and workers. Unset: derived from `registry_url` by
+  /// dropping a leading `api.` host label (`https://api.workers.iii.dev` →
+  /// `https://workers.iii.dev`).
+  registry_web_url: String?,
+  /// Timeout for a single download operation (HTTP request OR `git clone`)
+  /// in milliseconds. Also used as the request timeout for
+  /// `directory::registry::*` HTTP calls.
+  download_timeout_ms: Count = 60000,
+  /// TTL (in milliseconds) for cached
+  /// `directory::registry::workers::list` and
+  /// `directory::registry::workers::info` responses. Repeat lookups
+  /// within this window skip the HTTP call. Set to 0 to disable
+  /// caching.
+  registry_cache_ttl_ms: Count = 60000,
+  /// When `true` (default), read functions hide skills whose top
+  /// namespace segment doesn't match a registered (installed) worker
+  /// name. Orphan namespaces are hidden. When `false`, all scanned
+  /// skills are returned regardless of installed workers.
+  filter_unregistered: Bool = true,
+  /// When `true` (default), the worker runs a boot-time reconcile to
+  /// auto-download skills for `compose::status` workers that are missing
+  /// from the global skills folder, and runs it again whenever a worker
+  /// connects (it observes `engine::on-workers-changed`). In a project
+  /// Compose runs it also installs the base kit (`iii/base`) by itself,
+  /// once, unless the project removed it.
+  auto_download: Bool = true,
+  /// Bind the `directory::pre-generate` hook so the conditional search
+  /// hint can be injected into agent generations. Off by default: the
+  /// harness identity prompt already teaches `directory::search_functions`
+  /// as the default discovery path, so the per-generation hint is
+  /// redundant. Turning it on binds the hook (hot, no restart) for
+  /// deployments running a custom identity prompt without that doctrine.
+  inject_hint: Bool = false,
+  /// Only inject the search hint when the session's surface spans at
+  /// least this many distinct non-engine workers. Narrower surfaces
+  /// resolve faster through normal discovery than through a standing
+  /// hint; `0` hints on every surface.
+  hint_min_workers: Count = 2,
+  /// Also search the private workers registry (every listed worker) on
+  /// every `directory::search_functions` call and return matching
+  /// NOT-installed workers as an `installable` section alongside the
+  /// installed results. Fail-open: a registry error just omits the
+  /// section.
+  registry_search: Bool = true,
+  /// Installed-function search lane. Judge (the default) ranks through the
+  /// `judge` worker when `judge::evaluate` is registered and answers; when
+  /// the judge is missing, has no provider or API key, fails, or misses the
+  /// deadline, it behaves as Hybrid (and, except on a deadline, skips the
+  /// judge for 30 s). Hybrid fuses BM25 with the local MiniLM model and
+  /// needs the bundle at `function_search_model_path` (downloaded on first
+  /// run by default), serving BM25 until it is ready. Lexical is BM25 only.
+  /// In every mode, a bundle already on disk loads on the first
+  /// `router::embed` call that reaches `provider::minilm::embed`.
+  /// Mode changes apply without restart.
+  function_search_mode: FunctionSearchMode = Judge,
+  /// Total judge deadline per public search call, in milliseconds (1..=30000),
+  /// shared by every judge call of the search. The registry lookup runs in
+  /// parallel with the installed-function judge call, and the registry judge
+  /// call gets what is left after it; local Hybrid fallback runs outside the
+  /// budget. Hot-reloadable.
+  function_search_judge_timeout_ms: JudgeTimeout = 3000,
+  /// Minimum judge relevance, finite and between 0 and 1 inclusive.
+  /// A valid empty result stays empty; errors try Hybrid, then lexical.
+  /// The default is an initial calibration value. Hot-reloadable.
+  function_search_judge_min_relevance: Share = 0.5,
+  /// Minimum judge relevance for the side lanes (installed skills and
+  /// observers), finite and between 0 and 1 inclusive. Those
+  /// documents score lower than functions for the same capability, so the
+  /// default sits below `function_search_judge_min_relevance`. Hot-reloadable.
+  function_search_judge_side_lane_min_relevance: Share = 0.3,
+  /// `choice` (the default) asks one multiple-choice question per capability
+  /// over its shortlist: 16× fewer questions, and documents compete instead
+  /// of each being approved on its own. `noul` asks one yes/no question per
+  /// shortlisted document (up to 16 per capability) and admits them by the
+  /// min_relevance settings. Local judges (SemIf, laya) need `choice` to fit
+  /// the deadline. Hot-reloadable.
+  function_search_judge_question: FunctionSearchJudgeQuestion = Choice,
+  /// With `choice`, the best document of each capability is always kept and
+  /// every other one needs at least this probability. Finite, between 0 and
+  /// 1. Applies to functions, skills and observers. Hot-reloadable.
+  function_search_judge_choice_min_probability: Share = 0.1,
+  /// Local semantic model directory: the pinned MiniLM bundle (embedding
+  /// files at the root, reranker files under `reranker/`). Defaults to `~/.cache/iii/all-MiniLM-L6-v2-<revision>`;
+  /// `null` disables the local Hybrid lane, including the judge's Hybrid fallback,
+  /// and `provider::minilm::embed` (`router::embed`'s local fallback), which
+  /// loads the bundle on first use in every mode. Changing it requires a restart.
+  function_search_model_path: ModelPath? = Some("~/.cache/iii/all-MiniLM-L6-v2-c9745ed1d9f207416be6d2e6f8de32d1f16199bf"),
+  /// When Hybrid or Judge mode is configured and the bundle at
+  /// `function_search_model_path` is missing or incomplete at boot, download
+  /// the pinned files from Hugging Face once, verifying every file by byte
+  /// length and SHA-256 before use. Set `false` for air-gapped stacks; the
+  /// worker then stays BM25-only until the bundle is provisioned by hand.
+  /// Read once at boot: changing it requires a restart.
+  function_search_model_download: Bool = true,
+}
+changed (_was) => { forget_answers() }
+
+type Count = Int where it >= 0
+type JudgeTimeout = Int where it >= 1 && it <= 30000
+type Share = Float where it >= 0.0 && it <= 1.0
+type ModelPath = String where it.trim() != ""
+
+enum FunctionSearchMode { Lexical "lexical", Hybrid "hybrid", Judge "judge" }
+/// How `judge` asks about a capability's shortlist.
+enum FunctionSearchJudgeQuestion { Noul "noul", Choice "choice", Tournament "tournament" }
+
+/// Without the slashes at its end.
+fn registry_base(): String = config.registry_url.replace_match(r"/+$", m => "")
+/// A folder setting that `null` or `""` turns off.
+fn folder_setting(value: String?): String? = value.map(v => v.trim()).filter(v => v != "")

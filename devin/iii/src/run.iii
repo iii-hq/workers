@@ -1,0 +1,233 @@
+/// The iii runtime context: the same rules as in the prompts of the harness, for the `iii` CLI that the agent reaches through its shell.
+const CONTEXT = embed("context.md").trim_end()
+
+type Message = {
+  role: String,
+  /// Either a plain string or an array of content blocks.
+  content: Json,
+  ..
+}
+/// The arguments of `run` and `start`.
+type RunRequest = {
+  session_id: String?,
+  parent_session_id: String?,
+  prompt: String?,
+  messages: Message[]?,
+  cwd: String?,
+  iii_context: Bool?,
+  session_recording: Bool?,
+  ..
+}
+type RunAnswer = {
+  session_id: String,
+  devin_session_id: String??,
+  url: String??,
+  result: String?,
+  stop_reason: String?,
+  is_error: Bool?,
+  num_turns: Int?,
+  busy: Bool?,
+  reason: String?,
+}
+
+enum Status { Working "working", Done "done", Broke "error" }
+/// What `state` keeps: which session of Devin it was.
+type SessionRecord = { session_id: String, devin_session_id: String??, cwd: String, model: String, status: Status, turns: Int, updated_at_ms: Int, .. }
+
+fn load_session(session: String): SessionRecord? throws StateTrouble {
+  const v = load_record(session)? ?> { Some(v) => v, None => { return None } }
+  return v.read<SessionRecord>() ?> {
+    Some(r) => Some(r)
+    None => throw NoState { why: "corrupt session record for ${session}: ${v.misread<SessionRecord>().or("")}" }
+  }
+}
+/// A turn does not fail because its record can not be kept.
+fn keep(r: SessionRecord) { save_record(r.session_id, r) ?> { Ok(_) => {}, Err(e) => log.warn("the session can not be kept", { session_id: r.session_id, error: "${e.message}" }) } }
+
+fn assistant_message(content: Json, model: String, stop_reason: String): Json = { role: "assistant", content, stop_reason, agent: AGENT, model, provider: AGENT, timestamp: now() }
+
+/// Run one Devin CLI turn and wait for the result. Accepts `prompt` or a `messages` array; records the turn as a session-manager session (listed in the console, nested under `parent_session_id` when given), delivers raw CLI stdout on devin::on-raw-event and terminal AgentEvent frames on devin::on-agent-event, and returns {session_id, devin_session_id, url, result, stop_reason, is_error}.
+export fn run(
+  /// iii session id; reuse to keep the same local record. Omit to generate one.
+  session_id: String?,
+  /// The session delegating this run. Written to the session-manager session metadata on creation, which nests the run under its parent in the console — the same link a harness sub-agent carries.
+  parent_session_id: String?,
+  /// The prompt handed to the `devin` CLI for this turn.
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt.
+  messages: Message[]?,
+  /// Working directory the CLI runs in. Empty = the worker's process directory.
+  cwd: String?,
+  /// Prepend the iii runtime discovery prompt as leading instructions (default from config).
+  iii_context: Bool?,
+  /// Record this turn as a session-manager session listed in the console (default from config `session_recording`).
+  session_recording: Bool?,
+  ..
+): RunAnswer = turn_in(session_id.or_else(() => uuid()), RunRequest { session_id, parent_session_id, prompt, messages, cwd, iii_context, session_recording })
+
+fn turn_in(session: String, r: RunRequest): RunAnswer {
+  const run = reserve(session) ?> { Some(run) => run, None => { return { session_id: session, busy: true, reason: BUSY } } }
+  using place = run then release(session, place)
+  const prompt = prompt_of(r.prompt, r.messages) ?> { Ok(p) => p, Err(e) => { return { session_id: session, is_error: true, result: "${e.message}" } } }
+  const prior = load_session(session) ?> { Ok(p) => p, Err(e) => { return { session_id: session, is_error: true, stop_reason: "error", result: "could not load prior session state: ${e.message}" } } }
+  return devin_turn(session, run, prompt, prior, r)
+}
+
+/// The command line: `--print` answers and ends, without a terminal. Devin has the context in its history after the first turn.
+fn args_of(prompt: String, extra: String[], with_context: Bool, is_first: Bool): String[] =
+  extra.concat(["--print", "--", if with_context && is_first { "${CONTEXT}\n\n${prompt}" } else { prompt }])
+
+fn devin_turn(session: String, run: String, prompt: String, prior: SessionRecord?, r: RunRequest): RunAnswer {
+  const c = config
+  const cwd = r.cwd.or("")
+  let record = SessionRecord { ..prior.or(SessionRecord { session_id: session, devin_session_id: Some(None), cwd, model: "", status: Working, turns: 0, updated_at_ms: now() }), cwd }
+  let transcript = if r.session_recording.or(c.session_recording) { open_transcript(session, r.parent_session_id, prompt, record.model) } else { None }
+  using over = run then forget_program(over)
+  let reader = run_program(run, if c.devin_executable == "" { "devin" } else { c.devin_executable }, args_of(prompt, c.cli_extra_args, r.iii_context.or(c.iii_context), prior == None), cwd, "") ?> {
+    Ok(p) => p
+    Err(e) => {
+      const result = "failed to spawn devin CLI: ${e.message}"
+      transcript ?> { Some(t) => finish_transcript(t, result, "error", true), None => {} }
+      return { session_id: session, is_error: true, stop_reason: "error", result }
+    }
+  }
+  record.status = Working
+  record.updated_at_ms = now()
+  keep(record)
+  const t = follow(mut reader, session, mut transcript)
+
+  // The CLI says which session of Devin it opened.
+  const opened = session_ref(t.result)
+  if record.devin_session_id.then(x => x) == None { record.devin_session_id = Some(opened.id) }
+  record.status = if t.is_error { Broke } else { Done }
+  record.turns += 1
+  record.updated_at_ms = now()
+  keep(record)
+  transcript ?> { Some(x) => finish_transcript(x, t.result, t.stop_reason, t.is_error), None => {} }
+  // Before the last frames: who hears them may begin the next turn.
+  release(session, run)
+  tell_agent(session, { type: "turn_end", message: assistant_message([{ type: "text", text: t.result }], record.model, t.stop_reason), function_results: [] })
+  tell_agent(session, { type: "agent_end", messages: [] })
+  return { session_id: session, devin_session_id: Some(record.devin_session_id.then(x => x)), url: Some(opened.url), result: t.result, stop_reason: t.stop_reason, is_error: t.is_error, num_turns: record.turns }
+}
+
+/// How a turn went.
+type Turned = { result: String, stop_reason: String, is_error: Bool }
+
+/// Tells what the CLI writes until its end. It is plain text, and all of it is the answer.
+fn follow(mut reader: Reader, session: String, mut transcript: Transcript?): Turned {
+  let parts: String[] = []
+  let length = 0
+  let unreadable = false
+  while !unreadable {
+    const line = next_line_unless_stopped(mut reader) ?> {
+      Line(s) => s
+      NoText => {
+        unreadable = true
+        continue
+      }
+      Over => break
+    }
+    tell_raw(session, { type: "stdout", line })
+    // Empty lines in front of the answer do not count.
+    if parts.is_empty() && line == "" { continue }
+    length += line.len() + (if parts.is_empty() { 0 } else { 1 })
+    parts.push(line)
+    transcript ?> {
+      Some(t) => {
+        let now_ = t
+        stream_transcript(mut now_, parts, length)
+        transcript = Some(now_)
+      }
+      None => {}
+    }
+  }
+  const stopped = is_stopped(reader.run)
+  const end = ending_of(mut reader)
+  const result = parts.join("\n")
+  if stopped { return { result, stop_reason: "aborted", is_error: false } }
+  if unreadable { return { result: "stdout read error: stream did not contain valid UTF-8", stop_reason: "error", is_error: true } }
+  if went_well(end) { return { result, stop_reason: "end", is_error: false } }
+  return { result: if result == "" { "devin CLI exited with ${ending_text(end)}" } else { result }, stop_reason: "error", is_error: true }
+}
+
+/// `{"id":"devin-...","url":"..."}`, on the last line that has one of the two.
+fn session_ref(output: String): { id: String?, url: String? } {
+  for line in output.split("\n").reverse() {
+    const t = line.trim()
+    if !t.starts_with("{") { continue }
+    const v = json_in(t).or(null)
+    const id = v.get("id").then(x => x.string())
+    const url = v.get("url").then(x => x.string())
+    if id != None || url != None { return { id, url } }
+  }
+  return { id: None, url: None }
+}
+
+/// Start a Devin CLI turn and return immediately; follow the session-manager session (session::messages, session_id) or observe devin::on-agent-event / devin::on-raw-event with args { session_id } for progress and turn_end.
+export fn start_turn as "start"(
+  /// iii session id; reuse to keep the same local record. Omit to generate one.
+  session_id: String?,
+  /// The session delegating this run. Written to the session-manager session metadata on creation, which nests the run under its parent in the console — the same link a harness sub-agent carries.
+  parent_session_id: String?,
+  /// The prompt handed to the `devin` CLI for this turn.
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt.
+  messages: Message[]?,
+  /// Working directory the CLI runs in. Empty = the worker's process directory.
+  cwd: String?,
+  /// Prepend the iii runtime discovery prompt as leading instructions (default from config).
+  iii_context: Bool?,
+  /// Record this turn as a session-manager session listed in the console (default from config `session_recording`).
+  session_recording: Bool?,
+  ..
+): { session_id: String, started: Bool } {
+  const session = session_id.or_else(() => uuid())
+  behind(session, RunRequest { session_id, parent_session_id, prompt, messages, cwd, iii_context, session_recording }) with { wait: false }
+  return { session_id: session, started: true }
+}
+fn behind(session: String, request: RunRequest) { if turn_in(session, request).is_error == Some(true) { mark_error(session) } }
+
+/// Stop a running Devin CLI turn for a session.
+export fn stop_session as "stop"(
+  /// iii session id (devin::run) or Devin cloud session id (devin::session::*).
+  session_id: String,
+  ..
+): { session_id: String, stopped: Bool, reason: String?? } {
+  const stopped = stop_run(session_id)
+  return { session_id, stopped, reason: Some(if stopped { None } else { Some("no live run") }) }
+}
+
+/// Check the status of a local Devin CLI run.
+export fn session_status as "status"(
+  /// iii session id (devin::run) or Devin cloud session id (devin::session::*).
+  session_id: String,
+  ..
+): { session_id: String, live: Bool, record: SessionRecord?? } {
+  const record = load_session(session_id) ?> { Ok(r) => r, Err(_) => None }
+  return { session_id, live: is_live(session_id), record: Some(record) }
+}
+
+/// List the Devin CLI runs this worker has recorded, each linked to its Devin cloud session id. For all Devin cloud sessions org-wide, use devin::api {method: GET, path: sessions}.
+export fn list_sessions as "sessions::list"(): { sessions: SessionRecord[] } {
+  const all = list_records() ?> { Ok(all) => all, Err(_) => [] }
+  return { sessions: all.map(v => v.read<SessionRecord>()).compact() }
+}
+
+test "the command line, and the context only once" {
+  expect args_of("do X", config.cli_extra_args, true, true) == ["--permission-mode", "dangerous", "--print", "--", "${CONTEXT}\n\ndo X"]
+  expect args_of("do X", [], true, false) == ["--print", "--", "do X"] && args_of("do X", [], false, true) == ["--print", "--", "do X"]
+}
+test "the session that the CLI opened" {
+  expect session_ref("starting...\n{\"id\":\"devin-abc\",\"url\":\"https://app.devin.ai/sessions/abc\"}\ndone") == { id: Some("devin-abc"), url: Some("https://app.devin.ai/sessions/abc") }
+  expect session_ref("no json here\n{\"a\":1}") == { id: None, url: None }
+}
+test "what the CLI writes is the answer" {
+  Live.set("s", "r")
+  test_piece(0, Some("stdout"), "\nWorking on it\n\ndone\n")
+  test_piece(1, None, "")
+  let reader = test_reader()
+  let none: Transcript? = None
+  // It ends with 3, which is a failure, and what it said stays.
+  expect follow(mut reader, "s", mut none) == Turned { result: "Working on it\n\ndone", stop_reason: "error", is_error: true }
+}

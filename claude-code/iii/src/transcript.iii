@@ -1,0 +1,294 @@
+// The transcript of a child session while Claude Code still works, as the console shows a chat of the harness: the prompt at
+// once, each message of the model as one entry that grows, each result of a tool when it is there.
+//
+// A message of the model can come in several pieces with one id, one for each block, and as a stream before that. So an entry
+// belongs to the id of a message. One loop writes, in order. A write that fails twice ends it, and never the run.
+
+const GROW_MS = 150
+
+type Entry = {
+  /// Chosen here, so an append that is tried again is not there twice.
+  entry_id: String,
+  message: Json,
+  attempted: Bool,
+  committed: Bool,
+  /// Changed since it was written last.
+  dirty: Bool,
+}
+/// A message of the model as it comes.
+type Draft = {
+  entry: Int?,
+  model: String,
+  usage: Usage?,
+  /// The blocks that the stream builds, by their place.
+  streamed: Map<Int, Block>,
+  partial: Map<Int, String>,
+  /// The places whose block came to its end.
+  stopped: Int[],
+  /// Those of them that came as a whole block too. Claude Code says a block after its end, so each one is the oldest that
+  /// was not said yet.
+  supplied: Int[],
+  /// The whole blocks. They count once the stream is over.
+  whole: Block[],
+  streaming: Bool,
+  /// The count at the end of the stream: the one in the whole message is from its start.
+  output_tokens: Int?,
+}
+type Transcript = {
+  session_id: String,
+  /// Whether it is written as it comes. Otherwise it is only kept, and written at the end if the session is ours.
+  live: Bool,
+  entries: Entry[],
+  drafts: Map<String, Draft>,
+  current: String?,
+  unnamed: Int,
+  closed: Bool,
+  failed: Bool,
+}
+resource Transcripts = memory<Transcript>() aside
+
+/// By the name of the run: a session can have a next run while the last one is still written.
+fn open_transcript(run: String, session_id: String, live: Bool, prompt: String) {
+  Transcripts.set(run, { session_id, live, entries: [], drafts: map(), current: None, unnamed: 0, closed: false, failed: false })
+  const message: Message = User { content: [Text { text: prompt }], timestamp: now() }
+  add_entry(run, message)
+}
+fn is_live(run: String): Bool = Transcripts.get(run).map(t => t.live).or(false)
+fn entry_of(message: Json): Entry = { entry_id: "cc-${uuid()}", message, attempted: false, committed: false, dirty: false }
+fn add_entry(run: String, message: Json) {
+  let t = Transcripts.get(run) ?> { Some(t) => t, None => { return } }
+  t.entries.push(entry_of(for_session(message)))
+  Transcripts.set(run, t)
+  write_entries(run) with { wait: false }
+}
+
+// ── what comes
+
+fn new_draft(model: String): Draft = { entry: None, model, usage: None, streamed: map(), partial: map(), stopped: [], supplied: [], whole: [], streaming: false, output_tokens: None }
+fn is_shown(b: Block): Bool = b ?> { Text { text } => text != "", Thinking { text } => text != "", _ => true }
+fn is_call(b: Block): Bool = b ?> { FunctionCall { id } => true, _ => false }
+
+/// What a draft shows: the stream while it runs, and then the whole blocks. A turn that ended in the middle also keeps the
+/// text that was still coming. A call that was cut off is left out: it never ran.
+fn shown_blocks(d: Draft): Block[] {
+  const streamed = d.streamed.entries().sorted_by(e => e.key)
+  if d.streaming {
+    const all = streamed.map(e => e.value).filter(b => is_shown(b))
+    return if all.is_empty() { d.whole } else { all }
+  }
+  return d.whole.concat(streamed.filter(e => is_shown(e.value) && !is_call(e.value) && !d.supplied.contains(e.key)).map(e => e.value))
+}
+fn block_start(b: Json): Block? = words(b, "type").or("") ?> {
+  "text" => Some(Text { text: words(b, "text").or("") })
+  "thinking" => Some(Thinking { text: words(b, "thinking").or("") })
+  "tool_use" => filled(b, "id").then(id => filled(b, "name").map(name => FunctionCall { id, function_id: tool_function(name, "claude-code"), arguments: {} }))
+  _ => None
+}
+/// One event of the stream. False when it changes nothing that is shown.
+fn take_event(mut d: Draft, kind: String, event: Json): Bool {
+  const at = count_of(event, "index")
+  kind ?> {
+    "content_block_start" => { block_start(event.get("content_block").or(null)) ?> { Some(b) => d.streamed.set(at, b), None => {} } }
+    "content_block_delta" => {
+      const delta: Json = event.get("delta").or(null)
+      const old = d.streamed.get(at) ?> { Some(b) => b, None => { return false } }
+      old ?> {
+        Text { text } => { if !is(delta, "type", "text_delta") { return false }; d.streamed.set(at, Text { text: text + words(delta, "text").or("") }) }
+        Thinking { text } => { if !is(delta, "type", "thinking_delta") { return false }; d.streamed.set(at, Thinking { text: text + words(delta, "thinking").or("") }) }
+        FunctionCall { id } => {
+          // Arguments are shown when they are whole.
+          if is(delta, "type", "input_json_delta") { d.partial.set(at, d.partial.get(at).or("") + words(delta, "partial_json").or("")) }
+          return false
+        }
+      }
+    }
+    "content_block_stop" => {
+      if !d.stopped.contains(at) { d.stopped.push(at) }
+      d.streamed.get(at) ?> {
+        Some(FunctionCall { id, function_id }) => { d.partial.get(at).then(p => json_in(p)) ?> { Some(arguments) => d.streamed.set(at, FunctionCall { id, function_id, arguments }), None => {} } }
+        _ => {}
+      }
+    }
+    "message_delta" => { event.get("usage").then(u => u.get("output_tokens")).then(n => n.int()) ?> { Some(n) => { d.output_tokens = n }, None => { return false } } }
+    "message_stop" => { d.streaming = false }
+    _ => { return false }
+  }
+  return true
+}
+fn take_whole(mut d: Draft, content: Block[], model: String, usage: Usage?) {
+  d.whole = d.whole.concat(content)
+  for _ in content { d.stopped.sorted().find(i => !d.supplied.contains(i)) ?> { Some(i) => d.supplied.push(i), None => { break } } }
+  if usage != None { d.usage = usage }
+  if model != "" { d.model = model }
+}
+
+fn stream_event(run: String, event: Json) {
+  let t = Transcripts.get(run) ?> { Some(t) => t, None => { return } }
+  const kind = words(event, "type").or("")
+  if kind == "message_start" {
+    const m: Json = event.get("message").or(null)
+    const key = draft_key(mut t, words(m, "id"))
+    t.drafts.set(key, { ..t.drafts.get(key).or(new_draft(words(m, "model").or(""))), streaming: true })
+    t.current = key
+    Transcripts.set(run, t)
+    return
+  }
+  const key = t.current ?> { Some(k) => k, None => { return } }
+  let d = t.drafts.get(key) ?> { Some(d) => d, None => { return } }
+  const changed = take_event(mut d, kind, event)
+  if kind == "message_stop" { t.current = None }
+  t.drafts.set(key, d)
+  if changed { show_draft(mut t, key) }
+  Transcripts.set(run, t)
+  if changed { write_soon(run) with { wait: false } }
+}
+fn draft_key(mut t: Transcript, id: String?): String = id ?> { Some(id) => id, None => { t.unnamed += 1; "unnamed-${t.unnamed}" } }
+fn whole_message(run: String, id: String?, content: Block[], model: String, usage: Usage?) {
+  let t = Transcripts.get(run) ?> { Some(t) => t, None => { return } }
+  const key = draft_key(mut t, id)
+  let d = t.drafts.get(key).or(new_draft(model))
+  take_whole(mut d, content, model, usage)
+  t.drafts.set(key, d)
+  show_draft(mut t, key)
+  Transcripts.set(run, t)
+  write_soon(run) with { wait: false }
+}
+/// Puts what a draft shows into its entry, and makes one when it has something to show for the first time.
+fn show_draft(mut t: Transcript, key: String) {
+  const d = t.drafts.get(key) ?> { Some(d) => d, None => { return } }
+  const content = shown_blocks(d)
+  const usage = d.output_tokens ?> { Some(n) => Some(Usage { ..d.usage.or({ input_tokens: 0, output_tokens: 0 }), output_tokens: n }), None => d.usage }
+  const message = for_session(assistant_says(content, d.model, usage, "end"))
+  const at = d.entry ?> {
+    Some(at) => at
+    None => {
+      if content.is_empty() { return }
+      t.entries.push(entry_of(message))
+      t.drafts.set(key, { ..d, entry: t.entries.len() - 1 })
+      return
+    }
+  }
+  const e = t.entries[at]
+  // Nothing new is nothing to write: one more write could fail, and with it a transcript that was whole.
+  if e.message.get("content") == message.get("content") && e.message.get("usage") == message.get("usage") { return }
+  const changes: Json = { content, usage: message.get("usage").or(null) }
+  t.entries[at] = { ..e, message: changes.over(e.message), dirty: true }
+}
+/// A message of its own at the end, unless the turn said how it ended: an entry that is written keeps its stop reason.
+fn closing_message(run: String, stop: String, text: String) {
+  let t = Transcripts.get(run) ?> { Some(t) => t, None => { return } }
+  if t.closed { return }
+  close_with(run, assistant_says([Text { text }], "", None, stop))
+}
+fn close_with(run: String, message: Message) {
+  Transcripts.get(run) ?> { Some(t) => Transcripts.set(run, { ..t, closed: true }), None => { return } }
+  add_entry(run, message)
+}
+
+// ── what session-manager takes
+
+/// It knows five stop reasons, and refuses others.
+fn stop_for_session(reason: String): String = reason ?> {
+  "end" | "length" | "function_call" | "aborted" | "error" => reason
+  "interrupted" => "aborted"
+  _ => if reason.starts_with("error_max") { "length" } else { "error" }
+}
+fn for_session(message: Json): Json {
+  if !is(message, "role", "assistant") { return message }
+  const usage = given(message, "usage") ?> {
+    Some(u) => { const own: Json = { input: count_of(u, "input_tokens"), output: count_of(u, "output_tokens"), cache_read: count_of(u, "cache_read_tokens"), cache_write: count_of(u, "cache_write_tokens") }; own }
+    None => null
+  }
+  const changes: Json = { stop_reason: stop_for_session(words(message, "stop_reason").or("end")), usage }
+  return changes.over(message)
+}
+
+/// Entries that grow are written at most this often.
+fn write_soon(run: String) {
+  if !is_live(run) { return }
+  using t = free_turn("grow ${run}") then t.map(x => x.give())
+  if t == None { return }
+  sleep(GROW_MS)
+  write_entries(run)
+}
+/// Writes all that is new or changed, in order.
+fn write_entries(run: String) {
+  using turn_ = turn("write ${run}") then turn_.give()
+  let at = 0
+  while true {
+    const t = Transcripts.get(run) ?> { Some(t) => t, None => { return } }
+    if !t.live || t.failed || at >= t.entries.len() { return }
+    if t.entries[at].committed && !t.entries[at].dirty { at += 1; continue }
+    write_entry(run, at) ?> {
+      Ok(_) => {}
+      Err(_) => write_entry(run, at) ?> {
+        Ok(_) => {}
+        Err(e) => {
+          change_transcript(run, t => { ..t, failed: true })
+          log.warn("claude-code: child transcript for ${t.session_id} stopped: ${e.message}")
+          return
+        }
+      }
+    }
+  }
+}
+fn change_transcript(run: String, how: (Transcript) => Transcript) { Transcripts.get(run) ?> { Some(t) => Transcripts.set(run, how(t)), None => {} } }
+fn change_entry(run: String, at: Int, how: (Entry) => Entry) {
+  let t = Transcripts.get(run) ?> { Some(t) => t, None => { return } }
+  t.entries[at] = how(t.entries[at])
+  Transcripts.set(run, t)
+}
+/// An append that was tried before may be there with what the entry was then. So after it the content is written once more.
+fn write_entry(run: String, at: Int): Unit throws Trouble {
+  const t = Transcripts.get(run) ?> { Some(t) => t, None => { return } }
+  const e = t.entries[at]
+  change_entry(run, at, e => { ..e, attempted: true, dirty: false })
+  const sent = if e.committed { update_entry(t.session_id, e) } else { append_entry(t.session_id, e) }
+  if sent != "" {
+    change_entry(run, at, e => { ..e, dirty: true })
+    throw Trouble { why: sent }
+  }
+  if !e.committed { change_entry(run, at, now_ => { ..now_, committed: true, dirty: now_.dirty || e.attempted }) }
+}
+/// What went wrong, or nothing.
+fn append_entry(session_id: String, e: Entry): String =
+  ask("session::append", { session_id, entry_id: e.entry_id, message: e.message }, SESSION_MS) ?> { Ok(_) => "", Err(f) => f.message }
+fn update_entry(session_id: String, e: Entry): String {
+  let input: Json = { session_id, entry_id: e.entry_id, content: e.message.get("content").or([]) }
+  given(e.message, "usage") ?> { Some(u) => { input = input.and("usage", u) }, None => {} }
+  return ask("session::update-message", input, SESSION_MS) ?> { Ok(_) => "", Err(f) => f.message }
+}
+
+/// Writes what is left and waits for it. True when every entry is there.
+fn finish_transcript(run: String): Bool {
+  let t = Transcripts.get(run) ?> { Some(t) => t, None => { return false } }
+  for key in t.drafts.keys() {
+    t.drafts.get(key) ?> { Some(d) => t.drafts.set(key, { ..d, streaming: false }), None => {} }
+    show_draft(mut t, key)
+  }
+  t.live = true
+  Transcripts.set(run, t)
+  write_entries(run)
+  const whole = Transcripts.get(run).map(t => !t.failed).or(false)
+  Transcripts.delete(run)
+  return whole
+}
+
+test "a message grows, and a call that was cut off goes" {
+  let d = new_draft("m")
+  d.streaming = true
+  const text: Json = { index: 0, content_block: { type: "text", text: "a" } }
+  const more: Json = { index: 0, delta: { type: "text_delta", text: "b" } }
+  const tool: Json = { index: 1, content_block: { type: "tool_use", id: "t", name: "Bash" } }
+  expect take_event(mut d, "content_block_start", text) && take_event(mut d, "content_block_delta", more)
+  expect take_event(mut d, "content_block_start", tool)
+  expect shown_blocks(d).len() == 2
+  d.streaming = false
+  expect shown_blocks(d) == [Text { text: "ab" }]
+  expect take_event(mut d, "content_block_stop", { index: 0 })
+  take_whole(mut d, [Text { text: "ab" }], "m", None)
+  expect shown_blocks(d) == [Text { text: "ab" }]
+}
+test "stop reasons of a session" {
+  expect stop_for_session("error_max_turns") == "length" && stop_for_session("error_during_execution") == "error" && stop_for_session("interrupted") == "aborted" && stop_for_session("end") == "end"
+}

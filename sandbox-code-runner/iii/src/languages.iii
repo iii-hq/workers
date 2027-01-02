@@ -1,0 +1,47 @@
+// What a VM of each language gets before code runs in it: the programs of `guest/`, and the client for iii.
+
+enum Lang { Node "node", Python "python" }
+const ROOT = "/opt/sandbox-code-runner"
+/// The same release line as the client for Node, so that both have `iii.call` and `iii.observe`.
+const PYTHON_SDK = "iii-sdk>=0.27.0"
+
+type GuestFile = { path: String, content: String }
+const INVOKE_MJS = embed("guest/invoke.mjs")
+const RUN_MJS = embed("guest/run.mjs")
+const III_MJS = embed("guest/iii.mjs")
+const INVOKE_PY = embed("guest/invoke.py")
+const RUN_PY = embed("guest/run.py")
+const III_PY = embed("guest/sandbox_code_runner_iii.py")
+const SDK_MANIFEST = embed("dist/iii-sdk-guest-package.json")
+const SDK = embed("dist/iii-sdk-guest.mjs")
+
+fn name_of(l: Lang): String = l ?> { Node => "node", Python => "python" }
+fn title_of(l: Lang): String = l ?> { Node => "Node", Python => "Python" }
+fn interpreter(l: Lang): String = l ?> { Node => "node", Python => "python3" }
+fn ending(l: Lang): String = l ?> { Node => "mjs", Python => "py" }
+/// What runs a published function, and what runs code.
+fn invoker(l: Lang): String = "${ROOT}/invoke.${ending(l)}"
+fn wrapper(l: Lang): String = "${ROOT}/run.${ending(l)}"
+
+/// Node looks for packages in every folder above a file, so the client in `/node_modules` is there for all of them.
+fn guest_files(l: Lang): GuestFile[] = l ?> {
+  Node => [
+    { path: invoker(l), content: INVOKE_MJS }, { path: "${ROOT}/iii.mjs", content: III_MJS }, { path: wrapper(l), content: RUN_MJS },
+    { path: "/node_modules/iii-sdk/package.json", content: SDK_MANIFEST }, { path: "/node_modules/iii-sdk/dist/index.mjs", content: SDK },
+  ]
+  Python => [
+    { path: invoker(l), content: INVOKE_PY }, { path: "${ROOT}/sandbox_code_runner_iii.py", content: III_PY }, { path: wrapper(l), content: RUN_PY },
+  ]
+}
+
+/// What a function printed, and its result: the one line after the line that has only the mark. Without the mark there is none.
+type Framed = { logs: String, result: String? }
+fn framed(stdout: String, mark: String): Framed {
+  const p = stdout.split_once("\n${mark}\n") ?> { Some(p) => p, None => return { logs: stdout, result: None } }
+  return { logs: p.before, result: Some(p.after.before("\n")) }
+}
+
+test "the result is the line after the mark" {
+  expect framed("a\nb\nm1\n{\"x\":1}\nlater", "m1") == Framed { logs: "a\nb", result: Some("{\"x\":1}") }
+  expect framed("crash", "m1") == Framed { logs: "crash", result: None }
+}

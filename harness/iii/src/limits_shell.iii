@@ -1,0 +1,182 @@
+// What a shell command of another harness's agent does with the `iii` command line. One call on a line of its own is that
+// function, and the conversation's policy judges it. A call written any other way is not read further: the agent is told
+// how to write it, so nothing here has to follow what a shell makes of a line. A command whose own name is not written out
+// (`$x call`) is asked about: it may be iii.
+//
+// It reads text. What a script in a file, an alias of the machine, or a program with an SDK calls is not seen here: it is
+// the agent's own permission rules that such a command meets.
+
+/// The subcommand that calls a function, and its aliases.
+const CALLS = ["call", "trigger", "t"]
+/// The others, of iii 0.28.1, hidden ones too, then those an older one has.
+const SUBCOMMANDS = ["observe", "build", "cloud", "project", "compose", "registry", "ps", "kill", "gen-cli-docs", "update", "help",
+  "sandbox", "worker", "console", "start", "serve"]
+/// The namespace the command line calls in without `-n`, whatever this harness's own is.
+const COMMAND_LINE_NAMESPACE = "default"
+
+enum ShellReading {
+  /// It does nothing with iii that can be read.
+  Elsewhere
+  /// `iii call`, one function and what it is given.
+  PlainCall(IiiCall)
+  /// It asks the command line how it is used.
+  Help
+  /// iii in another way: another subcommand, another engine.
+  Other
+  /// A call that is not alone on its line, or not plainly written.
+  Tangled
+  /// The name of a command in it is known only when it runs.
+  NameHidden
+}
+/// `namespace`: None is the engine's `default` one. `json` and `pairs`: what it is given, as written once the shell has
+/// taken the quotes off: the JSON of `--json`, and `key=value`s.
+type IiiCall = { function_id: String, namespace: String?, json: String?, pairs: String[] }
+
+fn namespace_of(c: IiiCall): String = c.namespace.or(COMMAND_LINE_NAMESPACE)
+/// What the function gets, as the command line makes it. One that this can't read, the command line refuses: `null`.
+fn payload_of(c: IiiCall): Json {
+  const base: Json = c.json.map(text => json_in(text).or(null)).or({})
+  if c.pairs.is_empty() { return base }
+  if !is_object(base) { return null }
+  let payload = base
+  for p in c.pairs.map(p => p.split_once("=")).compact() {
+    const plain: Json = p.after
+    payload = payload.and(p.before, json_in(p.after).or(plain))
+  }
+  return payload
+}
+
+fn read_shell(command: String): ShellReading {
+  const words = plain_words(command.replace_match(r"^[ \t\n]+|[ \t\n]+$", "")).or([])
+  return if words.first() == Some("iii") { read_arguments(words.skip(1)) } else { read_inside(command) }
+}
+/// The function ids a command names, in the order they stand, as if nothing in it were quoted. One colon only parts two
+/// ids: `"id":"a::b"`, its quotes gone.
+fn ids_named(command: String): String[] =
+  command.replace_match(r"['\x22\\]", "").match_all(r"([A-Za-z0-9_.\-]|::)+").map(m => m.text).filter(id => id.contains("::"))
+
+fn read_arguments(args: String[]): ShellReading {
+  const first = args.first().or("")
+  if first == "help" || args.len() == 1 && ["-h", "--help", "-v", "--version"].contains(first) { return Help }
+  return if CALLS.contains(first) { read_call(args.skip(1)) } else { Other }
+}
+fn read_call(args: String[]): ShellReading {
+  let call = IiiCall { function_id: "", pairs: [] }
+  let said: String[] = []
+  let at = 0
+  while at < args.len() {
+    const arg = args[at]
+    at += 1
+    const with_value = arg.starts_with("--") && arg.contains("=")
+    const option = if arg == "-n" { "--namespace" } else if with_value { arg.before("=") } else { arg }
+    if !option.starts_with("-") {
+      if call.function_id == "" && is_plain_id(arg) {
+        call.function_id = arg
+      } else if call.function_id != "" && arg.contains("=") {
+        call.pairs.push(arg)
+      } else {
+        return Other
+      }
+      continue
+    }
+    // The command line takes each option once.
+    if said.contains(option) { return Other }
+    said.push(option)
+    if !with_value && (option == "-h" || option == "--help") { return Help }
+    if !with_value && (option == "--no-follow" || option == "--print-result") { continue }
+    if !["--json", "--timeout-ms", "--namespace"].contains(option) { return Other }
+    let value = arg.after("=")
+    if !with_value {
+      // It takes no value that looks like an option after a space.
+      value = args.get(at).filter(next => !next.starts_with("-")) ?> { Some(next) => next, None => return Other }
+      at += 1
+    }
+    if option == "--json" { call.json = Some(value) }
+    if option == "--namespace" {
+      if !is_plain_id(value) { return Other }
+      call.namespace = Some(value)
+    }
+  }
+  return if call.function_id == "" { Other } else { PlainCall(call) }
+}
+fn is_plain_id(id: String): Bool = id.matches(r"^[A-Za-z0-9:_.\-]+$")
+
+/// The pieces that say what they say, whatever shell reads them: blanks, letters, and quoted text without a control
+/// character.
+const PLAIN_PIECES = r"[ \t]+|[\p{Alphabetic}\p{N}_\-./:=,+@%]+|'([^'\x00-\x1f\x7f-\x9f]|[\t\n])*'|\x22([^\x22\\$`\x00-\x1f\x7f-\x9f]|[\t\n]|\\[^\x00-\x1f\x7f-\x9f]|\\\t)*\x22"
+/// The words of a command that is one command and says what it says: every character that a shell reads as something else
+/// is quoted. None: it isn't.
+fn plain_words(command: String): String[]? {
+  let words: String[] = []
+  let word: String? = None
+  let end = 0
+  for m in command.match_all(PLAIN_PIECES) {
+    if m.start != end { return None }
+    end = m.end
+    if m.text.matches(r"^[ \t]") {
+      words = words.concat([word].compact())
+      word = None
+    } else {
+      // zsh reads `=name` as a path to it.
+      if word == None && m.text.starts_with("=") { return None }
+      word = Some(word.or("") + without_quotes(m.text))
+    }
+  }
+  words = words.concat([word].compact())
+  return if end != command.len() || words.is_empty() { None } else { Some(words) }
+}
+fn without_quotes(piece: String): String {
+  if piece.starts_with("'") { return piece.slice(1, piece.len() - 1) }
+  if !piece.starts_with("\"") { return piece }
+  return piece.slice(1, piece.len() - 1).replace_match(r"\\[\x22\\$`]", m => m.text.slice(1, 2))
+}
+
+/// What a command that is not plainly one call does with iii, wherever in it.
+fn read_inside(command: String): ShellReading {
+  const does = what_it_does(command)
+  if does.engine { return Other }
+  if does.calls { return Tangled }
+  if does.uses { return Other }
+  return if does.unnamed { NameHidden } else { Elsewhere }
+}
+
+/// What may be the subcommand among the words after an `iii`: the first that is no option, and before that one what may be
+/// an option's value. `read`: how many words it took to know.
+fn subcommands(after: String[]): { found: String[], read: Int } {
+  let found: String[] = []
+  let value = false
+  let done = false
+  let read = 0
+  for word in after {
+    read += 1
+    if done { break }
+    const option = word.starts_with("-")
+    if !option { found.push(word) }
+    done = !option && !value
+    value = option
+  }
+  return { found, read }
+}
+
+/// The command of `shell::exec` or `shell::exec_bg`, written as a shell would take it: those run one program, its words
+/// apart in `args` or together in `command`. None: not as those take it.
+fn written_command(payload: Json): String? {
+  const command = payload.get("command")?.string()?
+  let line = command
+  const args = payload.get("args").or(null)
+  if args != null {
+    if !is_list(args) { return None }
+    const words = args.items().map(a => a.string())
+    if words.any(w => w == None) { return None }
+    line = [command].concat(words.compact()).map(w => double_quoted(w)).join(" ")
+  }
+  for e in fields_of(payload.get("env").or(null)).entries() {
+    // `BASH_FUNC_ls%%` is a function of bash.
+    line = "${e.key.replace_match("[^A-Za-z0-9]", "_")}=${double_quoted(e.value.string().or(""))} ${line}"
+  }
+  return Some(payload.get("stdin").then(s => s.string()) ?> { Some(text) => "${line} <<< ${double_quoted(text)}", None => line })
+}
+fn double_quoted(word: String): String = "\"" + word.replace_match(r"[\x22\\$`]", m => "\\${m.text}") + "\""
+
+/// `iii`, or a path to it. A file system may read it in any case.
+fn is_iii(word: String): Bool = program_of(word).matches("^[iI]{3}$")

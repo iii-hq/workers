@@ -1,0 +1,175 @@
+// Reading skills: `directory::skills::list`, `get` and `index`.
+
+const SKILL_NEXT = [Next { id: "directory::skills::list", why: "browse skill ids" }, Next { id: "directory::skills::index", why: "see the per-worker overview" }]
+
+type SkillRow = {
+  id: String,
+  /// Frontmatter `title:` when present and non-empty, otherwise the first `# H1` line in the body, otherwise the bare `id`.
+  title: String,
+  /// Frontmatter `type:` (e.g. `index`, `how-to`, `reference`). `null` when the file has no frontmatter or omits the key.
+  type: String?,
+  /// Frontmatter `function_id:` when present — the canonical bus function id this skill documents (e.g. `sandbox::create`). The row's `id` field is the SKILL path on disk (e.g. `sandbox/skills/sandbox/create`); `function_id` is what an agent should pass to `agent_call`. `null` for skills that aren't 1:1 with a single function (index/reference).
+  function_id: String?,
+  /// Whether model-facing indexes should omit this skill from invocation candidates.
+  disable_model_invocation: Bool,
+  /// First paragraph of the body, empty when the file has only headings. Also empty when the caller passed `list { include_description: false }` for a token-light row.
+  description: String,
+  bytes: Int,
+  /// File mtime as RFC 3339 (best effort; empty if unavailable).
+  modified_at: String,
+}
+/// A file that can not be read still has its row, so that it does not hide the others.
+fn row_of(s: Skill, ids: String[]): SkillRow {
+  const id = shown_id(s.id, ids)
+  const bytes = size_of(s.file)
+  const modified_at = changed_at(s.file)
+  const p = parts_of(s.file) ?> { Ok(p) => p, Err(_) => { return SkillRow { id, title: id, type: None, function_id: None, disable_model_invocation: false, description: "", bytes, modified_at } } }
+  const front = skill_front(p)
+  return SkillRow { id, title: title_of(front, p.body, id), type: filled(front.type_), function_id: filled(front.function_id), disable_model_invocation: front.hidden, description: filled(front.description).or(first_paragraph(p.body)), bytes, modified_at }
+}
+
+/// List skills, one row per skill (id, title, type, function_id, description, bytes, modified_at). Filters: `search` (substring on id/title/description), `prefix` (worker namespace), `type`; `include_description: false` for lighter rows. Pass a row's `function_id`, not its `id`, to agent_call.
+export fn skills_list as "skills::list"(
+  /// Case-insensitive substring match against `id`, `title`, and (when `include_description` is true) the first body paragraph. Omitted rows are filtered out cheaply on the FsSkill { id } pass before the per-file frontmatter read, so a narrowed list is dramatically cheaper for the caller than the unfiltered one.
+  search: String? = None,
+  /// Exact prefix match against `id`. Combine with `search` to scope a fuzzy match to one worker namespace, e.g. `prefix: "sandbox/"`.
+  prefix: String? = None,
+  /// Exact match against the frontmatter `type:` field (`index`, `how-to`, `reference`, ...). `null` for entries with no frontmatter `type:`.
+  type: String? = None,
+  /// When `false`, the response omits the first-paragraph `description` field on every row. Useful for token-light pickers that only need `id` + `title` + `type`. Default `true`.
+  include_description: Bool? = None,
+  ..
+): { skills: SkillRow[] } {
+  const all = visible_skills()
+  const ids = all.map(s => s.id)
+  const wanted = search.or("").lower()
+  const rows = all.filter(s => s.id.starts_with(prefix.or(""))).map(s => row_of(s, ids))
+  const found = rows.filter(r => (type == None || r.type == type) && [r.id, r.title, r.description].any(t => t.lower().contains(wanted)))
+  return { skills: if include_description.or(true) { found } else { found.map(r => SkillRow { ..r, description: "" }) } }
+}
+
+type SkillText = {
+  id: String,
+  /// Frontmatter `title:` when present and non-empty, otherwise the first `# H1` line in the body, otherwise the bare `id`.
+  title: String,
+  /// Frontmatter `type:` (e.g. `index`, `how-to`, `reference`). `null` when the file has no frontmatter or omits the key.
+  type: String?,
+  /// Frontmatter `function_id:` when present — the canonical bus function id this skill documents (e.g. `sandbox::create`). The response's `id` field is the SKILL path on disk; `function_id` is what the agent should pass to `agent_call`. `null` when the skill isn't 1:1 with a single function.
+  function_id: String?,
+  /// Whether model-facing indexes should omit this skill from invocation candidates.
+  disable_model_invocation: Bool,
+  /// Absolute on-disk path of the skill file. Its parent directory is the skill's base directory — where payload the body references by relative path (`scripts/`, `reference/`, agent-skills convention) lives. Only meaningful to callers sharing this worker's filesystem (shell/file tools on the same machine).
+  path: String,
+  /// Raw markdown body (post-frontmatter) from disk.
+  ///
+  /// Note: there is no `description` field. `description` is the body's first paragraph, which is already inside `body` — every caller asking for the body would otherwise pay for the prefix twice. Use `directory::skills::list` rows when you want the teaser without the full body.
+  body: String,
+  /// FULL on-disk file content (frontmatter block included). Present only when the request set `raw: true`. This is the exact string to hand back to `directory::skills::update`; fallback notes that `get` may prepend to `body` are never added here.
+  raw: String?,
+  /// File mtime as RFC 3339.
+  modified_at: String,
+}
+fn text_of(s: Skill, ids: String[], raw: Bool, note: String): SkillText throws DirectoryError {
+  const p = parts_of(s.file)
+  const front = skill_front(p)
+  const id = shown_id(s.id, ids)
+  return SkillText { id, title: title_of(front, p.body, id), type: filled(front.type_), function_id: filled(front.function_id), disable_model_invocation: front.hidden, path: s.file.path, body: "${note}${p.body}", raw: if raw { Some(raw_of(s.file)) } else { None }, modified_at: changed_at(s.file) }
+}
+
+/// Fetch one skill by id and return its raw markdown body plus id, title, type, function_id, and modified_at. A worker overview is addressed by the bare worker name; `<id>.md` and `iii://<id>` forms are accepted. On a miss, D110 names the closest ids.
+export fn skills_get as "skills::get"(
+  /// Skill id as returned by directory::skills::list (e.g. `directory/skills/list`); `<id>.md` and `iii://<id>` forms are accepted.
+  id: String,
+  /// When true, also return the exact on-disk file (frontmatter included) as `raw`, ready for directory::skills::update.
+  raw: Bool? = None,
+  ..
+): SkillText throws DirectoryError metadata { tool: { label: "Get skill" } } {
+  const wanted = id_from(id)
+  const all = visible_skills()
+  const ids = all.map(s => s.id)
+  const whole = raw.or(false)
+  find_skill(all, wanted) ?> { Some(s) => { return text_of(s, ids, whole, "") }, None => {} }
+  const workers = known_workers().or([])
+  overview_for(wanted, all, workers) ?> { Some(s) => { return text_of(s, ids, whole, overview_note(wanted, s.id, ids)) }, None => {} }
+  const silent = worker_named(top_of(wanted), workers).filter(w => !all.any(s => s.id == w || s.id.starts_with("${w}/")))
+  silent ?> {
+    Some(w) => {
+      const engine = find_skill(all, "${ENGINE}/index") ?> { Some(s) => s, None => throw refused("D110 not_found: \"${wanted}\" does not exist — the worker `${w}` is installed but ships no skill doc. Next: call directory::engine::functions::list with worker=${w} to list its functions; or directory::engine::workers::info with name=${w}.") }
+      return text_of(engine, ids, whole, "> Note: the worker `${w}` is installed but ships no skill doc, so `${w}` has no overview. Showing the iii engine overview below. For `${w}`'s own API, call `directory::engine::functions::list` with worker=${w}, or `directory::engine::workers::info` with name=${w}.\n\n---\n\n")
+    }
+    None => {}
+  }
+  throw not_found("D110", "skill", wanted, suggested(ids, wanted).map(s => shown_id(s, ids)), SKILL_NEXT)
+}
+
+/// The installed worker that is meant: the one with this name, or else the one with the shortest name that holds it.
+fn worker_named(top: String, workers: String[]): String? {
+  if top == "" || top == ENGINE { return None }
+  const names = workers.concat(["directory"]).unique().sorted()
+  const wanted = top.lower()
+  names.find(n => n.lower() == wanted) ?> { Some(n) => { return Some(n) }, None => {} }
+  const near = names.filter(n => n.lower().contains(wanted)).sorted_by(n => n.len())
+  if near.len() > 1 && near[0].len() == near[1].len() { return None }
+  return near.first()
+}
+/// The overview of a worker for an id that is not there. A path below it leads there only when the worker has nothing else.
+fn overview_for(id: String, all: Skill[], workers: String[]): Skill? {
+  const w = worker_named(top_of(id), workers)?
+  const s = find_skill(all, "${w}/index")?
+  const own = all.filter(x => x.id == w || x.id.starts_with("${w}/"))
+  if id.contains("/") && (own.len() != 1 || own[0].id != "${w}/index") { return None }
+  return Some(s)
+}
+fn overview_note(missed: String, overview: String, ids: String[]): String {
+  const prefix = overview.replace_match("index$", m => "")
+  return "> Note: no skill `${missed}`. Showing `${shown_id(overview, ids)}` (the worker overview) instead. For this worker's callable functions use `directory::engine::functions::list`; for any other skills it ships call `directory::skills::list` with prefix=\"${prefix}\".\n\n---\n\n"
+}
+/// Ids that share parts of the path come first, and then those that are written alike.
+fn suggested(ids: String[], missed: String): String[] {
+  const parts = missed.split("/").filter(p => p != "")
+  const scored = ids.map(id => { id, score: parts.count(p => id.split("/").contains(p)) * 100 - distance(missed.lower(), id.lower()) })
+  return scored.sorted_by(s => -s.score).take(3).filter(s => s.score > 0).map(s => s.id)
+}
+
+/// Read a per-worker overview: one markdown block per installed worker (title, first paragraph, and the directory::skills::get call for the reference). For per-skill rows use directory::skills::list.
+export fn skills_index as "skills::index"(): {
+  /// Rendered markdown document — one short `## <title>` block per installed worker (each worker's root overview doc, whether or not it declares frontmatter `type: index`), carrying the worker's first-paragraph overview and a `directory::skills::get` call to read the full reference. Sorted lex by id.
+  body: String,
+  /// Number of worker entries rendered (i.e. the count of worker overview rows that survived the filter). Cheap sanity check that doesn't require re-parsing the body.
+  workers_count: Int,
+} {
+  const all = visible_skills()
+  const ids = all.map(s => s.id)
+  // The skills of other programs are no workers.
+  const roots = foreign_roots()
+  const rows = all.filter(s => !roots.any(r => is_in(s.file, r))).map(s => { overview: s.id.matches("^[^/]+/index$"), row: row_of(s, ids) }).filter(r => r.overview || r.row.type == Some("index")).map(r => r.row)
+  return { body: overview_text(rows), workers_count: rows.len() }
+}
+/// Every worker has its block. Only what it says of itself is left out once the text is long.
+fn overview_text(rows: SkillRow[]): String {
+  let out = "# Skills index\n\n${rows.len()} worker(s).\n"
+  let left_out = false
+  for r in rows {
+    out = "${out}\n## ${r.title}\n"
+    if r.description != "" {
+      if out.len() + r.description.len() + 2 <= 3000 { out = "${out}\n${r.description}\n" } else { left_out = true }
+    }
+    out = "${out}\nFull reference: call `directory::skills::get { \"id\": \"${r.id}\" }` (legacy `iii://${r.id}`).\n"
+  }
+  return if left_out { "${out}\n(some descriptions omitted to save space; call directory::skills::get for the full reference)\n" } else { out }
+}
+
+test "which worker is meant" {
+  expect worker_named("sandbox", ["iii-sandbox", "shell"]) == Some("iii-sandbox") && worker_named("box", ["box", "iii-sandbox"]) == Some("box")
+  expect worker_named("mem", ["a-mem", "b-mem"]) == None && worker_named("iii", ["iii-sandbox"]) == None && worker_named("Direct", []) == Some("directory")
+}
+test "what is close to an id" {
+  expect suggested(["iii/index", "sandbox/index", "zzz"], "sandbox/create") == ["sandbox/index"]
+  expect suggested([], "a").is_empty()
+}
+test "a name or a wrong path leads to the overview of the worker" {
+  const all = ["iii-sandbox/index", "many/index", "many/a"].map(id => Skill { id, file: Skills.at("${id}.md") })
+  const workers = ["iii-sandbox", "many"]
+  expect overview_for("iii-sandbox/sandbox/create", all, workers).map(s => s.id) == Some("iii-sandbox/index")
+  expect overview_for("man", all, workers).map(s => s.id) == Some("many/index") && overview_for("many/b", all, workers) == None
+}

@@ -20,13 +20,25 @@ type GhOutcome = {
 
 /// What a program wrote, and how it ended. `code`: None when it was killed, by a signal or since its time was over (`late`).
 type Ended = { code: Int?, late: Bool, out: Bytes, err: Bytes, out_cut: Bool, err_cut: Bool }
-/// Runs a program without a shell, in a process group of its own: each argument as it is, `env` on top of the worker's own
-/// environment, `input` to its stdin, which is closed then (without one it is empty). Its two outputs are read side by side
-/// to their end, and the first `most` bytes of each are kept. When its time is over, the whole group is killed.
-/// Stands for what iii does not have yet.
+type ShellSaid = { stdout: String, stderr: String, exit_code: Int?, timed_out: Bool, stdout_truncated: Bool, stderr_truncated: Bool, .. }
+/// Runs a program in the shell worker: each argument as it is and never through a shell, `env` on top of its own environment,
+/// `input` to its stdin, which is closed then. The first `most` bytes of each output are kept, and no more than the shell worker
+/// itself keeps. When its time is over, it is killed.
 fn program(name: String, args: String[], env: Map<String, String>, input: String?, within: Int, most: Int): Ended throws GhError {
-  throw SpawnFailed { message: "spawn ${name}: the iii language can not run another program yet" }
+  const said: Json = call("shell::exec", { command: name, args, env, stdin: input, timeout_ms: within }) with { timeout: within + 10000 } ?> {
+    Ok(v) => v
+    Err(e) => throw SpawnFailed { message: "spawn ${name}: ${shell_failure(e.code, e.message)}" }
+  }
+  const s = said.read<ShellSaid>() ?> { Some(s) => s, None => throw SpawnFailed { message: "spawn ${name}: the shell worker gave an answer this one does not know" } }
+  const out = s.stdout.bytes()
+  const err = s.stderr.bytes()
+  return {
+    code: if s.timed_out { None } else { s.exit_code }, late: s.timed_out, out: out.slice(0, min(out.len(), most)), err: err.slice(0, min(err.len(), most)),
+    out_cut: s.stdout_truncated || out.len() > most, err_cut: s.stderr_truncated || err.len() > most,
+  }
 }
+fn shell_failure(code: String, message: String): String =
+  if code.lower() == "function_not_found" { "the shell worker, which runs it, is not there; add it (`iii call compose::add worker=shell`)" } else { "${code}: ${message}" }
 
 /// Whom gh runs as, when it is not for the configuration to say. `named`: the token is the one gh has for the host a call
 /// goes to, an enterprise host too.

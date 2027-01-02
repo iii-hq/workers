@@ -1,0 +1,39 @@
+/// Translated AgentEvent frames of one grok session. Args: { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral (not stored, not replayed); order by (epoch, seq).
+export event on_agent_event as "on-agent-event"(
+  session_id: String,
+  /// `<session_id>-<epoch>-<seq:08>`: dedup key.
+  event_id: String,
+  /// Contiguous per (feed, session, epoch), from 0.
+  seq: Int,
+  /// Per-process uuid; a restart starts a new epoch.
+  epoch: String,
+  /// The producing worker.
+  source: String,
+  /// The frame, unchanged.
+  event: Json,
+) for (
+  /// The iii session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("grok::on-agent-event", id) }
+leaves (id, asked) => { let_go("grok::on-agent-event", id) }
+
+/// Raw Grok streaming-json events (grok --output-format streaming-json lines, verbatim) of one grok session. Args: { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral (not stored, not replayed); order by (epoch, seq).
+export event on_raw_event as "on-raw-event"(
+  session_id: String,
+  /// `<session_id>-<epoch>-<seq:08>`: dedup key.
+  event_id: String,
+  /// Contiguous per (feed, session, epoch), from 0.
+  seq: Int,
+  /// Per-process uuid; a restart starts a new epoch.
+  epoch: String,
+  /// The producing worker.
+  source: String,
+  /// The frame, unchanged.
+  event: Json,
+) for (
+  /// The iii session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("grok::on-raw-event", id) }
+leaves (id, asked) => { let_go("grok::on-raw-event", id) }

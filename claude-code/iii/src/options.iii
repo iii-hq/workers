@@ -1,0 +1,152 @@
+// The options of the Agent SDK, as the arguments of `claude` and the first message to it. Callers give them in `options`, by
+// their names in the SDK.
+
+/// What only a program in JavaScript can give: functions, and what stands on them.
+const ONLY_IN_JAVASCRIPT = ["canUseTool", "hooks", "onElicitation", "onUserDialog", "sessionStore", "spawnClaudeCodeProcess", "abortController", "stderr", "getOAuthToken", "getHostAuthToken"]
+
+fn given(o: Json, key: String): Json? = o.get(key).filter(v => v != null)
+fn truthy(v: Json?): Bool = v ?> { Some(x) => x != null && x != false && x != "" && x != 0, None => false }
+fn plain(v: Json): String = v.string().or(v.text())
+fn strings(v: Json?): String[] = v.or(null).items().map(x => x.string()).compact()
+
+/// `--name=value` for each option that stands for one argument.
+const SIMPLE = [
+  { option: "effort", flag: "--effort" },
+  { option: "maxTurns", flag: "--max-turns" },
+  { option: "maxBudgetUsd", flag: "--max-budget-usd" },
+  { option: "model", flag: "--model" },
+  { option: "agent", flag: "--agent" },
+  { option: "debugFile", flag: "--debug-file" },
+  { option: "permissionPrompts", flag: "--permission-prompts" },
+  { option: "resume", flag: "--resume" },
+  { option: "permissionMode", flag: "--permission-mode" },
+  { option: "projectConfigRoot", flag: "--project-config-root" },
+  { option: "resumeSessionAt", flag: "--resume-session-at" },
+  { option: "sessionId", flag: "--session-id" },
+]
+/// The flag alone, when the option is true.
+const SWITCHES = [
+  { option: "continue", flag: "--continue" },
+  { option: "strictMcpConfig", flag: "--strict-mcp-config" },
+  { option: "allowDangerouslySkipPermissions", flag: "--allow-dangerously-skip-permissions" },
+  { option: "includeHookEvents", flag: "--include-hook-events" },
+  { option: "includePartialMessages", flag: "--include-partial-messages" },
+  { option: "forkSession", flag: "--fork-session" },
+]
+
+/// The arguments for these options. `gated`: each use of a tool is asked for over the same pipe.
+fn arguments_for(o: Json, gated: Bool): String[] throws Trouble {
+  let a = ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"]
+  a = a.concat(thinking_arguments(o))
+  for s in SIMPLE { if truthy(o.get(s.option)) { a.push("${s.flag}=${plain(o.get(s.option).or(null))}") } }
+  given(o, "taskBudget").then(b => given(b, "total")) ?> { Some(n) => a.push("--task-budget=${n.text()}"), None => {} }
+  if !strings(o.get("betas")).is_empty() { a.push("--betas=${strings(o.get("betas")).join(",")}") }
+  given(o, "outputFormat").filter(f => is(f, "type", "json_schema")).then(f => given(f, "schema")) ?> { Some(s) => a.push("--json-schema=${s.text()}"), None => {} }
+  if truthy(o.get("debug")) && !truthy(o.get("debugFile")) { a.push("--debug") }
+  const prompter = filled(o, "permissionPromptToolName")
+  if gated && prompter != None { throw Trouble { why: "canUseTool callback cannot be used with permissionPromptToolName. Please use one or the other." } }
+  if gated { a.push("--permission-prompt-tool=stdio") } else if prompter != None { a.push("--permission-prompt-tool=${prompter.or("")}") }
+  const allowed = strings(o.get("allowedTools")).concat(skill_rules(o.get("skills"))).unique()
+  if !allowed.is_empty() { a.push("--allowedTools=${allowed.join(",")}") }
+  const denied = strings(o.get("disallowedTools"))
+  if !denied.is_empty() { a.push("--disallowedTools=${denied.join(",")}") }
+  given(o, "tools") ?> { Some(t) => a.push("--tools=${if is_list(t) { strings(Some(t)).join(",") } else { "default" }}"), None => {} }
+  given(o, "mcpServers").filter(s => is_object(s) && s != {}) ?> { Some(mcpServers) => { const c: Json = { mcpServers }; a = a.concat(["--mcp-config", c.text()]) }, None => {} }
+  given(o, "settingSources") ?> { Some(s) => a.push("--setting-sources=${strings(Some(s)).join(",")}"), None => {} }
+  for s in SWITCHES { if truthy(o.get(s.option)) { a.push(s.flag) } }
+  given(o, "fallbackModel") ?> {
+    Some(m) => {
+      if o.get("model") == Some(m) { throw Trouble { why: "Fallback model cannot be the same as the main model. Please specify a different model for fallbackModel option." } }
+      a.push("--fallback-model=${plain(m)}")
+    }
+    None => {}
+  }
+  for d in strings(o.get("additionalDirectories")) { a.push("--add-dir=${d}") }
+  for p in o.get("plugins").or(null).items() {
+    if !is(p, "type", "local") { throw Trouble { why: "Unsupported plugin type: ${words(p, "type").or("undefined")}" } }
+    a.push("${if truthy(p.get("skipMcpDiscovery")) { "--plugin-dir-no-mcp" } else { "--plugin-dir" }}=${words(p, "path").or("")}")
+  }
+  given(o, "resumeDropsTurn") ?> { Some(v) => a.push("--resume-drops-turn=${plain(v)}"), None => {} }
+  if o.get("persistSession") == Some(false) { a.push("--no-session-persistence") }
+  given(o, "managedSettings") ?> { Some(m) => { a = a.concat(["--managed-settings", m.text()]) }, None => {} }
+  settings_text(o)? ?> { Some(s) => { a = a.concat(["--settings", s]) }, None => {} }
+  return a.concat(extra_arguments(given(o, "extraArgs").or({})))
+}
+fn thinking_arguments(o: Json): String[] {
+  const t = given(o, "thinking") ?> {
+    Some(t) => t
+    // The older name for the same.
+    None => given(o, "maxThinkingTokens") ?> { Some(n) => { return if n == 0 { ["--thinking=disabled"] } else { ["--max-thinking-tokens=${n.text()}"] } }, None => { return [] } }
+  }
+  const way = words(t, "type").or("")
+  let a: String[] = []
+  if way == "enabled" { a.push(given(t, "budgetTokens") ?> { Some(n) => "--max-thinking-tokens=${n.text()}", None => "--thinking=adaptive" }) }
+  if way == "adaptive" || way == "disabled" { a.push("--thinking=${way}") }
+  if way != "disabled" { filled(t, "display") ?> { Some(d) => a.push("--thinking-display=${d}"), None => {} } }
+  return a
+}
+fn skill_rules(skills: Json?): String[] = skills ?> { Some(s) => if s == "all" { ["Skill"] } else { strings(Some(s)).map(n => "Skill(${n})") }, None => [] }
+/// The sandbox goes into the settings, which are then no path to a file.
+fn settings_text(o: Json): String? throws Trouble {
+  const own = given(o, "settings").map(s => plain(s)).filter(s => s != "")
+  const sandbox = given(o, "sandbox") ?> { Some(s) => s, None => { return own } }
+  const base: Json = own ?> {
+    Some(s) => {
+      if !s.trim().starts_with("{") { throw Trouble { why: "Cannot use both a settings file path and the sandbox option. Include the sandbox configuration in your settings file instead." } }
+      json_in(s) ?> { Some(j) => j, None => throw Trouble { why: "Invalid JSON provided to the settings option." } }
+    }
+    None => no_fields()
+  }
+  return Some(base.and("sandbox", sandbox.over(given(base, "sandbox").or({}))).text())
+}
+/// Each as `--name value`, or the name alone for null. A value that looks like a flag stays with its name.
+fn extra_arguments(extra: Json): String[] = extra ?> {
+  Object(fields) => fields.entries().flat_map(e => {
+    if e.value == null { return ["--${e.key}"] }
+    const v = plain(e.value)
+    return if v.len() > 1 && v.starts_with("-") { ["--${e.key}=${v}"] } else { ["--${e.key}", v] }
+  })
+  _ => []
+}
+
+/// The first message. It has what does not fit into arguments, the prompts of the system above all.
+const IN_FIRST = ["planModeInstructions", "appendSubagentSystemPrompt", "toolAliases", "agents", "title", "promptSuggestions", "agentProgressSummaries", "forwardSubagentText", "perTaskStopAffordance", "rapidFollowupPreempt", "workspaceTrust"]
+fn first_message(o: Json): Json {
+  let r: Json = { subtype: "initialize" }
+  const system: Json = o.get("systemPrompt").or("")
+  if system.string() != None { r = r.and("systemPrompt", [system]) } else if is_list(system) { r = r.and("systemPrompt", system) } else {
+    given(system, "append") ?> { Some(t) => { r = r.and("appendSystemPrompt", t) }, None => {} }
+    given(system, "excludeDynamicSections") ?> { Some(t) => { r = r.and("excludeDynamicSections", t) }, None => {} }
+    given(system, "snapshot") ?> { Some(t) => { r = r.and("systemPromptSnapshot", t) }, None => {} }
+    if is(system, "type", "custom") { given(system, "prompt") ?> { Some(t) => { r = r.and("systemPrompt", if is_list(t) { t } else { [t] }) }, None => {} } }
+  }
+  given(o, "outputFormat").filter(f => is(f, "type", "json_schema")).then(f => given(f, "schema")) ?> { Some(s) => { r = r.and("jsonSchema", s) }, None => {} }
+  for k in IN_FIRST { given(o, k) ?> { Some(v) => { r = r.and(k, v) }, None => {} } }
+  given(o, "skills").filter(s => is_list(s)) ?> { Some(s) => { r = r.and("skills", s) }, None => {} }
+  return r
+}
+
+type Command = { program: String, args: String[] }
+/// A script runs in Node, or in what `executable` names.
+fn command_of(o: Json, args: String[]): Command {
+  const program = filled(o, "pathToClaudeCodeExecutable").or("claude")
+  if !program.matches(r"\.(js|mjs|tsx|ts|jsx)$") { return { program, args: strings(o.get("executableArgs")).concat(args) } }
+  return { program: filled(o, "executable").or("node"), args: strings(o.get("executableArgs")).concat([program]).concat(args) }
+}
+
+test "options as arguments" {
+  const o: Json = { model: "opus", maxTurns: 50, permissionMode: "acceptEdits", resume: "c", allowedTools: ["Read", "Bash(iii *)"], disallowedTools: [], settingSources: [], includePartialMessages: true }
+  expect arguments_for(o, false) == ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--max-turns=50", "--model=opus", "--resume=c", "--permission-mode=acceptEdits", "--allowedTools=Read,Bash(iii *)", "--setting-sources=", "--include-partial-messages"]
+  const more: Json = { forkSession: true, extraArgs: { bare: null, name: "x", odd: "-v" }, thinking: { type: "enabled", budgetTokens: 10 } }
+  expect arguments_for(more, true).skip(5) == ["--max-thinking-tokens=10", "--permission-prompt-tool=stdio", "--fork-session", "--bare", "--name", "x", "--odd=-v"]
+}
+test "the prompts of the system" {
+  const preset: Json = { systemPrompt: { type: "preset", preset: "claude_code", append: "more" } }
+  expect first_message(preset) == { subtype: "initialize", appendSystemPrompt: "more" }
+  expect first_message({ systemPrompt: "own" }) == { subtype: "initialize", systemPrompt: ["own"] }
+}
+test "a sandbox goes into the settings" {
+  const o: Json = { settings: "{\"a\":1,\"sandbox\":{\"b\":2}}", sandbox: { enabled: true } }
+  expect settings_text(o).then(t => t.json()) == Some({ a: 1, sandbox: { b: 2, enabled: true } })
+  expect settings_text({ settings: "/a.json", sandbox: {} }) throws Trouble
+}

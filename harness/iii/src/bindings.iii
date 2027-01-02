@@ -1,0 +1,306 @@
+// The durable record behind every observer that an agent created. The engine's observer holds only what is observed
+// and the id of the binding; who owns it, when it ends and what it may call stands here, in the state worker.
+// Nothing keeps it in memory: another harness can have retired a binding a moment ago.
+
+const MAX_BINDINGS_PER_SESSION = 64
+/// How often a change is tried again when another one came first.
+const SWAP_TRIES = 8
+const STATE_ON_CHANGED_FN = "state::on-changed"
+const OBSERVERS_DISPOSE_ID = "engine::observers::dispose"
+const DEFAULT_EVENT_INTO = "/event"
+
+/// What a binding observes: the source half of its observer.
+type SourceSpec = {
+  /// The observed function.
+  function_id: String,
+  /// Where the observed function is hosted; unset resolves like a call.
+  namespace: String?,
+  /// Args for the worker that hosts the function.
+  args: Json?,
+  /// Which calls reach the binding.
+  filters: Json?,
+  ..
+}
+
+/// Who registered a binding.
+type OwnerScope = { session_id: String, root_session_id: String?, .. }
+
+/// What a delivery dispatches: `harness::send` notifies the session, any other function is called.
+type BindingTarget = {
+  function_id: String,
+  /// Payload template; the delivered event is injected into it at `event_into`.
+  payload: Json?,
+  /// JSON pointer where the event lands inside the payload (default `/event`).
+  event_into: String?,
+}
+
+/// One declared condition, asked at each delivery.
+type ConditionSpec = {
+  function_id: String,
+  /// Passed to the condition function AS its `condition_config`: give its fields (e.g. `id`, `expect`) directly, not wrapped in `condition_config`.
+  config: Json?,
+  ..
+}
+
+/// When a binding stops. A skipped event does not use up `once`.
+type Lifecycle = { once: Bool, max_fires: Int?, expires_at: Int?, .. }
+
+type Binding = {
+  /// Also the id of its observer.
+  id: String,
+  /// None until this process created the observer.
+  observer_id: String?,
+  source: SourceSpec?,
+  owner: OwnerScope,
+  target: BindingTarget,
+  /// None when there are none, as they are stored.
+  conditions: ConditionSpec[]?,
+  lifecycle: Lifecycle,
+  /// The policy of who registered it, as it was then: a binding gains no reach because its owner did. As it is stored,
+  /// so that a field of a newer version does not get lost.
+  capability: Json?,
+  /// The request in one form, by which the same one finds the binding that is there.
+  dedup_key: Json?,
+  fires: Int,
+  claimed_at: Int?,
+  created_at: Int,
+  ..
+}
+
+fn notify_target_of(payload: Json): BindingTarget = BindingTarget { function_id: SEND_ID, payload: Some(payload) }
+
+/// The record as it is stored. Those of older versions leave out what has its first value.
+fn binding_of(v: Json): Binding throws HarnessError {
+  const life = v.get("lifecycle").or({}).over({ once: false })
+  return v.over({ fires: 0 }).and("lifecycle", life).read<Binding>() ?> { Some(b) => b, None => throw State { why: "binding parse: ${v.misread<Binding>().or("it has another shape")}" } }
+}
+
+fn filter_eq(filters: Json?, path: String): Json? = filters.then(f => f.get(path)).then(f => f.get("$eq"))
+fn text_field(v: Json?, key: String): String? = v.then(v => v.get(key)).then(t => t.string())
+
+/// What happened, in the words of who registered it.
+fn event_action(b: Binding): String? = text_field(b.dedup_key, "action").filter(a => a.trim() != "")
+fn binding_label(b: Binding): String? = text_field(b.dedup_key, "label") ?> {
+  Some(l) => Some(l)
+  None => text_field(b.target.payload, "label")
+}
+/// Whether delivered events used it up. The delivery that took the last one retires it and writes its one record.
+fn is_spent(b: Binding): Bool = b.lifecycle.once && b.fires >= 1 || b.lifecycle.max_fires.map(max => b.fires >= max).or(false)
+fn is_exhausted(b: Binding, at: Int): Bool = is_spent(b) || b.lifecycle.expires_at.map(end => at >= end).or(false)
+fn retires_after_fire(b: Binding, fires: Int): Bool =
+  if b.lifecycle.once { fires >= 1 } else { b.lifecycle.max_fires.map(max => fires >= max).or(false) }
+
+type StateWatch = { scope: String?, key: String? }
+/// The scope and key that a binding of the state worker's event is about.
+fn state_watch(b: Binding): StateWatch = b.source ?> {
+  Some(s) if s.function_id == STATE_ON_CHANGED_FN => StateWatch {
+    scope: filter_eq(s.filters, "input.scope").then(v => v.string()),
+    key: filter_eq(s.filters, "input.key").then(v => v.string()),
+  }
+  _ => StateWatch {}
+}
+/// What it observes, for its owner to read.
+fn source_text(b: Binding): String? = b.source.map(s =>
+  "`${s.function_id}`${s.args.map(a => " args ${a}").or("")}${s.filters.map(f => " filters ${f}").or("")}")
+
+/// The router makes every session's model call to a provider as its own, so no stamp tells the calls apart.
+fn is_unobservable_source(function_id: String): Bool = function_id.starts_with("provider::")
+
+/// Whether it will notify its session, once. One past its deadline still owes the notice of that. A report only of
+/// failures does not count: the parent waits for an observer of its own.
+fn is_active_observer(b: Binding): Bool = b.lifecycle.once && b.target.function_id == SEND_ID && report_mode(b) != Some(ReportMode::Failures)
+
+/// Whether it holds the turn that was created then. One that is claimed holds only earlier turns, since its message
+/// starts or joins a later one, and not a turn that took the message itself.
+fn parks_turn(b: Binding, turn_created_at: Int, fired_observers: String[]): Bool =
+  is_active_observer(b) && (b.fires == 0 || b.claimed_at.map(at => turn_created_at < at).or(false) && !fired_observers.contains(b.id))
+
+/// The observer whose message this entry is, if it is one.
+fn fired_observer(entry_id: String, origin: Json?): String? = if entry_id.starts_with("e_fire_") { text_field(origin, "binding") } else { None }
+
+/// Whether the turn waits for an observer that notifies its session. True when nobody can say: a turn that still waits
+/// must not count as over.
+fn session_observing(session_id: String, turn_created_at: Int, fired_observers: String[]): Bool = bindings_of(session_id) ?> {
+  Ok(all) => all.any(b => parks_turn(b, turn_created_at, fired_observers))
+  Err(_) => true
+}
+
+type ActiveObserver = {
+  observer_id: String,
+  /// The observed function and the observer's args and filters. Absent on records without a source.
+  function_id: String?,
+  args: Json?,
+  filters: Json?,
+  created_at: Int,
+  expires_at: Int?,
+}
+/// The observers that the turn waits for; None when the store can not be read.
+fn active_observers(session_id: String, turn_created_at: Int, fired_observers: String[]): ActiveObserver[]? {
+  const all = bindings_of(session_id) ?> { Ok(all) => all, Err(_) => return None }
+  return Some(all.filter(b => parks_turn(b, turn_created_at, fired_observers)).map(b => ActiveObserver {
+    observer_id: b.id,
+    function_id: b.source.map(s => s.function_id),
+    args: b.source.then(s => s.args),
+    filters: b.source.then(s => s.filters),
+    created_at: b.created_at,
+    expires_at: b.lifecycle.expires_at,
+  }))
+}
+
+// --- The store ---
+
+fn get_binding(id: String): Binding? throws HarnessError {
+  const v = state_get(BINDING_SCOPE, id)
+  return if v == null { None } else { Some(binding_of(v)) }
+}
+/// What can not be read is left out.
+fn list_bindings(): Binding[] throws HarnessError =
+  state_list(BINDING_SCOPE).map(v => binding_of(v) ?> { Ok(b) => Some(b), Err(_) => None }).compact()
+fn bindings_of(session_id: String): Binding[] throws HarnessError = list_bindings().filter(b => b.owner.session_id == session_id)
+
+fn swap_binding(expected: Binding?, next: Binding): Json? throws HarnessError = cas_value(BINDING_SCOPE, next.id, expected.map(b => as_json(b)), next)
+fn as_json(b: Binding): Json = b
+
+/// Deletes it if it is still the same. False: another event changed it first.
+fn delete_if_unchanged(b: Binding): Bool throws HarnessError {
+  if cas_value(BINDING_SCOPE, b.id, Some(b), null) != None { return false }
+  cancel_deadline(b.id)
+  emit_observers_changed(b.owner.session_id)
+  // The binding is gone, whatever becomes of the list of ids: the next reservation makes it again.
+  release_owner_slot(b.owner.session_id, b.id) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("binding retired but owner capacity cleanup failed", { binding: b.id, owner: b.owner.session_id, error: e.message })
+  }
+  return true
+}
+fn delete_binding(id: String) throws HarnessError {
+  for i in 0..SWAP_TRIES {
+    const b = get_binding(id)? ?> { Some(b) => b, None => return }
+    if delete_if_unchanged(b) { return }
+  }
+  throw State { why: "binding ${id} moved during ${SWAP_TRIES} delete attempts" }
+}
+fn replace_if_unchanged(expected: Binding, next: Binding): Bool throws HarnessError {
+  if swap_binding(Some(expected), next) != None { return false }
+  emit_observers_changed(next.owner.session_id)
+  return true
+}
+
+/// The binding that the same request of this session made before, so that it does not deliver twice.
+fn find_duplicate(session_id: String, key: Json): String? throws HarnessError {
+  const at = now()
+  return bindings_of(session_id).find(b => b.observer_id != None && !is_exhausted(b, at) && b.dedup_key == Some(key)).map(b => b.id)
+}
+
+enum AttachOutcome { Attached { binding: Binding }, Gone }
+/// Notes that the observer is there. `again`: after a restart, when the mark is an old one.
+fn attach_observer_id(b: Binding, again: Bool): AttachOutcome throws HarnessError {
+  let expected = b
+  for i in 0..SWAP_TRIES {
+    if expected.observer_id == Some(b.id) { return Attached { binding: expected } }
+    expected.observer_id ?> {
+      Some(other) if !again => throw State { why: "binding ${b.id} already belongs to observer ${other}" }
+      _ => {}
+    }
+    const next = Binding { ..expected, observer_id: Some(b.id) }
+    swap_binding(Some(expected), next)? ?> {
+      None => {
+        emit_observers_changed(b.owner.session_id)
+        return Attached { binding: next }
+      }
+      Some(Null) => return Gone
+      Some(current) => { expected = binding_of(current) }
+    }
+  }
+  const verb = if again { "reattach" } else { "attach" }
+  throw State { why: "binding ${b.id} moved during ${SWAP_TRIES} observer-id ${verb} attempts" }
+}
+
+enum ClaimOutcome {
+  /// The event is this delivery's, and `fires` is its number.
+  Claimed { binding: Binding }
+  /// Used up by another one, or past its deadline.
+  Exhausted { binding: Binding }
+  /// Retired meanwhile, or about something else now.
+  Gone
+}
+/// Takes the next place of a binding. Two events at once take two places and not the same.
+fn claim_fire(b: Binding): ClaimOutcome throws HarnessError {
+  let expected = b
+  for i in 0..SWAP_TRIES {
+    const at = now()
+    if is_exhausted(expected, at) { return ClaimOutcome::Exhausted { binding: expected } }
+    const next = Binding { ..expected, fires: expected.fires + 1, claimed_at: Some(at) }
+    swap_binding(Some(expected), next)? ?> {
+      None => {
+        emit_observers_changed(b.owner.session_id)
+        return Claimed { binding: next }
+      }
+      Some(Null) => return ClaimOutcome::Gone
+      Some(current) => {
+        const fresh = binding_of(current)
+        // The report of a child that was started again is about the new child, and this event is not.
+        if fresh.source.map(s => s.filters) != b.source.map(s => s.filters) { return ClaimOutcome::Gone }
+        expected = fresh
+      }
+    }
+  }
+  throw State { why: "binding ${b.id} lost ${SWAP_TRIES} claim attempts in a row" }
+}
+
+enum ReserveOutcome { Reserved, Capacity, Exhausted }
+/// Writes the record and takes one of the places of its owner.
+fn reserve(b: Binding): ReserveOutcome throws HarnessError {
+  swap_binding(None, b)? ?> {
+    Some(current) if current != as_json(b) => throw State { why: "binding id ${b.id} already exists" }
+    _ => {}
+  }
+  const outcome = reserve_owner_slot(b) ?> {
+    Ok(o) => o
+    Err(e) => {
+      forget_reservation(b)
+      throw e
+    }
+  }
+  if outcome == ReserveOutcome::Reserved { emit_observers_changed(b.owner.session_id) } else { forget_reservation(b) }
+  return outcome
+}
+fn forget_reservation(b: Binding) { delete_if_unchanged(b) ?> { Ok(_) => {}, Err(_) => {} } }
+
+fn owner_ids(v: Json, owner: String): String[] throws HarnessError {
+  if v == null { return [] }
+  return v.read<String[]>() ?> { Some(ids) => ids, None => throw State { why: "binding owner index ${owner} is unreadable: ${v.misread<String[]>().or("")}" } }
+}
+fn reserve_owner_slot(b: Binding): ReserveOutcome throws HarnessError {
+  const owner = b.owner.session_id
+  for i in 0..SWAP_TRIES {
+    const current = state_get(BINDING_OWNER_SCOPE, owner)
+    const at = now()
+    const ids = live_ids(owner_ids(current, owner), bindings_of(owner), at)
+    const outcome = if is_exhausted(b, at) { ReserveOutcome::Exhausted } else if ids.contains(b.id) { ReserveOutcome::Reserved } else { ReserveOutcome::Capacity }
+    const next: Json = ids
+    if current == next || cas_value(BINDING_OWNER_SCOPE, owner, some_json(current), next) == None { return outcome }
+  }
+  throw State { why: "binding owner ${owner} lost ${SWAP_TRIES} capacity reservation attempts" }
+}
+fn some_json(v: Json): Json? = if v == null { None } else { Some(v) }
+fn release_owner_slot(owner: String, id: String) throws HarnessError {
+  for i in 0..SWAP_TRIES {
+    const current = state_get(BINDING_OWNER_SCOPE, owner)
+    const ids = owner_ids(current, owner)
+    if !ids.contains(id) { return }
+    if cas_value(BINDING_OWNER_SCOPE, owner, Some(current), ids.filter(x => x != id)) == None { return }
+  }
+  throw State { why: "binding owner ${owner} lost ${SWAP_TRIES} capacity release attempts" }
+}
+/// Who has the places: those that had them and still live, then the ones with an observer, the oldest first.
+fn live_ids(reserved: String[], bindings: Binding[], at: Int): String[] {
+  const live = bindings.filter(b => !is_exhausted(b, at))
+  const there = live.map(b => b.id)
+  let ids = reserved.filter(id => there.contains(id)).sorted().unique().take(MAX_BINDINGS_PER_SESSION)
+  for b in live.sorted_by(b => b.id).sorted_by(b => b.created_at).sorted_by(b => if b.observer_id == None { 1 } else { 0 }) {
+    if ids.len() == MAX_BINDINGS_PER_SESSION { break }
+    if !ids.contains(b.id) { ids.push(b.id) }
+  }
+  return ids.sorted()
+}

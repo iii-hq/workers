@@ -1,0 +1,265 @@
+// The functions that run Claude Code without a terminal: wait for a turn, start one, hand over a task, stop one, and look.
+
+type TurnId = String where it.char_count() >= 1 && it.char_count() <= 200
+type TaskText = String where it != ""
+type Options = Json
+type StartAnswer = { session_id: String, turn_id: String?, started: Bool, busy: Bool?, reason: String? }
+
+/// Run one Claude Code turn and wait for the result. Accepts `prompt` or a `messages` array plus a raw SDK `options` pass-through; publishes raw Claude Code messages on claude::on-raw-event and AgentEvent frames on claude::on-agent-event (observe with args { session_id }), writes the turn settle to state scope `claude_turns` (key: session_id), and returns {session_id, turn_id, result, usage, total_cost_usd}.
+export fn run(
+  /// iii session id. Choose one to observe its settle before the call, or reuse one to resume that Claude Code conversation. Minted when omitted.
+  session_id: String?,
+  /// The session delegating this run. Written to the child session metadata, which is what nests it under its parent in the console — the same link a harness sub-agent carries.
+  parent_session_id: String?,
+  /// Names this turn; echoed in its claude_turns settle so an observer registered before the call can filter on it. Minted when omitted.
+  turn_id: TurnId?,
+  /// The user prompt for this turn
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt
+  messages: GivenMessage[]?,
+  /// Model id or alias; empty = Claude Code default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// Replace the Claude Code system prompt
+  system_prompt: String?,
+  /// Append to the default system prompt
+  append_system_prompt: String?,
+  /// Claude Code permission mode for this turn
+  permission_mode: PermissionMode?,
+  /// Allow rules, e.g. "Bash(git *)"
+  allowed_tools: String[]?,
+  /// Deny rules
+  disallowed_tools: String[]?,
+  /// Cap on agentic turns
+  max_turns: Turns?,
+  /// Append the iii runtime discovery prompt (engine catalog via the iii CLI)
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded
+  timeout_ms: Turns?,
+  /// Raw Agent SDK options forwarded verbatim (camelCase), e.g. forkSession, includePartialMessages
+  options: Options?,
+  ..
+): RunAnswer throws Trouble {
+  const r = Request {
+    session_id: session_id.or(uuid()),
+    turn_id: turn_id ?> { Some(t) => t, None => uuid() },
+    parent_session_id,
+    prompt,
+    messages,
+    model,
+    cwd,
+    system_prompt,
+    append_system_prompt,
+    permission_mode,
+    allowed_tools,
+    disallowed_tools,
+    max_turns,
+    iii_context,
+    options: options.map(o => o),
+  }
+  const text = prompt_of(r)
+  const run = take_place(r.session_id) ?> { Some(run) => run, None => { return { session_id: r.session_id, busy: true, reason: ACTIVE } } }
+  refusal(r, session_id != None) ?> {
+    Some(reason) => {
+      give_place(r.session_id, run)
+      return { session_id: r.session_id, busy: true, reason }
+    }
+    None => {}
+  }
+  return run_in_place(r, run, text)
+}
+
+/// Start a Claude Code turn and return immediately with {session_id, turn_id}; observe claude::on-agent-event with args { session_id } for progress. To be notified when it ends: choose a session_id and a turn_id, observe state::on-changed with filters { "input.scope": { "$eq": "claude_turns" }, "input.key": { "$eq": session_id }, "input.new_value.turn_id": { "$eq": turn_id } } BEFORE calling, then pass both ids here. An id you leave out is minted, and that observer never fires. The event's new_value is the settle: status, result, error.
+export fn start_turn as "start"(
+  /// iii session id. Choose one to observe its settle before the call, or reuse one to resume that Claude Code conversation. Minted when omitted.
+  session_id: String?,
+  /// The session delegating this run. Written to the child session metadata, which is what nests it under its parent in the console — the same link a harness sub-agent carries.
+  parent_session_id: String?,
+  /// Names this turn; echoed in its claude_turns settle so an observer registered before the call can filter on it. Minted when omitted.
+  turn_id: TurnId?,
+  /// The user prompt for this turn
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt
+  messages: GivenMessage[]?,
+  /// Model id or alias; empty = Claude Code default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// Replace the Claude Code system prompt
+  system_prompt: String?,
+  /// Append to the default system prompt
+  append_system_prompt: String?,
+  /// Claude Code permission mode for this turn
+  permission_mode: PermissionMode?,
+  /// Allow rules, e.g. "Bash(git *)"
+  allowed_tools: String[]?,
+  /// Deny rules
+  disallowed_tools: String[]?,
+  /// Cap on agentic turns
+  max_turns: Turns?,
+  /// Append the iii runtime discovery prompt (engine catalog via the iii CLI)
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded
+  timeout_ms: Turns?,
+  /// Raw Agent SDK options forwarded verbatim (camelCase), e.g. forkSession, includePartialMessages
+  options: Options?,
+  ..
+): StartAnswer {
+  const r = Request {
+    session_id: session_id.or(uuid()),
+    turn_id: turn_id ?> { Some(t) => t, None => uuid() },
+    parent_session_id,
+    prompt,
+    messages,
+    model,
+    cwd,
+    system_prompt,
+    append_system_prompt,
+    permission_mode,
+    allowed_tools,
+    disallowed_tools,
+    max_turns,
+    iii_context,
+    options: options.map(o => o),
+  }
+  return start_in_back(r, session_id != None, None)
+}
+
+/// Delegate one task to Claude Code and return its session id and turn id immediately — the sub-agent shape: it never parks the caller. To be notified when it ends: choose a session_id and a turn_id, observe state::on-changed with filters { "input.scope": { "$eq": "claude_turns" }, "input.key": { "$eq": session_id }, "input.new_value.turn_id": { "$eq": turn_id } } BEFORE calling, then pass both ids here with the task. An id you leave out is minted, and that observer never fires. The event's new_value is the settle: status, result, error; a worker restart settles it too. Progress arrives on claude::on-agent-event (observe with args { session_id }). Pass `parent_session_id` to nest the child under the session that delegated it.
+export fn task(
+  /// iii session id. Choose one to observe its settle before the call, or reuse one to resume that Claude Code conversation. Minted when omitted.
+  session_id: String?,
+  /// The session delegating this run. Written to the child session metadata, which is what nests it under its parent in the console — the same link a harness sub-agent carries.
+  parent_session_id: String?,
+  /// Names this turn; echoed in its claude_turns settle so an observer registered before the call can filter on it. Minted when omitted.
+  turn_id: TurnId?,
+  /// The child's self-contained goal. It cannot see the caller's context, so name every resource it needs.
+  task: TaskText,
+  /// Model id or alias; empty = Claude Code default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// Replace the Claude Code system prompt
+  system_prompt: String?,
+  /// Append to the default system prompt
+  append_system_prompt: String?,
+  /// Claude Code permission mode for this turn
+  permission_mode: PermissionMode?,
+  /// Allow rules, e.g. "Bash(git *)"
+  allowed_tools: String[]?,
+  /// Deny rules
+  disallowed_tools: String[]?,
+  /// Cap on agentic turns
+  max_turns: Turns?,
+  /// Append the iii runtime discovery prompt (engine catalog via the iii CLI)
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded
+  timeout_ms: Turns?,
+  /// Raw Agent SDK options forwarded verbatim (camelCase), e.g. forkSession, includePartialMessages
+  options: Options?,
+  ..
+): StartAnswer {
+  const r = Request {
+    session_id: session_id.or(uuid()),
+    turn_id: turn_id ?> { Some(t) => t, None => uuid() },
+    parent_session_id,
+    prompt: Some(task),
+    messages: None,
+    model,
+    cwd,
+    system_prompt,
+    append_system_prompt,
+    permission_mode,
+    allowed_tools,
+    disallowed_tools,
+    max_turns,
+    iii_context,
+    options: options.map(o => o),
+  }
+  return start_in_back(r, session_id != None, Some(task))
+}
+
+/// The refusal is said here, as nobody hears what the run in the background answers.
+fn start_in_back(r: Request, chosen: Bool, task: String?): StartAnswer {
+  const busy = StartAnswer { session_id: r.session_id, started: false, busy: true, reason: ACTIVE }
+  const run = take_place(r.session_id) ?> { Some(run) => run, None => { return busy } }
+  refusal(r, chosen) ?> { Some(reason) => { give_place(r.session_id, run); return { ..busy, reason } }, None => {} }
+  run_alone(r, run, task) with { wait: false }
+  return { session_id: r.session_id, turn_id: r.turn_id, started: true }
+}
+fn run_alone(r: Request, run: String, task: String?) {
+  const done = prompt_of(r) ?> {
+    Ok(text) => run_in_place(r, run, text) ?> { Ok(a) => a, Err(e) => { failed_alone(r, task, e.message); return } }
+    Err(e) => {
+      give_place(r.session_id, run)
+      failed_alone(r, task, e.message)
+      return
+    }
+  }
+  const failed = done.is_error == Some(true)
+  task ?> {
+    // A turn that ended with an error is a task that failed, for who handed it over.
+    Some(t) => record_task({
+      session_id: r.session_id,
+      parent_session_id: r.parent_session_id,
+      agent: "claude-code",
+      task: t,
+      status: if failed { Failed } else { Done },
+      result: if failed { None } else { done.result },
+      error: if failed { Some(said_at_end(done)) } else { None },
+      updated_at_ms: now(),
+    })
+    None => {}
+  }
+}
+fn failed_alone(r: Request, task: String?, why: String) {
+  log.error("claude-code: a background run failed for ${r.session_id}: ${why}")
+  mark_failed(r.session_id)
+  task ?> {
+    Some(t) => record_task({ session_id: r.session_id, parent_session_id: r.parent_session_id, agent: "claude-code", task: t, status: Failed, error: why, updated_at_ms: now() })
+    None => {}
+  }
+}
+/// A record never stays at `working` when its run is gone.
+fn mark_failed(session_id: String) {
+  const found = load_session(session_id) ?> { Ok(r) => r, Err(e) => { log.error("failed to mark session ${session_id} error: ${e.message}"); return } }
+  const r = found ?> { Some(r) => r, None => { return } }
+  if r.status != RunState::Working { return }
+  save_session({ ..r, status: Failed, updated_at_ms: now() }) ?> { Ok(_) => {}, Err(e) => log.error("failed to mark session ${session_id} error: ${e.message}") }
+}
+
+/// Stop a live Claude Code run for a session.
+export fn stop_run as "stop"(
+  /// iii session id returned by claude::run / claude::start
+  session_id: String,
+  ..
+): { session_id: String, stopped: Bool, reason: String? } {
+  const p = Live.get(session_id) ?> { Some(p) => p, None => { return { session_id, stopped: false, reason: "no live run" } } }
+  // Marked first: the run tells a stop from a failure by it.
+  Live.set(session_id, { ..p, stopped: true })
+  p.talk ?> { Some(t) => interrupt(t), None => {} }
+  return { session_id, stopped: true }
+}
+
+/// Check the status of a Claude Code session.
+export fn status(
+  /// iii session id returned by claude::run / claude::start
+  session_id: String,
+  ..
+): { session_id: String, live: Bool, record: SessionRecord?? } throws Trouble {
+  const record = load_session(session_id)
+  return { session_id, live: is_running_here(session_id), record: Some(record) }
+}
+
+/// List every Claude Code session this worker has run.
+export fn sessions_list as "sessions::list"(): { sessions: SessionRecord[] } throws Trouble = { sessions: list_sessions() }
+
+test "the prompt is the last message of the user" {
+  const r = Request { session_id: "s", turn_id: "t" }
+  const said: Json = [{ type: "text", text: "one" }, { type: "image" }, { type: "text", text: "two" }]
+  expect prompt_of({ ..r, prompt: "direct" }) == "direct"
+  const messages: GivenMessage[] = [{ role: "user", content: "first" }, { role: "user", content: said }, { role: "assistant", content: "x" }]
+  expect prompt_of({ ..r, messages }) == "one\ntwo"
+  expect prompt_of(r) throws Trouble
+}

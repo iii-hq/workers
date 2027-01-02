@@ -1,0 +1,39 @@
+/// Translated AgentEvent frames of one OpenCode session. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
+export event on_agent_event as "on-agent-event"(
+  session_id: String,
+  /// `<session_id>-<epoch>-<seq:08>`, unique per frame.
+  event_id: String,
+  /// Contiguous per (feed, session_id, epoch) from 0.
+  seq: Int,
+  /// Per-process uuid.
+  epoch: String,
+  /// The agent: `opencode`.
+  source: String,
+  /// The AgentEvent frame, or the raw OpenCode JSON event.
+  event: Json,
+) for (
+  /// The session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("opencode::on-agent-event", id) }
+leaves (id, asked) => { let_go("opencode::on-agent-event", id) }
+
+/// Raw OpenCode JSON events (verbatim `opencode run --format json` lines) of one session. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
+export event on_raw_event as "on-raw-event"(
+  session_id: String,
+  /// `<session_id>-<epoch>-<seq:08>`, unique per frame.
+  event_id: String,
+  /// Contiguous per (feed, session_id, epoch) from 0.
+  seq: Int,
+  /// Per-process uuid.
+  epoch: String,
+  /// The agent: `opencode`.
+  source: String,
+  /// The AgentEvent frame, or the raw OpenCode JSON event.
+  event: Json,
+) for (
+  /// The session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("opencode::on-raw-event", id) }
+leaves (id, asked) => { let_go("opencode::on-raw-event", id) }

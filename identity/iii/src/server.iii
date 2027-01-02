@@ -6,7 +6,7 @@ export fn verify(
   /// What `identity::token` gave on the machine that presents it.
   token: String,
   ..
-): Person throws IdentityError misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
+): Person throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
   caller().then(c => c.function_id) ?> { Some(door) => cannot_be_watched(door), None => {} }
   return whose(token)
 }
@@ -59,7 +59,7 @@ export fn team_get as "team::get"(
   /// The team of another engine that this machine joined, by its `host[:port]`. Left out: the team of this engine.
   server: String?,
   ..
-): Roster throws IdentityError misread (why) => unfit(why) metadata { title: "Show who is on the team" } {
+): Roster throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { title: "Show who is on the team" } {
   const there = server ?> { Some(s) => s, None => { return roster(team_now(), now()) } }
   return ask_server(server_in(servers_now(), there), "identity::team::get", {}).read<Roster>() ?> { Some(r) => r, None => throw unknown(host_of(there.trim())) }
 }
@@ -71,7 +71,7 @@ export fn team_setup as "team::setup"(
   /// The address the others reach this engine at: `wss://`, or `ws://` inside a private network.
   url: String,
   ..
-): Roster throws IdentityError misread (why) => unfit(why) metadata { title: "Set up a team on this engine" } {
+): Roster throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { title: "Set up a team on this engine" } {
   persons_only()
   const address = url.trim().replace_match("/+$", "")
   check_url(address)
@@ -99,7 +99,7 @@ export fn member_invite as "member::invite"(
   /// The team of another engine that this machine joined. Left out: the team of this engine.
   server: String?,
   ..
-): Invited throws IdentityError misread (why) => unfit(why) metadata { title: "Invite somebody to the team" } {
+): Invited throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { title: "Invite somebody to the team" } {
   persons_only()
   const there = server ?> { Some(s) => s, None => { return invite_by({ name, admin: Some(admin) }, invited_by, None) } }
   return ask_server(server_in(servers_now(), there), "identity::member::invite", { name, admin }).read<Invited>() ?> { Some(i) => i, None => throw unknown(host_of(there.trim())) }
@@ -137,7 +137,7 @@ export fn member_remove as "member::remove"(
   /// The team of another engine that this machine joined. Left out: the team of this engine.
   server: String?,
   ..
-): Removed throws IdentityError misread (why) => unfit(why) metadata { title: "Remove somebody from the team" } {
+): Removed throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { title: "Remove somebody from the team" } {
   persons_only()
   const there = server ?> { Some(s) => s, None => { return remove_by(who, None) } }
   return ask_server(server_in(servers_now(), there), "identity::member::remove", { who }).read<Removed>() ?> { Some(r) => r, None => throw unknown(host_of(there.trim())) }
@@ -180,7 +180,7 @@ export fn authenticate(
   /// `/`, or `/otel` for the telemetry of a machine, which nobody sends here.
   endpoint: String?,
   ..
-): Admitted throws IdentityError misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
+): Admitted throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
   if endpoint.or("/") != "/" { throw NotAllowed { why: "a member's machine connects at / only" } }
   const bearer = bearer_in(headers.or(map()))
   // An open invite only opens the function that exchanges it.
@@ -191,7 +191,7 @@ export fn authenticate(
   const person = whose(bearer)
   let of_members: Map<String, String[]> = map()
   let doors: String[] = []
-  for d in in_use().member_functions { doors.push(d) }
+  for d in config.member_functions { doors.push(d) }
   doors.push("identity::team::call")
   of_members.set("default", doors)
   return {
@@ -205,7 +205,7 @@ fn bearer_in(headers: Map<String, Json>): String {
 }
 
 /// Internal: a machine exchanges its invite for a token.
-export fn team_accept as "team::accept"(code: String, ..): Accepted throws IdentityError misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
+export fn team_accept as "team::accept"(code: String, ..): Accepted throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
   const a = save_entry(code)
   log.info("a machine joined the team", { name: a.person.name })
   announce(MemberJoined, Some(a.person.name), None)
@@ -221,7 +221,7 @@ fn save_entry(code: String): Accepted throws IdentityError {
 }
 
 /// Internal: a member's machine asks about the team, as whoever its token says.
-export fn team_call as "team::call"(token: String, function_id: String, payload: Json?, ..): Json throws IdentityError misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
+export fn team_call as "team::call"(token: String, function_id: String, payload: Json?, ..): Json throws IdentityError execution { unobservable } misread (why) => unfit(why) metadata { internal: true, trace_hidden: true } {
   // A worker that holds a token may ask here in an agent's turn. To read, that is.
   if !["whoami", "identity::team::get"].contains(function_id) { persons_only() }
   const person = whose(token)

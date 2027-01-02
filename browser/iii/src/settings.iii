@@ -1,0 +1,139 @@
+// What the configuration entry `browser` holds. Numbers are hard limits: a caller may ask for less with a call, never for
+// more. They count from the next call on. What starts the browser counts when it starts the next time, and `data_dir` when
+// this worker does.
+
+type Whole = Int where it >= 0
+type FromOne = Int where it >= 1
+
+/// Which browser the tabs are in. All speak the DevTools protocol.
+enum Engine {
+  /// A Chrome, Chromium or Edge of the system, with a profile that stays.
+  Chromium "chromium"
+  /// One program without layout and pictures: no live view, no real screenshots, no `file://`. Always headless.
+  Lightpanda "lightpanda"
+  /// One program with its own layout and paint. Always headless, no `file://`.
+  Obscura "obscura"
+}
+enum LiveView {
+  /// JPEG frames over the bus (`browser::on-frame-event`).
+  Screencast "screencast"
+  /// Video over WebRTC, peer-to-peer (`browser::stream::*`). Experimental.
+  Webrtc "webrtc"
+}
+enum SecurityMode { Safe "safe", Compat "compat" }
+enum Ruling { Allow "allow", Deny "deny" }
+
+/// One ICE server for the WebRTC live view, as `RTCPeerConnection` takes it.
+type IceServer = {
+  /// `stun:` or `turn:` urls.
+  urls: String[],
+  username: String?,
+  credential: String?,
+  ..
+}
+type PlainName = String where it.len() <= 128 && it.matches(r"^[A-Za-z0-9._-]+$") && it != "." && it != ".."
+type AskTime = Int where it >= 1000 && it <= 60000
+type ChromiumProvider = {
+  /// A plain worker name, without `::`. It serves `<worker>::browser::launch`.
+  worker: PlainName,
+  /// How long asking it may take, 1000 to 60000 ms (default 10000): finding which worker serves the function and the call itself, together. A download its answer names is not counted.
+  timeout_ms: AskTime?,
+}
+type OriginPolicy = { access: Ruling?, downloads: Ruling?, uploads: Ruling?, scripting: Ruling?, .. }
+type ScraplingDefaults = { impersonate: String?, headless: Bool?, network_idle: Bool?, proxy: String?, include_html: Bool?, .. }
+type Scrapling = {
+  security_mode: SecurityMode?,
+  chromium_executable: String?,
+  allow_loopback: Bool?,
+  defaults: ScraplingDefaults?,
+  max_bulk_concurrency: Whole?,
+  max_sessions: Whole?,
+  session_idle_timeout_s: Whole?,
+  adaptive_storage_path: String?,
+  adaptive_max_bytes: Whole?,
+  /// Append the browser::* scraping guidance to agent system prompts. Hot-applies: flipping it in the console observes or disposes the pre-generate hook live, no restart.
+  inject_guidance: Bool?,
+  ..
+}
+
+/// How the browser starts, looks and behaves.
+config strict "browser" metadata { ui_form: "browser" } {
+  /// Browser engine for interactive sessions: `chromium` (default, a system Chrome/Chromium/Edge), `lightpanda` (the standalone Lightpanda binary, always headless, no rendering), or `obscura` (the standalone Obscura binary, always headless, renders). Applies the next time the browser process launches.
+  engine: Engine = Chromium,
+  /// Absolute path to the engine's executable — a Chromium/Chrome binary, or the `lightpanda` / `obscura` binary for those engines. Empty string auto-detects: a system install (Chrome, Chromium, Edge), or `lightpanda` / `obscura` on PATH.
+  executable: String = "",
+  /// A worker that supplies the Chromium for interactive sessions, as `{ worker, timeout_ms }` (a plain worker name; `timeout_ms` for asking it, the engine lookup included). Each launch of the shared browser asks `<worker>::browser::launch` for a build (a download with its SHA-256, kept in this worker's cache), switches to add or leave out, and environment variables for that launch. Unset, or when the provider fails, the browser launches its own Chromium as without it. Applies the next time the browser process launches; Scrapling's browser tiers never use it.
+  chromium_provider: ChromiumProvider?,
+  /// Where the browser keeps its state, like a browser's profile folder: `profile/` (cookies, localStorage, logins — shared by every regular tab), `downloads/`, and `tabs.json` (open tabs and their history, so they come back after a restart). Incognito tabs never write here. Relative to the compose project; read at startup.
+  data_dir: String = "./data/browser",
+  /// Launch sessions headless. Set false to watch a real window locally.
+  headless: Bool = true,
+  /// Maximum tabs kept live (with a page open) at once. Opening or waking a tab past this puts the least recently used unwatched tab to sleep; it fails only when every live tab is being watched.
+  max_sessions: Whole = 4,
+  /// Per-session console ring-buffer capacity (entries).
+  console_buffer: Whole = 500,
+  /// Per-session network ring-buffer capacity (entries).
+  network_buffer: Whole = 500,
+  /// Viewport width for new sessions (pixels).
+  viewport_width: Whole = 1280,
+  /// Viewport height for new sessions (pixels).
+  viewport_height: Whole = 800,
+  /// Timeout used when the caller omits `timeout_ms` (navigation and evaluate, which take a caller `timeout_ms`).
+  default_timeout_ms: Whole = 30000,
+  /// Hard ceiling on per-call timeout; caller `timeout_ms` is clamped DOWN to this.
+  max_timeout_ms: Whole = 120000,
+  /// Put a tab to sleep (close its page, keep the tab) after it has gone unused and unwatched this long (ms); selecting it loads the page again. Incognito and attached tabs close instead. 0 disables.
+  inactive_after_ms: Whole = 1800000,
+  /// JPEG quality for `browser::screenshot` (1-100).
+  screenshot_quality: Whole = 60,
+  /// Pixel density of the live view, 1-3. The default, 2, keeps text sharp in a phone's view. Every tab renders at this density, so expect about 10-15% more Chromium memory; on a small host running many agent tabs, set 1. Screenshots, PDFs, picks and `act` coordinates stay in CSS pixels. Applies when the browser next launches.
+  frame_density: Float = 2.0,
+  /// JPEG quality of the live view's frames (1-100). Separate from `screenshot_quality`: agents' screenshots stay small, the view people watch stays sharp.
+  live_view_quality: Whole = 70,
+  /// How the live view streams: `screencast` (JPEG frames over the iii bus, the default) or `webrtc` (experimental: the tab captured inside Chromium and streamed as hardware-encoded video straight to the viewer, with input on the same connection; incognito tabs keep the screencast). Applies when the browser next launches.
+  live_view: LiveView = Screencast,
+  /// ICE servers for the `webrtc` live view when the viewer is on another machine or network (`stun:`/`turn:` urls). Empty on one machine.
+  live_view_ice_servers: IceServer[] = [],
+  /// Most bits per second one `webrtc` live-view stream may use (kbps, 500-100000). The stream adapts below it to what the network carries.
+  live_view_max_kbps: Whole = 25000,
+  /// URL schemes `browser::navigate` accepts. `file` ships enabled so a local file can be opened. Note what that permits: unlike the workers that read files directly, navigation is not checked against a session's filesystem scope, so any caller that reaches `browser::navigate` can open any file this process can read. Narrow the list on a shared or multi-tenant machine. Rendering a PDF does not need it: `browser::render-pdf-page` takes the bytes.
+  allowed_schemes: String[] = ["http", "https", "file"],
+  /// Maximum nodes serialized by `browser::snapshot` before truncation.
+  max_snapshot_nodes: Whole = 2000,
+  /// Largest PDF `browser::render-pdf-page` accepts, in bytes once decoded. The bytes travel base64 over the bus and sit in memory for the render, so a larger one is refused. Default 47 MiB.
+  render_pdf_max_bytes: FromOne = 49283072,
+  /// Concurrent PDF renders per worker, from decoding through cleanup.
+  render_pdf_max_concurrent: FromOne = 2,
+  /// Overall deadline for one PDF render, including queueing, startup, loading, settling and capture. Cleanup can finish after this deadline.
+  render_pdf_timeout_ms: FromOne = 90000,
+  /// Fallback access policy when no exact-origin or bare-host entry matches.
+  default_origin_policy: OriginPolicy?,
+  /// Exact-origin and bare-host policies. Exact origins take precedence.
+  origin_policies: Map<String, OriginPolicy>?,
+  /// Expose the session's visited-page list.
+  allow_history_access: Bool = true,
+  /// Let callers import cookies with `browser::cookies::set`.
+  allow_cookie_import: Bool = true,
+  /// Allow `browser::sessions::attach` to connect to an already-running browser and adopt its tabs. Off by default: attaching reaches the user's real profile with its logged-in sessions, so it is opt-in.
+  allow_attach: Bool = false,
+  /// Proxies an incognito tab may be opened through (`browser::sessions::start` with `incognito: true` and `proxy`), as `scheme://host:port` with scheme `http`, `https`, `socks4` or `socks5`. A caller-chosen proxy decides where a tab's traffic leaves from, so the operator lists the ones allowed; empty (the default) allows none. Entries carry no credentials: the worker does not answer a proxy's login. Read per call; a tab already open keeps its proxy until it closes.
+  allowed_proxies: ProxyAddress[] = [],
+  /// Native Scrapling compatibility settings. These are isolated from the interactive browser runtime above.
+  scrapling: Scrapling?,
+}
+
+/// It can hold a password by mistake, so a wrong one is never repeated.
+type ProxyAddress = String where plain_proxy(it) != None
+
+/// `frame_density` held to 1 to 3.
+fn density(): Float = clamp(config.frame_density, 1.0, 3.0)
+fn clamp(x: Float, low: Float, high: Float): Float = max(low, min(high, x))
+fn held(x: Int, low: Int, high: Int): Int = max(low, min(high, x))
+fn view_quality(): Int = held(int(config.live_view_quality), 1, 100)
+fn time_for(asked: Int?): Int = min(asked.or(int(config.default_timeout_ms)), int(config.max_timeout_ms))
+
+test "a caller asks for less time, never for more" {
+  expect time_for(None) == 30000
+  expect time_for(Some(5)) == 5
+  expect time_for(Some(999999)) == 120000
+}

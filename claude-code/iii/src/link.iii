@@ -1,0 +1,153 @@
+// What makes a run a sub-agent in the console: a session of `session-manager` whose metadata names its parent, and a status
+// that moves. None of it may fail a run: a task also runs when nobody looks.
+
+const SESSION_MS = 15000
+/// Who owns a session. Only one that this worker made is ever written to. `Unknown`: it could not be read, and is asked again
+/// before the turn is written.
+enum Owner { Ours, Other, Unknown }
+enum ChildState { Working "working", Done "done", Failed "error" }
+type Pending = { status: ChildState, reason: String? }
+
+/// The last states that could not be written, by session. Each is written when session-manager answers again.
+resource Unwritten = memory<Pending>() aside
+/// `written`: how many states were written. Who fails sees by it that the store answered meanwhile. `again`: a round was asked
+/// for while one runs. `scanned`: the old sessions were looked through.
+resource Rounds = memory<Int>() aside
+
+fn link_child(session_id: String, parent: String, task: String): Owner {
+  const title = one_line(task, 60)
+  const ours: Json = { agent: "claude-code", parent_session_id: parent, spawned_by: "agent" }
+  ask("session::ensure", { session_id, title: if title == "" { "claude task" } else { title }, metadata: ours }, SESSION_MS) ?> {
+    // For a session that was there, this is the metadata of who made it.
+    Ok(v) => { return v.get("meta").then(m => given(m, "metadata")) ?> { Some(m) => if is(m, "agent", "claude-code") { Ours } else { Other }, None => Unknown } }
+    Err(e) => { log.warn("claude-code: session::ensure failed for ${session_id}: ${e.message}"); return Unknown }
+  }
+}
+fn owner_of(session_id: String): Owner = ask("session::get", { session_id }, SESSION_MS) ?> {
+  Ok(v) => if v.get("meta").then(m => m.get("metadata")).map(m => is(m, "agent", "claude-code")).or(false) { Ours } else { Other }
+  Err(e) => { log.warn("claude-code: session::get failed for ${session_id}: ${e.message}"); Unknown }
+}
+
+fn write_state(session_id: String, p: Pending): Unit throws Trouble {
+  let input: Json = { session_id, status: p.status }
+  p.reason ?> { Some(r) => { input = input.and("reason", r) }, None => {} }
+  ask("session::set-status", input, SESSION_MS)
+}
+/// The states of one session go out one after the other. False when it could not be written.
+fn set_child_state(session_id: String, p: Pending): Bool {
+  Unwritten.delete(session_id)
+  using t = turn("status ${session_id}") then t.give()
+  write_state(session_id, p) ?> {
+    Ok(_) => {
+      Rounds.set("written", Rounds.get("written").or(0) + 1)
+      write_pending() with { wait: false }
+      return true
+    }
+    Err(e) => {
+      log.warn("claude-code: session::set-status ${said_state(p.status)} failed for ${session_id}: ${e.message}")
+      return false
+    }
+  }
+}
+fn said_state(s: ChildState): String = s ?> { Working => "working", Done => "done", Failed => "error" }
+/// When another state was written while this one failed, the store answers again, and nobody else may come: so now.
+fn keep_for_later(session_id: String, p: Pending, written_before: Int) {
+  Unwritten.set(session_id, p)
+  if Rounds.get("written").or(0) != written_before { write_pending() with { wait: false } }
+}
+/// What could not be written before. One round at a time, and one more when somebody asked meanwhile.
+fn write_pending() {
+  if Unwritten.len() == 0 { return }
+  using t = free_turn("pending states") then t.map(x => x.give())
+  if t == None { Rounds.set("again", 1); return }
+  let more = true
+  while more {
+    Rounds.set("again", 0)
+    for session_id in Unwritten.keys() { write_one_pending(session_id) }
+    more = Rounds.get("again").or(0) == 1 && Unwritten.len() > 0
+  }
+}
+fn write_one_pending(session_id: String) {
+  const p = Unwritten.get(session_id) ?> { Some(p) => p, None => { return } }
+  using t = turn("status ${session_id}") then t.give()
+  // A newer state wins.
+  if Unwritten.get(session_id) != Some(p) { return }
+  write_state(session_id, p) ?> { Ok(_) => { if Unwritten.get(session_id) == Some(p) { Unwritten.delete(session_id) } }, Err(_) => {} }
+}
+
+const STATE_WAITS = [500, 2000]
+/// The last state of a run. Nobody writes it again before the next run, so it is tried again, and then kept for later.
+fn settle_child(session_id: String, p: Pending) {
+  const before = Rounds.get("written").or(0)
+  if set_child_state(session_id, p) { return }
+  for wait in STATE_WAITS {
+    sleep(wait)
+    if set_child_state(session_id, p) { return }
+  }
+  log.error("claude-code: session ${session_id} still shows working: its ${said_state(p.status)} status could not be written; it is written once session-manager answers again")
+  keep_for_later(session_id, p, before)
+}
+
+// ── sessions that the last process left `working`
+
+/// Every session of this worker that says `working`, from all pages before the first is written: a write moves the others.
+fn working_children(): String[] throws Trouble {
+  let out: String[] = []
+  let cursor = ""
+  while true {
+    let input: Json = { status: "working", metadata: { agent: "claude-code" }, limit: 100 }
+    if cursor != "" { input = input.and("cursor", cursor) }
+    const page = ask("session::list", input, SESSION_MS)
+    out = out.concat(page.get("sessions").or(null).items().map(s => words(s, "session_id")).compact())
+    cursor = words(page, "next_cursor").or("")
+    if cursor == "" { break }
+  }
+  return out
+}
+fn is_scanned(): Bool = Rounds.get("scanned").or(0) == 1
+/// Once until it succeeds. What ran here since the start keeps its own state.
+fn scan_old_children() {
+  if is_scanned() { return }
+  using t = turn("scan") then t.give()
+  if is_scanned() { return }
+  const old = working_children() ?> { Ok(o) => o, Err(e) => { log.warn("claude-code: could not list sessions left working: ${e.message}"); return } }
+  let settled = 0
+  for session_id in old {
+    if ran_here(session_id) { continue }
+    const before = Rounds.get("written").or(0)
+    const p = Pending { status: Failed, reason: RESTARTED }
+    if set_child_state(session_id, p) { settled += 1 } else if !ran_here(session_id) { keep_for_later(session_id, p, before) }
+  }
+  Rounds.set("scanned", 1)
+  if settled > 0 { log.info("claude-code: marked ${settled} session(s) left working as error") }
+  forget_ran()
+}
+fn scan_until_done() {
+  scan_old_children()
+  for wait in START_WAITS {
+    if is_scanned() { return }
+    sleep(wait)
+    scan_old_children()
+  }
+  if !is_scanned() { log.warn("claude-code: could not list sessions left working yet; it runs when session-manager registers") }
+}
+fn recover() {
+  if is_scanned() && Unwritten.len() == 0 { return }
+  write_pending()
+  scan_old_children()
+}
+
+/// Internal: write the session statuses claude-code could not write, once session-manager registers.
+export fn on_functions_changed as "on-functions-changed"(functions: Json?, ..) metadata { internal: true } {
+  if functions.or(null).items().any(f => is(f, "function_id", "session::set-status")) { recover() }
+}
+/// Internal: session-manager committed a write, so its store answers: write the statuses claude-code could not write.
+export fn on_session_activity as "on-session-activity"(session_id: String?, ..) metadata { internal: true } { recover() }
+
+engine::on-functions-changed ~> (e: { functions: Json?, .. }) => { on_functions_changed(e.functions) }
+// What shows that the store answers: its events, which come after a write, and the reads that show a session to somebody.
+session::on-status-changed ~> () => { on_session_activity(None) }
+session::on-message-added ~> () => { on_session_activity(None) }
+session::list ~> () => { on_session_activity(None) }
+session::get ~> () => { on_session_activity(None) }
+session::messages-tail ~> () => { on_session_activity(None) }

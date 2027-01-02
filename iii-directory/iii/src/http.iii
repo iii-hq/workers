@@ -1,0 +1,83 @@
+// GET and POST to the registry of `registry_url`, and to nobody else.
+
+/// The host that `registry_url` names.
+resource Registry = tls(setting "registry_url", "https://api.workers.iii.dev:443")
+/// A registry without TLS, for one on this machine or in its network.
+resource PlainRegistry = tcp(setting "registry_url", "https://api.workers.iii.dev:443")
+const USER_AGENT = "iii-directory/1.5.4"
+/// A bundle with every skill of a worker is far below it.
+const MOST_ANSWER = 67108864
+
+type Place = { secure: Bool, host: String, port: Int, path: String }
+fn place_of_url(url: String): Place? {
+  const m = url.find_match(r"^(?<scheme>https?)://(?<host>\[[0-9a-fA-F:.]+\]|[^/?#:@\s\[\]]+)(:(?<port>\d{1,5}))?(?<path>/[^#\s]*)?$")?
+  const secure = m.scheme == "https"
+  const port = m.port ?> { Some(p) => p.int()?, None => if secure { 443 } else { 80 } }
+  return Some({ secure, host: m.host.lower(), port, path: m.path.or("") })
+}
+type Param = { name: String, value: String }
+fn query_text(params: Param[]): String = if params.is_empty() { "" } else { "?${params.map(p => "${p.name}=${p.value.url_encode()}").join("&")}" }
+
+type Said = { status: Int, body: String }
+enum WebError { NoRegistry { why: String } says "the registry can not be reached: ${why}" }
+fn no_registry(why: String): WebError = NoRegistry { why }
+
+/// Asks for a path below `registry_url`, with an answer of any status. A body makes it a POST.
+fn ask_registry(path: String, params: Param[], body: Json? = None): Said throws WebError {
+  const at = place_of_url(registry_base()) ?> { Some(p) => p, None => throw no_registry("registry_url is no address") }
+  const until = uptime() + int(config.download_timeout_ms)
+  return sent(at, "${at.path}${path}${query_text(params)}", body, until) ?> { Ok(s) => s, Err(NoRegistry { why }) => throw no_registry(why), Err(e) => throw no_registry(e.message) }
+}
+fn sent(at: Place, path: String, body: Json?, until: Int): Said throws NetError | WebError {
+  const there = "${at.host}:${at.port}"
+  const within = max(until - uptime(), 1)
+  using c = (if at.secure { Registry.connect(there, within) } else { PlainRegistry.connect(there, within) }) then c.close()
+  const host = if at.port == (if at.secure { 443 } else { 80 }) { at.host } else { there }
+  const text = body.map(b => b.text())
+  const more = text.map(t => "content-type: application/json\r\ncontent-length: ${t.bytes().len()}\r\n").or("")
+  c.write_text("${if body == None { "GET" } else { "POST" }} ${path} HTTP/1.1\r\nhost: ${host}\r\nuser-agent: ${USER_AGENT}\r\naccept: */*\r\n${more}connection: close\r\n\r\n${text.or("")}")
+  const head = c.read_until("\r\n\r\n".bytes(), most: 262144, within: max(until - uptime(), 1)).text().or("").lower()
+  const status = head.find_match(r"^http/1\.[01] (?<status>\d{3})").then(m => m.status.int()) ?> { Some(s) => s, None => throw no_registry("the answer is no HTTP") }
+  const length = head.find_match(r"\r\ncontent-length:\s*(?<n>\d+)").then(m => m.n.int())
+  const all = if head.matches(r"\r\ntransfer-encoding:[^\r]*chunked") { chunks(c, until) } else { rest(c, length, until) }
+  return { status, body: all.text() ?> { Some(t) => t, None => throw no_registry("the answer is no text") } }
+}
+fn rest(c: Connection, length: Int?, until: Int): Bytes throws NetError | WebError {
+  let all: Bytes[] = []
+  let left = length.or(MOST_ANSWER)
+  if left > MOST_ANSWER { throw no_registry("the answer is too long") }
+  while left > 0 {
+    const b = c.read(min(left, 65536), within: max(until - uptime(), 1))
+    if b.len() == 0 { break }
+    all.push(b)
+    left -= b.len()
+  }
+  if length != None && left > 0 || length == None && left <= 0 { throw no_registry("the answer broke off") }
+  return joined(all)
+}
+fn chunks(c: Connection, until: Int): Bytes throws NetError | WebError {
+  let all: Bytes[] = []
+  let total = 0
+  while true {
+    const line = c.read_until("\r\n".bytes(), most: 4096, within: max(until - uptime(), 1)).text().or("").before(";").trim()
+    const size = line.int_of(16).or(-1)
+    if size < 0 { throw no_registry("the answer is no HTTP") }
+    if size == 0 { return joined(all) }
+    total += size
+    if total > MOST_ANSWER { throw no_registry("the answer is too long") }
+    all.push(rest(c, Some(size), until))
+    c.read_until("\r\n".bytes(), most: 2, within: max(until - uptime(), 1))
+  }
+}
+/// Two by two, so that many pieces do not cost their square.
+fn joined(pieces: Bytes[]): Bytes {
+  let all = pieces
+  while all.len() > 1 { all = all.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
+  return all.first().or("".bytes())
+}
+
+test "an address and its question" {
+  expect place_of_url("https://api.workers.iii.dev") == Some({ secure: true, host: "api.workers.iii.dev", port: 443, path: "" })
+  expect place_of_url("http://localhost:8080/v1").map(p => p.path) == Some("/v1") && place_of_url("ftp://a") == None && place_of_url("https://a@b") == None
+  expect query_text([{ name: "search", value: "a b&c" }]) == "?search=a%20b%26c" && query_text([]) == ""
+}

@@ -1,0 +1,87 @@
+// An operation of Compose can be over before the observer of its end is there. Compose keeps the last event, so it is
+// read after each observer that is made, with each pass, and when Compose tells of any operation that ended.
+
+const COMPOSE_PROGRESS_FN = "compose::on-operation-progress"
+const MOST_RECOVERIES = 16
+/// Bindings whose operation is being read, and whether another reading was asked for meanwhile: what ends while one
+/// runs may not be in its answer.
+resource Recoveries = memory<Bool>() aside
+resource RecoveriesRunning = memory<Int>() aside
+
+/// The namespace of Compose, when it has one of its own.
+fn compose_namespace(): String? = env("III_COMPOSE_NAMESPACE").filled()
+
+type ComposeOperationEvent = { operation_id: String?, terminal: Bool?, .. }
+/// Internal: recover active Compose observers when any Compose operation reaches a terminal state (an observer of compose::on-operation-progress).
+export fn on_compose_operation as "on-compose-operation"(output: ComposeOperationEvent?, ..): { ok: Bool } metadata { internal: true } {
+  const id = output.filter(e => e.terminal == Some(true)).then(e => e.operation_id) ?> { Some(id) => id, None => return { ok: true } }
+  list_bindings() ?> {
+    Ok(all) => { for b in all.filter(b => operation_of(b, now()) == Some(id)) { recover_compose(b) } }
+    Err(e) => log.warn("Compose observer recovery skipped: binding store unreadable", { operation_id: id, error: e.message })
+  }
+  return { ok: true }
+}
+
+/// The operation that a binding still waits for.
+fn operation_of(b: Binding, at: Int): String? {
+  if !is_active_observer(b) || is_exhausted(b, at) || b.observer_id == None { return None }
+  const s = b.source?
+  if s.function_id != COMPOSE_PROGRESS_FN { return None }
+  return filter_eq(s.filters, "input.operation_id").then(v => v.string()).filter(id => id != "")
+}
+
+/// Reads the operation of the binding aside, and delivers its end if that was missed.
+fn recover_compose(b: Binding) {
+  const operation = operation_of(b, now()) ?> { Some(id) => id, None => return }
+  if Recoveries.get(b.id) != None {
+    Recoveries.set(b.id, true)
+    return
+  }
+  Recoveries.set(b.id, false)
+  recover_until_done(b.id, operation) with { wait: false }
+}
+fn recover_until_done(id: String, operation: String) {
+  while RecoveriesRunning.get("").or(0) >= MOST_RECOVERIES { sleep(20) }
+  RecoveriesRunning.set("", RecoveriesRunning.get("").or(0) + 1)
+  recover_operation(id, operation)
+  while Recoveries.get(id) == Some(true) {
+    Recoveries.set(id, false)
+    recover_operation(id, operation)
+  }
+  Recoveries.delete(id)
+  RecoveriesRunning.set("", RecoveriesRunning.get("").or(1) - 1)
+}
+fn recover_operation(id: String, operation: String) {
+  const snapshot: Json = dispatch_plain("compose::operation", { operation_id: operation }, 5000) ?> { Ok(v) => v, Err(_) => return }
+  const event = terminal_event(operation, snapshot) ?> { Some(e) => e, None => return }
+  deliver_event(id, event, None) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("Compose observer recovery failed", { binding: id, error: e.message })
+  }
+}
+/// Calls it where it is hosted, without a session.
+fn dispatch_plain(function_id: String, payload: Json, within: Int): Json throws HarnessError =
+  call(function_id, payload) with { timeout: within, namespace: resolve_namespace(function_id) } ?> {
+    Ok(v) => v
+    Err(e) => throw Dependency { why: "${function_id}: ${e.message}" }
+  }
+
+/// The last event of an operation that is over, when all that Compose says of it fits together.
+fn terminal_event(operation: String, snapshot: Json): Json? {
+  const over = ["succeeded", "failed", "cancelled"].contains(snapshot.text_at("status").or(""))
+  if snapshot.text_at("operation_id") != Some(operation) || !over { return None }
+  const event = snapshot.within("last_event")?
+  const sequence = event.int_at("sequence")?
+  const fits = event.text_at("operation_id") == Some(operation) && event.bool_at("terminal") == Some(true) && sequence > 0
+  return if fits && snapshot.int_at("last_sequence") == Some(sequence) { Some(event) } else { None }
+}
+
+test "only an operation that is over gives its last event" {
+  const event: Json = { operation_id: "o", sequence: 3, terminal: true }
+  const snapshot: Json = { operation_id: "o", status: "succeeded", last_sequence: 3, last_event: event }
+  expect terminal_event("o", snapshot) == Some(event)
+  expect terminal_event("other", snapshot) == None
+  expect terminal_event("o", snapshot.and("status", "running")) == None
+  expect terminal_event("o", snapshot.and("last_sequence", 4)) == None
+  expect terminal_event("o", snapshot.and("last_event", null)) == None
+}

@@ -1,0 +1,147 @@
+// What the ADE answers over HTTP, except for its sockets: the console itself, what other workers ship for it, and the
+// settings that a page cannot know by itself.
+
+/// The console as `web/` builds it. It is a folder beside the program and not in it: see the README.
+resource Web_ = folder(env "ADE_WEB_DIR", "dist/web") read
+
+type Page = { status: Int, headers: Header[], body: Bytes }
+const FOREVER = "public, max-age=31536000, immutable"
+const LOOK_AGAIN = "no-cache, must-revalidate"
+const UI_FILE_WITHIN = 15000
+const MOST_UI_FILE = 33554432
+/// What a request with JSON may have.
+const MOST_ASKED = 2097152
+
+fn head(name: String, value: String): Header = { name, value }
+fn plain(status: Int, text: String): Page = { status, headers: [head("content-type", "text/plain; charset=utf-8")], body: text.bytes() }
+fn json_page(status: Int, body: Json, more: Header[] = []): Page = { status, headers: [head("content-type", "application/json")].concat(more), body: body.text().bytes() }
+fn not_found(): Page = plain(404, "not found")
+/// What stands in every answer that does not say it in its own way: nobody frames the console, and no browser looks up the
+/// host of a link before somebody clicks it, since a link of a reply could spell out what it knows there.
+const GUARDS = [
+  { name: "content-security-policy", value: "frame-ancestors 'none'; object-src 'none'; base-uri 'none'" },
+  { name: "cross-origin-resource-policy", value: "same-origin" },
+  { name: "referrer-policy", value: "no-referrer" },
+  { name: "x-dns-prefetch-control", value: "off" },
+  { name: "x-frame-options", value: "DENY" },
+  { name: "x-content-type-options", value: "nosniff" },
+]
+fn guarded(headers: Header[]): Header[] = headers.concat(GUARDS.filter(g => !headers.any(h => h.name == g.name)).map(g => head(g.name, g.value)))
+
+// ── the console
+
+fn kind_by_name(name: String): String = name.split(".").last().or("").lower() ?> {
+  "html" => "text/html", "js" | "mjs" => "text/javascript", "css" => "text/css", "json" | "map" => "application/json", "svg" => "image/svg+xml", "png" => "image/png"
+  "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", "gif" => "image/gif", "ico" => "image/x-icon", "woff" => "font/woff", "woff2" => "font/woff2", "ttf" => "font/ttf"
+  "wasm" => "application/wasm", "txt" => "text/plain", "mp3" => "audio/mpeg", "wav" => "audio/wav", "webmanifest" => "application/manifest+json"
+  _ => "application/octet-stream"
+}
+/// A name in the folder, and never one that leads out of it.
+fn is_plain_path(path: String): Bool = path != "" && path.split("/").all(s => s != "" && s != "." && s != ".." && !s.matches("[\\x00-\\x1f\\x7f\\\\]"))
+fn built(name: String, cache: String = LOOK_AGAIN): Page {
+  if !is_plain_path(name) { return not_found() }
+  const body = Web_.at(name).read() ?> { Ok(b) => b, Err(_) => { return not_found() } }
+  return { status: 200, headers: [head("content-type", kind_by_name(name)), head("cache-control", cache)], body }
+}
+/// With the hash of the shell in it, so that each release installs a new one.
+fn service_worker(): Page {
+  const script = Web_.at("sw.js").read_text() ?> { Ok(t) => t, Err(_) => { return not_found() } }
+  const shell = Web_.at("index.html").read_text() ?> { Ok(t) => t, Err(_) => { return not_found() } }
+  // A scope that is relative holds also when a proxy serves the console under a path.
+  return { status: 200, headers: [head("content-type", SCRIPT_TYPE), head("cache-control", LOOK_AGAIN), head("service-worker-allowed", "./")], body: script.replace("__SHELL_VERSION__", content_hash(shell)).bytes() }
+}
+fn has_console(): Bool = Web_.at("index.html").exists()
+
+// ── what a page cannot know
+
+fn said_in(name: String?): String? = name.map(v => v.trim()).filter(v => v != "")
+fn own_space(): String? = env("III_NAMESPACE").filter(n => n != "")
+/// Where `compose::*` is: not always the namespace of this worker, since a project can join the daemon of another one.
+fn daemon_space(): String? = said_in(env("III_COMPOSE_NAMESPACE"))
+/// Where an install from the page belongs.
+fn project_file(): String? = said_in(env("III_COMPOSE_FILE"))
+fn runtime_page(): Page = json_page(200, { namespace: own_space(), compose_namespace: daemon_space(), compose_file: project_file(), engine_url: shown_url(engine_url()), telemetry: telemetry() }, [head("cache-control", "no-store")])
+
+// ── what other workers ship
+
+fn manifest_page(): Page = json_page(200, { disabled: false, assets: manifest_assets(), workers: manifest_workers() }, [head("cache-control", "no-cache")])
+/// Only who names the hash of what it gets may keep it: under an older one it would stay for good.
+fn asset_page(a: Asked, path: String): Page {
+  const s = served_asset(path) ?> { Some(s) => s, None => { return plain(404, "unknown ui asset") } }
+  const cache = if a.query == Some("v=${s.hash}") { "private, max-age=31536000, immutable" } else { "no-cache" }
+  const tag = "\"${s.hash}\""
+  if header(a, "if-none-match") == Some(tag) { return { status: 304, headers: [head("etag", tag), head("cache-control", cache)], body: "".bytes() } }
+  return { status: 200, headers: [head("content-type", s.content_type), head("cache-control", cache), head("etag", tag)], body: s.content.bytes() }
+}
+/// A document that a worker has for its own frames, such as a built story. Only the console itself may frame it.
+fn ui_file(worker: String, path: String): Page {
+  if !worker.matches(r"^[a-z0-9_-]{1,64}$") || path.len() > 1024 || !is_plain_path(path) { return plain(400, "bad worker or path") }
+  const v: Json = call("${worker}::ui-file", { path }) with { timeout: UI_FILE_WITHIN } ?> { Ok(v) => v, Err(e) => { log.debug("ui-file fetch failed", { worker, error: e.message }); return plain(404, "no such file") } }
+  const body = file_content(v) ?> { Some(b) => b, None => { return plain(502, "worker returned no content") } }
+  if body.len() > MOST_UI_FILE { return plain(413, "file too large") }
+  const kind = head("content-type", v.get("content_type").then(t => t.string()).or("application/octet-stream"))
+  return { status: 200, headers: [if is_header(kind) { kind } else { head("content-type", "application/octet-stream") }, head("cache-control", if v.get("cache") == Some("immutable") { FOREVER } else { "no-cache" })].concat(FRAMED), body }
+}
+const FRAMED = [Header { name: "x-content-type-options", value: "nosniff" }, Header { name: "x-frame-options", value: "SAMEORIGIN" }, Header { name: "content-security-policy", value: "frame-ancestors 'self'; object-src 'none'" }]
+fn file_content(v: Json): Bytes? = v.get("content_base64").then(c => c.string()) ?> { Some(c) => c.trim().from_base64(), None => v.get("content").then(c => c.string()).map(c => c.bytes()) }
+
+// ── a test request to the HTTP worker, whose real status no page can read: a browser hides a redirect
+
+type Probe = { method: String, path: String, headers: Map<String, String>?, body: String?, .. }
+const PROBE_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+/// Nobody can send a credential along.
+const PROBE_HEADERS = ["content-type", "accept", "accept-language"]
+const PROBE_WITHIN = 30000
+const MOST_PROBED = 1000000
+
+fn failed_page(status: Int, error: String): Page = json_page(status, { error })
+/// Only a path: where it goes is for the settings of the HTTP worker to say, or this would reach any machine.
+fn probe_trouble(p: Probe): String? {
+  if !PROBE_METHODS.contains(p.method.upper()) { return Some("method not allowed: ${p.method.upper()}") }
+  if !p.path.starts_with("/") || p.path.starts_with("//") { return Some("path must start with a single '/'") }
+  if p.path.matches(r"[\p{Cc} ]") { return Some("path contains whitespace or control characters") }
+  return p.headers.or(map()).keys().find(h => !PROBE_HEADERS.contains(h.lower())).map(h => "header not allowed on this interface: ${h}")
+}
+fn probe_page(p: Probe): Page {
+  probe_trouble(p) ?> { Some(why) => { return failed_page(400, why) }, None => {} }
+  const at = http_worker() ?> { Ok(at) => at, Err(e) => { return failed_page(502, e.message) } }
+  const url = web_of("http://${at}${p.path}") ?> { Some(u) => u, None => { return failed_page(400, "path contains whitespace or control characters") } }
+  const c = HttpWorker.connect(at, within: PROBE_WITHIN) ?> { Ok(c) => c, Err(e) => { return failed_page(502, "request to http://${at}${p.path} failed: ${why_of(e)}") } }
+  const g = Going { method: p.method.upper(), url, headers: p.headers.or(map()).entries().map(h => head(h.key, h.value)), body: p.body }
+  const came = fetch_on(c, g, uptime() + PROBE_WITHIN, MOST_PROBED) ?> { Ok(r) => r, Err(e) => { c.close(); return failed_page(502, "request to http://${at}${p.path} failed: ${e.message}") } }
+  c.close()
+  return json_page(200, { status: came.status, location: value_in(came.headers, "location"), contentType: value_in(came.headers, "content-type"), body: text_in(came.body) })
+}
+enum ProbeError { NoHttpWorker { why: String } says "${why}" }
+/// Host and port of the HTTP worker of this project, and never of another one.
+fn http_worker(): String throws ProbeError {
+  const id = call("http::configuration-id", {}) with { timeout: 5000, namespace: own_space().or("default") } ?> { Ok(v) => v.get("id").then(i => i.string()).or(""), Err(e) => throw NoHttpWorker { why: "remote error (${e.code}): ${e.message}" } }
+  if id.trim() == "" { throw NoHttpWorker { why: "HTTP worker returned an invalid configuration identity" } }
+  const entry = call("configuration::get", { id }) with { timeout: 5000, namespace: "default" } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw NoHttpWorker { why: "remote error (${e.code}): ${e.message}" } }
+  const number = entry.get("port").then(p => p.int()).filter(p => p >= 0) ?> { Some(p) => p, None => throw NoHttpWorker { why: "HTTP worker configuration carries no port" } }
+  return "${near_host(entry.get("host").then(h => h.string()).or("127.0.0.1"))}:${number}"
+}
+/// This worker runs beside it, so one that listens everywhere is here.
+fn near_host(host: String): String = if ["0.0.0.0", "localhost", "", "::", "::1"].contains(host) { "127.0.0.1" } else if host.contains(":") { "[${host}]" } else { host }
+
+test "what a test request may not do" {
+  const ok = Probe { method: "get", path: "/s/home?x=1", headers: None, body: None }
+  expect probe_trouble(ok) == None
+  for path in ["http://evil", "//evil/x", "", "/a b", "/a\nb"] { expect probe_trouble(Probe { ..ok, path }) != None }
+  expect probe_trouble(Probe { ..ok, method: "TRACE" }) != None
+  let secret: Map<String, String> = map()
+  secret.set("Authorization", "x")
+  expect probe_trouble(Probe { ..ok, headers: Some(secret) }) != None
+  expect near_host("::") == "127.0.0.1" && near_host("fe80::1") == "[fe80::1]" && near_host("10.0.0.2") == "10.0.0.2"
+}
+test "an asset is kept only under its own hash" {
+  Assets.set("state/page.js", Asset { observer: "o", kind: Script, hash: content_hash("x"), content: "x", content_type: SCRIPT_TYPE, warnings: [] })
+  const own = asset_page(asked_in("GET /ui/state/page.js?v=${content_hash("x")} HTTP/1.1\r\n\r\n")?, "state/page.js")
+  expect value_in(own.headers, "cache-control") == Some("private, max-age=31536000, immutable")
+  for q in ["", "?v=", "?v=0", "?v=0&v=${content_hash("x")}"] { expect value_in(asset_page(asked_in("GET /ui/state/page.js${q} HTTP/1.1\r\n\r\n")?, "state/page.js").headers, "cache-control") == Some("no-cache") }
+  expect asset_page(asked_in("GET /ui/state/page.js HTTP/1.1\r\nif-none-match: \"${content_hash("x")}\"\r\n\r\n")?, "state/page.js").status == 304
+  expect asset_page(asked_in("GET /ui/nope.js HTTP/1.1\r\n\r\n")?, "nope.js").status == 404
+}
+test "no path leads out" {
+  for bad in ["../x", "a/../../x", "", "a//b", "a\\..\\b"] { expect built(bad).status == 404 }
+}

@@ -1,0 +1,158 @@
+// The REST API of Devin. It has two shapes: personal tokens use the flat v1, and service keys the v3 below
+// `organizations/{org_id}`. Whether `org_id` is set says which.
+
+/// Where `base_url` leads, or a proxy of the environment. `DEVIN_HOSTS` makes it fewer.
+resource Machines = tls(env "DEVIN_HOSTS", "*")
+resource PlainMachines = tcp(env "DEVIN_HOSTS", "*")
+
+const USER_AGENT = "iii-devin-worker/0.2.7"
+enum ApiTrouble { NoAnswer_ "DEVIN_API" { why: String } says "${why}" }
+
+/// The same call, and what a caller gets when it failed.
+fn asked(method: String, path: String, query: Json, body: Json?): Json = devin(method, path, query, body) ?> { Ok(v) => v, Err(e) => { is_error: true, error: "${e.message}" } }
+fn asked_review(method: String, query: Json, body: Json?): Json = reviews_path() ?> { Ok(path) => asked(method, path, query, body), Err(e) => { is_error: true, error: "${e.message}" } }
+
+/// One call. An answer that is not good is a failure with what it says.
+fn devin(method: String, path: String, query: Json, body: Json?): Json throws ApiTrouble {
+  const c = config
+  if api_key() == "" { throw NoAnswer_ { why: "devin api_key is not configured; set DEVIN_API_KEY in the devin configuration" } }
+  const verb = method.trim().upper()
+  if !verb.matches("^[A-Z0-9!#$%&'*+.^_`|~-]+$") { throw NoAnswer_ { why: "invalid HTTP method: ${method}" } }
+  const rel = path.replace_match("^/+", "")
+  const address = "${c.base_url.replace_match("/+$", "")}/${rel}"
+  const url = url_of(with_query(escaped(address), query)) ?> { Some(u) => u, None => throw NoAnswer_ { why: "devin api request to ${address} failed: it is no http URL" } }
+  const text_ = body.map(b => b.text()).or("")
+  let headers = [Header { name: "authorization", value: "Bearer ${api_key()}" }, Header { name: "user-agent", value: USER_AGENT }]
+  if body != None { headers.push({ name: "content-type", value: "application/json" }) }
+  if body != None && verb == "GET" { headers.push({ name: "content-length", value: "${text_.len()}" }) }
+  const r = Request { method: verb, url, headers, body: text_ }
+  const a = ask(r, int(min(max(c.request_timeout_secs, 1), 1000000000)) * 1000) ?> {
+    Ok(a) => a
+    Err(e) => throw NoAnswer_ { why: "devin api request to ${address} failed: ${e.message}" }
+  }
+  const said: Json = if a.body.trim() == "" { null } else { json_in(a.body) ?> { Some(v) => v, None => { raw: a.body } } }
+  if !is_good(a.head) { throw NoAnswer_ { why: "devin api ${method.upper()} /${rel} -> ${a.head.status}: ${said.text()}" } }
+  return said
+}
+
+/// What can not stand in a URL as it is. A `%` stays: the caller may have written it so.
+fn escaped(s: String): String = s.replace_match("[^!-~]|[\"<>`{}\\\\^|]", m => m.text.bytes().list().map(b => "%${int(b).text(16).upper().pad_start(2, "0")}").join(""))
+fn with_query(url: String, query: Json): String {
+  const all = query ?> { Object(o) => o, _ => map() }
+  const parts = all.entries().map(e => "${e.key.url_encode()}=${(e.value ?> { Text(s) => s, Null => "", other => other.text() }).url_encode()}")
+  const whole = url.before("#")
+  if parts.is_empty() { return whole }
+  return "${whole}${if whole.contains("?") { "&" } else { "?" }}${parts.join("&")}"
+}
+
+fn sessions_path(): String = if org() == "" { "sessions" } else { "organizations/${org()}/sessions" }
+fn session_path(id: String): String = if org() == "" { "session/${id}" } else { "${sessions_path()}/${id}" }
+fn messages_path(id: String): String = if org() == "" { "session/${id}/message" } else { "${session_path(id)}/messages" }
+fn reviews_path(): String throws ApiTrouble {
+  if org() == "" { throw NoAnswer_ { why: "org_id is not configured; it is a required path segment for organization-scoped v3 endpoints" } }
+  return "organizations/${org()}/pr-reviews"
+}
+
+/// Call any Devin v3 API endpoint directly: {method, path, query?, body?}. Use for anything the typed devin::session::* wrappers do not cover.
+export fn api(
+  /// HTTP method: GET, POST, PUT, PATCH, or DELETE.
+  method: String,
+  /// Path relative to the configured base URL, e.g. `organizations/{org_id}/sessions`.
+  path: String,
+  /// Optional query parameters as a flat object.
+  query: Json?,
+  /// Optional JSON request body.
+  body: Json?,
+  ..
+): Json = asked(method, path, query.or(null), body.filter(b => b != null))
+
+/// Create a Devin cloud session from a prompt. Optional fields (title, tags, playbook_id, snapshot_id, idempotent, max_acu_limit, secret_ids, knowledge_ids, unlisted) map to POST /sessions.
+export fn create_session as "session::create"(
+  /// The task prompt for the new Devin session.
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt.
+  messages: Message[]?,
+  /// Human-readable session title.
+  title: String?,
+  /// Tags to apply to the session.
+  tags: String[]?,
+  /// Playbook id to run.
+  playbook_id: String?,
+  /// Knowledge ids to attach to the session.
+  knowledge_ids: String[]?,
+  /// Secret ids to expose to the session.
+  secret_ids: String[]?,
+  /// Cap the session's ACU consumption.
+  max_acu_limit: U64?,
+  /// (v3) Agent mode: normal, fast, lite, ultra, or fusion.
+  devin_mode: String?,
+  /// (v3) Repository identifiers to attach to the session.
+  repos: String[]?,
+  /// (v3) File attachment URLs.
+  attachment_urls: String[]?,
+  /// (v3) Preserve VM state so the session can be resumed (default true).
+  resumable: Bool?,
+  /// (v3) Skip approval workflows for this session.
+  bypass_approval: Bool?,
+  /// (v1) Machine snapshot id to start the session from.
+  snapshot_id: String?,
+  /// (v1) Create the session as unlisted.
+  unlisted: Bool?,
+  /// (v1) Reuse an existing matching session instead of creating a duplicate.
+  idempotent: Bool?,
+  ..
+): Json {
+  const task = prompt_of(prompt, messages) ?> { Ok(p) => p, Err(e) => { return { is_error: true, error: "${e.message}" } } }
+  const body: Json = { prompt: task, title, tags, playbook_id, knowledge_ids, secret_ids, max_acu_limit, devin_mode, repos, attachment_urls, resumable, bypass_approval, snapshot_id, unlisted, idempotent }
+  return asked("POST", sessions_path(), null, Some(body))
+}
+
+/// Fetch one Devin cloud session (status, messages, output) by session id.
+export fn get_session as "session::get"(
+  /// iii session id (devin::run) or Devin cloud session id (devin::session::*).
+  session_id: String,
+  ..
+): Json = asked("GET", session_path(session_id), null, None)
+
+/// Send a message to continue a running Devin cloud session.
+export fn message_session as "session::message"(
+  /// Devin cloud session id (returned by devin::session::create).
+  session_id: String,
+  /// The message to send.
+  message: String,
+  ..
+): Json = asked("POST", messages_path(session_id), null, Some({ message }))
+
+/// Trigger a Devin review for a pull/merge request by its URL.
+export fn trigger_review as "pr-review::trigger"(
+  /// Full URL of the pull/merge request to review.
+  pr_url: String,
+  ..
+): Json = asked_review("POST", null, Some({ pr_url }))
+
+/// Get the latest Devin review status for a pull/merge request.
+export fn review_status as "pr-review::status"(
+  /// Full URL of the pull/merge request to look up.
+  pr_url: String,
+  /// Commit SHA (full or short); defaults to the PR head when omitted.
+  commit_sha: String?,
+  ..
+): Json = asked_review("GET", { pr_url, commit_sha }, None)
+
+test "addresses" {
+  expect escaped("https://x/a b\r\n{é}") == "https://x/a%20b%0D%0A%7B%C3%A9%7D"
+  expect with_query("https://x/a", { b: "1&2", c: null, d: 3 }) == "https://x/a?b=1%262&c=&d=3"
+  expect with_query("https://x/a?z=1#top", { b: true }) == "https://x/a?z=1&b=true" && with_query("https://x/a", null) == "https://x/a"
+}
+test "two shapes of the API" {
+  expect session_path("devin-1") == "session/devin-1" && messages_path("devin-1") == "session/devin-1/message"
+  expect reviews_path() throws NoAnswer_
+  with config = { ..config, org_id: "o" }
+  expect sessions_path() == "organizations/o/sessions" && messages_path("devin-1") == "organizations/o/sessions/devin-1/messages" && reviews_path() == "organizations/o/pr-reviews"
+}
+test "without a key nothing goes out" {
+  expect api("GET", "sessions", None, None) == { is_error: true, error: "devin api_key is not configured; set DEVIN_API_KEY in the devin configuration" }
+  const title: String? = None
+  const body: Json = { prompt: "p", title, tags: Some(["ci"]) }
+  expect body == { prompt: "p", tags: ["ci"] }
+}

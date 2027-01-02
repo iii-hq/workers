@@ -1,0 +1,300 @@
+// One headless turn, from its place to its settle.
+
+/// What a caller asks for. Each field is described at claude::run.
+type Request = {
+  session_id: String,
+  turn_id: String,
+  parent_session_id: String?,
+  prompt: String?,
+  messages: GivenMessage[]?,
+  model: String?,
+  cwd: String?,
+  system_prompt: String?,
+  append_system_prompt: String?,
+  permission_mode: PermissionMode?,
+  allowed_tools: String[]?,
+  disallowed_tools: String[]?,
+  max_turns: Turns?,
+  iii_context: Bool?,
+  options: Json?,
+}
+type GivenMessage = { role: String, content: Json, .. }
+type RunAnswer = {
+  session_id: String,
+  turn_id: String?,
+  claude_session_id: String??,
+  result: String?,
+  stop_reason: String?,
+  is_error: Bool?,
+  num_turns: Int?,
+  total_cost_usd: Float?,
+  usage: Usage??,
+  busy: Bool?,
+  reason: String?,
+}
+
+// ── the place of a session: one run at a time
+
+/// `run` names it, `talk` its program once that is there. A stop before then only marks it, and the run sees the mark.
+type Place = { run: String, stopped: Bool, talk: String? }
+resource Live = memory<Place>() aside
+/// Sessions that ran here since the start, until the old ones were looked through: that must not settle any of these.
+resource Ran = memory<Bool>() aside
+const ACTIVE = "a run is already active for this session"
+
+fn is_running_here(session_id: String): Bool = Live.get(session_id) != None
+fn ran_here(session_id: String): Bool = is_running_here(session_id) || Ran.get(session_id) != None
+fn forget_ran() { for id in Ran.keys() { Ran.delete(id) } }
+/// Takes the place, and answers the name of the run, or None when somebody has it.
+fn take_place(session_id: String): String? {
+  if is_running_here(session_id) { return None }
+  const run = uuid()
+  Live.set(session_id, { run, stopped: false, talk: None })
+  return Some(run)
+}
+fn give_place(session_id: String, run: String) { if Live.get(session_id).map(p => p.run) == Some(run) { Live.delete(session_id) } }
+fn is_stopped(session_id: String): Bool = Live.get(session_id).map(p => p.stopped).or(false)
+
+/// A turn goes on with its conversation beside any process that has it open, and both would write one transcript.
+fn refusal(r: Request, chosen: Bool): String? {
+  const o: Json = r.options.or({})
+  if !chosen || truthy(o.get("resume")) || truthy(o.get("forkSession")) { return None }
+  const found = load_session(r.session_id) ?> { Ok(s) => s, Err(e) => { log.warn("claude-code: could not check who has ${r.session_id} open: ${e.message}"); return None } }
+  const id = found.then(s => claude_id(s)) ?> { Some(id) => id, None => { return None } }
+  if !is_held_elsewhere(id) { return None }
+  return Some("the conversation is open in another process, such as a terminal; exit Claude there, or pass options.forkSession: true to continue in a copy")
+}
+
+/// The prompt, or the texts of the last message of the user.
+fn prompt_of(r: Request): String throws Trouble {
+  r.prompt ?> { Some(p) => { return p }, None => {} }
+  const last = r.messages.or([]).filter(m => m.role == "user").last() ?> { Some(m) => m, None => throw Trouble { why: "claude::run requires `prompt` or a user message in `messages`" } }
+  return last.content.string() ?> { Some(t) => t, None => last.content.items().map(b => words(b, "text").or("")).filter(t => t != "").join("\n") }
+}
+
+/// A turn whose place is taken. It gives the place back, and then tells that the turn settled: who hears that can start the
+/// next turn of the session at once.
+fn run_in_place(r: Request, run: String, prompt: String): RunAnswer throws Trouble {
+  if !is_scanned() { Ran.set(r.session_id, true) }
+  const done = run_and_write(r, run, prompt) ?> {
+    Ok(a) => a
+    Err(e) => {
+      give_place(r.session_id, run)
+      record_turn({ id: r.session_id, source: Run, status: Failed, turn_id: r.turn_id, error: e.message, settled_at_ms: now() })
+      throw Trouble { why: e.message }
+    }
+  }
+  give_place(r.session_id, run)
+  const stopped = done.stop_reason == Some("interrupted")
+  const failed = done.is_error == Some(true)
+  record_turn({
+    id: r.session_id,
+    source: Run,
+    status: if stopped { Stopped } else if failed { Failed } else { Completed },
+    turn_id: r.turn_id,
+    claude_session_id: done.claude_session_id.or(None),
+    stop_reason: done.stop_reason,
+    result: done.result,
+    error: if failed && !stopped { Some(said_at_end(done)) } else { None },
+    settled_at_ms: now(),
+  })
+  return { ..done, turn_id: r.turn_id }
+}
+fn said_at_end(a: RunAnswer): String = a.result.filter(t => t != "").or("Claude Code stopped: ${a.stop_reason.or("end")}")
+
+/// The turn, with the transcript and the state of its session where that is a child of ours.
+fn run_and_write(r: Request, run: String, prompt: String): RunAnswer throws Trouble {
+  // The link is made before the first turn: session-manager takes the parent only when it makes the session. It does not say
+  // who owns one that was there, but its metadata does.
+  const linked = r.parent_session_id.filter(p => p != "") ?> { Some(parent) => link_child(r.session_id, parent, prompt), None => Unknown }
+  const owner = if linked == Unknown { owner_of(r.session_id) } else { linked }
+  if owner == Ours { const _told = set_child_state(r.session_id, { status: Working, reason: None }) }
+  if owner != Other { open_transcript(run, r.session_id, owner == Ours, prompt) }
+  const a = converse(r, run, prompt) ?> {
+    Ok(a) => a
+    Err(e) => {
+      closing_message(run, "error", e.message)
+      finish_child(r.session_id, run, owner, { status: Failed, reason: e.message })
+      throw Trouble { why: e.message }
+    }
+  }
+  const stop = a.stop_reason.or("end")
+  const said = said_at_end(a)
+  if stop != "end" { closing_message(run, stop, said) }
+  const failed = a.is_error == Some(true)
+  finish_child(r.session_id, run, owner, if failed { { status: Failed, reason: said } } else { { status: Done, reason: if stop == "interrupted" { Some("stopped") } else { None } } })
+  return a
+}
+/// The transcript first and the state after it: the console opens a child when it is done. One whose transcript has a hole is
+/// never done.
+fn finish_child(session_id: String, run: String, owner: Owner, end: Pending) {
+  if owner == Other { return }
+  if owner == Unknown {
+    if owner_of(session_id) != Ours { Transcripts.delete(run); return }
+    const _told = set_child_state(session_id, { status: Working, reason: None })
+  }
+  if finish_transcript(run) { settle_child(session_id, end); return }
+  settle_child(session_id, { status: Failed, reason: end.reason.or("the transcript could not be saved in full") })
+}
+
+// ── the options of a turn
+
+fn options_for(r: Request, s: SessionRecord, resume: String?, context: String, h: Headless, live: Bool): Json {
+  const d = config.defaults
+  const gated = config.approval_gate
+  const with_iii = r.iii_context.or(config.iii_context)
+  // With mcp-server the default profile and its guide take the place of the text that teaches the CLI alone.
+  const runtime = if with_iii && h.mcp.available { "" } else { context }
+  const append = joined([runtime, h.profile, r.append_system_prompt.or(d.append_system_prompt.or(""))], "\n\n")
+  const allowed = r.allowed_tools.or(d.allowed_tools.or([])).concat(if with_iii { ["Bash(iii *)"] } else { [] }).concat(if with_iii && h.mcp.available { headless_tools(gated) } else { [] })
+  let preset: Json = { type: "preset", preset: "claude_code" }
+  if append != "" { preset = preset.and("append", append) }
+  const own_prompt = r.system_prompt.filter(p => p != "")
+  let o: Json = {
+    maxTurns: r.max_turns.or(d.max_turns.or(50)),
+    permissionMode: r.permission_mode.or(usual_mode()),
+    allowedTools: allowed,
+    disallowedTools: r.disallowed_tools.or(d.disallowed_tools.or([])),
+    // The plugin stands in the local settings of the folder. They are read only when it is there.
+    settingSources: if h.loaded { ["local"] } else { [] },
+    pathToClaudeCodeExecutable: headless_claude(),
+  }
+  o = own_prompt ?> { Some(p) => o.and("systemPrompt", p), None => o.and("systemPrompt", preset) }
+  // Every use of a tool goes past the gate, which a mode without questions would pass by.
+  if gated { o = o.and("permissionMode", "default") }
+  if s.model != "" { o = o.and("model", s.model) }
+  if s.cwd != "" { o = o.and("cwd", s.cwd) }
+  resume ?> { Some(id) => { o = o.and("resume", id) }, None => {} }
+  if live { o = o.and("includePartialMessages", true) }
+  return caller_options(r, gated).over(o)
+}
+/// What the caller gives wins, except over the gate.
+fn caller_options(r: Request, gated: Bool): Json = r.options.or({}) ?> {
+  Object(fields) => {
+    const kept: Json = fields.filter((k, v) => !ONLY_IN_JAVASCRIPT.contains(k) && !(gated && k == "permissionMode"))
+    kept
+  }
+  _ => no_fields()
+}
+fn no_fields(): Json {
+  const none: Json = {}
+  return none
+}
+type Headless = { loaded: Bool, mcp: Mcp, profile: String, env: Map<String, String> }
+fn headless_host(cwd: String, with_plugin: Bool): Headless throws Trouble {
+  const mcp = find_mcp()
+  let env_ = mcp_env(mcp.url, iii_cli())
+  env_.set("III_URL", engine_url())
+  // Without it the program does not say when it rests, and the gate needs that to know when nothing more will be asked.
+  env_.set("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1")
+  if !with_plugin { return { loaded: false, mcp, profile: "", env: env_ } }
+  const real = run_in("pwd", ["-P"], cwd)
+  const folder = if real.exit_code == 0 { real.stdout.trim() } else { "" }
+  const shown = if cwd == "" { "the folder of the shell worker" } else { cwd }
+  const status = if folder == "" { not_loaded(shown, "${shown} is not reachable (${real.stderr.trim()})") } else { ensure_plugin(headless_claude(), folder) }
+  const profile = if mcp.available { default_profile() } else { { text: "", detail: "" } }
+  const missing = if profile.detail == "" { "" } else { "the default profile is not appended: ${profile.detail}" }
+  const detail = joined([mcp.detail, status.detail, missing], "; ")
+  if detail != "" { log.warn("claude-code: ${detail}") }
+  return { loaded: status.state != NotLoaded, mcp, profile: profile.text, env: env_ }
+}
+
+// ── the turn itself
+
+/// What is known of a turn while it runs.
+type Progress = {
+  session_id: String,
+  run: String,
+  record: SessionRecord,
+  calls: Map<String, Started>,
+  messages: Message[],
+  results: Message[],
+  outcome: TurnOutcome,
+  /// Whether a stop had come when the turn ended. One that came after a failure does not hide it.
+  stopped_at_end: Bool,
+}
+type TurnOutcome = { text: String, stop: String, failed: Bool }
+
+fn converse(r: Request, run: String, prompt: String): RunAnswer throws Trouble {
+  const prior = load_session(r.session_id)
+  const fresh = SessionRecord { session_id: r.session_id, claude_session_id: Some(None), cwd: r.cwd.or(config.defaults.cwd.or("")), model: r.model.or(config.defaults.model.or("")), status: Working, turns: 0, total_cost_usd: 0.0, usage: Some(None), updated_at_ms: now() }
+  let record = prior.or(fresh)
+  r.cwd.filter(c => c != "") ?> { Some(c) => { record.cwd = c }, None => {} }
+  r.model.filter(m => m != "") ?> { Some(m) => { record.model = m }, None => {} }
+  const with_iii = r.iii_context.or(config.iii_context)
+  const context = if with_iii { iii_context() } else { "" }
+  const host = headless_host(record.cwd, with_iii)
+  const gated = config.approval_gate
+  const o = options_for(r, record, prior.then(p => claude_id(p)), context, host, is_live(run))
+
+  const stopped_early = is_stopped(r.session_id)
+  const talk = if stopped_early { None } else { Some(start_claude(o, host.env, gated, prompt)) }
+  talk ?> { Some(t) => place_talk(r.session_id, run, t), None => {} }
+  record = { ..record, status: Working, turn_id: r.turn_id, updated_at_ms: now() }
+  let p = Progress { session_id: r.session_id, run, record, calls: map(), messages: [], results: [], outcome: { text: "", stop: "end", failed: false }, stopped_at_end: false }
+  save_session(record) ?> { Ok(_) => {}, Err(e) => { talk ?> { Some(t) => end_talk(t), None => {} }; throw Trouble { why: e.message } } }
+  talk ?> {
+    Some(t) => {
+      follow(mut p, t, gated) ?> {
+        Ok(_) => {}
+        Err(e) => { p.stopped_at_end = is_stopped(r.session_id); p.outcome = { text: "Error: ${e.message}", stop: "error", failed: true } }
+      }
+      end_talk(t)
+      // The program that was stopped answers with a failure. That is how it was stopped.
+      if p.stopped_at_end && (p.outcome.failed || p.outcome.stop != "end") { p.outcome = { text: "Stopped by claude::stop.", stop: "interrupted", failed: false } }
+    }
+    None => { p.outcome = { text: "Stopped before the turn started.", stop: "interrupted", failed: false } }
+  }
+  return close_turn(mut p)
+}
+fn place_talk(session_id: String, run: String, talk: String) {
+  Live.get(session_id) ?> {
+    Some(l) => {
+      if l.run != run { return }
+      Live.set(session_id, { ..l, talk })
+      // A stop that came while the program was starting found nothing to interrupt.
+      if l.stopped { interrupt(talk) }
+    }
+    None => {}
+  }
+}
+fn close_turn(mut p: Progress): RunAnswer throws Trouble {
+  const end = p.outcome
+  p.record = { ..p.record, status: if end.failed { Failed } else { Done }, stop_reason: end.stop, updated_at_ms: now() }
+  save_session(p.record)
+  if p.messages.is_empty() {
+    const closing = assistant_says([Text { text: end.text }], p.record.model, p.record.usage.or(None), end.stop)
+    close_with(p.run, closing)
+    p.messages.push(closing)
+  }
+  tell_agent(p.session_id, TurnEnd { message: last_said(p.messages), function_results: p.results })
+  tell_agent(p.session_id, AgentEnd { messages: p.messages })
+  return {
+    session_id: p.session_id,
+    claude_session_id: Some(claude_id(p.record)),
+    result: end.text,
+    stop_reason: end.stop,
+    is_error: end.failed,
+    num_turns: p.record.turns,
+    total_cost_usd: p.record.total_cost_usd,
+    usage: p.record.usage,
+  }
+}
+
+/// Starts the program and says the prompt to it.
+fn start_claude(o: Json, own_env: Map<String, String>, gated: Bool, prompt: String): String throws Trouble {
+  const c = command_of(o, arguments_for(o, gated))
+  const extra = given(o, "env").or({}).read<Map<String, String>>().or(map())
+  const env_ = if given(o, "env") == None { own_env } else { extra }
+  const talk = open_talk(c.program, c.args, words(o, "cwd").or(""), env_)
+  const first: Json = { request_id: uuid(), type: "control_request", request: first_message(o) }
+  const said: Json = { type: "user", session_id: "", message: { role: "user", content: [{ type: "text", text: prompt }] }, parent_tool_use_id: null }
+  // When it ended already, what it said tells more than the write that failed.
+  (write_both(talk, first, said)) ?> { Ok(_) => {}, Err(e) => log.warn("claude-code: claude did not take its prompt: ${e.message}") }
+  return talk
+}
+fn write_both(talk: String, a: Json, b: Json): Unit throws Trouble { write_line(talk, a); write_line(talk, b) }
+fn interrupt(talk: String) {
+  const ask_: Json = { request_id: uuid(), type: "control_request", request: { subtype: "interrupt" } }
+  write_line(talk, ask_) ?> { Ok(_) => {}, Err(e) => log.warn("claude-code: claude could not be interrupted: ${e.message}") }
+}

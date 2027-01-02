@@ -3,7 +3,7 @@
   "worker": "memory",
   "source": {
     "iii.worker.yaml": "sha256:f835fac2682298b94292d497d90d93f62b775f87e97726a7e26faf5e5541a55c",
-    "src/asking.iii": "sha256:bf044979cf114b10e0440c2e262786c3041896ee833277b83562de08ea7a385b",
+    "src/asking.iii": "sha256:1ff703adb35f6568d8df7e2f9335a47afd727f7932827da5151c30a6e634023a",
     "src/banks.iii": "sha256:6f79cbd86e4a593cde1519a77b1d40bbd394aa53402f0380bc41c02228f9b6cb",
     "src/bounds.iii": "sha256:911da57dd6c39583af6e61b1d9e8e23ebf01d59d879d41054820642ad86c43bd",
     "src/changes.iii": "sha256:99ef6746ef1c8ceab71e5d9983080b6ec0936732222c21e44662198af9a96643",
@@ -11,20 +11,19 @@
     "src/days.iii": "sha256:dcc0bbc72312fca6ec1315a8bf659a10ffcc33adc213f5485763e7f341e18c17",
     "src/doctor.iii": "sha256:b48db2010d33b39fcb3b1d89fb7ebeba3513dee21a3a92d806dbb74e40908302",
     "src/effects.iii": "sha256:11a17d5aa80573cecfac27a2b2aa5dde59de4d9ee1ea21a05c1ffd474e1a9cf2",
-    "src/embed.iii": "sha256:111ce3b4bae5f374f5a041e0f524f70e48d4862f49916b2685f375b2c8a3b152",
+    "src/embed.iii": "sha256:d5e7d5ebece736208016f583b537b3fe628527f98cfb09e2af7abd5e5995c867",
     "src/facts.iii": "sha256:ea57bfcfd89e6ec474994a8931975b7b7b94647b8d21499d1c9c29ca81b5f125",
     "src/health.iii": "sha256:537d9ddc0986e4a007051f723541ad45a32d47e973ba2fe0169ef8553c15536f",
     "src/history.iii": "sha256:0206cc53a4776b1ea2ef3017349869fc1fc51f2b632c37e9c340ac2375d6d927",
-    "src/hook.iii": "sha256:e9455c4fb04bcd3a0845fd6b652bb9fc8423ad8d369b0badc24201f9d7f58933",
+    "src/hook.iii": "sha256:e7e2cc85d568315bbcca21788f2dd9c002c870f8160d9166a9fd7f69024a15db",
     "src/index.iii": "sha256:b6ad9c686922294d72353adf17ca8e66aca4b7308bc18c98b6d4edcc111954a5",
     "src/injection.iii": "sha256:3aaac754e41de265fbbae173897b434abcccdfacd8c377ab7a462174745153ab",
-    "src/items.iii": "sha256:92c9d5cb3d723f5f472d974b0723c1cb94ed7bcc2e51679e219d3989348527d9",
-    "src/jobs.iii": "sha256:6e7210a90bd39679345cc746d6f22bd4969b4d3094d9f42de0d8848caf297be9",
-    "src/journal.iii": "sha256:f9b2ca6a2969e58a6f555048868233f67e8b5e4cf3ea478d0fe8d3a7c0b52f9a",
-    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
+    "src/items.iii": "sha256:610d302874a4f633cf9ffd1bfb0fdd792756e7d9cf550d883994f77d4b1f45e4",
+    "src/jobs.iii": "sha256:a34c9bd04b9ff5482db0d991b7b0019296fa0b21b8df0d191dfaced1a857a51e",
+    "src/journal.iii": "sha256:290be8aa963945b98e19b1b8559aa31a41b26762af20d83e6fce3e8aed971c6c",
     "src/learned.iii": "sha256:507e0854976af12766d8383e298595af7b5e612103b7f54b4fcf78cd598b9e2d",
     "src/lessons.iii": "sha256:00fcb769014567e58d8ed55367aeef80b142d712e55baf18e63421b0fe36ba1c",
-    "src/main.iii": "sha256:7e8a5efad9d456a6285fca08d3822eef1d3c16bc9d0fe053d75f9f2345f111d0",
+    "src/main.iii": "sha256:28713c24d8875fd58ca569ad6ec095ee5b856edf66a632e5e7b90dbc3cddcb9d",
     "src/models.iii": "sha256:cb41899e687cf195f177c3d209ead5855b524f2423692a3f566c99d0450dc98f",
     "src/pass.iii": "sha256:8cdf0d264ffdcb66ef2ec3aa0d07975bff799c9873a0d97b2f8e8b563c2021a6",
     "src/past.iii": "sha256:b59312cb70f399c0e8d9092177f4c86f5b2d3c8862a36c602bb1b31f98a6eb31",
@@ -35,26 +34,26 @@
     "src/ranking.iii": "sha256:7ffed7778389ec217929793a851e7294a799057eeabfa3c3356b91f41285a8f6",
     "src/reading.iii": "sha256:a3f58ab2458be15e965c3d2e589ca58c5d0b7e2433e64576316e33f19b82d36f",
     "src/recall.iii": "sha256:626a9f2066e80f62683d162468dbccf82e720f89d4965ec28083e31121cee633",
-    "src/records.iii": "sha256:541a9f82e98b3399a032ce8d89978ee5beda8c7b61c28d46ff58419c76791507",
+    "src/records.iii": "sha256:3586665a034c44955b1da97d58dbdedff3ba80b900d5b9446c953c9e2d730436",
     "src/redact.iii": "sha256:a4c98335311a381e3121094effebdf800634861d646b4506875809cfb7915a9a",
     "src/rest.iii": "sha256:251802bbb0add4a72e3c7e739966a06df34db3edf0d71e4c2644286ac90535ca",
     "src/retire.iii": "sha256:59718239d673b459ea5631d32cb973fdb444ae2f08ff5ee776c4141eecc34eab",
     "src/rules.iii": "sha256:a70013582545644117d2de22b45c6ebb7441aec5dd5ba66ef5ac87bd8817639f",
-    "src/scope.iii": "sha256:8ca12411f01c02531a46324ad8380395d52cd2bc5a6272afb857eed7d3754860",
+    "src/scope.iii": "sha256:0bd404d8b451d385a8d78b44c559ee4735c5be0f6b1c85c8c5e1faa71b8d5f99",
     "src/screens.iii": "sha256:f596a816e93b3448e515b563028e4a134f9725a98d929e9497c3d05299693b64",
-    "src/seams.iii": "sha256:7a21085f3d576bc19c14e42bb33911f3f4d2d43d9502ef105f5954c981b35961",
+    "src/seams.iii": "sha256:f55574736ef4f6e6b67ae52a8a21ccd2e55e28faa3de00fc0494be59e7725716",
     "src/sections.iii": "sha256:ac4cce9202498f4c96b67c53246434e1470fd767622a97ed8e9c33179554f9d0",
     "src/select.iii": "sha256:618312c01403fcb177d2ad663710550b56c12d72bba789bae0f714e70d2e7a7e",
     "src/settings.iii": "sha256:84348450ba26deb62beadcbe5450b2a5ff88a907be639045fbbdaee2c058cce5",
     "src/source.iii": "sha256:9ad8cc2d0cc9c263e9cf807bde9600bf01937807978856a905f0d84f9e0e6613",
-    "src/store.iii": "sha256:a0345deb4dab4b3d9ae27d908af8dc314b40910829b59532a2bc18fe788fb303",
+    "src/store.iii": "sha256:57fad528111e0a0f1743a1384753c5eb3a4228e36ce4f91028103f5ebfaec5b0",
     "src/tickets.iii": "sha256:73ef86763081f52aaaea48c89de6c72bea4d22eabe93ed9d8392299b4fecb827",
     "src/titles.iii": "sha256:7bf78b42a06e461019379d8cffe191350e86bc99120ceadf0c2c7a0ffff6d776",
     "src/told.iii": "sha256:559c9446ba415569cf65a82f03109fe42c1b0132c7fcf01d1f2b250230c03e9c",
     "src/transcript.iii": "sha256:0959a71fd2c642516b3f5d774052a4d7ff4402adf72a8c9e1cfc72c8078942e3",
     "src/types.iii": "sha256:4d108152dfeb8f60576992f194dab37eb727047ab5cf8c15b37108b767905984",
     "src/undo.iii": "sha256:5c1879f876fe521735ca32873200944560e3cbd7c1a628d5916c30e22b5610c4",
-    "src/vectors.iii": "sha256:a86df98b3ab34439851acd9846deacee8862ed2841a82f150a388e1bd46fa863",
+    "src/vectors.iii": "sha256:ada6370fab2a45ce619a02eb0cf625f607185870c27acb7e3b9c6de83a67c852",
     "src/words.iii": "sha256:26791c33c2b626d95a466347c315aa69e67c2b870c1244a63ee84535c4d2da30",
     "src/zone.iii": "sha256:b50bb60911b6419edf19b1d442d725d69c4b91a6295c18bb016b6d9fad1e6760",
     "dist/native.js": "sha256:096a551dfb01cde66c08414d886e9f54ef9e8bc73bf32fc833c60dd9f21b1430",
@@ -161,7 +160,7 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
-        "varies": false
+        "varies": true
       },
       "grade": "confirmed",
       "laws": [],
@@ -171,14 +170,6 @@
           "name": "memory:Banks",
           "place": {
             "memory": "Banks"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
           },
           "evidence": "in code"
         },
@@ -524,14 +515,6 @@
       "grade": "confirmed",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "read",
           "name": "memory:Banks",
@@ -1156,14 +1139,6 @@
       "effects": [
         {
           "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "memory:InUse",
           "place": {
             "memory": "InUse"
@@ -1714,14 +1689,6 @@
           "name": "memory:Memories",
           "place": {
             "memory": "Memories"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
           },
           "evidence": "in code"
         },
@@ -2365,14 +2332,6 @@
           "name": "memory:Memories",
           "place": {
             "memory": "Memories"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
           },
           "evidence": "in code"
         },
@@ -3856,14 +3815,6 @@
         },
         {
           "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "memory:LastStated",
           "place": {
             "memory": "LastStated"
@@ -4496,14 +4447,6 @@
         },
         {
           "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "memory:InUse",
           "place": {
             "memory": "InUse"
@@ -4792,6 +4735,7 @@
         "gaps": [
           "nobody says what `*` does",
           "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::observers::get` does",
           "nobody says what `engine::queue::enqueue` does",
           "nobody says what `engine::workers::info` does",
           "nobody says what `router::embed` does",
@@ -4825,11 +4769,8 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "memory:Delivered",
-          "place": {
-            "memory": "Delivered"
-          },
+          "kind": "call",
+          "function": "engine::observers::get",
           "evidence": "in code"
         },
         {
@@ -5211,6 +5152,14 @@
         },
         {
           "kind": "unknown",
+          "function": "engine::observers::get",
+          "from": {
+            "function": "engine::observers::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
           "function": "engine::queue::enqueue",
           "from": {
             "function": "engine::queue::enqueue",
@@ -5575,14 +5524,6 @@
         },
         {
           "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "memory:Banks",
           "place": {
             "memory": "Banks"
@@ -5925,14 +5866,6 @@
         },
         {
           "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "memory:Titles",
           "place": {
             "memory": "Titles"
@@ -6210,14 +6143,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "read",
           "name": "memory:env.III_CONFIG_NAME",
@@ -6668,14 +6593,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "read",
           "name": "memory:Banks",
@@ -7272,6 +7189,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "memory:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "memory:Iii_config",
           "place": {
@@ -7625,6 +7550,9 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::observers::get` does",
+          "nobody says what `engine::workers::info` does",
           "nobody says what `state::delete` does"
         ],
         "varies": true
@@ -7633,11 +7561,26 @@
       "laws": [],
       "effects": [
         {
+          "kind": "call",
+          "function": "engine::observers::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
-          "name": "memory:Delivered",
+          "name": "memory:env.III_NAMESPACE",
           "place": {
-            "memory": "Delivered"
+            "variable": "III_NAMESPACE"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
           "evidence": "in code"
         },
         {
@@ -7688,6 +7631,30 @@
             "default": "data/memory"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::observers::get",
+          "from": {
+            "function": "engine::observers::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
+            "grade": "unknown"
+          }
         },
         {
           "kind": "unknown",
@@ -7841,7 +7808,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `*` does"
+          "nobody says what `*` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::observers::get` does",
+          "nobody says what `engine::workers::info` does"
         ],
         "varies": true
       },
@@ -7849,11 +7819,26 @@
       "laws": [],
       "effects": [
         {
+          "kind": "call",
+          "function": "engine::observers::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
-          "name": "memory:Delivered",
+          "name": "memory:env.III_NAMESPACE",
           "place": {
-            "memory": "Delivered"
+            "variable": "III_NAMESPACE"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
           "evidence": "in code"
         },
         {
@@ -7938,6 +7923,30 @@
           "function": "*",
           "from": {
             "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::observers::get",
+          "from": {
+            "function": "engine::observers::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
             "grade": "unknown"
           }
         }
@@ -8077,7 +8086,10 @@
         "language": "iii",
         "gaps": [
           "nobody says what `*` does",
+          "nobody says what `engine::functions::info` does",
+          "nobody says what `engine::observers::get` does",
           "nobody says what `engine::queue::enqueue` does",
+          "nobody says what `engine::workers::info` does",
           "nobody says what `router::complete` does",
           "nobody says what `router::embed` does",
           "nobody says what `router::embed::providers` does",
@@ -8097,11 +8109,8 @@
       "laws": [],
       "effects": [
         {
-          "kind": "read",
-          "name": "memory:Delivered",
-          "place": {
-            "memory": "Delivered"
-          },
+          "kind": "call",
+          "function": "engine::observers::get",
           "evidence": "in code"
         },
         {
@@ -8126,6 +8135,24 @@
           "place": {
             "memory": "QueueDown"
           },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "memory:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
           "evidence": "in code"
         },
         {
@@ -8214,14 +8241,6 @@
         {
           "kind": "call",
           "function": "session::messages-tail",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:env.III_NAMESPACE",
-          "place": {
-            "variable": "III_NAMESPACE"
-          },
           "evidence": "in code"
         },
         {
@@ -8423,14 +8442,6 @@
           "name": "memory:Banks",
           "place": {
             "memory": "Banks"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
           },
           "evidence": "in code"
         },
@@ -8703,9 +8714,33 @@
         },
         {
           "kind": "unknown",
+          "function": "engine::functions::info",
+          "from": {
+            "function": "engine::functions::info",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::observers::get",
+          "from": {
+            "function": "engine::observers::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
           "function": "engine::queue::enqueue",
           "from": {
             "function": "engine::queue::enqueue",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "engine::workers::info",
+          "from": {
+            "function": "engine::workers::info",
             "grade": "unknown"
           }
         },
@@ -9043,14 +9078,6 @@
           "name": "memory:Memories",
           "place": {
             "memory": "Memories"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
           },
           "evidence": "in code"
         },
@@ -9971,14 +9998,6 @@
         {
           "kind": "call",
           "function": "*",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
           "evidence": "in code"
         },
         {
@@ -11174,14 +11193,6 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "call",
           "function": "router::embed::providers",
           "evidence": "in code"
@@ -11421,19 +11432,11 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [],
-        "varies": false
+        "varies": true
       },
       "grade": "confirmed",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "read",
           "name": "memory:Iii_config",
@@ -12076,14 +12079,6 @@
       "effects": [
         {
           "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "memory:Banks",
           "place": {
             "memory": "Banks"
@@ -12613,14 +12608,6 @@
         },
         {
           "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "memory:Iii_config",
           "place": {
             "memory": "Iii_config"
@@ -12888,14 +12875,6 @@
           "name": "memory:Banks",
           "place": {
             "memory": "Banks"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
           },
           "evidence": "in code"
         },
@@ -13611,14 +13590,6 @@
       "grade": "declared",
       "laws": [],
       "effects": [
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
         {
           "kind": "read",
           "name": "memory:InUse",
@@ -14437,14 +14408,6 @@
       "effects": [
         {
           "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "memory:Banks",
           "place": {
             "memory": "Banks"
@@ -14886,14 +14849,6 @@
         },
         {
           "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
           "name": "memory:InUse",
           "place": {
             "memory": "InUse"
@@ -15173,14 +15128,6 @@
           "name": "memory:Memories",
           "place": {
             "memory": "Memories"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
           },
           "evidence": "in code"
         },
@@ -15696,14 +15643,6 @@
           "name": "memory:Memories",
           "place": {
             "memory": "Memories"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "memory:Baggage",
-          "place": {
-            "memory": "Baggage"
           },
           "evidence": "in code"
         },

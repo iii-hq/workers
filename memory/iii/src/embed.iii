@@ -134,6 +134,11 @@ fn backfill_pass(bank: String, t: EmbedTarget): Int {
   for round in 0..ROUNDS {
     const batch = next_batch(bank, model)
     if batch.is_empty() { break }
+    // While another process has the file, the vectors would be thrown away, and the same texts sent again a minute later.
+    can_take_vectors(bank) ?> {
+      Ok(_) => {}
+      Err(e) => { log.warn("vector write failed", { bank, error: e.message }); PassErrors.set(bank, { target: None, why: "vectors not stored: ${e.message}" }); return made }
+    }
     embed_for(bank, t, batch.map(m => m.text)) ?> {
       Some(e) => {
         model = e.model

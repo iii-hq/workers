@@ -1,0 +1,71 @@
+// The hard parts of observers, from the unit tests of the Rust worker.
+
+fn a_binding(id: String): Binding = Binding {
+  id,
+  observer_id: Some(id),
+  source: Some(SourceSpec { function_id: STATE_ON_CHANGED_FN, filters: Some({ "input.scope": { "$eq": "run" }, "input.key": { "$eq": "report_ready" } }) }),
+  owner: { session_id: "s1" },
+  target: notify_target_of({ session_id: "s1", label: null }),
+  lifecycle: { once: true },
+  fires: 0,
+  created_at: 1,
+}
+
+test "a stored binding comes back as it was" {
+  const raw: Json = { id: "sub_1", owner: { session_id: "s" }, target: { function_id: "harness::send" }, lifecycle: { once: true }, fires: 0, created_at: 5, observer_id: "sub_1", capability: { allow: ["*"], later: 1 } }
+  const b = binding_of(raw)
+  expect as_json(b) == raw
+}
+test "a turn waits for its observer until that has told it" {
+  const b = a_binding("a")
+  expect parks_turn(b, 10, [])
+  const claimed = Binding { ..b, fires: 1, claimed_at: Some(20) }
+  expect parks_turn(claimed, 10, [])
+  expect !parks_turn(claimed, 30, [])
+  expect !parks_turn(claimed, 10, ["a"])
+}
+test "the places of an owner go to those that live" {
+  const all = (0..70).map(i => Binding { ..a_binding("b${i}"), created_at: i })
+  const ids = live_ids(["gone", "b69"], all, 5)
+  expect ids.len() == MAX_BINDINGS_PER_SESSION
+  expect ids.contains("b69") && ids.contains("b0") && !ids.contains("gone") && !ids.contains("b68")
+}
+test "the value lands where the pointer says" {
+  expect inject_at({ a: 1 }, "/event", 2) == { a: 1, event: 2 }
+  expect inject_at({}, "/a/b~1c", 2) == { a: { "b/c": 2 } }
+  expect inject_at({ a: 1 }, "/a/b", 2) == { a: 1 }
+  expect inject_at([1], "/event", 2) == { _payload: [1], event: 2 }
+  expect inject_at({ a: 1 }, "", 2) == 2
+}
+test "a long event stays JSON and says what is missing" {
+  const rows: Json[] = (0..500).map(i => { const row: Json = { id: i, name: "a row of some length" }; row })
+  const event: Json = { table: "orders", rows }
+  const text = render_bounded(event, 1000)
+  expect text.char_count() <= 1000
+  const back = json_in(text)?
+  expect back.text_at("table") == Some("orders")
+  const last = back.items_at("rows").last().then(x => x.string()).or("")
+  expect last == "…${500 - back.items_at("rows").len() + 1} more entries omitted (array shortened for this notification; JSON is complete)"
+  expect truncate_chars("abcdef", 3) == "abc …(truncated)"
+}
+test "once by what the observer is for" {
+  const r = ObserveRequest { function_id: "state::on-changed" }
+  expect effective_once(r)
+  expect !effective_once(ObserveRequest { ..r, target: Some(BindingTarget { function_id: "a::b" }) })
+  expect !effective_once(ObserveRequest { ..r, function_id: CRON_ON_TICK_FN })
+  expect effective_once(ObserveRequest { ..r, function_id: ON_TIMER_FN })
+  expect !effective_once(ObserveRequest { ..r, lifecycle: Some({ once: Some(false) }) })
+}
+test "old kinds of events name the functions of today" {
+  expect translate("state", { scope: "a", key: null }, 0) == Some(SourceSpec { function_id: STATE_ON_CHANGED_FN, filters: Some({ "input.scope": { "$eq": "a" } }) })
+  expect translate("timer", { in_ms: 5 }, 100) == Some(SourceSpec { function_id: ON_TIMER_FN, args: Some({ at: 105 }) })
+  expect translate("timer", {}, 100) == None
+  expect translate("http", { api_path: "/a" }, 0) == Some(SourceSpec { function_id: "http::on-request", args: Some({ path: "/a", method: "GET" }) })
+  expect translate("session::message-added", { session_id: "s", metadata: { k: 1 }, roles: ["user"] }, 0) == Some(SourceSpec {
+    function_id: "session::on-message-added",
+    filters: Some({ "input.session_id": { "$eq": "s" }, "input.session_metadata.k": { "$eq": 1 }, "input.message.role": { "$in": ["user"] } }),
+  })
+  expect translate("harness::turn-completed", {}, 0) == None
+  expect translate("kanban:change", { board: "b" }, 0) == Some(SourceSpec { function_id: "kanban::on-change", args: Some({ board: "b" }) })
+  expect translate("nothing", {}, 0) == None
+}

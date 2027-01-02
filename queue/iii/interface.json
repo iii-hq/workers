@@ -1613,6 +1613,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "queue:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "queue:Iii_config",
           "place": {

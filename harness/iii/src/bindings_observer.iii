@@ -1,0 +1,104 @@
+// The engine's observers of the bindings. Their functions are known only while the worker runs, and iii has no way yet
+// to observe such a one: see `harness-2` in the gaps. `engine_observe` stands for it, and everything around it is done.
+
+/// What this process knows of an observer that it made. `code` and `message` say why it is in error or disposed.
+type Handle = { id: String, state: HandleState, code: String, message: String }
+enum HandleState { StillPending, Observing, Unobservable, Disposed }
+resource Handles = memory<Handle>() aside
+/// Bindings that are being observed again now, and whether that was asked for once more meanwhile.
+resource ObservingAgain = memory<Bool>() aside
+
+const DELIVER_ID = "harness::observer::deliver"
+/// The engine ends an observer whose worker was away for longer than its period of grace, and nothing brings it back.
+const OBSERVER_DISCONNECTED = "OBSERVER_DISCONNECTED"
+/// The binding's own deadline comes first and tells the owner. That of the engine is for an observer that got lost.
+const EXPIRY_BACKSTOP_GRACE_MS = 60000
+/// Nobody makes a change of who observes what beside a deletion of their sessions.
+const TOPOLOGY = "harness topology"
+
+type Observation = {
+  id: String,
+  source: SourceSpec,
+  target: String,
+  metadata: Json,
+  expires_in_ms: Int?,
+  /// The parts of each call that come along.
+  capture: String[],
+}
+enum NoObserver { NotYet says "the iii edition of harness can not observe a function that is known only while it runs" }
+
+/// Makes the observer. From then on `observer_changed` is to hear of each change of it.
+fn engine_observe(o: Observation) throws NoObserver {
+  log.debug("an observer is not made", { observer: o.id, function_id: o.source.function_id })
+  throw NotYet
+}
+
+/// What becomes of an observer of this process.
+fn observer_changed(id: String, state: HandleState, code: String, message: String) {
+  const held = Handles.get(id) ?> { Some(h) => h, None => return }
+  Handles.set(id, Handle { ..held, state, code, message })
+  if is_dead(id) { observe_again_soon(id) }
+}
+
+/// Whether the engine ended it because this worker was away for too long.
+fn is_dead(id: String): Bool = Handles.get(id).map(h => h.state == Disposed && h.code == OBSERVER_DISCONNECTED).or(false)
+fn is_observed(id: String): Bool = Handles.get(id).map(h => h.state != Disposed).or(false)
+
+/// Makes the observer of a binding, with the binding's id as its own. False for a binding without a source.
+fn observe_binding(b: Binding): Bool {
+  const source = b.source ?> { Some(s) => s, None => return false }
+  const left = b.lifecycle.expires_at.map(at => at - now()).filter(ms => ms > 0)
+  Handles.set(b.id, Handle { id: b.id, state: StillPending, code: "", message: "" })
+  const o = Observation {
+    id: b.id,
+    source,
+    target: DELIVER_ID,
+    metadata: { __binding: b.id },
+    expires_in_ms: left.map(ms => ms + EXPIRY_BACKSTOP_GRACE_MS),
+    // The stamp of the session that made the call is in its metadata.
+    capture: ["input", "output", "caller", "metadata"],
+  }
+  engine_observe(o) ?> {
+    Ok(_) => {}
+    Err(e) => observer_changed(b.id, Unobservable, "NOT_OBSERVABLE", e.message)
+  }
+  return true
+}
+
+/// Ends the observer, whether this process made it or an earlier one. True when it is gone.
+fn dispose_observer(id: String): Bool {
+  Handles.delete(id)
+  return call("engine::observers::dispose", { id }) with { timeout: int(config.dispatch_timeout_ms) } ?> {
+    Ok(_) => true
+    Err(e) => {
+      log.warn("engine observer dispose failed", { binding: id, error: e.message })
+      false
+    }
+  }
+}
+
+/// Waits until the observer is there or can not be. Pending: its function has no worker yet.
+fn readiness(id: String, within: Int): Handle {
+  const until = uptime() + within
+  while uptime() < until && Handles.get(id).map(h => h.state) == Some(StillPending) { sleep(20) }
+  return Handles.get(id).or(Handle { id, state: Disposed, code: "UNOBSERVED", message: "observer ${id} is disposed" })
+}
+
+/// Observes again, aside, what the engine ended while this worker was away. One at a time for each binding.
+fn observe_again_soon(id: String) {
+  if !is_dead(id) { return }
+  if ObservingAgain.get(id) != None {
+    ObservingAgain.set(id, true)
+    return
+  }
+  ObservingAgain.set(id, false)
+  observe_again_until_done(id) with { wait: false }
+}
+fn observe_again_until_done(id: String) {
+  observe_again(id)
+  while ObservingAgain.get(id) == Some(true) {
+    ObservingAgain.set(id, false)
+    observe_again(id)
+  }
+  ObservingAgain.delete(id)
+}

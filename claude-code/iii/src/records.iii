@@ -1,0 +1,75 @@
+// What this worker keeps in the `state` worker: its sessions, how each turn ended, and what became of a task.
+
+const SESSIONS = "claude_sessions"
+/// Who waits for a turn observes `state::on-changed` with this scope and the id of the session.
+const TURNS = "claude_turns"
+/// The same for a delegated task.
+const TASKS = "agent_tasks"
+const STATE_MS = 30000
+const SETTLE_MS = 15000
+
+fn load_session(session_id: String): SessionRecord? throws Trouble =
+  ask("state::get", { scope: SESSIONS, key: session_id }, STATE_MS).read<SessionRecord>()
+fn save_session(r: SessionRecord): Unit throws Trouble { ask("state::set", { scope: SESSIONS, key: r.session_id, value: r }, STATE_MS) }
+fn list_sessions(): SessionRecord[] throws Trouble =
+  ask("state::list", { scope: SESSIONS }, STATE_MS).items().map(r => r.read<SessionRecord>()).compact()
+
+enum Source { Run "run", Hook "hook", Boot "boot" }
+enum SettleState { Completed "completed", Stopped "stopped", Failed "error", Gone "gone" }
+type Settle = {
+  /// The iii session_id of a headless turn, the id of Claude Code for a session whose hooks reach this worker.
+  id: String,
+  source: Source,
+  status: SettleState,
+  turn_id: String?,
+  claude_session_id: String?,
+  stop_reason: String?,
+  /// The last text of the assistant, when it is known.
+  result: String?,
+  error: String?,
+  /// More than 0: it waits for work in the background, and is not finished.
+  background_tasks: Int?,
+  settled_at_ms: Int,
+}
+/// Without the state worker an observer misses its message, and the turn is as it was.
+fn record_turn(s: Settle) {
+  ask("state::set", { scope: TURNS, key: s.id, value: s }, SETTLE_MS) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("claude-code: turn settle for ${s.id} was not published: ${e.message}")
+  }
+}
+
+enum TaskState { Done "done", Failed "error" }
+type TaskOutcome = { session_id: String, parent_session_id: String?, agent: String, task: String, status: TaskState, result: String?, error: String?, updated_at_ms: Int }
+fn record_task(o: TaskOutcome) {
+  ask("state::set", { scope: TASKS, key: o.session_id, value: o }, SETTLE_MS) ?> {
+    Ok(_) => {}
+    Err(e) => log.warn("claude-code: task outcome for ${o.session_id} was not published: ${e.message}")
+  }
+}
+
+// ── turns that the last process left behind
+
+const RESTARTED = "claude-code restarted while this run was active"
+const START_WAITS = [2000, 5000, 10000, 30000, 60000]
+
+/// A record that still says `working` is of a turn that died with the last process. It is read again just before it is
+/// written: a run stores how it ended before it gives its place back.
+fn settle_old_turns() {
+  for wait in [0].concat(START_WAITS) {
+    if wait > 0 { sleep(wait) }
+    const records = list_sessions() ?> { Ok(r) => r, Err(e) => { log.warn("claude-code: could not list runs left working: ${e.message}"); continue } }
+    let settled = 0
+    for listed in records.filter(r => r.status == RunState::Working) { if settle_old(listed.session_id) { settled += 1 } }
+    if settled > 0 { log.info("claude-code: settled ${settled} turn(s) left working") }
+    return
+  }
+}
+fn settle_old(session_id: String): Bool {
+  const found = load_session(session_id) ?> { Ok(r) => r, Err(e) => { log.warn("claude-code: could not re-read run ${session_id}: ${e.message}"); return false } }
+  const r = found ?> { Some(r) => r, None => { return false } }
+  if r.status != RunState::Working || ran_here(session_id) { return false }
+  save_session({ ..r, status: Failed, updated_at_ms: now() }) ?> { Ok(_) => {}, Err(e) => log.warn("claude-code: run ${session_id} still shows working: ${e.message}") }
+  record_turn({ id: session_id, source: Boot, status: Failed, stop_reason: "worker_restart", turn_id: r.turn_id, claude_session_id: claude_id(r), error: RESTARTED, settled_at_ms: now() })
+  return true
+}

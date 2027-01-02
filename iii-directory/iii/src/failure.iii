@@ -1,0 +1,55 @@
+// What a caller hears when something is refused: one sentence that says what to do next. It starts with a code (`D110`)
+// and `not_found` or `invalid_input`, which stay the same.
+
+enum DirectoryError {
+  /// The engine's code for every failure of a handler, as the other worker gives it.
+  Refused "invocation_failed" { why: String } says "handler error: ${why}"
+}
+type Next = { id: String, why: String }
+
+fn refused(why: String): DirectoryError = Refused { why }
+/// A text in quotes, as messages show what came in.
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+fn with_next(text: String, next: Next[]): String {
+  if next.is_empty() { return text }
+  return "${text} Next: ${next.map(n => "call ${n.id} to ${n.why}").join("; or ")}."
+}
+/// `near`: the closest names, the closest first.
+fn not_found(code: String, kind: String, missed: String, near: String[], next: Next[]): DirectoryError {
+  const guess = if near.is_empty() { "" } else { " Did you mean: ${near.join(", ")}." }
+  return refused(with_next("${code} not_found: ${kind} ${quoted(missed)} does not exist.${guess}", next))
+}
+fn invalid(code: String, problem: String, next: Next[]): DirectoryError = refused(with_next("${code} invalid_input: ${problem}", next))
+
+/// How many characters have to change to make one of the other.
+fn distance(a: String, b: String): Int {
+  const x = a.chars()
+  const y = b.chars()
+  let before: Int[] = [0]
+  for j in 0..y.len() { before.push(j + 1) }
+  for i in 0..x.len() {
+    let row = [i + 1]
+    for j in 0..y.len() {
+      const same = if x[i] == y[j] { 0 } else { 1 }
+      row.push(min(min(row[j] + 1, before[j + 1] + 1), before[j] + same))
+    }
+    before = row
+  }
+  return before[y.len()]
+}
+/// The three names that are closest to one that is not there.
+fn closest(names: String[], missed: String): String[] {
+  const wanted = missed.lower()
+  return names.sorted().sorted_by(n => distance(wanted, n.lower())).take(3)
+}
+
+test "a refusal says what to do next" {
+  const next = [Next { id: "directory::skills::list", why: "browse skill ids" }, Next { id: "directory::skills::index", why: "see the per-worker overview" }]
+  const text = "D110 not_found: skill \"sandbox/create\" does not exist. Did you mean: sandbox/index, sandbox/exec. Next: call directory::skills::list to browse skill ids; or call directory::skills::index to see the per-worker overview."
+  expect not_found("D110", "skill", "sandbox/create", ["sandbox/index", "sandbox/exec"], next) == Refused { why: text }
+  expect distance("kitten", "sitting") == 3 && distance("", "ab") == 2 && distance("ab", "") == 2
+  expect closest(["beta", "alpha", "alpine"], "alpin") == ["alpine", "alpha", "beta"]
+}

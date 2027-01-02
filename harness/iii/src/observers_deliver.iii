@@ -1,0 +1,392 @@
+// What happens when a function that an agent observes was called: who made the call, whether the binding still lives, what its
+// conditions say, one place taken from its lifetime, and then a message to its owner or a call of another function.
+
+/// The longest text of an event in a message. 100 keys of a database fit into it.
+const NOTIFICATION_TEXT_MAX = 8000
+/// How many parents are looked at from the session that made a call.
+const MAX_LINEAGE = 64
+
+/// The observed call, as iii tells it to an observer's target.
+type ObservedCaller = { worker_name: String?, .. }
+/// Who made an observed call.
+type Origin = { function_id: String, worker_name: String?, session: String? }
+type DeliverResult = {
+  /// Whether the target was dispatched this fire.
+  delivered: Bool,
+  /// Which gate or condition stopped it. Present iff `!delivered`.
+  gate: String?,
+  /// Why. Present iff `!delivered`.
+  note: String?,
+}
+fn stopped(gate: String, note: String): DeliverResult = DeliverResult { delivered: false, gate: Some(gate), note: Some(note) }
+
+/// Internal target of every observer an agent created with harness::observe: evaluates the binding's conditions, projects the observed call's output into the target's payload, and dispatches it (a notification into the owner session, or a plain function call). Receives the Observed envelope from iii's delivery, or the payload as sent from a call through the observer (a source's deliver hook); never called directly.
+export fn observer_deliver as "observer::deliver"(
+  observer_id: String?, function_id: String?, input: Json?, output: Json?, caller: ObservedCaller?, metadata: Json?, ..
+): DeliverResult throws HarnessError metadata { internal: true } {
+  // A function can not take the whole of what it is sent yet, so what comes through the observer's source can not be read.
+  const id = observer_id ?> { Some(id) => id, None => throw Internal { why: "the iii edition of harness can not read a payload that was sent through an observer" } }
+  const sidecar = sidecar_binding()
+  if sidecar.map(s => s != id).or(false) { throw Internal { why: "the envelope names another observer than its binding" } }
+  const origin = Origin { function_id: function_id.or(""), worker_name: caller.then(c => c.worker_name), session: metadata.then(m => m.text_at("__harness_session")) }
+  return deliver_event(id, output.or(input.or(null)), Some(origin)) ?> {
+    Ok(r) => {
+      if r.gate == Some("store") { report_again(id) }
+      r
+    }
+    Err(e) => {
+      report_again(id)
+      throw e
+    }
+  }
+}
+/// The report of a child must arrive, and its event comes only once.
+fn report_again(id: String) { if is_report_id(id) { report_retry(id) with { wait: false } } }
+fn sidecar_binding(): String? {
+  const m: Json? = metadata()
+  return m.then(m => m.text_at("__binding"))
+}
+
+/// Takes an event to its binding. What goes wrong is written into the owner's transcript and is no failure of the call.
+fn deliver_event(id: String, event: Json, origin: Origin?): DeliverResult throws HarnessError {
+  const found = get_binding(id) ?> {
+    Ok(b) => b
+    Err(e) => {
+      log.warn("binding lookup failed; dropping delivery", { binding: id, error: e.message })
+      return stopped("store", "binding lookup failed: ${e.message}")
+    }
+  }
+  const b = found ?> { Some(b) => b, None => return stopped("unknown-binding", "no binding record") }
+  if guard_owner(b.owner.session_id)? != None { return stopped("deleting", "owner session is being deleted") }
+  if origin.map(o => !admits(o, b.owner.session_id)).or(false) {
+    return stopped("caller", "the observed call was made for another session, which this binding's owner does not observe")
+  }
+  if is_its_own_echo(b, origin, event) {
+    return stopped("own-call", "this conversation did it itself, and a standing observer of a conversation with limits is not told of that")
+  }
+  retirement_of(b) ?> {
+    Some(why) => {
+      retire_binding(b, why)
+      return why ?> {
+        SpawnTarget => stopped("stale-spawn-target", "spawn bindings were removed; the binding was retired and its owner notified")
+        ProviderSource => stopped("provider-source", "a provider is not observable; the binding was retired and its owner notified")
+      }
+    }
+    None => {}
+  }
+  if is_exhausted(b, now()) { return stop_spent(b, "binding already spent") }
+  const reported = report_gate(b, event) ?> { Pass { event } => event, Stop { result } => return result }
+  const passed = evaluate_conditions(b, reported) ?> {
+    Ok(event) => event
+    Err(SkipFire { gate, why }) => return record_skip(b, gate, why)
+    Err(e) => throw Internal { why: e.message }
+  }
+  // While this runs, a pass over the bindings leaves the record to it.
+  using going = delivery_begins(b.id) then delivery_ends(going)
+  return claim_and_dispatch(b, passed)
+}
+fn delivery_begins(id: String): String {
+  Deliveries.set(id, Deliveries.get(id).or(0) + 1)
+  return id
+}
+fn delivery_ends(id: String) {
+  const left = Deliveries.get(id).or(0) - 1
+  if left > 0 { Deliveries.set(id, left) } else { Deliveries.delete(id) }
+}
+
+fn claim_and_dispatch(b: Binding, event: Json): DeliverResult {
+  const claim = claim_fire(b) ?> {
+    Ok(c) => c
+    Err(e) => {
+      log.error("claim failed; dropping fire", { binding: b.id, error: e.message })
+      const watch = source_text(b).map(s => " (observing ${s})").or("")
+      notice_about(b, b.owner.session_id, "e_claimfail_${b.id}", "[notification] binding ${b.id}${watch} is DROPPING fires: the delivery claim failed with `${e.message}`. Nothing this binding observes can be delivered until the store dependency recovers (is a state worker providing `state::compare-and-set` in the stack?).")
+      return stopped("store", "claim failed: ${e.message}")
+    }
+  }
+  const claimed = claim ?> {
+    Claimed { binding } => binding
+    Exhausted { binding } => return stop_spent(binding, "another fire spent the last of the budget")
+    Gone => return stopped("unknown-binding", "binding retired while this fire was in flight")
+  }
+  const whole: Json = if report_mode(claimed) != None && event.is_text() { "${event.string().or("")}${report_tail(claimed)}" } else { event }
+  const retiring = retires_after_fire(b, claimed.fires)
+  const sent = dispatch_to_target(claimed, whole)
+  if retiring && !retire(claimed) { kick_later() with { wait: false } }
+  const watch = event_state_watch(whole)
+  const note = sent.failure.map(why => "dispatch failed: ${why}")
+  const record = fired_record(b, if note == None { Delivered } else { DeliveryFailed }, note)
+  emit_fired(b.owner.session_id, "e_obsfired_${b.id}_${claimed.fires}", ObserverFired {
+    ..record, fires: claimed.fires, retired: retiring, scope: watch.scope, key: watch.key, payload: Some(sent.payload),
+    retirement_reason: if !retiring { None } else if b.lifecycle.once { Some(OnceConsumed) } else { Some(MaxFires) },
+  })
+  return sent.failure ?> { Some(why) => stopped("dispatch", why), None => DeliverResult { delivered: true } }
+}
+/// A pass right now would still find the delivery running.
+fn kick_later() {
+  sleep(1)
+  kick_bindings()
+}
+
+// --- Whose call it was ---
+
+/// Whether the call may reach a binding of this session. The calls of every session go out on one connection, and what
+/// another one sent is its own. A call for a session reaches it and those that started it. One without a session that
+/// this harness made reaches nobody, the timer's excepted. What others call reaches everybody, and so does a topic.
+fn admits(o: Origin, owner: String): Bool {
+  if o.function_id == "publish" { return true }
+  return o.session ?> {
+    Some(session) => is_of(session, owner)
+    None => o.worker_name != Some("harness") || o.function_id == ON_TIMER_FN
+  }
+}
+/// Whether the session is this one, or one that it started at any depth. False when that can not be read.
+fn is_of(session: String, owner: String): Bool {
+  let current = session
+  for i in 0..MAX_LINEAGE + 1 {
+    if current == owner { return true }
+    const record = get_turn_unhydrated(current) ?> {
+      Ok(r) => r
+      Err(e) => {
+        log.warn("observed call's session lineage unreadable; dropping", { session: current, error: e.message })
+        return false
+      }
+    }
+    current = record.then(r => r.parent).map(p => p.session_id) ?> { Some(id) => id, None => return false }
+  }
+  return false
+}
+/// A standing observer that hears of what its own conversation did makes it do that again, with nobody writing. So one of a
+/// conversation with limits does not. A loop through a worker that tells of a change is not seen here.
+fn is_its_own_echo(b: Binding, origin: Origin?, event: Json): Bool {
+  if b.lifecycle.once || is_report_id(b.id) { return false }
+  const about = if b.source.map(s => s.function_id.starts_with("session::")).or(false) { event.text_at("session_id") } else { None }
+  const session = (origin.then(o => o.session) ?> { Some(s) => Some(s), None => about }) ?> { Some(s) => s, None => return false }
+  const limited = by_now(b) ?> { Ok(p) => p.map(p => p.asks()).or(false), Err(_) => true }
+  return limited && is_of(session, b.owner.session_id)
+}
+
+// --- Conditions ---
+
+enum Skipped { SkipFire { gate: String, why: String } says "${why}" }
+enum ConditionSays by "decision" {
+  /// A payload takes the place of the event for all that follows.
+  Allow "allow" { payload: Json?, .. }
+  Skip "skip" { reason: String?, .. }
+}
+fn condition_says(answer: Json): ConditionSays? = answer ?> {
+  Bool(true) => Some(Allow {})
+  Bool(false) => Some(Skip { reason: Some("condition returned false") })
+  _ => answer.read<ConditionSays>()
+}
+
+/// Asks each condition in turn. One that fails is no "yes" and no silence: the reason goes to the owner.
+fn evaluate_conditions(b: Binding, event: Json): Json throws Skipped execution { in_order } {
+  const conditions = b.conditions.or([])
+  if conditions.is_empty() { return event }
+  const current = by_now(b) ?> { Ok(p) => p, Err(e) => throw SkipFire { gate: "condition-policy", why: e.message } }
+  let now_event = event
+  for c in conditions {
+    const id = c.function_id
+    (condition_refused(b, id) ?> { Some(why) => Some(why), None => still_runs(current, id, null) }) ?> {
+      Some(why) => throw SkipFire { gate: "condition-policy", why: "`${id}`: ${why}" }
+      None => {}
+    }
+    const payload: Json = { event: now_event, condition_config: c.config.or(null), binding: { id: b.id, fires: b.fires }, context: { owner_session_id: b.owner.session_id } }
+    approval_refuses(id, b.owner.session_id, payload, current.map(p => p.asks()).or(false)) ?> {
+      Some(why) => throw SkipFire { gate: "condition-approval", why: "`${id}`: ${why}" }
+      None => {}
+    }
+    const asked = within_effects(current.then(p => p.allowed_effects), resolve_namespace(id), id, payload)
+    const answer: Json = call(asked.id, asked.payload) with { timeout: int(config.dispatch_timeout_ms) } ?> {
+      Ok(v) => v
+      Err(e) => throw SkipFire { gate: "condition-error", why: "`${id}`: condition call failed: ${e.message}" }
+    }
+    condition_says(answer) ?> {
+      Some(Allow { payload }) => { now_event = payload.or(now_event) }
+      Some(Skip { reason }) => throw SkipFire { gate: "condition", why: "`${id}` skipped this fire: ${reason.or("no reason given")}" }
+      None => throw SkipFire { gate: "condition-error", why: "`${id}`: undecipherable condition result: ${answer.misread<ConditionSays>().or("")}" }
+    }
+  }
+  return now_event
+}
+fn condition_refused(b: Binding, id: String): String? {
+  if id == "" { return Some("condition function id is empty") }
+  if id.starts_with("harness::") { return Some("internal harness functions cannot be conditions") }
+  return if policy_allows(capability_of(b), id) { None } else { Some("outside the policy this binding was registered with") }
+}
+fn capability_of(b: Binding): FunctionPolicy? = b.capability.then(c => c.read<FunctionPolicy>())
+
+// --- The target ---
+
+/// What went out, or was to go out, and why it did not arrive.
+type Sent = { payload: Json, failure: String? }
+fn not_sent(payload: Json, why: String): Sent = Sent { payload, failure: Some(why) }
+
+fn dispatch_to_target(b: Binding, event: Json): Sent {
+  const t = b.target
+  if t.function_id != SEND_ID { return call_target(b, inject_at(t.payload.or({}), t.event_into.or(DEFAULT_EVENT_INTO), event)) }
+  const origin: Json = { notification: true, binding: b.id }
+  const whole = read_origin_report(b) ?> { Some(report) => origin.and("child_report", report), None => origin }
+  // The same event with the same number adds nothing new to the transcript. Its record has another id for that reason.
+  return inject(notified_session(b), notification_text(b, event), "e_fire_${b.id}_${b.fires}", whole) ?> {
+    Ok(_) => Sent { payload: event }
+    Err(e) => not_sent(event, e.message)
+  }
+}
+
+/// Puts a value at a JSON pointer and makes the objects on the way. Where that can not be, all stays as it is.
+fn inject_at(payload: Json, pointer: String, value: Json): Json {
+  if pointer == "" { return value }
+  const root: Json = if payload.is_object() { payload } else { { _payload: payload } }
+  const steps = pointer.replace_match("^/+", m => "").split("/").map(s => s.replace("~1", "/").replace("~0", "~"))
+  return put_deep(root, steps, value)
+}
+fn put_deep(at: Json, steps: String[], value: Json): Json throws Never {
+  if !at.is_object() { return at }
+  if steps.len() == 1 { return at.and(steps[0], value) }
+  return at.and(steps[0], put_deep(at.get(steps[0]).or({}), steps.skip(1), value))
+}
+
+/// Why a binding may not call it: what its owner could call when the binding was made decides, and not what it can now.
+fn target_refused(b: Binding, target: String): String? {
+  if target.starts_with("harness::") { return Some("`${target}` is an internal harness function and cannot be a deferred call target") }
+  return unstamped_target_refusal(target) ?> {
+    Some(why) => Some(why)
+    None => if policy_allows(capability_of(b), target) { None } else { Some("`${target}` is outside the policy this binding was created with") }
+  }
+}
+/// Calls the function with all that holds for the session now, as if its turn had made the call.
+fn call_target(b: Binding, projected: Json): Sent execution { in_order } {
+  const target = b.target.function_id
+  const session = b.owner.session_id
+  target_refused(b, target) ?> { Some(why) => return not_sent(projected, why), None => {} }
+  const turn_now = get_turn(session) ?> { Ok(t) => t, Err(e) => return not_sent(projected, e.message) }
+  const current = turn_now ?> {
+    Some(t) => t.options.functions
+    None => by_now(b) ?> { Ok(p) => p, Err(e) => return not_sent(projected, e.message) }
+  }
+  // A scaffold that starts runs compose::add too.
+  const starts = scaffold_starts(target, projected)
+  for id in if starts { [target, COMPOSE_ADD_ID] } else { [target] } {
+    still_runs(current, id, projected) ?> { Some(why) => return not_sent(projected, why), None => {} }
+  }
+  const grants = if turn_now == None { [] } else { granted_roots(session) ?> { Ok(all) => all, Err(e) => return not_sent(projected, e.message) } }
+  const options = turn_now.map(t => t.options)
+  const payload = stamp_scope(target, projected, options.then(o => o.filesystem_root()), grants, filesystem_boundary(target, options))
+  const limited = current.map(p => p.asks()).or(false)
+  approval_refuses(target, session, payload, limited) ?> { Some(why) => return not_sent(payload, why), None => {} }
+  if starts { approval_refuses(COMPOSE_ADD_ID, session, {}, limited) ?> { Some(why) => return not_sent(payload, why), None => {} } }
+  const ticket = begin_dispatch(session, target) ?> { Ok(t) => t, Err(e) => return not_sent(payload, e.message) }
+  const sent = within_effects(current.then(p => p.allowed_effects), resolve_namespace(target), target, payload)
+  let failure: String? = None
+  let unknown = false
+  call(sent.id, sent.payload) with { timeout: int(config.dispatch_timeout_ms), metadata: { __harness_session: session } } ?> {
+    Ok(_) => {}
+    Err(e) => {
+      failure = Some(e.message)
+      unknown = invocation_outcome_unknown(e.code)
+    }
+  }
+  // While nobody knows whether it still runs, a deletion of the session has to wait for it.
+  if !unknown { end_dispatch(ticket) ?> { Ok(_) => {}, Err(e) => return not_sent(payload, e.message) } }
+  return Sent { payload, failure }
+}
+
+// --- What the owner reads ---
+
+fn notification_text(b: Binding, event: Json): String {
+  if report_mode(b) != None && event.is_text() { return event.string().or("") }
+  const shown = event ?> {
+    Null => "event fired"
+    Text(s) => truncate_chars(s, NOTIFICATION_TEXT_MAX)
+    other => render_bounded(other, NOTIFICATION_TEXT_MAX)
+  }
+  const cut = event ?> { Null => false, Text(s) => s.char_count() > NOTIFICATION_TEXT_MAX, _ => shown.ends_with(CUT_MARK) }
+  const text = "[notification] ${binding_label(b).map(l => "${l}: ").or("")}${shown}"
+  return if cut { "${text}\n${shortened_hint(b, event)}" } else { text }
+}
+/// Says where the rest is, since agents answered from the part that they saw.
+fn shortened_hint(b: Binding, event: Json): String {
+  const said = event_state_watch(event)
+  const own = state_watch(b)
+  const scope = said.scope ?> { Some(s) => Some(s), None => own.scope }
+  const key = said.key ?> { Some(k) => Some(k), None => own.key }
+  const is_state = b.source.map(s => s.function_id == STATE_ON_CHANGED_FN).or(false)
+  const at: Json = { scope: scope.or(""), key: key.or("") }
+  const read = if is_state && scope != None && key != None { "with `state::get` ${at}" } else { "from its source${source_text(b).map(s => " (${s})").or("")} with the matching read function" }
+  return "[shortened: this notification shows only part of the event. Before answering anything about the value, read it in full ${read}.]"
+}
+const CUT_MARK = " …(truncated)"
+fn truncate_chars(s: String, most: Int): String = if s.char_count() <= most { s } else { "${s.chars().take(most).join("")}${CUT_MARK}" }
+
+type Kept = { key: String, left: Int, total: Int }
+/// The event as JSON in so many characters. An object that is too long loses the ends of its longest lists, and each says how
+/// many are missing; so it stays JSON that can be read. Anything else is cut.
+fn render_bounded(event: Json, budget: Int): String {
+  const all = fields_of(event)
+  let now_text = event.text()
+  let kept = all.entries().filter(e => e.value.is_list() && !e.value.items().is_empty()).map(e => Kept { key: e.key, left: e.value.items().len(), total: e.value.items().len() })
+  let shown = event
+  for i in 0..32 {
+    const len = now_text.char_count()
+    if len <= budget { return now_text }
+    let at = -1
+    for k in kept.indexed() { if k.value.left > 0 && (at < 0 || k.value.left >= kept[at].left) { at = k.index } }
+    if at < 0 { break }
+    const k = kept[at]
+    const over = k.left * (len - budget)
+    const left = k.left - (over + len - 1) / len
+    kept[at] = Kept { ..k, left }
+    const marker: Json = "…${k.total - left} more entries omitted (array shortened for this notification; JSON is complete)"
+    shown = shown.and(k.key, all.get(k.key).or(null).items().take(left).concat([marker]))
+    now_text = shown.text()
+  }
+  return truncate_chars(now_text, budget)
+}
+
+// --- Ends ---
+
+/// Takes the binding away on both sides. True for the one call that did it, and only that one may tell of it.
+fn retire(b: Binding): Bool {
+  if b.observer_id != None {
+    dispose_observer(b.id)
+    return retired_now(b)
+  }
+  if retired_now(b) { return true }
+  // The observer may have been noted on the record meanwhile. That alone is no other event.
+  const current = get_binding(b.id) ?> { Ok(Some(c)) => c, _ => return false }
+  const before = Binding { ..current, observer_id: None }
+  if current.observer_id == None || before != b { return false }
+  dispose_observer(current.id)
+  return retired_now(current)
+}
+fn retired_now(b: Binding): Bool = delete_if_unchanged(b) ?> {
+  Ok(done) => done
+  Err(e) => {
+    log.warn("binding record delete failed", { binding: b.id, error: e.message })
+    false
+  }
+}
+/// An event for a binding that is at its end. When others used it up, theirs is the one record.
+fn stop_spent(b: Binding, why: String): DeliverResult {
+  if !is_spent(b) && retire(b) { report_expired_retirement(b) }
+  return stopped("lifecycle", why)
+}
+
+/// Writes down that an event was not delivered: otherwise it looks as if it never came.
+fn record_skip(b: Binding, gate: String, why: String): DeliverResult {
+  const record = ObserverFired { ..fired_record(b, Skipped, Some(why)), scope: None, key: None }
+  emit_fired(b.owner.session_id, "e_obsskip_${b.id}_${gate}_${uuid().replace("-", "")}", record)
+  // These will stop every later event too, and an owner that waits does not read its transcript. Once for each binding.
+  if ["condition-error", "condition-policy", "condition-approval"].contains(gate) {
+    notice_about(b, b.owner.session_id, "e_condfail_${b.id}", condition_failure_text(b, why))
+  }
+  return stopped(gate, why)
+}
+fn condition_failure_text(b: Binding, why: String): String {
+  const label = binding_label(b).map(l => " `${l}`").or("")
+  const watch = source_text(b).map(s => " observing ${s}").or("")
+  const waits = if is_active_observer(b) { " If that read shows every write the condition awaits has already landed, unobserve the new observer before answering: an active one-shot observer keeps this session parked." } else { "" }
+  return "[notification] binding ${b.id}${label}${watch} fired but was NOT delivered: ${truncate_chars(why, 400)}. The binding stays active and every fire will keep skipping until the condition call succeeds. If the condition is misconfigured, unobserve it, observe again corrected, and then read the observed state once — events from before the new observer will never reach it.${waits}"
+}

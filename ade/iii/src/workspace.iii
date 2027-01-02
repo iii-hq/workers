@@ -1,0 +1,192 @@
+// `ade::workspace::*`: what the person sees beside the conversation, for the console and for agents.
+
+enum WorkspaceError {
+  InvalidScreen "WORKSPACE_INVALID_SCREEN" { why: String } says "${why}"
+  InvalidSizes "WORKSPACE_INVALID_SIZES" { why: String } says "${why}"
+  InvalidLayout "WORKSPACE_INVALID_LAYOUT" says "`value` must be the layout document (a JSON object)"
+  Unavailable "WORKSPACE_UNAVAILABLE" { why: String } says "${why}"
+  Conflict "WORKSPACE_CONFLICT" { stored: Int, expected: Int } says "the layout moved to revision ${stored} after revision ${expected} was read; re-read it and apply the change again"
+}
+
+fn screen_named(raw: String): String throws WorkspaceError {
+  const screen = raw.trim()
+  if !is_screen(screen) { throw InvalidScreen { why: "screen '${screen}' is not `chat`, `chat:<session-id>`, `traces`, `workers`, or `ext:<page-id>`" } }
+  return screen
+}
+fn screen_asked(raw: String, session_id: String?): String throws WorkspaceError {
+  const session = session_id ?> { Some(s) => s.trim(), None => { return screen_named(raw)? } }
+  if raw.trim() != CHAT { throw InvalidScreen { why: "`session_id` is only allowed when `screen` is `chat`" } }
+  if session == "" { throw InvalidScreen { why: "`session_id` must not be empty" } }
+  return "chat:${session}"
+}
+/// One width for each column, which are 1 together.
+fn widths_asked(sizes: Float[], columns: Int): Float[] throws WorkspaceError {
+  if sizes.len() != columns { throw InvalidSizes { why: "`sizes` must carry one width per column: got ${sizes.len()}, the tab has ${columns}" } }
+  if sizes.any(s => !(s > 0.0)) { throw InvalidSizes { why: "every entry of `sizes` must be a finite number greater than zero" } }
+  const total = sizes.sum()
+  if total - total != 0.0 { throw InvalidSizes { why: "the entries of `sizes` are too large to normalize" } }
+  const parts = sizes.map(s => s / total)
+  if parts.any(s => !(s > 0.0)) { throw InvalidSizes { why: "the entries of `sizes` are too far apart to normalize" } }
+  return parts
+}
+
+type Layout = { document: Json, tabs: Tab[], active: String }
+fn stored_document(): Json throws WorkspaceError = load_document() ?> { Ok(d) => d.or({}), Err(e) => throw Unavailable { why: e.message } }
+fn layout(): Layout throws WorkspaceError {
+  const document = stored_document()?
+  const kept = stored_tabs(document).map(t => tab_in(t)).compact()
+  const tabs = if kept.is_empty() { [home_tab()] } else { kept }
+  const named = document.get("activeTabId").then(i => i.string()).filter(i => i != "")
+  return { document, tabs, active: active_of(tabs, named).map(t => t.id).or("tab-home") }
+}
+/// `chosen`: every browser goes to the tab, also when it was the active one.
+fn store_layout(was: Layout, tabs: Tab[], active: String, chosen: Bool) throws WorkspaceError {
+  const document = with_tabs(was.document, merged_tabs(stored_tabs(was.document), tabs), active, chosen || active != was.active, now())
+  save_document(document) ?> { Ok(_) => {}, Err(e) => throw Unavailable { why: e.message } }
+}
+
+/// Internal: read the raw console workspace layout document the SPA renders (`<data_dir>/workspace.json`). Agents use `ade::workspace::list`.
+export fn workspace_get as "workspace::get"(): {
+  /// The stored layout document verbatim (`tabs`, `activeTabId`, `activatedAt`, `activatedBy`, …); `{}` when nothing was saved yet.
+  value: Json,
+  /// Where the document lives, for operators wondering what to delete.
+  path: String,
+} metadata { internal: true } = { value: stored_document(), path: Data.at(WORKSPACE_FILE).path }
+
+/// Internal: replace the raw console workspace layout document wholesale (the SPA's read-modify-write path; `expected_revision` refuses a stale copy with WORKSPACE_CONFLICT). Agents use `ade::workspace::open` and `close`.
+export fn workspace_set as "workspace::set"(
+  /// The whole layout document; replaces what is stored.
+  value: Json,
+  /// The `revision` of the document `value` was computed from. When the stored layout has moved past it, nothing is written and the call fails `WORKSPACE_CONFLICT`: re-read and apply the change again. Omitted, the write is unconditional.
+  expected_revision: U64?,
+  ..
+): { ok: Bool } metadata { internal: true } {
+  value ?> { Object(_) => {}, _ => throw InvalidLayout }
+  using t = store_turn() then t.give()
+  expected_revision ?> {
+    Some(e) => {
+      const stored = revision_of(stored_document())
+      if stored != int(e) { throw Conflict { stored, expected: int(e) } }
+    }
+    None => {}
+  }
+  save_document(value) ?> { Ok(_) => {}, Err(e) => throw Unavailable { why: e.message } }
+  return { ok: true }
+}
+
+type TabSummary = {
+  id: String,
+  name: String?,
+  columns: Int,
+  /// One entry per column; `null` is an empty column.
+  screens: String?[],
+  /// One fraction per column, summing to 1. Equal widths when the stored layout has none, or has a list that does not match the column count — the same normalization the browser renders from.
+  sizes: Float[],
+  active: Bool,
+}
+/// List the console workspace the human sees: every tab with its columns, screens and column widths, plus which tab is active. Screens are `chat`, `chat:<session-id>`, `traces`, `workers`, or `ext:<page>` for worker pages. Read this before passing `sizes` to `open`, so the widths you send are relative to the layout that is actually up.
+export fn workspace_list as "workspace::list"(): { tabs: TabSummary[], active_tab_id: String } {
+  const now_ = layout()
+  return { tabs: now_.tabs.map(t => { id: t.id, name: t.name, columns: column_count(t), screens: shown_in(t), sizes: widths(t), active: t.id == now_.active }), active_tab_id: now_.active }
+}
+
+/// Where the caller wants the screen to land.
+export enum PlacementRequest {
+  /// Reuse a tab already showing the screen, else place it beside `relative_to` (in the tab showing it when it is a named screen, the active tab otherwise), else open a fresh tab.
+  Auto "auto"
+  /// Always open a fresh tab, even when the screen is mounted elsewhere and even when the active tab has room.
+  Apart "new-tab"
+}
+/// Show a screen in the console workspace next to the conversation (reusing the tab that already shows it) and switch every open console to that tab. Screens: `ext:ide` (files), `ext:browser`, `ext:editor`, `workers`, or `{"screen":"chat","session_id":"<id>"}` for a pinned chat. It lands right of the chat panel unless `relative_to` names another screen, which is found in whichever tab shows it; `direction` picks the side (`right` or `left`).
+export fn workspace_open as "workspace::open"(
+  /// `chat`, `traces`, `workers`, or `ext:<page-id>` for a worker page.
+  screen: String,
+  /// With `screen: "chat"`, pin the panel to this conversation session.
+  session_id: String?,
+  /// The screen the new column lands next to, in the same vocabulary as `screen`. Defaults to `chat`, which matches whichever chat panel the active tab shows. A named screen is looked for in every tab, the active one first, and the column lands in the tab showing it. A screen that is not mounted anywhere puts the column at the end of the active tab.
+  relative_to: String?,
+  /// Which side of `relative_to` to land on: `right` (default) or `left`.
+  direction: Direction?,
+  /// Column widths for the tab AFTER this call — one positive number per column, normalized by their sum. Applied in the same write that places the screen, so there is no window for another writer in between. Omit to let the ADE worker share the widths out.
+  sizes: Float[]?,
+  /// Make the tab holding the screen the active one in every connected browser (default true), even when it already was the active tab.
+  activate: Bool?,
+  /// `auto` (default) reuses a tab already showing the screen; `new-tab` always opens a fresh one. Pair `new-tab` with `activate: false` to put a screen aside without moving the operator off the tab they are on.
+  placement: PlacementRequest?,
+  ..
+): {
+  tab_id: String,
+  column: Int,
+  placement: Placement,
+  screens: String?[],
+  /// The tab's column widths as stored, whether they came from `sizes` or from the ADE worker sharing them out.
+  sizes: Float[],
+  activated: Bool,
+} {
+  const wanted = screen_asked(screen, session_id)
+  const anchor = relative_to ?> { Some(r) => screen_named(r), None => CHAT }
+  const chosen = activate.or(true)
+  using t = store_turn() then t.give()
+  const was = layout()
+  const o = if placement == Some(Apart) { opened_apart(was.tabs, wanted) } else { opened(was.tabs, was.active, wanted, anchor, direction.or(Direction::Right)) }
+  let tabs = o.tabs.or(was.tabs)
+  sizes ?> {
+    Some(s) => {
+      const held = tabs.find(x => x.id == o.tab_id) ?> { Some(x) => x, None => throw InvalidSizes { why: "the opened tab is gone" } }
+      const resized = laid_out(held, shown_in(held), Some(widths_asked(s, column_count(held))), None)
+      tabs = tabs.map(x => if x.id == held.id { resized } else { x })
+    }
+    None => {}
+  }
+  // Where it is and how wide go in one write, and one that chooses the tab always writes: that is what browsers follow.
+  if o.tabs != None || sizes != None || chosen { store_layout(was, tabs, if chosen { o.tab_id } else { was.active }, chosen) }
+  return { tab_id: o.tab_id, column: o.column, placement: o.placement, screens: o.screens, sizes: tabs.find(x => x.id == o.tab_id).map(x => widths(x)).or([]), activated: chosen }
+}
+
+/// Remove a screen from the console workspace wherever it is shown. Pass `screen: chat` with `session_id` to close one pinned conversation panel. Idempotent: an unmounted screen returns an empty `tab_ids`.
+export fn workspace_close as "workspace::close"(
+  screen: String,
+  /// With `screen: "chat"`, close only this conversation session panel.
+  session_id: String?,
+  ..
+): {
+  /// Tabs the screen was detached from; empty when it was not mounted.
+  tab_ids: String[],
+} {
+  const wanted = screen_asked(screen, session_id)
+  using t = store_turn() then t.give()
+  const was = layout()
+  const tab_ids = was.tabs.filter(x => column_of(x, wanted) != None).map(x => x.id)
+  if !tab_ids.is_empty() { store_layout(was, was.tabs.map(x => closed(x, wanted)), was.active, false) }
+  return { tab_ids }
+}
+
+test "a screen lands beside the chat, and is found again" {
+  const a = workspace_open("ext:ide")
+  expect a.placement == NewColumn && a.column == 1 && a.tab_id == "tab-home"
+  expect a.screens == [Some("chat"), Some("ext:ide"), Some("traces")]
+  const b = workspace_open("ext:ide", activate: false)
+  expect b.placement == Existing && !b.activated
+  const c = workspace_open("workers", relative_to: "traces", direction: Left, sizes: [1.0, 1.0, 1.0, 1.0])
+  expect c.column == 2 && c.sizes == [0.25, 0.25, 0.25, 0.25]
+  expect workspace_open("traces", sizes: [1.0]) throws InvalidSizes
+  const d = workspace_open("chat", session_id: "s1", placement: Apart)
+  expect d.placement == NewTab && d.screens == [Some("chat:s1")] && workspace_list().active_tab_id == d.tab_id
+  expect workspace_close("chat", session_id: "s1").tab_ids == [d.tab_id]
+  expect workspace_list().tabs.last().map(t => t.screens) == Some([None])
+  expect workspace_close("ext:nope").tab_ids == []
+  expect workspace_open("nope") throws InvalidScreen
+  expect workspace_open("traces", session_id: "s") throws InvalidScreen
+}
+test "what is not understood stays as it is" {
+  const odd: Json = { id: "t2", screens: ["future:x"], new: 1 }
+  const old: Json = { id: "t1", screens: ["chat", "ext:triggers", null], columns: 3, later: { a: 1 } }
+  expect workspace_set({ tabs: [odd, old], activeTabId: "t1", zoom: 2 }).ok
+  expect workspace_list().tabs.map(t => t.screens) == [[Some("chat"), Some("ext:observers"), None]]
+  expect workspace_open("traces").placement == EmptyColumn
+  const kept = workspace_get().value
+  expect kept.get("zoom") == Some(2) && kept.get("tabs").or([]).at(0) == Some(odd)
+  expect kept.get("tabs").or([]).at(1).then(t => t.get("later")) == Some({ a: 1 })
+  expect workspace_set({}, expected_revision: 1) throws Conflict
+  expect workspace_set([]) throws InvalidLayout
+}

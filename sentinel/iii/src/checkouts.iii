@@ -1,17 +1,10 @@
 // Which commit a mapped checkout is on: the version of a worker that says none, or always the same.
 
-enum Missing { NoPrograms { program: String } says "this build can't run `${program}` yet" }
-/// Stands for running `git -C <path> rev-parse --short <revision>` for at most 5 seconds: its answer, or None when it fails.
-/// The language has no programs yet. See gaps/sentinel.md.
-fn rev_parse(path: String, revision: String): String? throws Missing { throw NoPrograms { program: "git -C ${path} rev-parse --short ${revision}" } }
-
-resource Told = memory<Bool>() aside
-fn commit_of(path: String, revision: String): String? = rev_parse(path, revision) ?> {
-  Ok(commit) => commit.map(c => c.trim()).filter(c => c != "").map(c => "git:${c}")
-  Err(e) => {
-    if Told.get("git") == None { Told.set("git", true); log.warn("no commit of a checkout is known, so a worker without a version of its own has none", { error: e.message }) }
-    None
-  }
+/// None when the folder is no checkout, or nobody here runs git: that is normal, and such a worker has no version.
+fn commit_of(path: String, revision: String): String? {
+  const said: Json = call("shell::exec", { command: "git", args: ["-C", path, "rev-parse", "--short", revision], timeout_ms: 5000 }) with { timeout: 7000, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(_) => { return None } }
+  if said.get("exit_code").then(c => c.int()) != Some(0) || said.get("timed_out") == Some(true) { return None }
+  return said.get("stdout").then(o => o.string()).map(o => o.trim()).filter(o => o != "").map(o => "git:${o}")
 }
 fn head_commit(path: String): String? = commit_of(path, "HEAD")
 

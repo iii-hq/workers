@@ -1,0 +1,188 @@
+// What a line does with iii: in the commands it runs, through wrappers and lines handed to another shell, and in the text
+// it gives to programs that may run it.
+
+/// Lines handed on inside lines handed on. Past this the name counts as hidden.
+const DEEPEST_LINE = 8
+/// Commands that the wrappers of one command run.
+const MOST_WRAPPERS = 64
+/// How much is read, the lines in lines too. No system takes a longer one.
+const MOST_READ = 1_048_576
+/// Those that change what the names of other commands mean.
+const REDEFINING = ["alias", "autoload", "enable", "eval", "function", "hash", "trap"]
+
+/// `calls`: it writes a call of the `iii` command line. `uses`: it uses the command line in another way, or gives a
+/// program a text that may. `engine`: it says which engine the command line speaks to. `unnamed`: the name of a command in
+/// it, or in a text it gives to a program that may run it, is known only when it runs. `left`: how much may still be read.
+type Does = { calls: Bool, uses: Bool, engine: Bool, unnamed: Bool, left: Int }
+/// A command of a line, with those its wrappers run. `given`: what it hands to programs that are not `only_text`; for the
+/// others, what it would if its output did. `fed`: it takes its commands from what it is fed. `only_text`: it runs nothing
+/// of what it is given.
+type ReadCommand = { given: String[], lines: String[], fed: Bool, only_text: Bool, keeps: Bool, redefines: Bool }
+
+fn what_it_does(text: String): Does {
+  let does = Does { calls: false, uses: false, engine: false, unnamed: false, left: MOST_READ }
+  follow_line(mut does, text, 0, false)
+  return does
+}
+
+/// `known`: its text reaches a program that may run it, whatever the line says.
+fn follow_line(mut does: Does, text: String, depth: Int, known: Bool) throws Never {
+  does.left = max(does.left - text.len() - 1, 0)
+  if depth > DEEPEST_LINE || does.left == 0 {
+    does.unnamed = true
+    return
+  }
+  const line = read_line(text)
+  if line.unsure { does.unnamed = true }
+  for passed in line.passed { given_to_a_program(mut does, passed) }
+  let read: ReadCommand[] = []
+  for c in line.commands { read.push(follow_command(mut does, c)) }
+  const redefined = line.defines || read.any(r => r.redefines) || line.commands.any(c => c.words.any(w => redirects_programs(w)))
+  const reached = reached_commands(line.flows, read, known || redefined)
+  let ends: Map<Int, Int> = map()
+  for f in line.flows {
+    ends.update(f.to.from, 0, n => n + 1)
+    ends.update(f.to.to, 0, n => n - 1)
+  }
+  let into = 0
+  let unseen = false
+  for at in 0..read.len() {
+    const command = line.commands[at]
+    const r = read[at]
+    if reached[at] || !r.only_text { for text in r.given { given_to_a_program(mut does, text) } }
+    for inner in r.lines { follow_line(mut does, inner, depth + 1, reached[at]) }
+    into += ends.get(at).or(0)
+    // All that it is fed is here.
+    const runs_texts = r.fed && into == 0 && !command.reads && !command.texts.is_empty()
+    if r.fed && !runs_texts { unseen = true }
+    for text in command.texts {
+      if runs_texts { follow_line(mut does, text.text, depth + 1, reached[at]) }
+      if text.tells_less() || !runs_texts && (reached[at] || !r.only_text) { given_to_a_program(mut does, text.source) }
+    }
+  }
+  if unseen { follow_unseen(mut does, line, depth) }
+}
+/// A shell of `line` runs what it is fed, which may be anything of it.
+fn follow_unseen(mut does: Does, line: ShellLine, depth: Int) throws Never {
+  does.unnamed = true
+  for c in line.commands {
+    // `cat $file | sh` is a script, not a name.
+    for w in c.texts.concat(c.words.filter(w => !w.hidden || w.text.matches(r"\s"))) { follow_line(mut does, w.text, depth + 1, true) }
+  }
+}
+
+fn follow_command(mut does: Does, command: ShellCommand): ReadCommand {
+  let read = ReadCommand { given: [], lines: [], fed: false, only_text: true, keeps: command.keeps, redefines: false }
+  let left = [command.words]
+  let count = 0
+  while !left.is_empty() {
+    const all = left.pop().or([])
+    count += 1
+    if count > MOST_WRAPPERS {
+      does.unnamed = true
+      read.only_text = false
+      break
+    }
+    const words = after_prefixes(all)
+    for w in all.take(all.len() - words.len()) {
+      if is_assignment(w.text) {
+        // Any program of the line may read it.
+        given_to_a_program(mut does, if w.tells_less() { w.source } else { w.text })
+        if words.is_empty() { read.keeps = true }
+      }
+      // What it writes is read by its number.
+      if w.text == "coproc" { read.redefines = true }
+    }
+    if words.is_empty() { continue }
+    note_command(mut does, words)
+    const name = words[0]
+    const program = program_of(name.text)
+    if REDEFINING.contains(program) { read.redefines = true }
+    (if name.hidden { Runs::Unnamed } else { what_it_runs(program, words.skip(1)) }) ?> {
+      Nothing => {
+        read.only_text = read.only_text && only_text(words)
+        read.keeps = read.keeps || keeps_text(words)
+        if !is_iii(name.text) { read.given.push(words.as_written()) }
+      }
+      Commands { own, commands } => {
+        const alone = commands.all(c => c.is_empty())
+        // `exec > file`: what every command after it writes.
+        if alone && program == "exec" && command.keeps { read.redefines = true }
+        if alone || own.any(w => w.acts || is_assignment(w.text)) { read.only_text = false }
+        read.given.push(own.as_written())
+        left = left.concat(commands)
+      }
+      Line { own, line } => {
+        read.only_text = false
+        read.given.push(own.as_written())
+        read.given = read.given.concat(words.filter(w => w.tells_less()).map(w => w.source))
+        read.lines.push(line)
+      }
+      Unnamed => {
+        does.unnamed = true
+        read.only_text = false
+        read.given.push(words.as_written())
+      }
+      Fed => {
+        read.fed = true
+        read.only_text = false
+        read.given.push(words.as_written())
+      }
+    }
+  }
+  if command.texts.any(t => t.acts) { read.only_text = false }
+  return read
+}
+
+/// A command that runs, from the word that names it.
+fn note_command(mut does: Does, words: ShellWord[]) {
+  const name = words[0]
+  const args = words.skip(1).map(w => w.text)
+  const first = args.first().or("")
+  if is_iii(name.text) {
+    const calls = subcommands(args).found.any(w => w == "call" || w == "trigger") ||
+      args.zip(args.skip(1)).any(p => p.left == "t" && p.right.contains("::"))
+    const help = first == "help" || args.len() == 1 && ["-h", "--help", "-v", "--version"].contains(first)
+    if calls { does.calls = true } else if !help { does.uses = true }
+  } else if name.hidden || name.text.matches("[iI]{3}$") {
+    // A copy of the command line, a link to it, a variable with it.
+    if CALLS.contains(first) && args.get(1).or("").contains("::") { does.calls = true }
+  }
+}
+
+/// `text` reaches a program that may run it.
+fn given_to_a_program(mut does: Does, text: String) {
+  // What points the command line at another engine.
+  if text.matches("III_URL|III_ENGINE|III_CALL_DEFAULTS") { does.engine = true }
+  const texts = as_run(text)
+  if !does.uses && texts.any(t => may_run_iii(t)) { does.uses = true }
+  if !does.unnamed && texts.any(t => may_name_iii(t)) { does.unnamed = true }
+}
+
+/// Whether what is written in a word is not all in its text.
+fn tells_less(w: ShellWord): Bool = w.acts || w.source.contains("$'") || w.source.contains("\${")
+fn as_written(words: ShellWord[]): String = words.map(w => w.source).join(" ")
+
+/// Which commands' text gets to one that is not `only_text`: through a pipe, a substitution, or a file or variable that
+/// such a command of the line could read.
+fn reached_commands(flows: Flow[], read: ReadCommand[], known: Bool): Bool[] {
+  const others = read.count(r => !r.only_text)
+  let reached = read.map(r => known || r.keeps && others > (if r.only_text { 0 } else { 1 }))
+  let changed = true
+  while changed {
+    changed = false
+    // How many before each place take it on.
+    let before = [0]
+    for at in 0..read.len() { before.push(before[at] + (if reached[at] || !read[at].only_text { 1 } else { 0 })) }
+    for f in flows {
+      if before[f.to.to] == before[f.to.from] { continue }
+      for at in f.from.from..f.from.to {
+        if !reached[at] {
+          reached[at] = true
+          changed = true
+        }
+      }
+    }
+  }
+  return reached
+}

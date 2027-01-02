@@ -1,0 +1,238 @@
+/// The iii runtime context, for the `iii` CLI that the agent reaches through its shell.
+const CONTEXT = embed("context.md").trim_end()
+
+type Message = { role: String, content: Json, .. }
+type Milliseconds = Int where it > 0
+/// The arguments of `run` and `start`.
+type RunRequest = {
+  session_id: String?,
+  prompt: String?,
+  messages: Message[]?,
+  model: String?,
+  cwd: String?,
+  agent: String?,
+  iii_context: Bool?,
+}
+type RunAnswer = {
+  session_id: String,
+  opencode_session_id: String??,
+  result: String?,
+  stop_reason: String?,
+  is_error: Bool?,
+  num_turns: Int?,
+  total_cost_usd: Float?,
+  usage: Usage??,
+  busy: Bool?,
+  reason: String?,
+}
+enum RunTrouble { RunFailed "invocation_failed" { why: String } says "${why}" }
+
+enum Status { Working "working", Done "done", Broke "error" }
+/// What `state` keeps: with the same session, the conversation of OpenCode goes on.
+type SessionRecord = { session_id: String, opencode_session_id: String??, cwd: String, model: String, status: Status, turns: Int, total_cost_usd: Float, usage: Usage??, updated_at_ms: Int, .. }
+
+/// What is no record of a session counts as none.
+fn load_session(session: String): SessionRecord? throws RunTrouble {
+  const v = load_record(session) ?> { Ok(v) => v.or(null), Err(e) => throw RunFailed { why: e.message } }
+  if v.get("session_id") == None { return None }
+  return v.read<SessionRecord>() ?> {
+    Some(r) => Some(r)
+    None => throw RunFailed { why: "corrupt session record for ${session}: ${v.misread<SessionRecord>().or("")}" }
+  }
+}
+fn keep(r: SessionRecord) throws RunTrouble { save_record(r.session_id, r) ?> { Ok(_) => {}, Err(e) => throw RunFailed { why: e.message } } }
+
+/// Run one OpenCode coding-agent turn and wait for the result. Accepts `prompt` or a `messages` array; delivers raw events on opencode::on-raw-event and AgentEvent frames on opencode::on-agent-event (observe with args { session_id }), and returns {session_id, result, usage, total_cost_usd}.
+export fn run(
+  /// iii session id; reuse to resume the same OpenCode conversation
+  session_id: String?,
+  /// The user prompt for this turn
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt
+  messages: Message[]?,
+  /// Model as "provider/model"; empty = OpenCode default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// OpenCode agent to use
+  agent: String?,
+  /// Prepend the iii runtime discovery context (engine catalog via the iii CLI)
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded
+  timeout_ms: Milliseconds?,
+  ..
+): RunAnswer throws RunTrouble = turn_in(session_id.or_else(() => uuid()), RunRequest { session_id, prompt, messages, model, cwd, agent, iii_context })
+
+fn turn_in(session: String, r: RunRequest): RunAnswer throws RunTrouble {
+  const prompt = prompt_of(r.prompt, r.messages) ?> { Ok(p) => p, Err(e) => throw RunFailed { why: e.message } }
+  const run = reserve(session) ?> { Some(run) => run, None => { return { session_id: session, busy: true, reason: BUSY } } }
+  using place = run then release(session, place)
+  return opencode_turn(session, run, prompt, r)
+}
+
+/// The command line. The prompt is its last word.
+fn args_of(r: RunRequest, d: Defaults, prompt: String, resumed: String?): String[] {
+  const options = [
+    { flag: "--session", value: resumed },
+    { flag: "--model", value: first_said(r.model, d.model) },
+    { flag: "--agent", value: first_said(r.agent, d.agent) },
+    { flag: "--dir", value: first_said(r.cwd, d.cwd) },
+  ]
+  return ["run", "--format", "json"].concat(options.flat_map(o => o.value.filter(v => v != "") ?> { Some(v) => [o.flag, v], None => [] })).concat([prompt])
+}
+/// An empty text is said too: it leaves the choice to OpenCode.
+fn first_said(a: String?, b: String?): String? = a ?> { Some(a) => Some(a), None => b }
+
+fn opencode_turn(session: String, run: String, prompt: String, r: RunRequest): RunAnswer throws RunTrouble {
+  const c = config
+  const prior = load_session(session)
+  let record = prior.or(SessionRecord { session_id: session, opencode_session_id: Some(None), cwd: first_said(r.cwd, c.defaults.cwd).or(""), model: first_said(r.model, c.defaults.model).or(""), status: Working, turns: 0, total_cost_usd: 0.0, usage: Some(None), updated_at_ms: now() })
+  if r.cwd.or("") != "" { record.cwd = r.cwd.or("") }
+  if r.model.or("") != "" { record.model = r.model.or("") }
+  const resumed = record.opencode_session_id.then(x => x).filter(id => id != "")
+  // OpenCode has the context in its history after the first turn.
+  const whole = if r.iii_context.or(c.iii_context) && resumed == None { "${CONTEXT}\n\n---\n\n${prompt}" } else { prompt }
+
+  using over = run then forget_program(over)
+  let t = new_turn(record.model, resumed)
+  const opened = run_program(run, if c.opencode_executable == "" { "opencode" } else { c.opencode_executable }, args_of(r, c.defaults, whole, resumed), record.cwd, "") ?> {
+    Ok(reader) => Some(reader)
+    Err(e) => {
+      t.is_error = true
+      t.stop_reason = "error"
+      t.result = "Error: ${e.message}"
+      None
+    }
+  }
+  record.status = Working
+  record.updated_at_ms = now()
+  keep(record)
+  opened ?> {
+    Some(reader) => {
+      let from = reader
+      follow(mut from, session, mut t)
+    }
+    None => {}
+  }
+
+  record.opencode_session_id = Some(t.opencode_session_id)
+  record.turns += 1
+  record.usage = Some(t.usage)
+  record.total_cost_usd += t.cost
+  record.status = if t.is_error { Broke } else { Done }
+  record.updated_at_ms = now()
+  keep(record)
+  const message = assistant_message(if t.texts.is_empty() { [{ type: "text", text: t.result }] } else { t.texts }, record.model, t.usage, t.stop_reason)
+  // Before the last frames: who hears them may begin the next turn.
+  release(session, run)
+  tell_agent(session, { type: "turn_end", message, function_results: t.function_results })
+  tell_agent(session, { type: "agent_end", messages: [message] })
+  return { session_id: session, opencode_session_id: Some(t.opencode_session_id), result: t.result, stop_reason: t.stop_reason, is_error: t.is_error, num_turns: record.turns, total_cost_usd: record.total_cost_usd, usage: Some(t.usage) }
+}
+
+/// Tells what OpenCode writes until its end, also when somebody stops it.
+fn follow(mut reader: Reader, session: String, mut t: Turned) {
+  while true {
+    const line = next_line(mut reader) ?> {
+      Line(s) => s
+      NoText => {
+        log.warn("a line of opencode is no text, so it is left out", { session_id: session })
+        continue
+      }
+      Over => break
+    }
+    const event = json_in(line) ?> { Some(e) => e, None => continue }
+    tell_raw(session, event)
+    for f in step(mut t, event) { tell_agent(session, f) }
+  }
+  const end = ending_of(mut reader)
+  if went_well(end) { return }
+  t.is_error = true
+  t.stop_reason = "error"
+  if t.result == "" { t.result = ending_said(error_text(reader), end) }
+}
+fn ending_said(errors: String, end: Ending): String {
+  if errors != "" { return errors }
+  if end.lost { return "opencode exited with ${ending_text(end)}" }
+  return "opencode exited ${end.exit_code ?> { Some(n) => "${n}", None => "null" }}"
+}
+
+/// Start an OpenCode turn and return immediately; observe opencode::on-agent-event with args { session_id } for progress and turn_end.
+export fn start_turn as "start"(
+  /// iii session id; reuse to resume the same OpenCode conversation
+  session_id: String?,
+  /// The user prompt for this turn
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt
+  messages: Message[]?,
+  /// Model as "provider/model"; empty = OpenCode default
+  model: String?,
+  /// Working directory the turn runs in
+  cwd: String?,
+  /// OpenCode agent to use
+  agent: String?,
+  /// Prepend the iii runtime discovery context (engine catalog via the iii CLI)
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded
+  timeout_ms: Milliseconds?,
+  ..
+): { session_id: String, started: Bool, busy: Bool?, reason: String? } {
+  const session = session_id.or_else(() => uuid())
+  if is_live(session) { return { session_id: session, started: false, busy: true, reason: BUSY } }
+  behind(session, RunRequest { session_id, prompt, messages, model, cwd, agent, iii_context }) with { wait: false }
+  return { session_id: session, started: true }
+}
+fn behind(session: String, request: RunRequest) {
+  turn_in(session, request) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      log.error("opencode::start background run failed", { session_id: session, error: e.message })
+      mark_error(session)
+    }
+  }
+}
+
+/// Stop a live OpenCode run for a session.
+export fn stop_session as "stop"(
+  /// iii session id returned by opencode::run / opencode::start
+  session_id: String,
+  ..
+): { session_id: String, stopped: Bool, reason: String? } {
+  const stopped = stop_run(session_id)
+  return { session_id, stopped, reason: if stopped { None } else { Some("no live run") } }
+}
+
+/// Check the status of an OpenCode session.
+export fn status(
+  /// iii session id returned by opencode::run / opencode::start
+  session_id: String,
+  ..
+): { session_id: String, live: Bool, record: SessionRecord?? } throws RunTrouble = { session_id, live: is_live(session_id), record: Some(load_session(session_id)) }
+
+/// List every OpenCode session this worker has run.
+export fn list_sessions as "sessions::list"(): { sessions: SessionRecord[] } throws RunTrouble {
+  const all = list_records() ?> { Ok(all) => all, Err(e) => throw RunFailed { why: e.message } }
+  return { sessions: all.map(v => v.read<SessionRecord>()).compact() }
+}
+
+test "the command line" {
+  const d = Defaults { model: Some("p/d"), cwd: Some("/w"), agent: Some("") }
+  expect args_of({}, d, "-p", None) == ["run", "--format", "json", "--model", "p/d", "--dir", "/w", "-p"]
+  expect args_of({ model: Some(""), agent: Some("build"), cwd: Some("/x") }, d, "hi", Some("ses_1")) == ["run", "--format", "json", "--session", "ses_1", "--agent", "build", "--dir", "/x", "hi"]
+}
+test "a turn without a prompt fails, also when the session is busy" {
+  const _run = reserve("s")
+  expect turn_in("s", {}) throws RunFailed
+  expect turn_in("s", { prompt: Some("x") }) == RunAnswer { session_id: "s", busy: true, reason: BUSY }
+}
+test "what OpenCode writes becomes the turn" {
+  Live.set("s", "r")
+  test_piece(0, Some("stdout"), "null\nno json\n{\"type\":\"text\",\"sessionID\":\"ses_1\",\"part\":{\"text\":\"hi\"}}\n")
+  test_piece(1, None, "")
+  let reader = test_reader()
+  let t = new_turn("m", None)
+  follow(mut reader, "s", mut t)
+  // It ends with 3, which is a failure, and what it said stays.
+  expect t.result == "hi" && t.is_error && t.stop_reason == "error" && t.opencode_session_id == Some("ses_1")
+  expect ending_said("", Ending { exit_code: Some(3), signal: None, lost: false }) == "opencode exited 3" && ending_said("no login", Ending { exit_code: None, signal: Some(15), lost: false }) == "no login"
+}

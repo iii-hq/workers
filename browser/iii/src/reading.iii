@@ -1,0 +1,356 @@
+// What a page shows: as an outline, as a table of controls, as a tree of tags, as a picture, and what it wrote and asked for.
+
+// ── the outline
+
+/// Structure without a name says nothing.
+const QUIET_ROLES = ["none", "generic", "InlineTextBox", "LineBreak", "StaticText", "paragraph"]
+type Line = { text: String, node: Int? }
+type Outline = { lines: Line[], truncated: Bool }
+
+/// The lines of an accessibility tree, without refs: names of refs change with every snapshot, and lines are compared.
+fn outline_of(nodes: Json[], most: Int): Outline {
+  let by_id: Map<String, Json> = map()
+  for n in nodes { by_id.set(words(n, "nodeId"), n) }
+  let lines: Line[] = []
+  let stack = nodes.take(1).map(n => ({ id: words(n, "nodeId"), depth: 0 }))
+  while stack.len() > 0 {
+    const top = stack.pop() ?> { Some(t) => t, None => break }
+    const n = by_id.get(top.id) ?> { Some(n) => n, None => continue }
+    if lines.len() >= most { return { lines, truncated: true } }
+    const role = ax_value(n, "role")
+    const name = ax_value(n, "name")
+    const quiet = n.get("ignored") == Some(true) || name == "" && QUIET_ROLES.contains(role)
+    const depth = if quiet { top.depth } else { top.depth + 1 }
+    for c in list_in(n, "childIds").reverse() { stack.push({ id: c.string().or(""), depth }) }
+    if !quiet { lines.push({ text: "${"  ".repeat(top.depth)}${line_of(role, name, ax_value(n, "value"))}", node: n.get("backendDOMNodeId").then(b => b.int()) }) }
+  }
+  return { lines, truncated: false }
+}
+fn ax_value(n: Json, name: String): String = n.get(name).then(v => v.get("value")).map(v => v.string().or(v.text())).or("")
+fn line_of(role: String, name: String, value: String): String {
+  const named = if name == "" { "" } else { " \"${shortened(name, 120)}\"" }
+  const valued = if value == "" || value == name { "" } else { " = ${shortened(value, 120)}" }
+  return "- ${role}${named}${valued}"
+}
+/// The same lines with refs, which count on from the last snapshot of the tab.
+fn with_refs(id: String, lines: Line[]): String[] {
+  let refs = add_refs(id, lines.flat_map(l => l.node ?> { Some(n) => [n], None => [] })).reverse()
+  let out: String[] = []
+  for l in lines { out.push(if l.node == None { l.text } else { "${l.text} [ref=${refs.pop().or("")}]" }) }
+  return out
+}
+/// Changes since the previous snapshot. Lines are compared without their `[ref=eN]` suffix (ref names are unique per snapshot); `added` lines carry current refs and are directly actionable.
+type SnapshotDiff = { added: String[], removed: String[], unchanged: Int }
+/// What is new since the last snapshot, and what is gone. A line that was there twice and is there once is gone once.
+fn compared(before: String[], now: String[], shown: String[]): SnapshotDiff {
+  let left: Map<String, Int> = map()
+  for l in before { left.set(l, left.get(l).or(0) + 1) }
+  let added: String[] = []
+  let unchanged = 0
+  for l in now.indexed() {
+    const n = left.get(l.value).or(0)
+    if n > 0 { left.set(l.value, n - 1); unchanged += 1 } else { added.push(shown.get(l.index).or("")) }
+  }
+  let removed: String[] = []
+  for l in before {
+    const n = left.get(l).or(0)
+    if n > 0 { left.set(l, n - 1); removed.push(l) }
+  }
+  return { added, removed, unchanged }
+}
+
+/// Read the page as an accessibility-tree outline. Lines carry [ref=eN] handles that browser::act accepts; refs stay valid until the next navigation. Prefer this over browser::screenshot; it is cheaper and machine-readable.
+export fn snapshot(
+  session_id: String,
+  /// Return only what changed since the previous snapshot; a full outline when there is no baseline (first snapshot or after a navigation).
+  diff: Bool?,
+): {
+  url: String,
+  title: String?,
+  /// Indented outline; lines carry `[ref=eN]` handles for `browser::act`. Empty when `diff` is populated.
+  tree: String,
+  /// True when the tree hit `max_snapshot_nodes` and was cut short. Also the signal that a `diff` may be incomplete: the diff is computed over emitted nodes only, so when either snapshot was truncated a node that was emitted before and capped out now can show up in `removed` even though it still exists (and vice versa for `added`).
+  truncated: Bool,
+  /// Document generation the refs belong to; navigation advances it and kills every ref from earlier generations.
+  generation: Int,
+  /// Present when the caller asked for `diff: true` and a baseline existed. Covers only the emitted nodes of both snapshots; check `truncated` before trusting it as a complete change set.
+  diff: SnapshotDiff?,
+} throws BrowserError {
+  const p = awake(session_id)
+  const _on = cdp_try(p.to, "Accessibility.enable")
+  const tree = cdp(p.to, "Accessibility.getFullAXTree") ?> { Ok(a) => a, Err(e) => throw failed("accessibility tree failed: ${e.message}") }
+  const o = outline_of(list_in(tree, "nodes"), int(config.max_snapshot_nodes))
+  const shown = with_refs(session_id, o.lines)
+  const plain = o.lines.map(l => l.text)
+  const last = Pages.get(session_id).then(q => q.outline)
+  change_page(session_id, q => { ..q, outline: Some(plain) })
+  const changes = last.filter(_ => diff == Some(true)).map(b => compared(b, plain, shown))
+  const cut = if o.truncated { "… [snapshot truncated: raise max_snapshot_nodes or snapshot a subtree]\n" } else { "" }
+  const url = url_of(p)
+  return {
+    url, title: title_of(p), tree: if changes == None { shown.map(l => "${l}\n").join("") + cut } else { "" }, truncated: o.truncated,
+    generation: Pages.get(session_id).or(p).generation, diff: changes,
+  }
+}
+
+// ── the controls
+
+/// One control. `operations` says what `browser::act` can do with it.
+type Element = {
+  /// `n` ref `browser::act` accepts; valid while the element stays in this document.
+  ref: String,
+  role: String,
+  /// Accessible name (aria-labelledby, aria-label, label, text, title, or placeholder).
+  label: String,
+  /// Current value of a field or dropdown; a set password reads `(set)`.
+  value: String?,
+  checked: String?,
+  selected: String?,
+  expanded: String?,
+  /// `click`, `type` and/or `select`.
+  operations: String[],
+  /// `<input>` type when not `text` (`email`, `password`, `tel`, …).
+  input_type: String?,
+  /// The field's `name` (or `id`).
+  name: String?,
+  /// The field's `autocomplete` hint (`username`, `current-password`, …).
+  autocomplete: String?,
+  /// Enabled `<select>` option labels (first 50), for `act` `select`.
+  options: String[]?,
+  /// Options beyond the listed 50; `select` still accepts them by label.
+  more_options: Int?,
+}
+type Controls = {
+  url: String,
+  title: String,
+  /// The page is still loading: the document, a region marked `aria-busy`, or (in `browser::run`) requests an action started that had not finished when the run stopped waiting.
+  busy: Bool,
+  /// Visible text in the viewport, up to 6000 characters.
+  text: String,
+  can_scroll_up: Bool,
+  can_scroll_down: Bool,
+  /// Visible, enabled controls inside the viewport, in document order.
+  elements: Element[],
+  /// Controls past the 250-element cap, not listed.
+  omitted: Int,
+  /// Document generation; navigation advances it and every `n` ref dies.
+  generation: Int,
+}
+/// The page's visible, enabled controls in the viewport as an indexed table (ref, role, label, current value, checked/expanded state, what browser::act can do with each, and <select> options), plus the visible text, from one read. Cheaper and flatter than browser::snapshot: use it to drive forms and read what an action changed. Refs (`n4`) stay valid while the element stays in the document.
+export fn elements(session_id: String): Controls throws BrowserError = controls_of(awake(session_id))
+fn controls_of(p: Page): Controls throws BrowserError {
+  const first = Tabs.get(p.id).map(t => t.next_element).or(1)
+  const v = page_says(p, "(${embed("js/elements.js").trim()})(${first})", "elements")
+  const next = v.get("next").then(n => n.int()).or(0)
+  change_tab(p.id, t => { ..t, next_element: max(t.next_element, next) })
+  if v == null { throw failed("the page has no document body yet; retry once it has loaded") }
+  const usual: Json = { busy: false, generation: Pages.get(p.id).or(p).generation }
+  return v.over(usual).read<Controls>() ?> { Some(c) => c, None => throw failed("elements returned an unexpected shape: ${v.misread<Controls>().or("")}") }
+}
+
+// ── the tree of tags
+
+const MOST_NODES = 500
+/// One DOM node in the outline. `ref` resolves in `browser::act`, `browser::styles::read`, and `browser::styles::write`.
+type DomNode = {
+  ref: String,
+  /// Lowercase tag (`div`, `button`) or node name (`#text`).
+  tag: String,
+  id: String?,
+  classes: String?,
+  /// Trimmed text content for text nodes.
+  text: String?,
+  /// Total children in the document, which may exceed `children` returned at this depth.
+  child_count: Int,
+  children: DomNode[]?,
+}
+/// Read the DOM as a tree of tags with id/class and refs. Structure-oriented complement to browser::snapshot; read deep subtrees by passing a ref.
+export fn read_dom as "dom::read"(
+  session_id: String,
+  /// Subtree root from an earlier ref (`e3`/`p1`) or dom node. Omit for the document root.
+  ref: String?,
+  /// Levels of children to include (default 3).
+  depth: Count?,
+): {
+  root: DomNode,
+  /// True when the node cap cut the tree short; read a subtree via `ref`.
+  truncated: Bool,
+} throws BrowserError {
+  const p = awake(session_id)
+  const levels = held(int(depth.or(3)), 1, 20)
+  const node = ref ?> {
+    Some(r) => described_node(p, { backendNodeId: backend_node(p, r), depth: levels, pierce: true })
+    None => cdp(p.to, "DOM.getDocument", { depth: levels, pierce: true }) ?> { Ok(a) => a.get("root").or({}), Err(e) => throw failed("document read failed: ${e.message}") }
+  }
+  let left = MOST_NODES
+  const root = dom_node(session_id, node, mut left) ?> { Some(n) => n, None => throw failed("document root is empty") }
+  return { root, truncated: left == 0 }
+}
+fn described_node(p: Page, which: Json): Json throws BrowserError = cdp(p.to, "DOM.describeNode", which) ?> {
+  Ok(a) => a.get("node").or({})
+  Err(e) => throw failed("describe node failed: ${e.message}")
+}
+/// None for an empty text, and when enough nodes are out.
+fn dom_node(id: String, node: Json, mut left: Int): DomNode? throws Never {
+  const is_text = node.get("nodeType") == Some(3)
+  const text = words(node, "nodeValue").trim()
+  if left == 0 || is_text && text == "" { return None }
+  left -= 1
+  const named = id_and_classes(node, 200)
+  const ref = node_name(id, node.get("backendNodeId").then(n => n.int()).or(0))
+  let children: DomNode[] = []
+  for c in list_in(node, "children") { dom_node(id, c, mut left) ?> { Some(n) => { children.push(n) }, None => {} } }
+  return Some({
+    ref, tag: words(node, "nodeName").lower(), id: named.id, classes: named.classes, text: if is_text { Some(shortened(text, 120)) } else { None },
+    child_count: max(node.get("childNodeCount").then(n => n.int()).or(0), 0), children: if children.is_empty() { None } else { Some(children) },
+  })
+}
+/// The attributes of a node come as one list: a name, its value, the next name.
+fn attributes_of(node: Json): { name: String, value: String }[] {
+  const all = list_in(node, "attributes").map(a => a.string().or(""))
+  return (0..all.len() / 2).map(i => ({ name: all.get(2 * i).or(""), value: all.get(2 * i + 1).or("") }))
+}
+fn id_and_classes(node: Json, most: Int): { id: String?, classes: String? } {
+  const all = attributes_of(node)
+  return { id: all.find(a => a.name == "id").map(a => a.value), classes: all.find(a => a.name == "class").map(a => shortened(a.value, most)) }
+}
+
+// ── what it wrote, and what it asked for
+
+/// Read the session's captured console: console.* calls, uncaught exceptions, and browser-level log entries. Filter with pattern/level and page with since_seq instead of dumping everything.
+export fn read_console as "console::read"(
+  session_id: String,
+  /// Regex applied to entry text. Use it: dumping an unfiltered console wastes the caller's context.
+  pattern: String?,
+  /// Only entries at this level: `log`, `info`, `warning`, `error`, `debug`, `exception`. `error` also matches `exception`.
+  level: String?,
+  /// Only entries with `seq` greater than this; resume from the cursor returned as `last_seq`.
+  since_seq: Count?,
+  /// Maximum entries returned, newest kept (default 100).
+  limit: Count?,
+): {
+  entries: ConsoleEntry[],
+  /// Cursor for the next `since_seq`.
+  last_seq: Int,
+  /// Entries evicted from the ring buffer since session start.
+  dropped: Int,
+} throws BrowserError {
+  const since = int(since_seq.or(0))
+  // What a page wrote went with it, and a sleeping tab sleeps on.
+  if page_if_awake(session_id) == None { return { entries: [], last_seq: since, dropped: 0 } }
+  touch(session_id)
+  const wanted = pattern_of(pattern)
+  const k = Consoles.get(session_id) ?> { Some(k) => k, None => return { entries: [], last_seq: since, dropped: 0 } }
+  const all = k.entries.filter(e => e.seq > since && is_level(level, e.level) && is_wanted(wanted, e.text))
+  const entries = all.skip(max(all.len() - int(limit.or(100)), 0))
+  return { entries, last_seq: entries.last().map(e => e.seq).or(since), dropped: k.dropped }
+}
+fn is_level(asked: String?, level: String): Bool = asked == None || asked == Some(level) || asked == Some("error") && level == "exception"
+fn pattern_of(text: String?): Pattern? throws BrowserError = text ?> {
+  Some(t) => t.pattern() ?> { Some(p) => Some(p), None => throw failed("invalid pattern: ${t}") }
+  None => None
+}
+fn is_wanted(p: Pattern?, text: String): Bool = p.map(p => p.fits(text)).or(true)
+
+/// Read the session's captured network requests (method, URL, status, failures). failed_only=true is the fast path for 'what broke'.
+export fn read_network as "network::read"(
+  session_id: String,
+  /// Regex applied to the request URL.
+  pattern: String?,
+  /// Only failed requests (network error or status >= 400).
+  failed_only: Bool?,
+  /// Only entries with `seq` greater than this.
+  since_seq: Count?,
+  /// Maximum entries returned, newest kept (default 100).
+  limit: Count?,
+): {
+  entries: NetworkEntry[],
+  /// Cursor for the next `since_seq`.
+  last_seq: Int,
+  /// Entries evicted from the ring buffer since session start.
+  dropped: Int,
+} throws BrowserError {
+  const since = int(since_seq.or(0))
+  if page_if_awake(session_id) == None { return { entries: [], last_seq: since, dropped: 0 } }
+  touch(session_id)
+  const wanted = pattern_of(pattern)
+  const k = Networks.get(session_id) ?> { Some(k) => k, None => return { entries: [], last_seq: since, dropped: 0 } }
+  const all = k.entries.filter(e => e.seq > since && (failed_only != Some(true) || e.failed) && is_wanted(wanted, e.url))
+  const entries = all.skip(max(all.len() - int(limit.or(100)), 0))
+  return { entries, last_seq: entries.last().map(e => e.seq).or(since), dropped: k.dropped }
+}
+
+// ── the picture
+
+/// One block of a viewable response: an image block plus a text line.
+type ContentBlock = { type: String, mime: String?, data: String?, text: String? }
+type ScreenshotDetails = { session_id: String, url: String, width: Int, height: Int }
+/// Screenshot the session's current page as a JPEG (or a lossless PNG with format=png). Use browser::snapshot for machine-readable structure; screenshot when layout or rendering matters.
+export fn screenshot(
+  session_id: String,
+  /// Capture the full scrollable page instead of the viewport.
+  full_page: Bool?,
+  /// `jpeg` (default, compressed with the configured quality) or `png` (lossless; what pixel comparisons need).
+  format: String?,
+): { content: ContentBlock[], details: ScreenshotDetails } throws BrowserError metadata { display: true } {
+  const p = awake(session_id)
+  // Lightpanda paints nothing, and has only its picture of text, a PNG.
+  const png = ["png", "PNG"].contains(format.or("").trim()) || p.engine == Lightpanda
+  const data = picture_of(p, full_page.or(false), png) ?> { Ok(d) => d, Err(e) => throw failed("screenshot failed: ${e.message}") }
+  const url = url_of(p)
+  const size = data.from_base64().map(b => b.len()).or(0)
+  const q = Pages.get(session_id).or(p)
+  return {
+    content: [
+      { type: "image", mime: Some(if png { "image/png" } else { "image/jpeg" }), data: Some(data) },
+      { type: "text", text: Some("Screenshot of ${url} (${size} bytes)") },
+    ],
+    details: { session_id, url, width: q.width, height: q.height },
+  }
+}
+/// What changes the size of a page goes one after another: this, a resize, and a frame that this worker takes.
+fn emulation_turn(id: String): Turn = turn("emulation ${id}")
+fn picture_of(p: Page, whole: Bool, png: Bool): String throws CdpError {
+  using t = emulation_turn(p.id) then t.give()
+  const kind: Json = if png { { format: "png" } } else { { format: "jpeg", quality: int(config.screenshot_quality) } }
+  const _front = cdp(p.to, "Page.bringToFront")
+  if !whole { return words(cdp(p.to, "Page.captureScreenshot", kind), "data") }
+  if p.engine == Obscura { return words(cdp(p.to, "Page.captureScreenshot", clip_of(document_size(p), kind, true)), "data") }
+  const shot = whole_picture(p, kind) ?> { Ok(data) => { data, why: "" }, Err(e) => { data: "", why: e.message } }
+  const _back = cdp_try(p.to, "Emulation.clearDeviceMetricsOverride")
+  // That takes away the size of the tab as well.
+  if p.engine == Chromium { const _own = cdp_try(p.to, "Emulation.setDeviceMetricsOverride", device_metrics(Pages.get(p.id).or(p))) }
+  if shot.why != "" { throw Threw { why: shot.why } }
+  return shot.data
+}
+/// Makes the page as large as what is in it. Who calls this gives it its size back.
+fn whole_picture(p: Page, kind: Json): String throws CdpError {
+  const size = cdp(p.to, "Page.getLayoutMetrics").get("cssContentSize").or({})
+  const full: Json = { width: int(number(size, "width")), height: int(number(size, "height")) }
+  const _big = cdp(p.to, "Emulation.setDeviceMetricsOverride", plus(full, { deviceScaleFactor: 1, mobile: false }))
+  return words(cdp(p.to, "Page.captureScreenshot", clip_of(full, kind, false)), "data")
+}
+fn clip_of(size: Json, kind: Json, beyond: Bool): Json {
+  const clip = plus(size, { x: 0, y: 0, scale: 1 })
+  return if beyond { plus(kind, { clip, captureBeyondViewport: true }) } else { plus(kind, { clip }) }
+}
+/// Obscura says its sizes in another way than Chromium, so the document is asked.
+fn document_size(p: Page): Json throws CdpError {
+  const a = ask_page(p.to, "({ width: Math.max(document.documentElement.scrollWidth, 1), height: Math.max(document.documentElement.scrollHeight, 1) })")
+  return a.or({ width: 1, height: 1 })
+}
+
+fn ax(id: String, role: String, name: String, children: String[]): Json = { nodeId: id, role: { value: role }, name: { value: name }, childIds: children, backendDOMNodeId: 7 }
+test "an outline leaves out what has no name, and keeps the place of its children" {
+  const o = outline_of([ax("1", "RootWebArea", "Home", ["2"]), ax("2", "generic", "", ["3", "4"]), ax("3", "button", "Save", []), ax("4", "link", "More", [])], 10)
+  expect o.lines.map(l => l.text) == ["- RootWebArea \"Home\"", "  - button \"Save\"", "  - link \"More\""]
+  expect outline_of([ax("1", "a", "x", ["2"]), ax("2", "b", "y", [])], 1).truncated
+}
+test "a comparison counts lines that are there twice" {
+  const d = compared(["a", "b", "b"], ["b", "c"], ["b [ref=e1]", "c [ref=e2]"])
+  expect d == { added: ["c [ref=e2]"], removed: ["a", "b"], unchanged: 1 }
+}
+test "a level of error takes exceptions too" {
+  expect is_level(Some("error"), "exception")
+  expect !is_level(Some("warning"), "error")
+}

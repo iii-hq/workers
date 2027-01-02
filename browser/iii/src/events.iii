@@ -1,0 +1,110 @@
+// What this worker tells. Nobody waits for who observes it.
+
+/// A browser tab opened and is ready. Returns the SessionStartedEvent it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_session_started as "on-session-started"(
+  session_id: String,
+  url: String,
+  headless: Bool,
+  /// False when the opener asked for no live preview (`preview: false` on `sessions::start`); consoles then show no thumbnail for it.
+  preview: Bool,
+  timestamp: Int,
+)
+
+/// A browser tab closed for good (stopped, idle, expired, or crashed). Returns the SessionStoppedEvent it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_session_stopped as "on-session-stopped"(
+  session_id: String,
+  /// One of `stopped`, `idle`, `expired`, `crashed`.
+  reason: String,
+  timestamp: Int,
+)
+
+/// A browser tab woke up (page open again), went to sleep (page closed, tab kept), or its page's title changed. Returns the SessionUpdatedEvent it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_session_updated as "on-session-updated"(session_id: String, active: Bool, url: String, title: String, timestamp: Int)
+
+/// A tab's page committed a navigation. Returns the NavigatedEvent it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_navigated as "on-navigated"(session_id: String, url: String, timestamp: Int)
+
+/// A console/log/exception entry was captured on a tab's page (high volume). Returns the ConsoleEventPayload it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_console_event as "on-console-event"(session_id: String, entry: ConsoleEntry)
+
+/// A network request was captured (completed or failed) on a tab's page. Returns the NetworkEventPayload it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_network_event as "on-network-event"(session_id: String, entry: NetworkEntry)
+
+/// The human picked an element in inspect mode. Returns the PickedEvent it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_picked as "on-picked"(session_id: String, element: PickedElement, timestamp: Int)
+
+/// A tab is paused waiting for a human to complete a step (CAPTCHA, 2FA, payment). Returns the HandoffRequestedEvent it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_handoff_requested as "on-handoff-requested"(
+  session_id: String,
+  handoff_id: String,
+  /// What the human must do before the paused call continues.
+  instructions: String,
+  /// The words on the button that confirms.
+  confirm_label: String,
+  timestamp: Int,
+)
+
+/// A paused handoff finished (confirmed in page, by call, timed out, or cancelled). Returns the HandoffResolvedEvent it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_handoff_resolved as "on-handoff-resolved"(session_id: String, handoff_id: String, via: String, timestamp: Int)
+
+/// A download started, progressed, or finished in a tab. Returns the DownloadChangedEvent it is called with. No args; filter on input.session_id. Private: only the browser worker calls it.
+export event on_download_changed as "on-download-changed"(session_id: String, timestamp: Int)
+
+/// Internal: a live screencast frame of a watched tab (console viewport plumbing, high volume). Returns the FrameEventPayload it is called with. Args { session_id? }: an observer with a session_id receives that tab's frames only; observe with max_in_flight: 1 so a slow viewer skips frames. Private: only the browser worker calls it.
+export event on_frame_event as "on-frame-event"(
+  session_id: String,
+  /// Base64 JPEG.
+  frame: String,
+  /// Page-viewport size the frame maps to (input coordinate space).
+  width: Int,
+  height: Int,
+  /// Monotonic per-tab cursor; a viewer ignores frames older than the last one it painted.
+  frame_seq: Int,
+  timestamp: Int,
+) for (
+  /// Only this tab's frames. Without it, the observer receives every watched tab's frames.
+  session_id: String?,
+) if asked.session_id.or(session_id) == session_id
+
+/// One captured console/log/exception entry.
+type ConsoleEntry = {
+  /// Monotonic per-session cursor; pass back as `since_seq`.
+  seq: Int,
+  timestamp: Int,
+  /// `log`, `info`, `warning`, `error`, `debug`, or `exception`.
+  level: String,
+  text: String,
+  /// `url:line` of the emitting frame, when known.
+  source: String?,
+}
+/// One captured network request.
+type NetworkEntry = {
+  /// Monotonic per-session cursor; pass back as `since_seq`.
+  seq: Int,
+  timestamp: Int,
+  method: String,
+  url: String,
+  status: Int?,
+  mime_type: String?,
+  failed: Bool,
+  error: String?,
+}
+type Bounds = { x: Float, y: Float, width: Float, height: Float }
+type PickedElement = {
+  /// Stable ref usable with `browser::act` / `browser::evaluate` until the next navigation.
+  ref: String,
+  /// Lowercase tag name (`button`, `input`, …).
+  tag: String,
+  /// Flattened `name="value"` attribute pairs.
+  attributes: Map<String, String>,
+  /// Outer HTML, truncated.
+  outer_html: String,
+  /// Trimmed innerText, truncated.
+  text: String,
+  /// Viewport-space bounding box.
+  bounds: Bounds,
+  /// Page URL at pick time.
+  url: String,
+  /// Most recent console errors at pick time (newest last).
+  console_recent: String[],
+}

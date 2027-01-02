@@ -1,0 +1,106 @@
+// HTTP/1.1 to others: the HTTP worker of this project, iii's sign-up list, the registry of workers and iii Cloud. Each request
+// has a connection of its own, and no redirect is followed: nobody looked at where it leads.
+
+/// Where this worker goes outside. A proxy that the environment names, a registry of one's own and another cloud have to be
+/// among them.
+resource Outside = tcp(env "ADE_HOSTS", "iii.dev:443, *.iii.dev:443, *.workers.iii.dev:443, iii.cloud:443, *.iii.cloud:443")
+/// The HTTP worker, for the test requests of the console.
+resource HttpWorker = tcp(env "ADE_HTTP_WORKER", "127.0.0.1:3111")
+const CONNECT = 10000
+const MOST_HEAD = 262144
+
+type Going = { method: String, url: Web, headers: Header[], body: String? }
+/// `cut`: it was longer than asked for.
+type Came = { status: Int, headers: Header[], body: Bytes, cut: Bool }
+enum FetchError {
+  NoWay { why: String } says "${why}"
+  TooSlow says "operation timed out"
+}
+fn why_not(e: Failure): FetchError = if e.code == "NO_ANSWER" { TooSlow } else { NoWay { why: why_of(e) } }
+
+/// The proxy for it, as the environment says. This machine is never reached through one.
+fn proxy_for(u: Web): Web? {
+  const host = bare(u.host)
+  if is_direct(host) && (host == "localhost" || host.starts_with("127.") || host == "::1") { return None }
+  const direct = first_said(env("NO_PROXY"), env("no_proxy")).or("")
+  if direct.split(",").map(d => d.trim().lower()).any(d => d == "*" || d != "" && (host == d || host.ends_with(".${if d.starts_with(".") { d.after(".") } else { d }}"))) { return None }
+  const own = if u.scheme == "https" { first_said(env("HTTPS_PROXY"), env("https_proxy")) } else { first_said(env("HTTP_PROXY"), env("http_proxy")) }
+  const named = first_said(own, first_said(env("ALL_PROXY"), env("all_proxy")))?
+  return web_of(if named.contains("://") { named } else { "http://${named}" })
+}
+fn first_said(a: String?, b: String?): String? = a.filter(x => x != "") ?> { Some(x) => Some(x), None => b.filter(x => x != "") }
+fn bare(host: String): String = host.replace("[", "").replace("]", "")
+
+/// A connection to a machine outside, which hides what goes over it when the URL says so.
+fn way_to(u: Web, within: Int): Connection throws FetchError {
+  const proxy = proxy_for(u)
+  const first = proxy.or(u)
+  const c = Outside.connect("${first.host}:${first.port}", within) ?> { Ok(c) => c, Err(e) => throw why_not(e) }
+  secured(c, u, proxy, within) ?> { Ok(_) => {}, Err(e) => { c.close(); throw e } }
+  return c
+}
+fn is_secure(u: Web): Bool = u.scheme == "https" || u.scheme == "wss"
+fn secured(c: Connection, u: Web, proxy: Web?, within: Int) throws FetchError {
+  proxy ?> {
+    Some(p) => {
+      if is_secure(p) { hidden(c, p, within)? }
+      const there = "${u.host}:${u.port}"
+      const said_ = heard(c, "CONNECT ${there} HTTP/1.1\r\nhost: ${there}\r\n\r\n", within) ?> { Ok(b) => readable(b), Err(e) => throw why_not(e) }
+      if !said_.matches(r"^HTTP/1\.[01] 2\d\d") { throw NoWay { why: "the proxy says: ${said_.before("\r\n").take(100)}" } }
+    }
+    None => {}
+  }
+  if is_secure(u) { hidden(c, u, within)? }
+}
+fn hidden(c: Connection, u: Web, within: Int) throws FetchError { c.secure(bare(u.host), within) ?> { Ok(_) => {}, Err(e) => throw why_not(e) } }
+
+fn fetch(g: Going, within: Int, most: Int): Came throws FetchError {
+  const until = uptime() + within
+  using c = way_to(g.url, min(within, CONNECT)) then c.close()
+  return fetch_on(c, g, until, most)
+}
+/// Asks on a connection that is there. What is more than `most` of the body is left out.
+fn fetch_on(c: Connection, g: Going, until: Int, most: Int): Came throws FetchError {
+  if g.headers.any(h => !is_header(h)) { throw NoWay { why: "a header holds a character that no header can hold" } }
+  const length = g.body.map(b => "content-length: ${b.len()}\r\n").or(if g.method == "GET" || g.method == "HEAD" { "" } else { "content-length: 0\r\n" })
+  const target = "${g.url.path}${g.url.query.map(q => "?${q}").or("")}"
+  const head = "${g.method} ${target} HTTP/1.1\r\nhost: ${authority(g.url)}\r\nconnection: close\r\n${g.headers.map(h => "${h.name}: ${h.value}\r\n").join("")}${length}\r\n"
+  c.write_text("${head}${g.body.or("")}", within: left_of(until)) ?> { Ok(_) => {}, Err(e) => throw why_not(e) }
+  while true {
+    const raw = c.read_until("\r\n\r\n".bytes(), most: MOST_HEAD, within: left_of(until)) ?> { Ok(b) => readable(b), Err(e) => throw why_not(e) }
+    const lines = raw.split("\r\n")
+    const status = lines[0].find_match(r"^HTTP/1\.[01] (?<status>\d{3})( .*)?$").then(m => m.status.int()) ?> { Some(s) => s, None => throw NoWay { why: "the answer is no HTTP/1.1" } }
+    if status < 200 { continue }
+    const headers = lines.skip(1).filter(l => l.contains(":")).map(l => Header { name: l.before(":").trim().lower(), value: l.after(":").trim() })
+    if g.method == "HEAD" || is_bare(status) { return { status, headers, body: "".bytes(), cut: false } }
+    return read_rest(c, status, headers, until, most)
+  }
+}
+fn left_of(until: Int): Int = max(until - uptime(), 0)
+fn value_in(headers: Header[], name: String): String? = headers.find(h => h.name == name).map(h => h.value)
+/// A body that breaks off is given as far as it came, with `cut`.
+fn read_rest(c: Connection, status: Int, headers: Header[], until: Int, most: Int): Came {
+  const chunked = value_in(headers, "transfer-encoding").or("").lower().contains("chunked")
+  let left = if chunked { 0 } else { value_in(headers, "content-length").then(n => n.int()).or(-1) }
+  let all: Bytes[] = []
+  let size = 0
+  while true {
+    if chunked {
+      const line = c.read_until("\r\n".bytes(), most: 4096, within: left_of(until)) ?> { Ok(b) => readable(b).before(";").trim(), Err(_) => { return { status, headers, body: joined(all), cut: true } } }
+      left = if line.matches("^[0-9a-fA-F]{1,12}$") { line.int_of(16).or(0) } else { 0 }
+    }
+    if left == 0 { return { status, headers, body: joined(all), cut: false } }
+    while left != 0 {
+      const b = c.read(if left < 0 { 65536 } else { min(left, 65536) }, within: left_of(until)) ?> { Ok(b) => b, Err(_) => { return { status, headers, body: joined(all), cut: true } } }
+      if b.len() == 0 { return { status, headers, body: joined(all), cut: left > 0 } }
+      all.push(b.slice(0, min(b.len(), most - size)))
+      size += b.len()
+      if size > most { return { status, headers, body: joined(all), cut: true } }
+      if left > 0 { left -= b.len() }
+    }
+    if !chunked { return { status, headers, body: joined(all), cut: false } }
+    c.read_exact(2, within: left_of(until)) ?> { Ok(_) => {}, Err(_) => { return { status, headers, body: joined(all), cut: true } } }
+  }
+}
+/// Text, with a mark in place of what is none.
+fn text_in(b: Bytes): String = readable(b)

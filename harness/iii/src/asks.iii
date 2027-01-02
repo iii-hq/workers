@@ -1,0 +1,232 @@
+// `harness::ask`: structured questions the agent puts to the user. The model calls it instead of writing a question in
+// markdown; the apps draw the questions as a card of options, and the pick arrives as the user's next message.
+
+const MOST_QUESTIONS = 4
+const LEAST_OPTIONS = 2
+const MOST_OPTIONS = 4
+/// Of a harness worker's card.
+const MOST_CARD_OPTIONS = 12
+const MOST_LABEL_CHARS = 80
+/// Of one `permission`, `trust`, `terminal` or `held_message` object, as compact JSON.
+const MOST_CARD_BYTES = 16_384
+
+enum AskClass { Security "security", Publish "publish", ExternalCost "external_cost", Data "data", Scope "scope", RunHealth "run_health", Routine "routine" }
+type AskAbout = {
+  /// The card this question concerns.
+  ticket: String?,
+  /// Cards whose work waits on this answer.
+  blocks: String[]?,
+  /// Classify the decision as `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. Defaults to `scope` for other questions.
+  class: AskClass?,
+  /// One paragraph explaining why the answer is needed.
+  why: String?,
+  ..
+}
+type AskOption = {
+  /// The choice as the user sees and sends it, 1-80 characters, unique within its question.
+  label: String,
+  /// Optional one-line explanation shown under the label.
+  description: String?,
+  /// Marks the agent's preferred choice. At most one option per question.
+  recommended: Bool?,
+  ..
+}
+type AskQuestion = {
+  /// Short label such as `Approach`, shown above the question; prefixes the answer line (`Approach: <label>`). No length limit: the card shows a long one with an ellipsis and the whole text on hover.
+  header: String,
+  /// The question, shown as a heading above the options. Lead with one complete question the user can answer without reading anything else: name what is decided (`Build the release notes now?`, `Which runner should builds use?`), never a bare fragment (`Build this?`, `OK?`). Any context after it is shown smaller and folds when long.
+  question: String,
+  /// Let the user pick several options (checkboxes) instead of one.
+  multi_select: Bool?,
+  /// 2-4 discrete choices; do not add an "Other" or "Something else" option, the UI adds a free-text one.
+  options: AskOption[],
+  /// `false` when the question takes only its options: the card shows no free-text row and an answer with `other` is refused. Only a harness worker's card (`harness::ask::open`) may say so; it may also give a question no options, which makes it a free-text question, or up to 12.
+  free_text: Bool?,
+  ..
+}
+type AskRequest = {
+  /// 1-4 questions shown together on one card; the answer arrives as the user's next message, one line per question.
+  questions: AskQuestion[],
+  /// What this decision concerns and what it blocks.
+  about: AskAbout?,
+  /// Minutes until the expiry action runs. Omitted asks wait forever.
+  expires_in_min: Whole?,
+  /// What to do at expiry: `"block"` or `{ "answer": "<label>" }`. Defaults to leaving the question open and telling the agent that it must not decide for the user.
+  on_expiry: Json?,
+  ..
+}
+/// The v2 objects of a harness worker's card: what a permission request wants to do, a folder-trust request, a dialog the
+/// agent waits on in its terminal, or a message another session sent that waits for the person's review. At most one per
+/// card, carried as given. Only `harness::ask::open` takes them, so a model's ask cannot pose as one.
+type CardObjects = { permission: Json?, trust: Json?, terminal: Json?, held_message: Json? }
+
+fn takes_free_text(q: AskQuestion): Bool = q.free_text.or(true)
+fn takes_several(q: AskQuestion): Bool = q.multi_select.or(false)
+fn class_of(a: AskAbout): AskClass = a.class.or(Scope)
+/// The label an expiry answers with. None: it blocks.
+fn expiry_answer(on_expiry: Json?): String? = on_expiry.then(e => e.text_at("answer"))
+/// The forms in which these are stored: what says nothing is left out, and what always stands there does.
+fn stored_question(q: AskQuestion): AskQuestion = {
+  ..q,
+  multi_select: Some(takes_several(q)),
+  free_text: if takes_free_text(q) { None } else { Some(false) },
+  options: q.options.map(o => AskOption { ..o, recommended: flag(is_set(o.recommended)) }),
+}
+fn stored_about(a: AskAbout?): AskAbout {
+  const about = a.or({ class: None })
+  return { ..about, class: Some(class_of(about)), blocks: some_of(about.blocks.or([])) }
+}
+fn stored_expiry(on_expiry: Json?): Json = expiry_answer(on_expiry) ?> { Some(answer) => { answer }, None => "block" }
+
+fn named_objects(c: CardObjects): { name: String, object: Json }[] = [
+  c.permission.map(o => { name: "permission", object: o }),
+  c.trust.map(o => { name: "trust", object: o }),
+  c.terminal.map(o => { name: "terminal", object: o }),
+  c.held_message.map(o => { name: "held_message", object: o }),
+].compact()
+fn card_misfit(c: CardObjects): String? {
+  const present = named_objects(c)
+  if present.len() > 1 {
+    return Some("a card carries at most one of permission, trust, terminal and held_message (got ${present.map(p => p.name).join(", ")})")
+  }
+  const large = present.find(p => p.object.bytes() > MOST_CARD_BYTES)?
+  return Some("${large.name} must be at most ${MOST_CARD_BYTES} bytes as JSON (got ${large.object.bytes()})")
+}
+
+/// Why a request is beyond the limits of `harness::ask`: it names the limit and the question, so the model can fix its
+/// arguments and call again. `by_worker`: a worker's card may hold what a model's may not.
+fn ask_misfit(r: AskRequest, by_worker: Bool): String? {
+  const count = r.questions.len()
+  if count < 1 || count > MOST_QUESTIONS { return Some("questions must have 1-${MOST_QUESTIONS} entries (got ${count})") }
+  const about = r.about.or({ class: None })
+  const blocks = about.blocks.or([]).indexed().map(b => line_misfit("about.blocks[${b.index}]", b.value))
+  const found = r.questions.indexed().map(q => question_misfit("questions[${q.index}]", q.value, by_worker))
+    .concat([about.ticket.then(t => line_misfit("about.ticket", t))]).concat(blocks)
+    .concat([about.why.then(w => line_misfit("about.why", w)), deadline_misfit(r.expires_in_min), expiry_misfit(r)])
+  return found.compact().first()
+}
+fn deadline_misfit(minutes: Int?): String? {
+  const m = minutes?
+  if m == 0 { return Some("expires_in_min must be greater than 0") }
+  return if m > MOST_MINUTES { Some("expires_in_min is too large to represent as a deadline") } else { None }
+}
+/// What still fits into a time of 64 bits, with the time now before it.
+const MOST_MINUTES = 153_000_000_000_000
+fn expiry_misfit(r: AskRequest): String? {
+  const given = there(r.on_expiry)?
+  if given == "block" { return None }
+  const answer = expiry_answer(r.on_expiry) ?> { Some(a) => a, None => return Some("on_expiry must be \"block\" or { \"answer\": \"<label>\" }") }
+  if r.questions.len() != 1 { return Some("on_expiry.answer requires exactly one question") }
+  const q = r.questions[0]
+  if takes_several(q) { return Some("on_expiry.answer requires a single-select question") }
+  if ![RunHealth, Routine].contains(class_of(r.about.or({ class: None }))) { return Some("on_expiry.answer is only allowed for run_health or routine questions") }
+  return if q.options.any(o => o.label == answer) { None } else { Some("on_expiry.answer must match an option label exactly") }
+}
+fn question_misfit(at: String, q: AskQuestion, by_worker: Bool): String? {
+  const count = q.options.len()
+  const text = line_misfit("${at}.header", q.header) ?> { Some(why) => Some(why), None => empty_misfit("${at}.question", q.question) }
+  if text != None { return text }
+  if by_worker {
+    if count == 0 && !takes_free_text(q) { return Some("${at} needs options or free text") }
+    if count != 0 && (count < LEAST_OPTIONS || count > MOST_CARD_OPTIONS) {
+      return Some("${at}.options must have ${LEAST_OPTIONS}-${MOST_CARD_OPTIONS} entries, or none for a free-text question (got ${count})")
+    }
+  } else {
+    if count < LEAST_OPTIONS || count > MOST_OPTIONS { return Some("${at}.options must have ${LEAST_OPTIONS}-${MOST_OPTIONS} entries (got ${count})") }
+    if !takes_free_text(q) { return Some("${at}.free_text is only for a harness worker's card") }
+  }
+  if q.options.count(o => is_set(o.recommended)) > 1 { return Some("${at}.options may mark at most one option as recommended") }
+  const labels = q.options.map(o => o.label.trim())
+  return q.options.indexed().map(o => label_misfit(at, labels, o.index, o.value.label)).compact().first()
+}
+fn label_misfit(at: String, labels: String[], index: Int, written: String): String? {
+  const field = "${at}.options[${index}].label"
+  const chars = written.char_count()
+  if written.trim() == "" { return empty_misfit(field, written) }
+  if chars > MOST_LABEL_CHARS { return Some("${field} must be at most ${MOST_LABEL_CHARS} characters (got ${chars})") }
+  const line = line_misfit(field, written)
+  if line != None { return line }
+  const first = labels.index_of(labels[index]).or(index)
+  return if first == index { None } else { Some("${field} ${quoted(labels[index])} duplicates ${at}.options[${first}].label; labels must be unique within a question") }
+}
+fn empty_misfit(field: String, value: String): String? = if value.trim() == "" { Some("${field} must not be empty") } else { None }
+/// The card answers one line per question (`Header: Label`): a line break would split one answer across several.
+fn line_misfit(field: String, value: String): String? {
+  if value.trim() == "" { return empty_misfit(field, value) }
+  return if value.matches(r"[\r\n]") { Some("${field} must not contain line breaks") } else { None }
+}
+
+// ── an ask inside a turn
+
+const NO_HUMAN = "harness::ask needs a human to answer and none is attached to this turn (sub-agent or structured-output turn); report blocked with your question instead"
+const ONE_PER_STEP = "only one harness::ask per step; put all your questions (up to 4) in one call"
+/// What the model reads after a successful ask.
+const AWAITING = "The questions are now shown to the user as a card of options. Their answer arrives as their next message, one `Header: answer` line per question. A question the user skipped reads `Header: (skipped)`: decide that one yourself. The user may also dismiss the whole card; a notice naming its questions then arrives instead of answers, and you go on with your best judgement on those. Do not repeat the questions in text. Keep working if you can; withdraw the question if it no longer needs an answer."
+
+enum AskDecision { Show { request: AskRequest }, Refuse { why: String } }
+/// Decides an ask of a turn. In this order: someone to answer, one ask per step, the shape, then the limits.
+fn decide_ask(depth: Int, has_output_contract: Bool, already_asked: Bool, arguments: Json): AskDecision {
+  if depth > 0 || has_output_contract { return AskDecision::Refuse { why: NO_HUMAN } }
+  if already_asked { return AskDecision::Refuse { why: ONE_PER_STEP } }
+  const request = arguments.read<AskRequest>() ?> {
+    Some(r) => r
+    None => return AskDecision::Refuse { why: "invalid harness::ask arguments: ${arguments.misread<AskRequest>().or("unreadable")}" }
+  }
+  return ask_misfit(request, false) ?> { Some(why) => AskDecision::Refuse { why }, None => AskDecision::Show { request } }
+}
+
+enum AskStatus {
+  /// The card is shown; the answer arrives as the user's next message.
+  AwaitingAnswer "awaiting_answer"
+}
+/// What an accepted ask records as the `details` of its result: the card the UI draws and the ids it uses to tell an open question from an answered one.
+type AskShown = CardObjects & {
+  status: AskStatus,
+  /// The function-call id of this ask.
+  question_id: String,
+  session_id: String,
+  /// The turn that asked; the question remains open if the session moves on.
+  turn_id: String,
+  /// The questions as shown, in request order.
+  questions: AskQuestion[],
+  about: AskAbout?,
+  expires_in_min: Whole?,
+  on_expiry: Json?,
+}
+fn ask_shown(session_id: String, turn_id: String, question_id: String, r: AskRequest): AskShown {
+  const about = stored_about(r.about)
+  return {
+    status: AwaitingAnswer, question_id, session_id, turn_id,
+    questions: r.questions.map(q => stored_question(q)),
+    about: if about == stored_about(None) { None } else { Some(about) },
+    expires_in_min: r.expires_in_min,
+    on_expiry: expiry_answer(r.on_expiry).map(answer => { answer }),
+  }
+}
+
+/// Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; the UI adds a free-text "Something else" choice, so do not include one. The questions are shown as a clickable card in the chat and stay open while you do other work. The answer arrives as a user message (one `Header: answer` line per question; a skipped question reads `(skipped)`, and a dismissed card sends a notice instead of answers), so do not repeat the questions in text. Set `about.class` to `security` for credentials or permissions, `publish` for a release or deployment, `external_cost` for paid spend, or `data` for data access, migration, or deletion. It defaults to `scope` for other questions. Not available to sub-agents or structured-output turns.
+export fn ask(
+  /// 1-4 questions shown together on one card; the answer arrives as the user's next message, one line per question.
+  questions: AskQuestion[],
+  /// What this decision concerns and what it blocks.
+  about: AskAbout?,
+  /// Minutes until the expiry action runs. Omitted asks wait forever.
+  expires_in_min: Whole?,
+  /// What to do at expiry: `"block"` or `{ "answer": "<label>" }`. Defaults to leaving the question open and telling the agent that it must not decide for the user.
+  on_expiry: Json?,
+  ..
+): AskShown throws HarnessError {
+  // Only the turn loop can show a card and end the turn on it: it answers the call itself.
+  throw InvalidRequest { why: "harness::ask only works inside an agent turn: call it from a model turn, not directly" }
+}
+
+test "the limits of an ask name what is wrong" {
+  const q = (AskQuestion { header: "A", question: "Which?", options: [{ label: "x" }, { label: "y" }] })
+  expect ask_misfit({ questions: [q] }, false) == None
+  expect ask_misfit({ questions: [] }, false) == Some("questions must have 1-4 entries (got 0)")
+  expect ask_misfit({ questions: [{ ..q, options: [{ label: "x" }, { label: " x" }] }] }, false) ==
+    Some("questions[0].options[1].label \"x\" duplicates questions[0].options[0].label; labels must be unique within a question")
+  expect ask_misfit({ questions: [{ ..q, header: "a\nb" }] }, false) == Some("questions[0].header must not contain line breaks")
+  expect ask_misfit({ questions: [q], on_expiry: Some({ answer: "x" }) }, false) == Some("on_expiry.answer is only allowed for run_health or routine questions")
+  expect ask_misfit({ questions: [{ ..q, options: [], free_text: Some(false) }] }, true) == Some("questions[0] needs options or free text")
+}

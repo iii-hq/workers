@@ -1,0 +1,37 @@
+// Whether a page may send telemetry, and as whom. The engine decides, with its own opt-out and its settings. One that is
+// too old to say gets the same look at the environment here, without the settings.
+
+resource Home = folder(env "HOME", "/dev/null")
+const POSTHOG_KEY = "phc_mmRHNXK6hkykVuxVp3JPn7R7sbo3ckSpEZLUKjofCWn6"
+const POSTHOG_HOST = "https://us.i.posthog.com"
+
+fn telemetry(): Json {
+  const answer_ = call("iii-telemetry::settings", {}) with { timeout: 2000, namespace: "default" } ?> { Ok(v) => v, Err(_) => null }
+  return answer_.get("enabled").then(e => e.bool()) ?> {
+    Some(false) => { enabled: false }
+    Some(true) => { enabled: true, distinct_id: answer_.get("distinct_id"), api_key: answer_.get("api_key"), host: answer_.get("host") }
+    None => own_telemetry()
+  }
+}
+fn own_telemetry(): Json {
+  if is_opted_out() { return { enabled: false } }
+  const key = env("POSTHOG_PROJECT_API_KEY") ?> { Some(k) => k, None => env("POSTHOG_API_KEY").or(POSTHOG_KEY) }
+  return { enabled: true, distinct_id: Home.at(".iii/telemetry.yaml").read_text() ?> { Ok(t) => device_in(t), Err(_) => None }, api_key: key, host: env("POSTHOG_HOST").or(POSTHOG_HOST) }
+}
+fn is_opted_out(): Bool {
+  const off = env("III_TELEMETRY_ENABLED").map(v => ["false", "0", "no", "off"].contains(v.trim().lower())).or(false)
+  const ci = [env("CI"), env("GITHUB_ACTIONS"), env("GITLAB_CI"), env("CIRCLECI"), env("JENKINS_URL"), env("TRAVIS"), env("BUILDKITE"), env("TF_BUILD"), env("CODEBUILD_BUILD_ID"), env("BITBUCKET_BUILD_NUMBER"), env("DRONE"), env("TEAMCITY_VERSION")]
+  return off || ci.any(v => v != None) || env("III_TELEMETRY_DEV") == Some("true") || Home.at(".iii/telemetry_dev_optout").exists()
+}
+/// `identity.device_id` of the file that the engine writes: one line, a level deep.
+fn device_in(yaml: String): String? {
+  const m = yaml.find_match(r"(^|\n)identity:[ \t]*(#[^\n]*)?\r?\n(([ \t]+[^\n]*|[ \t]*)\r?\n)*?[ \t]+device_id:[ \t]*(?<id>[^\s#]+)")?
+  const id = m.id.replace_match("^['\"]|['\"]$", x => "")
+  return if id == "" || id == "null" || id == "~" { None } else { Some(id) }
+}
+
+test "the device of this machine" {
+  expect device_in("version: 1\nidentity:\n  salt: x\n  device_id: \"ab-1\"\nstate:\n") == Some("ab-1")
+  expect device_in("identity:\n  salt: x\nother:\n  device_id: no\n") == None
+  expect device_in("device_id: no\n") == None
+}

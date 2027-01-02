@@ -1,0 +1,194 @@
+// A binding that ends without an event tells its owner, who would otherwise wait for ever. Each deadline is a timer of
+// its own. The record goes first and the notice after it: so nobody hears "nothing will come" and gets the event too.
+
+/// How often a deadline is looked at again when the store can not be read, or a delivery still has the record.
+const RECHECKS = 5
+const RECHECK_BASE_MS = 1000
+
+/// The timers that are set, by what they are for, with the number of the last setting.
+resource Timers = memory<Int>() aside
+/// Bindings whose delivery runs here now. It retires them itself.
+resource Deliveries = memory<Int>() aside
+/// Whether a pass over the bindings runs, and whether another one was asked for.
+resource Passes = memory<Bool>() aside
+
+fn set_timer(key: String): Int {
+  const number = Timers.get("last number").or(0) + 1
+  Timers.set("last number", number)
+  Timers.set(key, number)
+  return number
+}
+/// Waits until then. False when the timer was taken back or set anew meanwhile.
+fn timer_runs_out(key: String, number: Int, at: Int): Bool {
+  sleep(max(at - now(), 0))
+  if Timers.get(key) != Some(number) { return false }
+  Timers.delete(key)
+  return true
+}
+fn deadline_of(id: String): String = "binding ${id}"
+fn cancel_deadline(id: String) { Timers.delete(deadline_of(id)) }
+
+/// A deadline never moves, so one that is set stays.
+fn schedule_deadline(b: Binding) {
+  const due = b.lifecycle.expires_at ?> { Some(at) => at, None => return }
+  if Timers.get(deadline_of(b.id)) != None { return }
+  retire_at(b.id, due, due, 0, set_timer(deadline_of(b.id))) with { wait: false }
+}
+fn retire_at(id: String, at: Int, due: Int, attempt: Int, number: Int) {
+  if timer_runs_out(deadline_of(id), number, at) { retire_due(id, due, attempt) }
+}
+/// Looks again later, each time after twice as long. False when it was often enough; the next pass does it then.
+fn recheck_later(id: String, due: Int, attempt: Int): Bool {
+  if attempt >= RECHECKS { return false }
+  retire_at(id, now() + RECHECK_BASE_MS * 2.pow(attempt), due, attempt + 1, set_timer(deadline_of(id))) with { wait: false }
+  return true
+}
+
+/// The deadline of a binding is over: retires it if the record says so too. True when this call did it.
+fn retire_due(id: String, due: Int, attempt: Int): Bool {
+  for i in 0..SWAP_TRIES {
+    const found = get_binding(id) ?> {
+      Ok(b) => b
+      Err(e) => {
+        const again = recheck_later(id, due, attempt)
+        log.warn("binding store unreadable at its deadline", { binding: id, again, error: e.message })
+        return false
+      }
+    }
+    const b = found ?> { Some(b) => b, None => return false }
+    if !is_exhausted(b, max(now(), due)) {
+      schedule_deadline(b)
+      return false
+    }
+    // Deleting it now would let the turn go while its message is still on the way.
+    if is_spent(b) && Deliveries.get(id) != None {
+      if !recheck_later(id, due, attempt) { log.debug("spent binding still left to its delivery; the next binding pass retires it", { binding: id }) }
+      return false
+    }
+    if retire_spent(b) { return true }
+  }
+  log.warn("expired binding kept moving under retirement; the next binding pass retries", { binding: id })
+  return false
+}
+fn retire_spent(b: Binding): Bool {
+  const mine = delete_if_unchanged(b) ?> { Ok(deleted) => deleted, Err(_) => false }
+  if !mine { return false }
+  if b.observer_id != None { dispose_observer(b.id) }
+  // The delivery that took the last event has written what became of it.
+  if is_spent(b) { return true }
+  log.info("expired binding retired", { binding: b.id, fires: b.fires })
+  report_expired_retirement(b)
+  return true
+}
+
+/// Looks at all bindings: once at the start, and whenever a worker comes, goes or announces itself.
+fn sweep_bindings(): Int {
+  const all = list_bindings() ?> {
+    Ok(all) => all
+    Err(e) => {
+      log.warn("binding pass skipped: binding store unreadable", { error: e.message })
+      return 0
+    }
+  }
+  reconcile_orphan_observers(all)
+  for b in all { recover_compose(b) }
+  const at = now()
+  let retired = 0
+  for b in all {
+    if is_exhausted(b, at) {
+      if retire_due(b.id, at, 0) { retired += 1 }
+    } else {
+      schedule_deadline(b)
+      observe_again_soon(b.id)
+    }
+  }
+  return retired
+}
+/// Asks for a pass. Those that are asked for while one runs are one more together.
+fn kick_bindings() {
+  const running = Passes.get("") != None
+  Passes.set("", running)
+  if !running { sweep_until_done() with { wait: false } }
+}
+fn sweep_until_done() {
+  sweep_bindings()
+  while Passes.get("") == Some(true) {
+    Passes.set("", false)
+    sweep_bindings()
+  }
+  Passes.delete("")
+}
+
+fn is_unfired_observer(b: Binding): Bool = is_active_observer(b) && b.fires == 0
+/// The session that it notifies.
+fn notified_session(b: Binding): String = text_field(b.target.payload, "session_id").or(b.owner.session_id)
+
+enum ObserverLost { Expired, Unregistered { by: String } }
+
+/// Tells the session that nothing will come any more, and why, so that it can go on without.
+fn notify_observer_lost(b: Binding, cause: ObserverLost) {
+  notice_about(b, notified_session(b), "e_expire_${b.id}", observer_lost_text(b, cause))
+  const end = b.lifecycle.expires_at.or(0)
+  cause ?> {
+    Expired => emit_retired(b, FireOutcome::Expired, RetirementReason::Expired, "expired without firing at ${end}; owner notified")
+    Unregistered { by } => emit_retired(b, FireOutcome::Unregistered, RetirementReason::Unregistered, "unregistered by ${by} before any fire")
+  }
+}
+fn emit_retired(b: Binding, outcome: FireOutcome, reason: RetirementReason, note: String) {
+  emit_fired(b.owner.session_id, "e_obsexpired_${b.id}", retirement_record(b, outcome, reason, Some(note)))
+}
+
+/// After the record is gone. A session that was stopped hears nothing: the notice would start a new turn, which the
+/// stop was there to prevent.
+fn report_expired_retirement(b: Binding) {
+  const stopped = if is_unfired_observer(b) { stopped_turn(notified_session(b)) } else { None }
+  if is_unfired_observer(b) && stopped == None {
+    notify_observer_lost(b, ObserverLost::Expired)
+    return
+  }
+  emit_retired(b, FireOutcome::Expired, RetirementReason::Expired, "expired at ${b.lifecycle.expires_at.or(0)}")
+  stopped ?> { Some(turn_id) => finish_stopped_exchange(notified_session(b), turn_id), None => {} }
+}
+/// An observer without an event was taken away from outside its owner's turn.
+fn report_observer_removed(b: Binding, by: String) {
+  const turn_id = stopped_turn(notified_session(b)) ?> {
+    Some(id) => id
+    None => {
+      notify_observer_lost(b, ObserverLost::Unregistered { by })
+      return
+    }
+  }
+  emit_retired(b, FireOutcome::Unregistered, RetirementReason::Unregistered, "unregistered by ${by} before any fire")
+  finish_stopped_exchange(notified_session(b), turn_id)
+}
+
+/// The last turn of the session if a stop reached it. When nobody can say after three tries it counts as not stopped:
+/// better one notice too many than a session that waits for ever.
+fn stopped_turn(session_id: String): String? {
+  for wait in [1000, 2000, 0] {
+    get_turn_unhydrated(session_id) ?> {
+      Ok(t) => return t.filter(t => t.status == TurnStatus::Cancelled || t.abort).map(t => t.turn_id)
+      Err(e) => log.warn("could not read whether a stop reached this session", { session_id, error: e.message })
+    }
+    if wait > 0 { sleep(wait) }
+  }
+  return None
+}
+
+fn observer_lost_text(b: Binding, cause: ObserverLost): String {
+  const watch = source_text(b).or("an unknown function")
+  if report_mode(b) != None {
+    const args = b.source.then(s => s.args)
+    const child = text_field(args, "session_id").or("")
+    const name = text_field(args, "name").or("")
+    const read = "harness::status {\"session_id\":\"${child}\"}"
+    return cause ?> {
+      Expired => "[notification] observer expired without firing: ${watch} (binding ${b.id}): no report arrived in 6 h from child ${name}. It may still be running: read ${read} once. Nothing else will notify this session about it."
+      Unregistered { by } => "[notification] observer removed: ${watch} (binding ${b.id}) was unobserved by session ${by} before child ${name} ended. Its reply will not reach this session; read ${read} once if you need it."
+    }
+  }
+  return cause ?> {
+    Expired => "[notification] observer expired without firing: ${watch} (binding ${b.id}) passed its lifecycle deadline (expires_at ${b.lifecycle.expires_at.or(0)}) with 0 fires. Nothing else will notify this session about it — this is the deadline path, and the work may still be running. To keep waiting, observe it again with a longer `expires_in_ms` first and then read the current state, because anything that happened while nothing was observing it will not reach it. Otherwise report what you know or tear down."
+    Unregistered { by } => "[notification] observer removed: ${watch} (binding ${b.id}) was unobserved by session ${by} before it ever fired. Nothing else will notify this session about it."
+  }
+}

@@ -10,7 +10,7 @@ fn hold_database() { if Drivers.get("name") == None { Drivers.set("name", settin
 fn is_postgres(): Bool throws Refusal {
   const known = Drivers.get("driver")
   if known.is_some() { return known == Some("postgres") }
-  const all = call("database::listDatabases", {}) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => items_of(v, "databases"), Err(e) => throw no_answer("database::listDatabases", e.code, e.message) }
+  const all = call("database::listDatabases", {}) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => items_of(v, "databases"), Err(e) => throw no_answer("database::listDatabases", e.code, e.message) }
   const driver = all.find(d => word_of(d, "name") == Some(database())).then(d => word_of(d, "driver"))
   const kind = driver ?> { Some(d) => d, None => throw Down { why: "database ${database()} is not configured in the database worker" } }
   if kind != "sqlite" && kind != "postgres" { throw Down { why: "database ${database()} is ${kind}; sentinel runs on sqlite or postgres" } }
@@ -32,18 +32,18 @@ fn in_dialect(sql: String): String throws Refusal {
 
 fn query(sql: String, params: Json[]): Json[] throws Refusal {
   const text = in_dialect(sql)
-  const answer = call("database::query", { db: database(), sql: text, params }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("database::query", e.code, e.message) }
+  const answer = call("database::query", { db: database(), sql: text, params }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("database::query", e.code, e.message) }
   return items_of(answer, "rows").filter(r => is_object(r))
 }
 fn execute(sql: String, params: Json[]): Int throws Refusal {
   const text = in_dialect(sql)
-  const answer = call("database::execute", { db: database(), sql: text, params }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("database::execute", e.code, e.message) }
+  const answer = call("database::execute", { db: database(), sql: text, params }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("database::execute", e.code, e.message) }
   return whole(answer, "affected_rows")
 }
 /// All of them, or none when one fails. One that was taken back answers `committed: false` and is no error to the worker.
 fn transact(all: Statement[]): Step[] throws Refusal {
   const statements = all.map(s => Statement { ..s, sql: in_dialect(s.sql) })
-  const answer = call("database::transaction", { db: database(), statements }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("database::transaction", e.code, e.message) }
+  const answer = call("database::transaction", { db: database(), statements }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("database::transaction", e.code, e.message) }
   if answer.get("committed").then(c => c.bool()) != Some(true) {
     const at = answer.get("failed_index").then(i => i.int()).map(i => " at statement ${i}").or("")
     throw Down { why: "transaction rolled back${at}: ${answer.get("error").map(e => e.text()).or("no detail")}" }

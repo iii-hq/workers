@@ -1,0 +1,178 @@
+// The DevTools protocol: one WebSocket for each browser, with many pages on it. A command waits for the answer with its
+// number. What the browser tells by itself goes to `heard` in `hearing.iii`, in the order in which it came.
+
+/// The browser of this worker takes a free port of this machine, which is not known before, and `browser::sessions::attach`
+/// names any other. So this is every place, unless the environment names some, and `open_line` holds to this machine what is
+/// this worker's own.
+resource Browsers = tcp(env "III_BROWSER_CDP_HOSTS", "*")
+
+enum CdpError {
+  /// What the browser says against the command.
+  Refused { code: Int, message: String } says "Error ${code}: ${message}"
+  TimedOut says "Request timed out."
+  /// The connection is gone, and with it every page on it.
+  Lost says "Received no response from the chromium instance."
+  /// What a script threw.
+  Threw { why: String } says "${why}"
+}
+
+/// Where a command goes. `line`: which browser. `session`: which page, or "" for the browser itself.
+type Target = { line: String, session: String }
+
+/// The open sockets, by the name of the browser.
+resource Lines = memory<Socket>() aside
+/// Who waits for an answer, and until when (on the clock of `uptime`).
+resource Waits = memory<Wait>() aside
+resource Answers = memory<Json>() aside
+resource Counts = memory<Int>() aside
+type Wait = { t: Turn, until: Int }
+
+/// As long as the original waits for an answer.
+const CDP_TIME = 30000
+/// A picture of a whole page comes in one message.
+const CDP_MOST = 268435456
+/// How often it looks who waited long enough.
+const WATCH_EVERY = 50
+
+fn next_number(of: String): Int {
+  const n = Counts.get(of).or(0) + 1
+  Counts.set(of, n)
+  return n
+}
+
+// ── waiting for what another call brings
+
+/// Waits until `bring` has something for this name, or None after `within`. Who calls it puts nothing between this and the
+/// moment from which it can come: `expect_it` first, when it can come sooner.
+fn wait_for(name: String, within: Int): Json? {
+  const w = Waits.get(name) ?> { Some(w) => w, None => expect_it(name) }
+  Waits.set(name, { ..w, until: uptime() + max(within, 0) })
+  start_watch()
+  // The turn is taken already, so this goes on when somebody gives it back: the one who brings, or the watch.
+  const again = turn("wait ${name}")
+  again.give()
+  Waits.delete(name)
+  const a = Answers.get(name)
+  Answers.delete(name)
+  return a
+}
+/// From now on what comes for this name is kept.
+fn expect_it(name: String): Wait {
+  const w = Wait { t: turn("wait ${name}"), until: uptime() + CDP_TIME * 10 }
+  Waits.set(name, w)
+  return w
+}
+/// Nobody waits any more.
+fn forget_it(name: String) {
+  Waits.get(name) ?> { Some(w) => wake(w), None => {} }
+  Waits.delete(name)
+  Answers.delete(name)
+}
+/// Only what somebody waits for is kept.
+fn bring(name: String, value: Json) {
+  const w = Waits.get(name) ?> { Some(w) => w, None => return }
+  Answers.set(name, value)
+  wake(w)
+}
+fn wake(w: Wait) { w.t.give() }
+fn start_watch() {
+  const w = free_turn("the watch over waits") ?> { Some(t) => t, None => return }
+  watch_waits(w) with { wait: false }
+}
+fn watch_waits(own: Turn) {
+  while Waits.len() > 0 {
+    sleep(WATCH_EVERY)
+    for name in Waits.keys() { Waits.get(name) ?> { Some(w) if w.until <= uptime() => wake(w), _ => {} } }
+  }
+  own.give()
+}
+
+// ── commands
+
+fn cdp(to: Target, method: String, params: Json = {}, within: Int = CDP_TIME): Json throws CdpError {
+  const s = Lines.get(to.line) ?> { Some(s) => s, None => throw Lost }
+  const id = next_number("command")
+  const name = "${to.line} ${id}"
+  expect_it(name)
+  const command: Json = { id, method, params }
+  const page: Json = { sessionId: to.session }
+  const whole = if to.session == "" { command } else { page.over(command) }
+  if !say(s, whole.text()) {
+    forget_it(name)
+    throw Lost
+  }
+  const a = wait_for(name, within) ?> { Some(a) => a, None => throw TimedOut }
+  if a.get("lost") != None { throw Lost }
+  a.get("error") ?> {
+    Some(e) => throw Refused { code: e.get("code").then(c => c.int()).or(0), message: e.get("message").then(m => m.string()).or("") }
+    None => {}
+  }
+  return a.get("result").or({})
+}
+/// The same where a failure changes nothing for the caller.
+fn cdp_try(to: Target, method: String, params: Json = {}, within: Int = CDP_TIME): Json? = cdp(to, method, params, within) ?> { Ok(v) => Some(v), Err(_) => None }
+
+// ── a browser comes and goes
+
+/// Connects to `ws://host:port/path`, and hears what it says from now on.
+fn open_line(line: String, url: String, own: Bool, within: Int = 10000) throws SocketError {
+  const a = address_of(url) ?> { Some(a) if a.scheme == "ws" => a, _ => throw Broken { why: "a browser is at ws://host:port/path" } }
+  const there = "${a.host}:${a.port.or(80)}"
+  if own && a.host != "127.0.0.1" { throw Broken { why: "the browser listens at ${there}, and not on this machine only" } }
+  const c = connect_to(there, within)
+  Lines.set(line, ask_socket(c, there, a.rest, CDP_MOST, within))
+  listen(line) with { wait: false }
+}
+fn connect_to(there: String, within: Int): Connection throws SocketError = Browsers.connect(there, within) ?> {
+  Ok(c) => c
+  Err(Unreachable { address, why }) => throw Broken { why: "${address} can not be reached: ${why}" }
+  Err(Disconnected { why }) => throw Broken { why }
+  Err(NoAnswer) => throw Broken { why: "${there} did not answer in time" }
+}
+fn listen(line: String) {
+  const s = Lines.get(line) ?> { Some(s) => s, None => return }
+  while true {
+    const m = next_message(s) ?> {
+      Ok(m) => m
+      Err(Quiet) => continue
+      Err(e) => {
+        log.debug("the connection to the browser is over", { line, error: e.message })
+        break
+      }
+    }
+    m ?> {
+      Words { text } => text.json() ?> { Some(j) => sort(line, j), None => {} }
+      Ended { code, why } => break
+      _ => {}
+    }
+  }
+  // One that was closed here is taken out before, and is no loss.
+  const lost = Lines.get(line) != None
+  drop_line(line)
+  if lost { lost_browser(line) with { wait: false } }
+}
+fn sort(line: String, m: Json) {
+  m.get("id").then(i => i.int()) ?> {
+    Some(id) => bring("${line} ${id}", m)
+    None => heard({ line, session: m.get("sessionId").then(s => s.string()).or("") }, m.get("method").then(s => s.string()).or(""), m.get("params").or({}))
+  }
+}
+/// Everybody who waits for an answer of it hears that none comes.
+fn drop_line(line: String) {
+  const s = Lines.get(line)
+  Lines.delete(line)
+  for name in Waits.keys() { if name.starts_with("${line} ") { bring(name, { lost: true }) } }
+  s ?> { Some(s) => { s.c.close() }, None => {} }
+}
+
+test "a wait ends with what comes, and after its time" {
+  bring_later("x") with { wait: false }
+  expect wait_for("x", 5000) == Some({ ok: true })
+  expect wait_for("y", 200) == None
+  bring("y", { late: true })
+  expect wait_for("y", 200) == None
+  expect_it("z")
+  bring("z", 1)
+  expect wait_for("z", 200) == Some(1)
+}
+fn bring_later(name: String) { sleep(300); bring(name, { ok: true }) }

@@ -1,10 +1,4 @@
-/// What this worker needs of the language before it may hold what people told their agents. Without the first, an agent could do what belongs to people, and write
-/// into another bank. Without the second, its own observers reach nothing, as their targets refuse everybody. Without the third, the traces would keep the memories
-/// for days.
-const MISSING = ["the baggage of a call", "whether an observer made a call", "traces without the values of calls"]
-
 fn start() throws MemoryError | Unsettled {
-  if !MISSING.is_empty() { throw Storage { why: "the memory worker written in iii does not start yet, as it could not keep memories safe. The language has no: ${MISSING.join(", ")}. Use the one written in Rust." } }
   reload_settings()
   open_store()
   show_screens()

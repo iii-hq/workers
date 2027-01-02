@@ -1,0 +1,60 @@
+// The one deadline that agents set for themselves. Its observers with the same moment share one timer.
+
+const ON_TIMER_FN = "harness::on-timer"
+/// Later than any deadline, and short enough that seconds in place of milliseconds are found out.
+const MAX_TIMER_MS = 604800000
+/// How long a timer that is already due waits for more observers: after a restart they come all at once.
+const COALESCE_MS = 50
+
+/// How many observers wait for a moment.
+resource TimerObservers = memory<Int>() aside
+
+enum TimerRefused { ConfigError "CONFIG_ERROR" { at: Int } says "timer `at` (${at}) is more than 7 days out — pass epoch MILLISECONDS" }
+
+/// One-shot deadline: called once at `at` (epoch ms) with { scheduled_at, actual_at }. Observe it with args { at }; an observer receives the call for its own `at` only. An `at` more than 7 days out is refused (CONFIG_ERROR); an `at` already past is called once as soon as its observers are active. The natural second leg of any observer or fan-in gate: 'notify me when X happens, or tell me at T that it did not'. For recurrence observe cron::on-tick.
+export event on_timer as "on-timer"(
+  /// The observers' `at`.
+  scheduled_at: Int,
+  /// When the call was made.
+  actual_at: Int,
+) for (
+  /// Epoch milliseconds.
+  at: Int,
+) if scheduled_at == at
+joins (id, asked) => {
+  if asked.at - now() > MAX_TIMER_MS { throw ConfigError { at: asked.at } }
+  const key = "timer ${asked.at}"
+  TimerObservers.set(key, TimerObservers.get(key).or(0) + 1)
+  if Timers.get(key) == None { tell_time(asked.at, set_timer(key)) with { wait: false } }
+}
+leaves (id, asked) => {
+  const key = "timer ${asked.at}"
+  const left = TimerObservers.get(key).or(0) - 1
+  if left > 0 { TimerObservers.set(key, left) } else {
+    TimerObservers.delete(key)
+    Timers.delete(key)
+  }
+}
+fn tell_time(at: Int, number: Int) {
+  // An observer hears of nothing before it is there, which is after `joins`.
+  if timer_runs_out("timer ${at}", number, max(at, now() + COALESCE_MS)) { on_timer(at, now()) }
+}
+
+type TimerAsked = { at: Int?, in_ms: Int?, .. }
+/// The moment that an agent means, or what is wrong with it.
+fn moment_of(args: Json): Int throws HarnessError {
+  const asked = args.or_empty().read<TimerAsked>() ?> { Some(a) => a, None => throw InvalidRequest { why: "harness::on-timer args: ${why_no_timer(args)}" } }
+  if asked.at != None && asked.in_ms != None { throw InvalidRequest { why: "pass `at` OR `in_ms`, not both" } }
+  if asked.at != None { return asked.at.or(0) }
+  const wait = asked.in_ms ?> { Some(ms) => ms, None => throw InvalidRequest { why: "timer args need `at` (epoch ms) or `in_ms`" } }
+  if wait <= 0 { throw InvalidRequest { why: "`in_ms` must be positive" } }
+  return now() + wait
+}
+fn why_no_timer(args: Json): String {
+  for field in ["at", "in_ms"] {
+    const v = args.get(field).or(null)
+    if v != null && v.int() == None { return "`${field}` must be a whole number of milliseconds, got ${v}" }
+  }
+  return args.misread<TimerAsked>().or("they can not be read")
+}
+fn or_empty(v: Json): Json = if v == null { {} } else { v }

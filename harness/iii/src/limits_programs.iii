@@ -1,0 +1,266 @@
+// What a program runs of the words after it: a command (`env -u HOME x`, `find … -exec x`), a line it hands to a shell
+// (`sh -c '…'`, `eval`), or what it is fed.
+
+/// A command that runs the command written after it. `letters` and `names`: its options that take the next word.
+/// `operands`: words of its own before the command. `line`: a shell reads what follows, as one line.
+type Runner = { name: String, letters: String, names: String[], operands: Int, line: Bool }
+/// How far an option that is not seen as one may move a command.
+const FEW = 3
+
+fn runs(name: String, letters: String = "", names: String = "", operands: Int = 0): Runner =
+  { name, letters, names: names.words(), operands, line: false }
+fn runs_line(name: String, letters: String = "", names: String = "", operands: Int = 0): Runner =
+  { name, letters, names: names.words(), operands, line: true }
+
+const RUNNERS = [
+  runs("builtin"), runs("busybox"), runs("caffeinate", "tw"), runs("chronic"),
+  runs("chroot", "", "userspec groups", 1),
+  runs("command"), runs("doas", "uC"),
+  runs("env", "uC", "unset chdir"),
+  runs("exec", "a"),
+  runs("flock", "wE", "timeout wait conflict-exit-code", 1),
+  runs("function", "", "", 1),
+  runs("ionice", "cnpPu", "class classdata"),
+  runs("nice", "n", "adjustment"),
+  runs("nohup"),
+  runs("nsenter", "tSG", "target setuid setgid"),
+  runs("runuser", "ugG", "user group supp-group shell"),
+  runs("setsid"),
+  runs("stdbuf", "ioe", "input output error"),
+  runs("strace", "aeEIoOpPsSuUXb", "output trace"),
+  runs("sudo", "aCcDghpRrTtUu", "user group host prompt chdir chroot close-from role type other-user command-timeout"),
+  runs("systemd-inhibit", "", "what who why mode"),
+  runs("systemd-run", "EHMpu", "unit property setenv"),
+  runs("taskset", "", "", 1),
+  runs("time", "fo", "format output"),
+  runs("timeout", "ks", "signal kill-after", 1),
+  runs("unshare"),
+  runs("xargs", "adEILnPs", "arg-file delimiter max-args max-procs max-chars process-slot-var"),
+  runs_line("eval"),
+  runs_line("parallel", "jSaP", "jobs sshlogin arg-file"),
+  runs_line("ssh", "BbcDEeFIiJLlmOoPpQRSWw", "", 1),
+  runs_line("trap"),
+  runs_line("watch", "nq", "interval equexit"),
+]
+const SHELLS = ["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish"]
+
+/// `Unnamed`: something whose name only the shell knows. `Fed`: what it reads: here-documents, here-strings, a pipe.
+/// `Commands` and `Line` say in `own` the words that are in none of them.
+enum Runs {
+  Nothing
+  Unnamed
+  Fed
+  Commands { own: ShellWord[], commands: ShellWord[][] }
+  Line { own: ShellWord[], line: String }
+}
+
+/// What `name` runs of its `args`.
+fn what_it_runs(name: String, args: ShellWord[]): Runs {
+  if SHELLS.contains(name) { return what_a_shell_runs(args) }
+  const lines = lines_of_options(name, args)
+  if !lines.is_empty() { return Runs::Line { own: args, line: lines.join("\n") } }
+  if name == "su" { return what_su_runs(args) }
+  // The words after the script are its own.
+  if name == "." || name == "source" { return args.first().map(w => a_script(w)).or(Runs::Nothing) }
+  if name == "command" && args.first().map(w => w.text == "-v" || w.text == "-V").or(false) { return Runs::Nothing }
+  if name == "alias" {
+    return Runs::Line { own: args, line: args.map(w => w.text.split_once("=")).compact().map(p => p.after).join("\n") }
+  }
+  if name == "find" {
+    // `find $X`: its `-exec` may be in there.
+    return if args.any(w => w.splits && w.text.contains("$")) { Runs::Unnamed } else { what_find_runs(args) }
+  }
+  return RUNNERS.find(r => r.name == name) ?> {
+    Some(runner) => what_a_runner_runs(runner, args)
+    None => Runs::Nothing
+  }
+}
+fn what_su_runs(args: ShellWord[]): Runs {
+  if moves(args, 0) { return Runs::Unnamed }
+  const lines = args.indexed().map(a => handed(args.skip(a.index))).compact()
+  return if lines.is_empty() { Runs::Fed } else { Runs::Line { own: args, line: lines.join("\n") } }
+}
+
+fn what_a_runner_runs(runner: Runner, args: ShellWord[]): Runs {
+  const name = runner.name
+  let at = 0
+  // An option this table doesn't know may take the next word: what stands after that one is looked at as well.
+  let unsure: ShellWord[] = []
+  let operands = runner.operands
+  while at < args.len() {
+    const word = args[at]
+    const left = args.len() - at - 1
+    if word.text.starts_with("-") && word.text != "-" {
+      const option = word.text.slice(1, word.text.len())
+      if option == "-" {
+        at += 1
+        if operands == 0 { break }
+        continue
+      }
+      // `env -S 'x y' z` is `env x y z`.
+      if name == "env" {
+        const held = split_string(option)
+        if held != None {
+          if moves(args, left + 1) { return Runs::Unnamed }
+          // It parts words at these too, where a shell doesn't.
+          const words = [held.or("")].concat(args.skip(at + 1).map(w => w.text)).join(" ").replace_match("[\u{b}\u{c}\r]", " ")
+          // Some run what follows by itself.
+          return Runs::Line { own: args, line: "env ${words}" }
+        }
+      }
+      // `flock file -c '…'`, `runuser user -c '…'`.
+      if name == "flock" || name == "runuser" {
+        const line = handed(args.skip(at))
+        if line != None { return if moves(args, left + 1) { Runs::Unnamed } else { Runs::Line { own: args, line: line.or("") } } }
+      }
+      if takes_next(runner, option) {
+        at = min(at + 2, args.len())
+      } else {
+        if !option.contains("=") && left > 1 { unsure = args.skip(at + 2) }
+        at += 1
+      }
+    } else if (name == "env" || name == "sudo") && word.text.contains("=") && !(word.hidden && word.text.starts_with("=")) {
+      // Whatever stands before the `=`, but zsh's `=x`.
+      at += 1
+    } else if operands > 0 {
+      operands -= 1
+      at += 1
+    } else {
+      break
+    }
+  }
+  const rest = args.skip(at)
+  if moves(args, rest.len()) { return Runs::Unnamed }
+  const own = args.take(at)
+  let commands = if !unsure.is_empty() && is_iii(unsure[0].text) { [unsure, rest] } else { [rest] }
+  if name == "xargs" || name == "parallel" {
+    const mark = replaced_mark(own)
+    commands = commands.map(words => with_what_is_read(words, mark))
+  }
+  if !runner.line { return Runs::Commands { own, commands } }
+  const last = commands.last().or([])
+  return if last.is_empty() { Runs::Fed } else { Runs::Line { own, line: last.map(w => w.text).join(" ") } }
+}
+/// The first letters of a long name will do. Of a cluster only the last letter takes the next word: `-n1` has its value.
+fn takes_next(runner: Runner, option: String): Bool {
+  if option.starts_with("-") { return runner.names.any(n => n.starts_with(option.slice(1, option.len()))) }
+  const letters = option.chars()
+  const first = letters.find_index(c => runner.letters.contains(c))
+  return first == Some(letters.len() - 1)
+}
+
+/// The commands of `find … -exec x {} \;`.
+fn what_find_runs(args: ShellWord[]): Runs {
+  let own: ShellWord[] = []
+  let commands: ShellWord[][] = []
+  let command: ShellWord[]? = None
+  for w in args {
+    command ?> {
+      Some(words) => {
+        if w.text == ";" || w.text == "+" && words.last().map(l => l.text) == Some("{}") {
+          commands.push(words)
+          command = None
+          own.push(w)
+        } else {
+          command = Some(words.concat([w]))
+        }
+      }
+      None => {
+        if ["-exec", "-execdir", "-ok", "-okdir"].contains(w.text) { command = Some([]) } else { own.push(w) }
+      }
+    }
+  }
+  if command != None { commands.push(command.or([])) }
+  return if commands.is_empty() { Runs::Nothing } else { Runs::Commands { own, commands } }
+}
+
+/// A file a shell takes its commands from. What a script does is not on this line.
+fn a_script(word: ShellWord): Runs {
+  if word.splits || may_be_an_option(word) { return Runs::Unnamed }
+  return if word.text.matches("^/(dev|proc)/") { Runs::Fed } else { Runs::Nothing }
+}
+
+/// What `xargs -I` puts what it reads in the place of.
+fn replaced_mark(options: ShellWord[]): String? {
+  for o in options.indexed() {
+    const text = o.value.text
+    if text.starts_with("--replace") {
+      const mark = text.slice(9, text.len())
+      return Some(if mark.starts_with("=") { mark.slice(1, mark.len()) } else { "{}" })
+    }
+    if !text.matches("^-[^Ii]*[Ii]") || text.starts_with("--") { continue }
+    const mark = text.replace_match(r"^-[^Ii]*[Ii]", "")
+    if mark != "" { return Some(mark) }
+    return if text.ends_with("I") { options.get(o.index + 1).map(w => w.text) } else { Some("{}") }
+  }
+  return None
+}
+/// The words with what `xargs` reads: in the place of its `mark`, or at the end.
+fn with_what_is_read(words: ShellWord[], mark: String?): ShellWord[] {
+  const wanted = mark.or("")
+  if wanted == "" {
+    return if words.is_empty() { words } else { words.concat([{ ..no_word(), text: SUBSTITUTE, hidden: true, splits: true }]) }
+  }
+  return words.map(w => if w.text.contains(wanted) { { ..w, text: w.text.replace(wanted, SUBSTITUTE), hidden: true } } else { w })
+}
+
+/// The line that `args` hand to a shell with their first word, an option of `su`, `runuser` or `flock`: `-c line`,
+/// `-lc line`, `-cline`, `--command=line`.
+fn handed(args: ShellWord[]): String? {
+  const word = args.first()?.text
+  const next = args.get(1).map(w => w.text)
+  if !word.starts_with("-") { return None }
+  if !word.starts_with("--") {
+    const line = word.split_once("c")?.after
+    return if line == "" { next } else { Some(line) }
+  }
+  const long = word.slice(2, word.len())
+  const name = long.before("=")
+  // `--co` may be another's.
+  if name.len() <= 2 || !("command".starts_with(name) || "session-command".starts_with(name)) { return None }
+  return if long.contains("=") { Some(long.after("=")) } else { next }
+}
+
+/// Whether the command that the last `rest` words of `args` are may begin elsewhere: a word before it is several, or an
+/// option.
+fn moves(args: ShellWord[], rest: Int): Bool {
+  const named = args.map(w => w.hidden && may_become_iii(w.text) || is_iii(w.text))
+  return args.take(args.len() - rest).indexed().any(w =>
+    w.value.hidden && (w.value.splits || may_be_an_option(w.value) && named.skip(w.index + 1).take(FEW).any(n => n)))
+}
+/// Whether the shell may make `iii` of a hidden word: not of `*.rs`.
+fn may_become_iii(text: String): Bool = text.matches(r"[${=]") || "iii".ends_with(text.split_match(r"[*?\])]").last().or(text))
+/// `"$X"` may be `-c`; `"$DIR/run.sh"` is a file.
+fn may_be_an_option(word: ShellWord): Bool = word.hidden && word.text.starts_with("$") && !word.text.contains("/")
+/// What `env -S` and `--split-string` hold, of an option without its first `-`.
+fn split_string(option: String): String? {
+  if !option.starts_with("-") { return option.split_once("S").map(p => p.after) }
+  const long = option.slice(1, option.len())
+  return if "split-string".starts_with(long.before("=")) { Some(long.after("=")) } else { None }
+}
+
+/// `sh [options] -c line`, `sh script`, or `sh` that reads.
+fn what_a_shell_runs(args: ShellWord[]): Runs {
+  let takes_line = false
+  let at = 0
+  while at < args.len() {
+    const word = args[at]
+    if !word.text.matches("^[-+]") {
+      // It may be the `-c` itself.
+      if !takes_line { return a_script(word) }
+      return Runs::Line { own: args.take(at).concat(args.skip(at + 1)), line: word.text }
+    }
+    const option = word.text.slice(1, word.text.len())
+    at += 1
+    if option.starts_with("-") {
+      const long = option.slice(1, option.len())
+      if long == "rcfile" || long == "init-file" { at += 1 }
+      if long.starts_with("command=") { return Runs::Line { own: args, line: long.after("=") } }
+      if long == "command" { takes_line = true }
+    } else {
+      if option.contains("c") { takes_line = true }
+      if option.matches("[oO]$") { at += 1 }
+    }
+  }
+  return Runs::Fed
+}

@@ -1,0 +1,77 @@
+// Which names a function may have that somebody publishes here, and what may stand in its schemas.
+
+const MOST_ID = 512
+const MOST_ABOUT = 4096
+const MOST_FORMAT = 16384
+const MOST_NAME = 64
+const KEYWORDS = ["type", "properties", "$ref", "enum", "const", "anyOf", "oneOf", "allOf", "not", "items"]
+
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+
+fn check_format(field: String, format: Json?) throws RunnerError {
+  const given = format ?> { Some(f) => f, None => return }
+  const o = given ?> {
+    // `null` is the same as leaving it out.
+    Null => return
+    Object(o) => o
+    other => throw InvalidRequest { why: "${field} must be a JSON Schema OBJECT, e.g. {\"type\": \"object\"} — got ${kind_of(other)}" }
+  }
+  if !KEYWORDS.any(k => o.has(k)) {
+    const words = KEYWORDS.map(k => quoted(k)).join(", ")
+    throw InvalidRequest { why: "${field} constrains nothing — a schema needs at least one of [${words}] at its top level (an empty object is the \"any\" you already get by omitting the field)" }
+  }
+  if given.bytes() > MOST_FORMAT { throw InvalidRequest { why: "${field} is ${given.bytes()} bytes serialized; the limit is ${MOST_FORMAT}" } }
+}
+fn kind_of(v: Json): String = v ?> {
+  Null => "null"
+  Bool(_) => "a boolean"
+  Int(_) => "a number"
+  Float(_) => "a number"
+  Text(_) => "a string"
+  List(_) => "an array"
+  Object(_) => "an object"
+}
+
+/// The namespace of a function id, as `app::`.
+fn namespace_of(id: String): String throws RunnerError {
+  if id.len() > MOST_ID { throw InvalidRequest { why: "function id ${quoted(id.chars().take(40).join(""))}… is ${id.len()} bytes; the limit is ${MOST_ID}" } }
+  const head = id.split_once("::").map(p => p.before).or("")
+  if head == "" { throw InvalidRequest { why: "function id ${quoted(id)} has no namespace; pass something like \"my-app::greet\"" } }
+  return checked_namespace("${head}::")?
+}
+fn stem_of(ns: String): String = ns.replace_match(":+$", m => "")
+/// Its one segment is the name of a worker on the mesh, and is held to what such a name may be.
+fn checked_namespace(ns: String): String throws RunnerError {
+  const stem = stem_of(ns)
+  if stem == "" { throw InvalidRequest { why: "namespace ${quoted(ns)} names no prefix. Pass the prefix your ids start with, such as \"app::\" for ids like \"app::save\"." } }
+  wrong_with(stem) ?> {
+    Some(why) => throw InvalidRequest { why: "namespace ${quoted(ns)} is not one worker name: ${why}. A namespace's first segment IS the worker name on the bus, so pass a single segment — \"my-app::\", with lowercase letters, digits, \".\", \"_\" or \"-\". Ids may still nest below it: \"my-app::v2::save\" registers fine under namespace \"my-app::\"." }
+    None => {}
+  }
+  return "${stem}::"
+}
+fn wrong_with(name: String): String? {
+  if name.len() > MOST_NAME { return Some("worker name is ${name.len()} bytes; the limit is ${MOST_NAME}") }
+  if name.contains("::") { return Some("${quoted(name)} is more than one segment") }
+  if name.contains("..") { return Some("worker name ${quoted(name)} must not contain \"..\" — it becomes a directory name, so pass \"my-app\", not \"my..app\"") }
+  if name.starts_with(".") { return Some("worker name ${quoted(name)} must not start with \".\" — it becomes a directory name, so pass \"my-app\", not \".my-app\"") }
+  const bad = name.find_match("[^a-z0-9._-]")?
+  return Some("worker name ${quoted(name)} contains '${bad.text}'; use lowercase letters, digits, and \".\", \"_\" or \"-\"")
+}
+
+test "a namespace is one worker name" {
+  for ns in ["app", "app:", "app::", "app:::"] { expect checked_namespace(ns)? == "app::" }
+  for ns in ["", ":", "::", "a::b", "my app", "MyApp", ".app", "a..b", "a".repeat(65), "é".repeat(33)] { expect checked_namespace(ns) throws InvalidRequest }
+  expect namespace_of("app::v2::save")? == "app::"
+  expect namespace_of("greet") throws InvalidRequest
+  expect namespace_of("::greet") throws InvalidRequest
+}
+test "a schema says something" {
+  expect check_format("request_format", "nope") throws InvalidRequest
+  expect check_format("request_format", {}) throws InvalidRequest
+  expect check_format("request_format", { type: "string", description: "x".repeat(MOST_FORMAT) }) throws InvalidRequest
+  check_format("request_format", { type: "object" })
+}

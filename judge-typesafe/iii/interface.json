@@ -1141,6 +1141,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "judge-typesafe:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "judge-typesafe:Iii_config",
           "place": {

@@ -15,5 +15,7 @@ dependencies:
   http: "latest"
   queue: "latest"
   cron: "latest"
+  # Runs gh.
+  shell: "latest"
   # It runs this worker's native UI for an iPhone or iPad, which run no script themselves.
   ui-runtime: "latest"

@@ -7,7 +7,7 @@ const HEADER_HEIGHT = 34.0
 const ROW_HEIGHT = 24.0
 const NODE_PAD_Y = 8.0
 /// Columns beyond this are counted and not drawn.
-const MOST_COLUMNS = 12
+const SHOWN_COLUMNS = 12
 /// From the middle of one rank to the middle of the next. What is between the boxes has to hold the bend of a line.
 const RANK_SEP = 380.0
 const V_GAP = 56.0
@@ -129,7 +129,7 @@ fn near(tables: TableDescription[], focus: String, depth: Int): Part throws DbEr
 
 type Layer = { rank: Int, row: String[] }
 type Spot = { x: Float, y: Float }
-fn node_height(columns: Int): Float = HEADER_HEIGHT + float(min(columns, MOST_COLUMNS)) * ROW_HEIGHT + 2.0 * NODE_PAD_Y
+fn node_height(columns: Int): Float = HEADER_HEIGHT + float(min(columns, SHOWN_COLUMNS)) * ROW_HEIGHT + 2.0 * NODE_PAD_Y
 
 fn layout(tables: TableDescription[], truncated: Bool): Diagram {
   const ids = tables.map(t => id_of(t)).sorted()
@@ -258,8 +258,8 @@ fn node_of(id: String, by_id: Map<String, TableDescription>, spots: Map<String, 
   const at = spots.get(id)?
   return Some({
     table: id, schema: t.schema, x: at.x, y: at.y, w: NODE_WIDTH, h: node_height(t.columns.len()), rank: ranks.get(id).or(0), degree: degree.get(id).or(0),
-    columns: t.columns.take(MOST_COLUMNS).map(c => DiagramColumn { name: c.name, type: c.type, primary_key: c.primary_key, foreign_key: c.foreign_key != None, nullable: c.nullable }),
-    hidden_columns: max(t.columns.len() - MOST_COLUMNS, 0),
+    columns: t.columns.take(SHOWN_COLUMNS).map(c => DiagramColumn { name: c.name, type: c.type, primary_key: c.primary_key, foreign_key: c.foreign_key != None, nullable: c.nullable }),
+    hidden_columns: max(t.columns.len() - SHOWN_COLUMNS, 0),
   })
 }
 fn component_of(index: Int, tables: String[], drawn: Map<String, DiagramNode>, degree: Map<String, Int>): DiagramComponent {

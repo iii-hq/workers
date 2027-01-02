@@ -1,0 +1,196 @@
+// The public registry: `directory::registry::workers::list` and `info`. Answers are kept for `registry_cache_ttl_ms`.
+
+const REGISTRY_NEXT = [Next { id: "directory::registry::workers::list", why: "browse worker names" }]
+
+type Kept = { value: Json, at: Int }
+/// Answers of the registry, by what was asked. Settings that change empty it.
+resource Answers = memory<Kept>() aside
+fn kept<T>(key: String): T? {
+  const one = Answers.get(key)?
+  return if uptime() - one.at > int(config.registry_cache_ttl_ms) { None } else { one.value.read() }
+}
+fn keep(key: String, value: Json) {
+  const at = uptime()
+  for k in Answers.keys() { if Answers.get(k).map(a => at - a.at > int(config.registry_cache_ttl_ms)).or(false) { Answers.delete(k) } }
+  Answers.set(key, Kept { value, at })
+}
+
+/// Author block for a published worker.
+type WorkerAuthor = {
+  name: String?,
+  /// Profile picture URL. `null` when the author hasn't uploaded one.
+  pfp: String?,
+  verified: Bool,
+}
+/// Worker dependency entry.
+type Dependency = { name: String, version: String }
+type Worker = {
+  name: String,
+  description: String?,
+  /// Worker kind — `binary`, `image`, or `engine`.
+  type: String?,
+  /// Latest published version (worker-list) or the resolved version (worker-info, when called with `version` / `tag`).
+  version: String?,
+  repo: String?,
+  /// Free-form runtime configuration block from the publish payload.
+  config: Json,
+  supported_targets: String[],
+  /// Container image tag, populated only for `type=image` workers.
+  image: String?,
+  total_downloads: Int,
+  dependencies: Dependency[],
+  author: WorkerAuthor?,
+}
+type Pagination = {
+  /// Opaque cursor for the next page. `null` on the last page.
+  next_cursor: String?,
+  has_more: Bool,
+  /// Server-authored page size. The client cannot override this.
+  page_size: Int,
+}
+type WorkerPage = { workers: Worker[], pagination: Pagination }
+type ApiFunction = { name: String, description: String?, request_schema: Json?, response_schema: Json?, metadata: Json? }
+type ApiReference = {
+  /// Every public function, the event sources workers observe included.
+  functions: ApiFunction[],
+}
+type SkillPath = { path: String }
+type SkillsTree = { skills: SkillPath[] }
+type WorkerCard = {
+  /// Same shape as `directory::registry::workers::list` rows (and the engine's `engine::workers::list` rows for the shared core fields).
+  worker: Worker,
+  readme: String?,
+  api_reference: ApiReference,
+  skills_tree: SkillsTree,
+}
+
+fn trimmed(s: String?): String? = s.map(x => x.trim()).filter(x => x != "")
+fn is_fine(status: Int): Bool = status >= 200 && status < 300
+/// Why this names no worker, or None. The name becomes a part of the address, so nothing in it may lead elsewhere.
+fn worker_name_problem(name: String): String? {
+  if name == "" { return Some("worker name must be non-empty") }
+  if !name.matches(r"^[a-z0-9]") { return Some("worker name must start with a lowercase ASCII letter or digit: ${quoted(name)}") }
+  return if name.matches(r"^[a-z0-9_-]+$") { None } else { Some("worker name may only contain lowercase letters, digits, '-', '_': ${quoted(name)}") }
+}
+
+/// List workers from the public registry, optionally filtered by fuzzy `search` (default order: downloads). Cursor-paginated: pass back `pagination.next_cursor` as `cursor`.
+export fn registry_workers as "registry::workers::list"(
+  /// Optional free-text query, fuzzy-matched by the registry; omitted means ordered by downloads.
+  search: String? = None,
+  /// Cursor from a previous call's `pagination.next_cursor`; omit for the first page.
+  cursor: String? = None,
+  ..
+): WorkerPage throws DirectoryError {
+  const query = [trimmed(search).map(s => Param { name: "search", value: s }), trimmed(cursor).map(c => Param { name: "cursor", value: c })].compact()
+  const key = "worker-list:${trimmed(search).or("")}:${trimmed(cursor).or("")}"
+  const before: WorkerPage? = kept(key)
+  before ?> { Some(p) => { return p }, None => {} }
+  const said = ask_registry("/w", query) ?> { Ok(s) => s, Err(_) => throw refused("D320 registry_error: could not reach the registry. Next: retry shortly.") }
+  if !is_fine(said.status) { throw refused("D320 registry_error: registry returned HTTP ${said.status}. Next: retry shortly.") }
+  const body = json_in(said.body) ?> { Some(b) => b, None => throw refused("D320 registry_error: could not decode the registry response.") }
+  const page = worker_page(body)
+  keep(key, page)
+  return page
+}
+/// A row without a name is left out, and without `pagination` there are no more pages.
+fn worker_page(body: Json): WorkerPage {
+  const none: Json = {}
+  const pages: Pagination? = filled_up(body.get("pagination").or(none), { has_more: false, page_size: 0 }).read()
+  const workers = body.get("workers").map(w => w.items()).or([]).map(w => worker_in(w)).compact()
+  return { workers, pagination: pages.or({ next_cursor: None, has_more: false, page_size: 0 }) }
+}
+fn worker_in(v: Json): Worker? {
+  const whole = filled_up(v, { config: {}, supported_targets: [], total_downloads: 0, dependencies: [] })
+  const author = present(whole, "author") ?> { Some(a) => a, None => { return whole.read() } }
+  const named: Json = { author: filled_up(author, { verified: false }) }
+  return named.over(whole).read()
+}
+/// With these values where it has none.
+fn filled_up(v: Json, base: Json): Json = v ?> { Object(_) => v.over(base), _ => v }
+
+/// What is asked for. The registry takes a tag and a version in the same place.
+type Wanted = { name: String, by: String, value: String }
+fn wanted(name: String, version: String?, tag: String?): Wanted throws DirectoryError {
+  const n = name.trim()
+  if n == "" { throw refused("name must be non-empty") }
+  worker_name_problem(n) ?> { Some(p) => throw invalid("D311", p, [Next { id: "directory::registry::workers::list", why: "browse valid worker names" }]), None => {} }
+  const v = trimmed(version)
+  const t = trimmed(tag)
+  if v != None && t != None { throw refused("specify either version OR tag, not both") }
+  return v ?> { Some(x) => { name: n, by: "version", value: x }, None => { name: n, by: "tag", value: t.or("latest") } }
+}
+
+/// Preview one registry worker before installing: envelope (version, kind, dependencies, config), its public function names with descriptions (the event sources it hosts included), and skill file paths. Schemas are omitted — install, then read contracts with engine::functions::info. Pass `readme: true` for the README prose; `version` or `tag` (default tag "latest").
+export fn registry_worker as "registry::workers::info"(
+  /// Worker name in the registry (e.g. `"resend"`).
+  name: String,
+  /// Mutually exclusive with `tag`. If neither is provided we fall back to `tag: "latest"`.
+  version: String? = None,
+  tag: String? = None,
+  /// Include the README markdown (10–25 KB for most workers). Off by default: the card is for judging fit before `compose::add`; the README is for setup prose and examples.
+  readme: Bool = false,
+  ..
+): WorkerCard throws DirectoryError = card_of(whole_worker(wanted(name, version, tag)?)?, readme)
+
+/// With its schemas and its README, for who needs them here.
+fn whole_worker(w: Wanted): WorkerCard throws DirectoryError {
+  const key = "worker-info:${w.name}:${w.by}=${w.value}"
+  const before: WorkerCard? = kept(key)
+  before ?> { Some(c) => { return c }, None => {} }
+  const query = [Param { name: "version", value: w.value }]
+  const detail = fetched("/w/${w.name}", query, w)
+  const skills = fetched("/w/${w.name}/skills", query, w)
+  const card = worker_card(w.name, detail, skills)
+  keep(key, card)
+  return card
+}
+fn fetched(path: String, query: Param[], w: Wanted): Json throws DirectoryError {
+  const said = ask_registry(path, query) ?> { Ok(s) => s, Err(_) => throw worker_failure("could not reach the registry") }
+  if said.status == 404 { throw not_found("D310", "registry worker", "${w.name}@${w.value}", [], REGISTRY_NEXT) }
+  if !is_fine(said.status) { throw worker_failure("registry returned HTTP ${said.status}") }
+  return json_in(said.body) ?> { Some(b) => b, None => throw worker_failure("could not decode the registry response") }
+}
+fn worker_failure(why: String): DirectoryError = refused("D320 registry_error: ${why}. Next: retry shortly, or call directory::registry::workers::list to browse worker names.")
+fn worker_card(name: String, detail_body: Json, skills_body: Json): WorkerCard {
+  const detail = detail_body.get("worker").or(detail_body)
+  const none: Json = []
+  const reference: Json = { functions: detail.get("functions").or(none) }
+  const api: ApiReference? = reference.read()
+  const paths = skills_body.get("skills").map(s => s.items()).or([]).map(s => words(s, "path")).compact()
+  return {
+    worker: worker_in(detail).or({ name, description: None, type: None, version: None, repo: None, config: {}, supported_targets: [], image: None, total_downloads: 0, dependencies: [], author: None }),
+    readme: words(detail, "readme"),
+    api_reference: api.or({ functions: [] }),
+    skills_tree: { skills: paths.map(path => SkillPath { path }) },
+  }
+}
+/// What an agent needs to choose: no schemas, and no function that it could not call.
+fn card_of(c: WorkerCard, readme: Bool): WorkerCard {
+  const public = c.api_reference.functions.filter(f => f.metadata.then(m => m.get("internal")).then(b => b.bool()) != Some(true) && !is_hidden_from_search(f.name))
+  return { ..c, readme: if readme { c.readme } else { None }, api_reference: { functions: public.map(f => ApiFunction { ..f, request_schema: None, response_schema: None, metadata: None }) } }
+}
+
+const SEARCH = "directory::search_functions"
+const HIDDEN_PREFIXES = ["engine::functions::", "engine::workers::", "engine::observers::", "engine::channels::", "engine::console::", "engine::baggage::"]
+/// The engine's own functions, the search itself, and what only other workers call.
+fn is_hidden_from_search(id: String): Bool = id == SEARCH || id == "state::claim-namespace" || id.ends_with("::on-config-change") || HIDDEN_PREFIXES.any(p => id.starts_with(p))
+
+test "a page of the registry" {
+  const body: Json = { workers: [{ name: "resend", type: "binary", total_downloads: 3 }, { version: "1" }], pagination: { next_cursor: "c", has_more: true, page_size: 20 } }
+  const page = worker_page(body)
+  expect page.workers.len() == 1 && page.workers[0].type == Some("binary") && page.workers[0].total_downloads == 3
+  expect page.pagination == { next_cursor: Some("c"), has_more: true, page_size: 20 }
+  expect worker_page({ workers: [] }).pagination == { next_cursor: None, has_more: false, page_size: 0 }
+}
+test "a card leaves out what no agent calls" {
+  const detail: Json = { worker: { name: "a", readme: "# A", functions: [{ name: "a::x", description: "X", request_schema: {} }, { name: "a::on-config-change" }, { name: "a::y", metadata: { internal: true } }] } }
+  const whole = worker_card("a", detail, { skills: [{ path: "index.md", content: "x" }] })
+  expect whole.api_reference.functions.len() == 3 && whole.readme == Some("# A") && whole.skills_tree.skills == [{ path: "index.md" }]
+  const card = card_of(whole, false)
+  expect card.readme == None && card.api_reference.functions == [{ name: "a::x", description: Some("X"), request_schema: None, response_schema: None, metadata: None }]
+}
+test "a name can not lead elsewhere" {
+  for bad in ["../../admin", "x?a=1", "x#f", "Resend", "-a", ""] { expect worker_name_problem(bad) != None }
+  expect worker_name_problem("agent-memory_2") == None
+  expect wanted("a", Some("1"), Some("x")) throws Refused
+}

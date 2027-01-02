@@ -54,7 +54,7 @@ fn keep_token(server: String, token: String): String throws IdentityError {
   const name = "IDENTITY_${host}_${uuid().slice(0, 8).upper()}"
   const said: Json = call("secrets::compare-and-set", { name, expected: null, value: token, consumers: [me()] }) with { timeout: SECRET_MS } ?> {
     Ok(v) => v
-    Err(e) => throw CannotKeep { why: "cannot keep this machine's token: ${reason_of(e.code)}" }
+    Err(e) => throw CannotKeep { why: "cannot keep this machine's token: ${why_not(e.code)}" }
   }
   if said.get("swapped").then(s => s.bool()) != Some(true) { throw CannotKeep { why: "the secrets worker did not keep this machine's token" } }
   return name
@@ -62,10 +62,10 @@ fn keep_token(server: String, token: String): String throws IdentityError {
 fn forget_token(name: String) {
   const said: Json = call("secrets::delete", { name }) with { timeout: SECRET_MS } ?> {
     Ok(v) => v
-    Err(e) => { log.warn("identity did not delete the token of a team it left", { name, error: reason_of(e.code) }); return }
+    Err(e) => { log.warn("identity did not delete the token of a team it left", { name, error: why_not(e.code) }); return }
   }
 }
-fn reason_of(code: String): String = code ?> { "TIMEOUT" => "it did not answer", "engine_lost" => "the engine did not answer", _ => code }
+fn why_not(code: String): String = code ?> { "TIMEOUT" => "it did not answer", "engine_lost" => "the engine did not answer", _ => code }
 /// This machine's token for a server, for the workers that connect to it.
 fn token_for(s: Joined): Token throws IdentityError {
   const name = s.secret ?> { Some(n) => n, None => { return provider_token(s.provider, s.server) } }
@@ -73,7 +73,7 @@ fn token_for(s: Joined): Token throws IdentityError {
     Ok(v) => v
     Err(e) => {
       if e.code == "SECRET_NOT_FOUND" { throw NotJoined { why: "the secret ${name}, this machine's token, is gone; leave the team and join it with a new invite" } }
-      throw Unavailable { why: "cannot read this machine's token: ${reason_of(e.code)}" }
+      throw Unavailable { why: "cannot read this machine's token: ${why_not(e.code)}" }
     }
   }
   const v = said.get("value").then(v => v.string()).filter(v => v != "")
@@ -82,12 +82,6 @@ fn token_for(s: Joined): Token throws IdentityError {
 
 // ── one call to a server
 
-/// Connects to another engine, makes one call and disconnects. `bearer` opens the door in front of the engine, if there is one.
-/// A worker in iii has a connection to its own engine only, so this stands for the second one. What it has to do is in
-/// `/home/user/gaps/identity.md`.
-fn call_server(url: String, bearer: String, id: String, what: Json): Json throws IdentityError {
-  throw Failed { why: "the identity worker written in iii cannot reach another engine yet, so it did not ask ${host_of(url)}" }
-}
 /// Asks a server this machine joined, as the person of this machine.
 fn ask_server(s: Joined, id: String, what: Json): Json throws IdentityError {
   const token = token_for(s).token

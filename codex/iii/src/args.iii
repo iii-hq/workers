@@ -1,0 +1,98 @@
+// The command line of `codex exec --json`.
+
+type Options = {
+  model: String,
+  cwd: String,
+  sandbox_mode: String,
+  approval_policy: String,
+  reasoning_effort: String,
+  skip_git_repo_check: Bool,
+  base_url: String,
+  /// What goes along as `--config key=value`, with the developer instructions.
+  overrides: Map<String, Json>,
+  images: String[],
+  additional_directories: String[],
+}
+
+fn filled(given: String?, before: String, otherwise: String): String = [given.or(""), before].find(s => s != "").or(otherwise)
+
+/// The request over the defaults. An empty text counts as none: nobody wipes the sandbox of the operator with "".
+fn options_of(r: RunRequest, c: Config, prior: SessionRecord?): Options {
+  const d = c.defaults
+  let overrides: Map<String, Json> = r.codex_config.or(null) ?> { Object(o) => o, _ => map() }
+  if r.iii_context.or(c.iii_context) && !overrides.has("developer_instructions") { overrides.set("developer_instructions", CONTEXT) }
+  return {
+    model: filled(r.model, prior.map(p => p.model).or(""), d.model.or("")),
+    cwd: filled(r.cwd, prior.map(p => p.cwd).or(""), d.cwd.or("")),
+    sandbox_mode: filled(r.sandbox_mode, "", d.sandbox_mode.or("workspace-write")),
+    approval_policy: filled(r.approval_policy, "", d.approval_policy.or("never")),
+    reasoning_effort: filled(r.reasoning_effort, "", d.reasoning_effort.or("")),
+    skip_git_repo_check: r.skip_git_repo_check.or(d.skip_git_repo_check.or(true)),
+    base_url: c.base_url,
+    overrides,
+    images: r.images.or([]),
+    additional_directories: r.additional_directories.or([]),
+  }
+}
+
+fn args_of(o: Options, thread: String?, schema_path: String?): String[] {
+  let args = ["exec", "--json"]
+  let settings: String[] = []
+  if o.base_url != "" { settings.push("openai_base_url=${toml_text(o.base_url)}") }
+  if o.reasoning_effort != "" { settings.push("model_reasoning_effort=${toml_text(o.reasoning_effort)}") }
+  if o.approval_policy != "" { settings.push("approval_policy=${toml_text(o.approval_policy)}") }
+  for k in o.overrides.keys().sorted() { settings.push("${k}=${toml(o.overrides.get(k).or(null))}") }
+  for s in settings { args = args.concat(["--config", s]) }
+  if o.model != "" { args = args.concat(["--model", o.model]) }
+  if o.sandbox_mode != "" { args = args.concat(["--sandbox", o.sandbox_mode]) }
+  if o.cwd != "" { args = args.concat(["--cd", o.cwd]) }
+  if o.skip_git_repo_check { args.push("--skip-git-repo-check") }
+  schema_path ?> { Some(p) => { args = args.concat(["--output-schema", p]) }, None => {} }
+  for d in o.additional_directories { args = args.concat(["--add-dir", d]) }
+  for i in o.images { args = args.concat(["--image", i]) }
+  thread ?> { Some(t) => { args = args.concat(["resume", t]) }, None => {} }
+  return args
+}
+
+/// A value as TOML writes it. What TOML can not say, a null inside of it, goes as the text of its JSON.
+fn toml(v: Json): String = toml_in(v).or(toml_text(v.text()))
+fn toml_in(v: Json): String? throws Never {
+  return v ?> {
+    Null => None
+    Text(s) => Some(toml_text(s))
+    List(all) => {
+      const parts = all.map(x => toml_in(x))
+      if parts.any(p => p == None) { None } else { Some("[${parts.compact().join(", ")}]") }
+    }
+    Object(o) => {
+      const parts = o.keys().sorted().map(k => toml_in(o.get(k).or(null)).map(x => "${toml_text(k)} = ${x}"))
+      if parts.any(p => p == None) { None } else { Some("{ ${parts.compact().join(", ")} }") }
+    }
+    other => Some(other.text())
+  }
+}
+/// The escapes of JSON are also those of TOML, which wants one more.
+fn toml_text(s: String): String {
+  const j: Json = s
+  return j.text().replace("\u{7f}", "\\u007F")
+}
+
+const PLAIN = Options { model: "", cwd: "", sandbox_mode: "workspace-write", approval_policy: "never", reasoning_effort: "", skip_git_repo_check: true, base_url: "", overrides: map(), images: [], additional_directories: [] }
+test "the command line" {
+  expect args_of(PLAIN, None, None) == ["exec", "--json", "--config", "approval_policy=\"never\"", "--sandbox", "workspace-write", "--skip-git-repo-check"]
+  const full = Options { ..PLAIN, model: "m", cwd: "/repo", images: ["/a.png"], additional_directories: ["/x"], approval_policy: "", skip_git_repo_check: false }
+  expect args_of(full, Some("th-1"), Some("/s.json")) == ["exec", "--json", "--model", "m", "--sandbox", "workspace-write", "--cd", "/repo", "--output-schema", "/s.json", "--add-dir", "/x", "--image", "/a.png", "resume", "th-1"]
+}
+test "values as TOML" {
+  expect toml("line1\nline2 \"q\"") == "\"line1\\nline2 \\\"q\\\"\""
+  expect toml({ github: { command: "gh-mcp", on: true, n: [1, 2] } }) == "{ \"github\" = { \"command\" = \"gh-mcp\", \"n\" = [1, 2], \"on\" = true } }"
+  expect toml({ a: null }) == "\"{\\\"a\\\":null}\""
+}
+test "what the caller says comes before what is stored, and the empty text does not count" {
+  const r = RunRequest { cwd: Some("/new"), sandbox_mode: Some(""), codex_config: Some({ developer_instructions: "house rules" }) }
+  const old = SessionRecord { session_id: "s", codex_thread_id: None, cwd: "/old", model: "old", status: Done, turns: 1, usage: None, updated_at_ms: 0 }
+  const o = options_of(r, config, Some(old))
+  expect o.cwd == "/new" && o.model == "old" && o.sandbox_mode == "workspace-write" && o.overrides.get("developer_instructions") == Some("house rules")
+  expect options_of(RunRequest {}, config, None).overrides.get("developer_instructions") == Some(CONTEXT)
+  expect options_of(RunRequest { iii_context: Some(false) }, config, None).overrides.is_empty()
+}

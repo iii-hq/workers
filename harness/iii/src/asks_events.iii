@@ -1,0 +1,72 @@
+// What the apps hear of a card: that it was asked, that it ended, and how its answer reaches the worker's agent.
+
+/// A durable ask was accepted or changed state. Carries the whole entry, and root_session_id when the session tree resolved. For UIs and infrastructure only (filter on input.root_session_id or input.session_id): agents cannot observe it.
+export event on_ask as "on-ask"(
+  session_id: String, question_id: String, turn_id: String,
+  /// Asking agent profile id, when the session has a frozen profile.
+  asked_by: String?,
+  questions: AskQuestion[], about: AskAbout, asked_at: Int, expires_in_min: Whole?, expires_at: Int?, on_expiry: Json, state: AskState,
+  answers: AskAnswer[]?, answer_text: String?, by: AnswerBy?, outcome: AskEnd?, settled_at: Int?,
+  /// The namespace of the harness worker that opened the card: its `<namespace>::harness::answer` takes the answer, never a send.
+  deliver_to: String?,
+  permission: Json?, trust: Json?, terminal: Json?, held_message: Json?,
+  /// How the answer is reaching the worker's agent (`harness::ask::relay`).
+  relay: Relay?,
+  /// Why the card was withdrawn, when its worker said.
+  withdraw: Withdrawal?,
+  /// The root session of the asking session's tree (itself for a root session), for an observer's `input.root_session_id` filter. Absent when the harness could not resolve the tree.
+  root_session_id: String?,
+) for ()
+joins (id, _asked) => { refuse_spawning(id) }
+
+/// A durable ask was accepted or changed state. Carries the whole entry, and root_session_id when the session tree resolved. For UIs and infrastructure only (filter on input.root_session_id or input.session_id): agents cannot observe it.
+export event on_ask_settled as "on-ask-settled"(
+  session_id: String, question_id: String, turn_id: String,
+  /// Asking agent profile id, when the session has a frozen profile.
+  asked_by: String?,
+  questions: AskQuestion[], about: AskAbout, asked_at: Int, expires_in_min: Whole?, expires_at: Int?, on_expiry: Json, state: AskState,
+  answers: AskAnswer[]?, answer_text: String?, by: AnswerBy?, outcome: AskEnd?, settled_at: Int?,
+  /// The namespace of the harness worker that opened the card: its `<namespace>::harness::answer` takes the answer, never a send.
+  deliver_to: String?,
+  permission: Json?, trust: Json?, terminal: Json?, held_message: Json?,
+  /// How the answer is reaching the worker's agent (`harness::ask::relay`).
+  relay: Relay?,
+  /// Why the card was withdrawn, when its worker said.
+  withdraw: Withdrawal?,
+  /// The root session of the asking session's tree (itself for a root session), for an observer's `input.root_session_id` filter. Absent when the harness could not resolve the tree.
+  root_session_id: String?,
+) for ()
+joins (id, _asked) => { refuse_spawning(id) }
+
+/// The worker an answered card's answer went to reported how it is reaching its agent: relay.state applying, applied or failed (with attach, the command that opens the agent's terminal). Not a second settle: harness::on-ask-settled stays once per card. For UIs and infrastructure only (filter on input.root_session_id or input.session_id): agents cannot observe it.
+export event on_ask_relay as "on-ask-relay"(
+  session_id: String,
+  question_id: String,
+  relay: Relay,
+  /// As on `harness::on-ask`: absent when the tree could not be resolved.
+  root_session_id: String?,
+) for ()
+joins (id, _asked) => { refuse_spawning(id) }
+
+fn announce_asked(e: AskEntry) {
+  on_ask(
+    session_id: e.session_id, question_id: e.question_id, turn_id: e.turn_id, asked_by: e.asked_by, questions: e.questions, about: e.about,
+    asked_at: e.asked_at, expires_in_min: e.expires_in_min, expires_at: e.expires_at, on_expiry: e.on_expiry, state: e.state, answers: e.answers,
+    answer_text: e.answer_text, by: e.by, outcome: e.outcome, settled_at: e.settled_at, deliver_to: e.deliver_to, permission: e.permission,
+    trust: e.trust, terminal: e.terminal, held_message: e.held_message, relay: e.relay, withdraw: e.withdraw, root_session_id: ask_root(e.session_id, e.question_id),
+  )
+}
+fn announce_settled(e: AskEntry) {
+  on_ask_settled(
+    session_id: e.session_id, question_id: e.question_id, turn_id: e.turn_id, asked_by: e.asked_by, questions: e.questions, about: e.about,
+    asked_at: e.asked_at, expires_in_min: e.expires_in_min, expires_at: e.expires_at, on_expiry: e.on_expiry, state: e.state, answers: e.answers,
+    answer_text: e.answer_text, by: e.by, outcome: e.outcome, settled_at: e.settled_at, deliver_to: e.deliver_to, permission: e.permission,
+    trust: e.trust, terminal: e.terminal, held_message: e.held_message, relay: e.relay, withdraw: e.withdraw, root_session_id: ask_root(e.session_id, e.question_id),
+  )
+}
+fn announce_relay(e: AskEntry) {
+  e.relay ?> {
+    Some(relay) => on_ask_relay(session_id: e.session_id, question_id: e.question_id, relay, root_session_id: ask_root(e.session_id, e.question_id))
+    None => {}
+  }
+}

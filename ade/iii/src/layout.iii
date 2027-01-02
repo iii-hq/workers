@@ -1,0 +1,189 @@
+// The tabs of the console and where a new screen goes. `web/src/lib/workspace-tabs.ts` does the same in the browser.
+
+const CHAT = "chat"
+const MOST_COLUMNS = 64
+
+/// `rest`: what a newer console keeps in a tab and this worker does not know. It stays as it is.
+type Tab = { id: String, name: String?, columns: Int?, screens: String?[], sizes: Float[]?, rest: Map<String, Json> }
+const TAB_KEYS = ["id", "name", "columns", "screens", "sizes"]
+
+fn is_chat(screen: String): Bool = screen == CHAT || screen.starts_with("chat:") && screen.len() > 5
+fn is_screen(screen: String): Bool = is_chat(screen) || screen == "traces" || screen == "workers" || screen.starts_with("ext:") && screen.len() > 4
+/// What a screen of an older version is called today.
+fn migrated(screen: String): String? = screen ?> {
+  "configuration" => None
+  "worktrees" => Some("ext:worktree")
+  "memory" | "browser" | "github" => Some("ext:${screen}")
+  "ext:triggers" => Some("ext:observers")
+  _ => Some(screen)
+}
+
+/// None when it is no tab that this worker understands.
+fn tab_in(raw: Json): Tab? {
+  const all = raw ?> { Object(all) => all, _ => { return None } }
+  const id = all.get("id")?.string().filter(i => i != "")?
+  const name = given(all, "name") ?> { Some(n) => Some(n.string()?), None => None }
+  const columns = given(all, "columns") ?> { Some(n) => Some(n.int().filter(n => n >= 1 && n <= MOST_COLUMNS)?), None => None }
+  let screens: String?[] = []
+  const shown = all.get("screens")? ?> { List(shown) => shown, _ => { return None } }
+  if shown.len() > MOST_COLUMNS { return None }
+  for s in shown {
+    if s == null { screens.push(None); continue }
+    const now_ = migrated(s.string()?)
+    if now_.map(n => !is_screen(n)).or(false) { return None }
+    screens.push(now_)
+  }
+  const sizes = given(all, "sizes") ?> { Some(s) => Some(sizes_in(s)?), None => None }
+  return Some({ id, name, columns, screens, sizes, rest: all.filter((k, _) => !TAB_KEYS.contains(k)) })
+}
+fn given(all: Map<String, Json>, key: String): Json? = all.get(key).filter(v => v != null)
+fn sizes_in(raw: Json): Float[]? {
+  const all = raw ?> { List(all) => all, _ => { return None } }
+  const sizes = all.map(s => s.float()).compact()
+  return if sizes.len() == all.len() && all.len() <= MOST_COLUMNS && sizes.all(s => s > 0.0) { Some(sizes) } else { None }
+}
+fn tab_json(t: Tab): Json {
+  let all = t.rest
+  all.set("id", t.id)
+  t.name ?> { Some(n) => { all.set("name", n) }, None => {} }
+  t.columns ?> { Some(n) => { all.set("columns", n) }, None => {} }
+  all.set("screens", t.screens)
+  t.sizes ?> { Some(s) => { all.set("sizes", s) }, None => {} }
+  return all
+}
+
+fn column_count(t: Tab): Int = max(1, min(t.columns.or(t.screens.len()), MOST_COLUMNS))
+fn shown_in(t: Tab): String?[] {
+  let out: String?[] = []
+  for i in 0..column_count(t) { out.push(t.screens.get(i).or(None)) }
+  return out
+}
+fn widths(t: Tab): Float[] {
+  const n = column_count(t)
+  const kept = t.sizes.filter(s => s.len() == n) ?> { Some(s) => s, None => { return shown_in(t).map(_ => 1.0 / float(n)) } }
+  const total = kept.sum()
+  return kept.map(s => s / total)
+}
+/// The names of the panes, which newer consoles keep. Ones that do not fit are made again.
+fn pane_ids(t: Tab): String[] {
+  const n = column_count(t)
+  const kept = t.rest.get("paneIds").or([]).items()
+  const ids = kept.map(p => p.string().filter(p => p != "")).compact()
+  if kept.len() == n && ids.len() == n && ids.unique().len() == n { return ids }
+  return shown_in(t).indexed().map(x => "${t.id}:pane:${x.index}")
+}
+fn column_of(t: Tab, screen: String): Int? = t.screens.index_of(Some(screen))
+fn is_home(t: Tab): Bool = t.screens.get(0) == Some(Some(CHAT)) && t.screens.get(1) == Some(Some("traces"))
+fn laid_out(t: Tab, screens: String?[], sizes: Float[]?, panes: String[]?): Tab {
+  let rest = t.rest
+  panes ?> { Some(p) => { rest.set("paneIds", p) }, None => {} }
+  return Tab { ..t, columns: Some(screens.len()), screens, sizes, rest }
+}
+
+fn stored_tabs(document: Json): Json[] = document.get("tabs").or([]).items()
+fn home_tab(): Tab = { id: "tab-home", name: None, columns: Some(2), screens: [Some(CHAT), Some("traces")], sizes: None, rest: map() }
+/// The tab that is named, else the one with chat and traces, else the first.
+fn active_of(tabs: Tab[], named: String?): Tab? {
+  for t in tabs { if Some(t.id) == named { return Some(t) } }
+  return tabs.find(t => is_home(t)) ?> { Some(t) => Some(t), None => tabs.first() }
+}
+/// Puts `next` over what is stored: a tab that changed is written again, every other entry stays as it is, also one that
+/// this worker does not understand, and new ones come at the end.
+fn merged_tabs(raw: Json[], next: Tab[]): Json[] {
+  let left = next
+  let out: Json[] = []
+  for entry in raw {
+    const was = tab_in(entry) ?> { Some(t) => t, None => { out.push(entry); continue } }
+    const i = left.find_index(t => t.id == was.id) ?> { Some(i) => i, None => { out.push(entry); continue } }
+    const now_ = left.remove(i)
+    out.push(if now_ == was { entry } else { tab_json(now_) })
+  }
+  return out.concat(left.map(t => tab_json(t)))
+}
+/// `moved`: a function chose the tab, so every open browser goes there.
+fn with_tabs(document: Json, tabs: Json[], active: String, moved: Bool, at: Int): Json {
+  let all = document ?> { Object(all) => all, _ => map() }
+  all.set("tabs", tabs)
+  if moved {
+    all.set("activeTabId", active)
+    all.set("activatedAt", at)
+    all.set("activatedBy", "function")
+  } else if !all.has("activeTabId") { all.set("activeTabId", active) }
+  return all
+}
+
+// ── opening and closing
+
+/// Which side of `relative_to` a new column lands on.
+export enum Direction { Right "right", Left "left" }
+export enum Placement {
+  /// The screen was already mounted; that tab was reused.
+  Existing "existing"
+  /// Placed into an empty column of the active tab.
+  EmptyColumn "empty_column"
+  /// A new column was added to the active tab.
+  NewColumn "new_column"
+  /// The active tab was full; a fresh tab was created.
+  NewTab "new_tab"
+}
+/// `tabs`: None when nothing changed.
+type Opened = { tabs: Tab[]?, tab_id: String, column: Int, placement: Placement, screens: String?[] }
+type Placed = { tab: Tab, column: Int, placement: Placement }
+
+/// `chat` is whichever chat is there, also one of a session. Every other name is that screen.
+fn anchor_of(screens: String?[], name: String): Int? = if name == CHAT { screens.find_index(s => s.map(s => is_chat(s)).or(false)) } else { screens.index_of(Some(name)) }
+/// None when the tab is full.
+fn placed_beside(t: Tab, screen: String, relative_to: String, side: Direction): Placed? {
+  const n = column_count(t)
+  let screens = shown_in(t)
+  const anchor = anchor_of(screens, relative_to)
+  const beside = anchor.map(i => if side == Direction::Right { i + 1 } else { i - 1 }).filter(i => i >= 0 && i < n && screens[i] == None)
+  const empty = beside ?> { Some(i) => Some(i), None => screens.index_of(None) }
+  empty ?> {
+    Some(i) => {
+      screens = screens.indexed().map(x => if x.index == i { Some(screen) } else { x.value })
+      return Some({ tab: laid_out(t, screens, t.sizes, None), column: i, placement: EmptyColumn })
+    }
+    None => {}
+  }
+  if n >= MOST_COLUMNS { return None }
+  // Without the anchor it comes at the end, where it moves nothing.
+  const at = anchor ?> { Some(i) => if side == Direction::Right { i + 1 } else { i }, None => n }
+  screens.insert(at, Some(screen))
+  let panes = pane_ids(t)
+  panes.insert(at, "pane-${uuid()}")
+  const part = 1.0 / float(n + 1)
+  let sizes = widths(t).map(s => s * (1.0 - part))
+  sizes.insert(at, part)
+  return Some({ tab: laid_out(t, screens, Some(sizes), Some(panes)), column: at, placement: NewColumn })
+}
+/// Where the screen is already, else beside `relative_to`, else in a new tab. Nothing that is shown goes away. A named
+/// anchor is looked for in every tab, the active one first; `chat` is in most of them, so it means the active one.
+fn opened(tabs: Tab[], active_id: String, screen: String, relative_to: String, side: Direction): Opened {
+  const active = tabs.find(t => t.id == active_id) ?> { Some(t) => Some(t), None => tabs.first() }
+  const in_turn = active.map(t => [t]).or([]).concat(tabs)
+  in_turn.find(t => column_of(t, screen) != None) ?> {
+    Some(t) => { return { tabs: None, tab_id: t.id, column: column_of(t, screen).or(0), placement: Existing, screens: shown_in(t) } }
+    None => {}
+  }
+  const holder = if relative_to == CHAT { active } else { in_turn.find(t => anchor_of(shown_in(t), relative_to) != None) ?> { Some(t) => Some(t), None => active } }
+  return holder.then(t => placed_beside(t, screen, relative_to, side)) ?> {
+    Some(p) => { tabs: Some(tabs.map(t => if t.id == p.tab.id { p.tab } else { t })), tab_id: p.tab.id, column: p.column, placement: p.placement, screens: shown_in(p.tab) }
+    None => opened_apart(tabs, screen)
+  }
+}
+/// In a tab of its own, with a chat beside it unless it is one.
+fn opened_apart(tabs: Tab[], screen: String): Opened {
+  const screens = if is_chat(screen) { [Some(screen)] } else { [Some(CHAT), Some(screen)] }
+  const t = Tab { id: "tab-${uuid()}", name: None, columns: Some(screens.len()), screens, sizes: None, rest: map() }
+  return { tabs: Some(tabs.concat([t])), tab_id: t.id, column: screens.len() - 1, placement: NewTab, screens }
+}
+/// Without this screen, wherever it is. The only column of a tab stays, and is empty then.
+fn closed(t: Tab, screen: String): Tab {
+  const i = column_of(t, screen) ?> { Some(i) => i, None => { return t } }
+  if column_count(t) <= 1 { return laid_out(t, [None], t.sizes, None) }
+  const sizes = but(widths(t), i)
+  const total = sizes.sum()
+  return laid_out(t, but(shown_in(t), i), Some(sizes.map(s => s / total)), Some(but(pane_ids(t), i)))
+}
+fn but<T>(all: T[], i: Int): T[] = all.indexed().filter(x => x.index != i).map(x => x.value)

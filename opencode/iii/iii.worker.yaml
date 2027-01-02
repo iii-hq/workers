@@ -1,0 +1,15 @@
+iii: v1
+name: opencode
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [coding-agent, opencode, cli, headless, agent]
+description: OpenCode as an iii worker — opencode::* functions run headless OpenCode turns, deliver raw JSON events on the opencode::on-raw-event function and AgentEvent frames on opencode::on-agent-event.
+scripts:
+  build: iiic build .
+  start: ./build/opencode
+dependencies:
+  state: "latest"
+  configuration: "latest"
+  # shell::program runs the CLI.
+  ide: "latest"

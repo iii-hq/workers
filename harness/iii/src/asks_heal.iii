@@ -1,0 +1,192 @@
+// What the start of the worker does with the cards: those whose session is gone are taken away, deadlines and deliveries
+// go on, and cards that were answered while nothing settled them are closed.
+
+/// Where the time person stamps began is kept, in the scope of the asks. No session id is empty, so this names no entry.
+const PERSON_STAMPS_KEY = "/person-stamps-since"
+const PERSON_STAMPS_FIELD = "person_stamps_since"
+
+/// For the start of the worker.
+fn recover_asks() throws HarnessError {
+  for e in all_asks() {
+    if !session_exists(e.session_id) {
+      purge_asks(e.session_id)
+      continue
+    }
+    // Only a card with a relay can have a watch. A failed read must not stop the start.
+    if e.relay != None {
+      rewatch_relay(e.session_id, e.question_id) ?> {
+        Ok(_) => {}
+        Err(why) => {
+          log.warn("ask recovery could not read a relay's card; watching it later", { error: why.message })
+          arm_ask("ask-relay-rewatch:${ask_key(e)}", e.session_id, e.question_id, now() + RETRY_FIRST, AskJob::Rewatch { wait: RETRY_FIRST })
+        }
+      }
+    }
+    if e.state == Answering {
+      deliver_ask(e) ?> {
+        Ok(_) => {}
+        Err(why) => log.warn("ask recovery delivery failed; retry armed", { error: why.message })
+      }
+    } else {
+      arm_expiry(e)
+    }
+  }
+}
+
+/// Ends and removes every card of a session that is deleted.
+fn purge_asks(session_id: String) throws HarnessError {
+  for e in all_asks().filter(e => e.session_id == session_id) {
+    for kind in ["ask-expiry", "ask-retry", "ask-relay"] { cancel_ask_timer("${kind}:${ask_key(e)}") }
+    // Again when an answer or a close came in between, so that no row stays.
+    while true {
+      const current = find_ask(session_id, e.question_id)? ?> { Some(c) => c, None => break }
+      if holds_session(current) {
+        const ended = ended_by_purge(current)
+        if swap_ask(Some(current), ended) {
+          announce_settled(ended)
+          note_ask(session_id, e.question_id)
+        }
+        continue
+      }
+      if cas_value(ASKS_SCOPE, ask_key(e), Some(ask_json(current)), null) == None {
+        // A failed relay's item goes with its entry.
+        note_ask(session_id, e.question_id)
+        break
+      }
+    }
+  }
+}
+fn ended_by_purge(e: AskEntry): AskEntry = if e.outcome == None {
+  { ..e, state: Withdrawn, outcome: Some(EndWithdrawn), settled_at: Some(now()), answers: None, answer_text: None, by: None }
+} else {
+  { ..e, state: if e.outcome == Some(EndDismissed) { Dismissed } else { Answered }, outcome: Some(NotDelivered), settled_at: Some(now()) }
+}
+
+/// Settles the open cards of the iii model that were answered while nothing settled them: one that the console's record
+/// names, or one that a later message answers. That is a message stamped as a person's, or, from before stamps began, one
+/// whose text is the card's own formatted answer. Tried again for the sessions that could not be checked through.
+fn heal_asks_at_start() {
+  let wait = RETRY_FIRST
+  let only: Set<String>? = None
+  for tried in 1..SETTLE_TRIES + 1 {
+    heal_asks(only) ?> {
+      Ok(failed) => {
+        if failed.is_empty() { return }
+        only = Some(failed.set())
+      }
+      Err(e) => log.warn("could not list the open cards", { attempt: tried, error: e.message })
+    }
+    if tried < SETTLE_TRIES { sleep(wait) }
+    wait = min(wait * 2, RETRY_MOST)
+  }
+  log.warn("could not check every open card; giving up until the next boot", { sessions: only.map(o => o.len()) })
+}
+/// The sessions that it could not check through.
+fn heal_asks(only: Set<String>?): String[] throws HarnessError {
+  const since = person_stamps_since()
+  const cards = all_asks().filter(e => is_open(e) && answered_by_message(e) && only.map(o => o.has(e.session_id)).or(true))
+  let failed: String[] = []
+  for g in cards.group_by(e => e.session_id).entries() {
+    heal_session(g.key, g.value, since) ?> {
+      Ok(_) => {}
+      Err(e) => {
+        log.warn("could not check whether the open cards of a session were answered", { session_id: g.key, error: e.message })
+        failed.push(g.key)
+      }
+    }
+  }
+  return failed
+}
+/// Tries every card it can, and fails with the first error.
+fn heal_session(session_id: String, cards: AskEntry[], since: Int) throws HarnessError {
+  const records = settlements_of(session_id)
+  let failed: String? = None
+  let left: AskEntry[] = []
+  for card in cards.sorted_by(c => c.asked_at) {
+    records.find(r => r.question_id == card.question_id) ?> {
+      Some(r) => run_legacy_settle({ session_id, question_id: card.question_id, outcome: r.outcome, turn_id: Some(card.turn_id), attempt: 1, wait: RETRY_FIRST }) ?> {
+        Ok(_) => {}
+        Err(e) => { failed = Some(failed.or(e.message)) }
+      }
+      None => left.push(card)
+    }
+  }
+  if !left.is_empty() {
+    // One read for every open card: what comes after the earliest, or all of it when that entry left the path.
+    const rows = messages_after(session_id, result_entry_of(left[0]), false)? ?> { Some(after) => after, None => session_messages(session_id, false) }
+    for card in left {
+      heal_card(card, rows, since) ?> {
+        Ok(_) => {}
+        Err(e) => { failed = Some(failed.or(e.message)) }
+      }
+    }
+  }
+  if failed != None { throw State { why: failed.or("") } }
+}
+fn result_entry_of(card: AskEntry): String = function_result_entry_id(card.turn_id, card.question_id)
+fn heal_card(card: AskEntry, rows: LoadedEntry[], since: Int) throws HarnessError {
+  const after = rows.find_index(r => r.entry_id == result_entry_of(card)).map(at => at + 1).or(0)
+  for row in rows.skip(after) {
+    const m = message_after(row, card.asked_at) ?> { Some(m) => m, None => continue }
+    // Only a message from before stamps can go unstamped.
+    if m.sent_at < since && is_formatted_answer(card, m.text) || is_stamped(card.session_id, row.entry_id) {
+      close_quietly(card.session_id, card.question_id, e =>
+        if is_open(e) && answered_by_message(e) && e.asked_at == card.asked_at { Some(closed_by_message(e, m.text)) } else { None })
+      return
+    }
+  }
+}
+/// The text of a row when it may be the message that answered a card asked at `asked_at`: a user message with no origin (a
+/// notification, a child's report and an agent worker's writes carry one), not a card's delivered answer, sent after the
+/// card was asked. One queued before lands after it in the transcript but keeps its earlier time.
+fn message_after(row: LoadedEntry, asked_at: Int): { text: String, sent_at: Int }? {
+  const m = row.message?
+  const delivered = row.entry_id.starts_with(idem_user_entry_id("ask:")) || row.entry_id.starts_with(idem_user_entry_id("ask-expiry:"))
+  if m.role != User || row.origin != None || delivered || m.timestamp <= asked_at { return None }
+  const text = words_of(m.content).trim()
+  return if text == "" { None } else { Some({ text, sent_at: m.timestamp }) }
+}
+/// Whether an entry is a person's own message by the stamp its send left on its idempotency record. Nothing else on the
+/// row can tell: an agent's send to another session carries no origin either.
+fn is_stamped(session_id: String, entry_id: String): Bool throws HarnessError {
+  const key = idem_key_of(entry_id) ?> { Some(k) => k, None => return false }
+  return get_idem(key).map(r => is_set(r.person) && r.session_id == session_id && r.entry_id == entry_id).or(false)
+}
+/// When this harness began stamping a person's message: the first start that asks writes its own time.
+fn person_stamps_since(): Int throws HarnessError {
+  const stored = state_get(ASKS_SCOPE, PERSON_STAMPS_KEY)
+  stored.int_at(PERSON_STAMPS_FIELD) ?> {
+    Some(at) => return at
+    None => {}
+  }
+  const at = now()
+  const mark: Json = { person_stamps_since: at }
+  const current = cas_value(ASKS_SCOPE, PERSON_STAMPS_KEY, there(Some(stored)), mark)? ?> { Some(c) => c, None => return at }
+  return current.int_at(PERSON_STAMPS_FIELD) ?> { Some(other) => other, None => throw State { why: "unreadable ${ASKS_SCOPE}/${PERSON_STAMPS_KEY}: ${current.text()}" } }
+}
+
+/// Whether `text` is the card's answer as a chat card sends it when the person picks options: one `Header: answer` line
+/// per question. Free text does not count: an agent's prose can look like one (`Deploy: staging is live`).
+fn is_formatted_answer(card: AskEntry, text: String): Bool {
+  const lines = text.trim().split("\n")
+  return !card.questions.is_empty() && lines.len() == card.questions.len() && card.questions.zip(lines).all(p => {
+    const start = "${p.left.header}: "
+    return p.right.starts_with(start) && picks_options(p.left, p.right.slice(start.len(), p.right.len()))
+  })
+}
+fn picks_options(q: AskQuestion, answer: String): Bool {
+  const labels = q.options.map(o => o.label)
+  return if takes_several(q) { joins_in_order(labels, answer) } else { labels.contains(answer) }
+}
+/// Whether `answer` is one or more of `labels`, in their order, with `, ` between them.
+fn joins_in_order(labels: String[], answer: String): Bool throws Never = labels.indexed().any(l => {
+  const rest = answer.slice(min(l.value.len(), answer.len()), answer.len())
+  return answer.starts_with(l.value) && (rest == "" || rest.starts_with(", ") && joins_in_order(labels.skip(l.index + 1), rest.slice(2, rest.len())))
+})
+
+test "the picks of a card, in their order" {
+  expect joins_in_order(["a", "b, c", "d"], "a, b, c")
+  expect joins_in_order(["a", "b, c", "d"], "d")
+  expect !joins_in_order(["a", "b", "d"], "d, a")
+  expect !joins_in_order(["a", "b"], "a, x")
+}

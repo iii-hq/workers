@@ -1,0 +1,75 @@
+// Who was asked to stop, and when. A stop reaches a turn that is in the middle of something, where what is stored can't: the step
+// holds the turn of its session. It all lives in this process only, as the turns of sessions do.
+
+/// `bell`: the reply that is on its way wakes up when the turn is stopped. `stops`: when each stop was asked for.
+type Cancel = { fired: Bool, stops: Int[], bell: String? }
+resource Cancels = memory<Cancel>() aside
+/// When each session was asked to stop: a message that came first may still be on its way to its turn.
+resource StopsAsked = memory<Int[]>() aside
+resource LastTick = memory<Int>() aside
+/// Far longer than a send takes to start its turn.
+const STOP_KEPT = 3600000
+
+fn cancel_of(turn_id: String): Cancel = Cancels.get(turn_id).or({ fired: false, stops: [] })
+fn fire(turn_id: String) {
+  const c = cancel_of(turn_id)
+  Cancels.set(turn_id, { ..c, fired: true })
+  c.bell ?> { Some(b) => ring(b), None => {} }
+}
+fn is_fired(turn_id: String): Bool = cancel_of(turn_id).fired
+/// A stop of this turn that was asked for at `asked_at`.
+fn stop_turn(turn_id: String, asked_at: Int) {
+  const c = cancel_of(turn_id)
+  Cancels.set(turn_id, { ..c, stops: c.stops.concat([asked_at]).unique().sorted() })
+  fire(turn_id)
+}
+fn last_stopped_at(turn_id: String): Int? = cancel_of(turn_id).stops.last()
+fn first_stopped_at(turn_id: String): Int? = cancel_of(turn_id).stops.first()
+/// Once the turn is over.
+fn clear_cancel(turn_id: String) { Cancels.delete(turn_id) }
+/// This bell rings when the turn is stopped; at once when it was before.
+fn ring_on_stop(turn_id: String, bell: String) {
+  const c = cancel_of(turn_id)
+  Cancels.set(turn_id, { ..c, bell: Some(bell) })
+  if c.fired { ring(bell) }
+}
+fn no_ring(turn_id: String) { Cancels.get(turn_id) ?> { Some(c) => { Cancels.set(turn_id, { ..c, bell: None }) }, None => {} } }
+
+/// The next stamp in the order of stops and messages: the time in milliseconds, and always later than the last one and than `seen`. So
+/// two are never the same, and the order holds when the clock is set back.
+fn tick(seen: Int? = None): Int {
+  const next = max(max(LastTick.get("").or(0), seen.or(0)) + 1, now())
+  LastTick.set("", next)
+  return next
+}
+/// A stamp of what came now, for a record that has the stamp `seen` of the other kind. One that `tick` has not reached is from before
+/// the harness started again with its clock set back: what came now is later.
+fn later_than(stamp: Int, seen: Int?): Int = seen.filter(s => s >= tick()) ?> { Some(s) => tick(Some(s)), None => stamp }
+
+/// Notes a stop before its turn is looked for.
+fn note_stop(session_id: String, asked_at: Int) {
+  for id in StopsAsked.keys() {
+    const left = StopsAsked.get(id).or([]).filter(at => at > asked_at - STOP_KEPT)
+    if left.is_empty() { StopsAsked.delete(id) } else { StopsAsked.set(id, left) }
+  }
+  StopsAsked.set(session_id, StopsAsked.get(session_id).or([]).concat([asked_at]).unique().sorted())
+}
+/// It was refused.
+fn forget_stop(session_id: String, asked_at: Int) {
+  StopsAsked.get(session_id) ?> { Some(all) => { StopsAsked.set(session_id, all.filter(at => at != asked_at)) }, None => {} }
+}
+/// When the session was last asked to stop, if that was after a message with this stamp.
+fn stopped_since(session_id: String, written_at: Int?): Int? = StopsAsked.get(session_id).then(all => all.last()).filter(at => written_at.map(w => w < at).or(false))
+
+test "stamps never go back, and a stop counts for what was written before it" {
+  const a = tick()
+  const b = tick()
+  expect b > a && tick(Some(b + 1000)) > b + 1000
+  note_stop("s", 50)
+  expect stopped_since("s", Some(10)) == Some(50) && stopped_since("s", Some(50)) == None && stopped_since("s", None) == None
+  forget_stop("s", 50)
+  expect stopped_since("s", Some(10)) == None
+  stop_turn("t", 7)
+  stop_turn("t", 3)
+  expect is_fired("t") && first_stopped_at("t") == Some(3) && last_stopped_at("t") == Some(7)
+}

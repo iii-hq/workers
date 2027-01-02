@@ -1,0 +1,2618 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "ade",
+  "source": {
+    "iii.worker.yaml": "sha256:acd7c21c8cf28efbcffab724f4d19356dd7a451f874d65aad1006a2b5110e0e0",
+    "src/assets.iii": "sha256:1e7dd1b5fb32937831ee86799d85c1f3028d1bd8a4ab7912f5a9710174f9ac32",
+    "src/cloud.iii": "sha256:f94fbaa56d192f755350cbb660dd237d8a298b1b7fba398142338ae55734ebc0",
+    "src/door.iii": "sha256:979dc90512ff41fadb83438119132f07cc06ed923c6ac6620fe1f0b64a23560b",
+    "src/fetch.iii": "sha256:a310d316f5076570cd72ee902f5fafa004d8231b24919023ae10353c1506f5ed",
+    "src/json.iii": "sha256:28e2a4afc6cb1592ddcc909f20f4fc7a76be233d44266fe2a3c04d0685701224",
+    "src/layout.iii": "sha256:3ff0a28af4530080f9f0cd190667de90ae0b1d9b813f52cfade7885cb9ab5f16",
+    "src/origin.iii": "sha256:09f00bff03fe1405eed0c93d6bcc8f76ceb316d25d836504eb82c98ef71444b3",
+    "src/pages.iii": "sha256:3baa75c12d35e3730b5903357369af08f98f7166b44aa3696b76ac245bf987cb",
+    "src/relay.iii": "sha256:bc87e8361fe879200ebc4a562b7aea8570c488756842b4f9f47bc6f4c8b1fbe4",
+    "src/schema.iii": "sha256:5dd182d2116f367466a10746ca9607350064e6df7948231371e3ba3774679988",
+    "src/screens.iii": "sha256:412b75c411e82bbe05b2f78adbdd255d24cea3a9b92c42da3c94f7a07e3dc1c5",
+    "src/serve.iii": "sha256:9604bf7ee5096406976597e776c5733da2cb208b13e88d3085e00a642579ea13",
+    "src/settings.iii": "sha256:23e4d05a81651593c3adfdd72c399f06973182b7e54b38657903ef0dfe2d45db",
+    "src/sockets.iii": "sha256:d5f0364b532b640fd55baf957e936c968d229e552d5048d28846746b6278d6f3",
+    "src/store.iii": "sha256:cabdd19ebcfa00865cbf1be481c9bec6de1fd173865032540d8025bd2e87da8e",
+    "src/telemetry.iii": "sha256:a26e9784e740b6f2444af32ffeca98a61d050487c23358b55950a1199e59b166",
+    "src/url.iii": "sha256:f7ea80f84a26e319682bec2f1440b9a831afe49797cec14c9bd82718a4d4b74f",
+    "src/workspace.iii": "sha256:92510b674ffa3f5896bf6169c8725c1284d35fe98d042fc6dd024498650b0b02",
+    "dist/catalog-page.js": "sha256:684ed1d2f21ef3818ecea869dd536edcbe65d7f7e7bb7f261c353e481af0c10d",
+    "dist/config-form.js": "sha256:174d51165003724efc9f7fdcba32b03b47eb3e9b6cbda28e59cc9a53e1396ee6",
+    "dist/styles.css": "sha256:3ca88bc1930a8935f7a4f51c853232a9272f5b4520bd25f8d73534e61c54722c",
+    "dist/workspace-proposal.js": "sha256:f667692f0f59f9161a371dd435ddeeaef567b38291a66606aebe6bbb050f36bc"
+  },
+  "functions": [
+    {
+      "id": "ade::configuration-id",
+      "description": "Returns this ADE instance's configuration entry ID, without its value.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "configuration_id input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ade:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "ade::observer-1",
+      "description": "Runs after configuration::on-updated",
+      "request": null,
+      "response": {
+        "type": "null"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ade:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Origins",
+          "place": {
+            "memory": "Origins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "*",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Assets",
+          "place": {
+            "memory": "Assets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ade::ui::on-assets-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ade::on-config-change",
+      "description": "Internal: re-apply the ADE HTTP port, data directory and injectable-UI toggles when its configuration entry changes.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "on_config_change input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "ade:Origins",
+          "place": {
+            "memory": "Origins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "*",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Assets",
+          "place": {
+            "memory": "Assets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ade::ui::on-assets-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "ade::status",
+      "description": "Where this project's ADE listens: url (the base URL to open from this machine, for example http://127.0.0.1:3113; a worker page is <url>/#/worker/<scope>/<page-id>), http_port, engine_url, and version. Read-only; use it instead of assuming port 3113.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "status input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "http_port": {
+            "type": "integer",
+            "description": "TCP port the worker is serving the UI and `/ws` on."
+          },
+          "url": {
+            "type": "string",
+            "description": "Base URL to open the UI from this machine (e.g. `http://127.0.0.1:3113`), from the bound host and the live port."
+          },
+          "engine_url": {
+            "type": "string",
+            "description": "iii engine WebSocket URL the worker is proxying to."
+          },
+          "version": {
+            "type": "string",
+            "description": "Worker version (matches `Cargo.toml`)."
+          }
+        },
+        "required": [
+          "http_port",
+          "url",
+          "engine_url",
+          "version"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ade:Open_",
+          "place": {
+            "memory": "Open_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_URL",
+          "place": {
+            "variable": "III_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Door",
+          "place": {
+            "protocol": "tcp",
+            "listen": null,
+            "env": "ADE_LISTEN",
+            "default": "127.0.0.1:3113"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Outside",
+          "place": {
+            "protocol": "tcp",
+            "env": "ADE_HOSTS",
+            "default": "iii.dev:443, *.iii.dev:443, *.workers.iii.dev:443, iii.cloud:443, *.iii.cloud:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:HttpWorker",
+          "place": {
+            "protocol": "tcp",
+            "env": "ADE_HTTP_WORKER",
+            "default": "127.0.0.1:3111"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Engine",
+          "place": {
+            "protocol": "tcp",
+            "env": "III_URL",
+            "default": "ws://127.0.0.1:49134"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "ade::ui-content",
+      "description": "Serve the console worker's injected console UI assets (the target of its ade::ui::asset observers; the console calls it through each asset's observer with {path}).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ui_content input",
+        "x-iii-args": [
+          "path"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "content_type"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "error_codes": [
+        {
+          "code": "UNKNOWN_UI_ASSET",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ade::ui-manifest",
+      "description": "List the injected console UI assets currently loadable: path, kind (script/style), content hash, and style-lint warnings.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "ui_manifest input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "disabled": {
+            "type": "boolean",
+            "description": "`true` when the `injectable_ui` kill switch is off — the `ade::ui::*` functions are not hosted and `/ui` + `/vendor` are not served."
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "kind": {
+                  "title": "AssetKind",
+                  "type": "string",
+                  "enum": [
+                    "script",
+                    "style",
+                    "module"
+                  ]
+                },
+                "hash": {
+                  "type": "string"
+                },
+                "worker": {
+                  "type": "string",
+                  "description": "Best-effort registrant attribution. Not resolved in this build — always `null` (the `<worker>/` path prefix is the human-readable attribution)."
+                },
+                "warnings": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "path",
+                "kind",
+                "hash",
+                "warnings"
+              ],
+              "title": "ManifestAsset"
+            },
+            "description": "The loadable set: assets of per-worker-disabled workers are held but excluded here (and from tab syncs) until re-enabled."
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "worker": {
+                  "type": "string",
+                  "description": "Worker name — the first segment of its asset paths."
+                },
+                "enabled": {
+                  "type": "boolean",
+                  "description": "`false` while the worker is in the console configuration's `injectableUi.disabledWorkers` list."
+                },
+                "assets": {
+                  "type": "integer",
+                  "description": "Number of registered assets (served only while enabled)."
+                }
+              },
+              "required": [
+                "worker",
+                "enabled",
+                "assets"
+              ],
+              "title": "ManifestWorker"
+            },
+            "description": "Per-worker summary — includes disabled workers (their toggle state lives in the console configuration's `injectableUi.disabledWorkers`)."
+          }
+        },
+        "required": [
+          "disabled",
+          "assets",
+          "workers"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ade:Assets",
+          "place": {
+            "memory": "Assets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "ade::ui::asset",
+      "description": "A worker's injected console UI asset. Observe it once per asset with args { kind: 'script' | 'style' | 'module', path } and the worker's content function as the target. Once the observer is active, the ADE worker calls this function with { path } for that observer alone, and the target receives { path } and answers { content, content_type? }, which the ADE worker serves. A later observer of the same path supersedes the earlier one (UI_ASSET_SUPERSEDED); a failed fetch rejects the observer (UI_ASSET_FETCH_FAILED). An observer announced again after its worker reattached is fetched again.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The asset's path, as the observer's args name it."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "asset input",
+        "x-iii-args": [
+          "path"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The asset's path, as the observer's args name it."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "KindName",
+            "pattern": "^(script|style|module)$",
+            "x-iii-rule": "it.matches(\"^(script|style|module)$\")",
+            "description": "`script` (imported at mount), `style` (mounted as a `<link>`) or `module` (served, imported on demand with `host.importModule`)."
+          },
+          "path": {
+            "type": "string",
+            "description": "Asset identity. Convention: `<worker>/<name>.<ext>`. A later observer of the same path supersedes this one."
+          }
+        },
+        "required": [
+          "kind",
+          "path"
+        ]
+      },
+      "observer_args": true
+    },
+    {
+      "id": "ade::ui::on-assets-changed",
+      "description": "Called on every change to the console's injected UI assets: { op: 'set', asset: { path, kind, hash } } or { op: 'delete', path }. Each new observer also gets one call of its own once it is active (metadata for_observer): { op: 'sync', assets }, the whole served set.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "title": "AssetChange",
+            "type": "string",
+            "enum": [
+              "sync",
+              "set",
+              "delete"
+            ]
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "kind": {
+                  "title": "AssetKind",
+                  "type": "string",
+                  "enum": [
+                    "script",
+                    "style",
+                    "module"
+                  ]
+                },
+                "hash": {
+                  "type": "string",
+                  "description": "First 16 hex chars of sha256(content)."
+                }
+              },
+              "required": [
+                "path",
+                "kind",
+                "hash"
+              ],
+              "title": "AssetRef"
+            },
+            "description": "The whole served set, in a call for one new observer."
+          },
+          "asset": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "kind": {
+                "title": "AssetKind",
+                "type": "string",
+                "enum": [
+                  "script",
+                  "style",
+                  "module"
+                ]
+              },
+              "hash": {
+                "type": "string",
+                "description": "First 16 hex chars of sha256(content)."
+              }
+            },
+            "required": [
+              "path",
+              "kind",
+              "hash"
+            ],
+            "title": "AssetRef",
+            "description": "An asset that was added, or whose content changed."
+          },
+          "path": {
+            "type": "string",
+            "description": "An asset that is no longer served."
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "assets_changed input",
+        "x-iii-args": [
+          "op",
+          "assets",
+          "asset",
+          "path"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "title": "AssetChange",
+            "type": "string",
+            "enum": [
+              "sync",
+              "set",
+              "delete"
+            ]
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "kind": {
+                  "title": "AssetKind",
+                  "type": "string",
+                  "enum": [
+                    "script",
+                    "style",
+                    "module"
+                  ]
+                },
+                "hash": {
+                  "type": "string",
+                  "description": "First 16 hex chars of sha256(content)."
+                }
+              },
+              "required": [
+                "path",
+                "kind",
+                "hash"
+              ],
+              "title": "AssetRef"
+            },
+            "description": "The whole served set, in a call for one new observer."
+          },
+          "asset": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "kind": {
+                "title": "AssetKind",
+                "type": "string",
+                "enum": [
+                  "script",
+                  "style",
+                  "module"
+                ]
+              },
+              "hash": {
+                "type": "string",
+                "description": "First 16 hex chars of sha256(content)."
+              }
+            },
+            "required": [
+              "path",
+              "kind",
+              "hash"
+            ],
+            "title": "AssetRef",
+            "description": "An asset that was added, or whose content changed."
+          },
+          "path": {
+            "type": "string",
+            "description": "An asset that is no longer served."
+          }
+        },
+        "required": [
+          "op"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "assets_changed args"
+      },
+      "observer_args": true
+    },
+    {
+      "id": "ade::ui::serve",
+      "description": "Read one loadable injected console UI asset by path: { content, content_type, hash }, what GET /ui/<path> serves.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The asset's path, as `ade::ui::on-assets-changed` names it."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "ui_serve input",
+        "x-iii-args": [
+          "path"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string",
+            "description": "The content hash: the `hash` the asset feed announced."
+          }
+        },
+        "required": [
+          "content",
+          "content_type",
+          "hash"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Assets",
+          "place": {
+            "memory": "Assets"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "invocation_failed",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ade::workspace::close",
+      "description": "Remove a screen from the console workspace wherever it is shown. Pass `screen: chat` with `session_id` to close one pinned conversation panel. Idempotent: an unmounted screen returns an empty `tab_ids`.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "screen": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "With `screen: \"chat\"`, close only this conversation session panel."
+          }
+        },
+        "required": [
+          "screen"
+        ],
+        "title": "workspace_close input",
+        "x-iii-args": [
+          "screen",
+          "session_id"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "tab_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tabs the screen was detached from; empty when it was not mounted."
+          }
+        },
+        "required": [
+          "tab_ids"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ade::workspace::on-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "WORKSPACE_INVALID_SCREEN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_SIZES",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_LAYOUT",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "WORKSPACE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_CONFLICT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "stored": {
+                "type": "integer"
+              },
+              "expected": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stored",
+              "expected"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ade::workspace::get",
+      "description": "Internal: read the raw console workspace layout document the SPA renders (`<data_dir>/workspace.json`). Agents use `ade::workspace::list`.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "workspace_get input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "description": "The stored layout document verbatim (`tabs`, `activeTabId`, `activatedAt`, `activatedBy`, …); `{}` when nothing was saved yet."
+          },
+          "path": {
+            "type": "string",
+            "description": "Where the document lives, for operators wondering what to delete."
+          }
+        },
+        "required": [
+          "value",
+          "path"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "WORKSPACE_INVALID_SCREEN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_SIZES",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_LAYOUT",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "WORKSPACE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_CONFLICT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "stored": {
+                "type": "integer"
+              },
+              "expected": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stored",
+              "expected"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ade::workspace::list",
+      "description": "List the console workspace the human sees: every tab with its columns, screens and column widths, plus which tab is active. Screens are `chat`, `chat:<session-id>`, `traces`, `workers`, or `ext:<page>` for worker pages. Read this before passing `sizes` to `open`, so the widths you send are relative to the layout that is actually up.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "workspace_list input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "tabs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "columns": {
+                  "type": "integer"
+                },
+                "screens": {
+                  "type": "array",
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "description": "One entry per column; `null` is an empty column."
+                },
+                "sizes": {
+                  "type": "array",
+                  "items": {
+                    "type": "number"
+                  },
+                  "description": "One fraction per column, summing to 1. Equal widths when the stored layout has none, or has a list that does not match the column count — the same normalization the browser renders from."
+                },
+                "active": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "columns",
+                "screens",
+                "sizes",
+                "active"
+              ],
+              "title": "TabSummary"
+            }
+          },
+          "active_tab_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tabs",
+          "active_tab_id"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "WORKSPACE_INVALID_SCREEN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_SIZES",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_LAYOUT",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "WORKSPACE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_CONFLICT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "stored": {
+                "type": "integer"
+              },
+              "expected": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stored",
+              "expected"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ade::workspace::on-changed",
+      "description": "Called after every change to the console workspace layout: open, close, or a browser's own edit. Each new observer also gets one call of its own as soon as it is active (metadata for_observer). The event is empty; re-read the layout with ade::workspace::list.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "workspace_changed input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [],
+      "args": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "workspace_changed args"
+      },
+      "observer_args": true
+    },
+    {
+      "id": "ade::workspace::open",
+      "description": "Show a screen in the console workspace next to the conversation (reusing the tab that already shows it) and switch every open console to that tab. Screens: `ext:ide` (files), `ext:browser`, `ext:editor`, `workers`, or `{\"screen\":\"chat\",\"session_id\":\"<id>\"}` for a pinned chat. It lands right of the chat panel unless `relative_to` names another screen, which is found in whichever tab shows it; `direction` picks the side (`right` or `left`).",
+      "request": {
+        "type": "object",
+        "properties": {
+          "screen": {
+            "type": "string",
+            "description": "`chat`, `traces`, `workers`, or `ext:<page-id>` for a worker page."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "With `screen: \"chat\"`, pin the panel to this conversation session."
+          },
+          "relative_to": {
+            "type": "string",
+            "description": "The screen the new column lands next to, in the same vocabulary as `screen`. Defaults to `chat`, which matches whichever chat panel the active tab shows. A named screen is looked for in every tab, the active one first, and the column lands in the tab showing it. A screen that is not mounted anywhere puts the column at the end of the active tab."
+          },
+          "direction": {
+            "title": "Direction",
+            "type": "string",
+            "enum": [
+              "right",
+              "left"
+            ],
+            "description": "Which side of `relative_to` to land on: `right` (default) or `left`."
+          },
+          "sizes": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "Column widths for the tab AFTER this call — one positive number per column, normalized by their sum. Applied in the same write that places the screen, so there is no window for another writer in between. Omit to let the ADE worker share the widths out."
+          },
+          "activate": {
+            "type": "boolean",
+            "description": "Make the tab holding the screen the active one in every connected browser (default true), even when it already was the active tab."
+          },
+          "placement": {
+            "title": "PlacementRequest",
+            "type": "string",
+            "enum": [
+              "auto",
+              "new-tab"
+            ],
+            "description": "`auto` (default) reuses a tab already showing the screen; `new-tab` always opens a fresh one. Pair `new-tab` with `activate: false` to put a screen aside without moving the operator off the tab they are on."
+          }
+        },
+        "required": [
+          "screen"
+        ],
+        "title": "workspace_open input",
+        "x-iii-args": [
+          "screen",
+          "session_id",
+          "relative_to",
+          "direction",
+          "sizes",
+          "activate",
+          "placement"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "string"
+          },
+          "column": {
+            "type": "integer"
+          },
+          "placement": {
+            "title": "Placement",
+            "type": "string",
+            "enum": [
+              "existing",
+              "empty_column",
+              "new_column",
+              "new_tab"
+            ]
+          },
+          "screens": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "sizes": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "The tab's column widths as stored, whether they came from `sizes` or from the ADE worker sharing them out."
+          },
+          "activated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tab_id",
+          "column",
+          "placement",
+          "screens",
+          "sizes",
+          "activated"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": true
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ade::workspace::on-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "WORKSPACE_INVALID_SCREEN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_SIZES",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_LAYOUT",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "WORKSPACE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_CONFLICT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "stored": {
+                "type": "integer"
+              },
+              "expected": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stored",
+              "expected"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ade::workspace::set",
+      "description": "Internal: replace the raw console workspace layout document wholesale (the SPA's read-modify-write path; `expected_revision` refuses a stale copy with WORKSPACE_CONFLICT). Agents use `ade::workspace::open` and `close`.",
+      "request": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "description": "The whole layout document; replaces what is stored."
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The `revision` of the document `value` was computed from. When the stored layout has moved past it, nothing is written and the call fails `WORKSPACE_CONFLICT`: re-read and apply the change again. Omitted, the write is unconditional."
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "workspace_set input",
+        "x-iii-args": [
+          "value",
+          "expected_revision"
+        ]
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ade::workspace::on-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "error_codes": [
+        {
+          "code": "WORKSPACE_INVALID_SCREEN",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_SIZES",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_INVALID_LAYOUT",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
+          "code": "WORKSPACE_UNAVAILABLE",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
+        {
+          "code": "WORKSPACE_CONFLICT",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "stored": {
+                "type": "integer"
+              },
+              "expected": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "stored",
+              "expected"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "places": [
+    {
+      "name": "ade:Door",
+      "place": {
+        "protocol": "tcp",
+        "listen": null,
+        "env": "ADE_LISTEN",
+        "default": "127.0.0.1:3113"
+      },
+      "access": "all"
+    },
+    {
+      "name": "ade:Outside",
+      "place": {
+        "protocol": "tcp",
+        "env": "ADE_HOSTS",
+        "default": "iii.dev:443, *.iii.dev:443, *.workers.iii.dev:443, iii.cloud:443, *.iii.cloud:443"
+      },
+      "access": "all"
+    },
+    {
+      "name": "ade:HttpWorker",
+      "place": {
+        "protocol": "tcp",
+        "env": "ADE_HTTP_WORKER",
+        "default": "127.0.0.1:3111"
+      },
+      "access": "all"
+    },
+    {
+      "name": "ade:Web_",
+      "place": {
+        "folder": null,
+        "env": "ADE_WEB_DIR",
+        "default": "dist/web"
+      },
+      "access": "read"
+    },
+    {
+      "name": "ade:Engine",
+      "place": {
+        "protocol": "tcp",
+        "env": "III_URL",
+        "default": "ws://127.0.0.1:49134"
+      },
+      "access": "all"
+    },
+    {
+      "name": "ade:Secrets",
+      "place": {
+        "folder": null,
+        "env": "ADE_SECRETS_DIR",
+        "default": "data/secrets"
+      },
+      "access": "read"
+    },
+    {
+      "name": "ade:Data",
+      "place": {
+        "folder": null,
+        "env": "ADE_DATA_DIR",
+        "default": "data/ade"
+      },
+      "access": "all"
+    },
+    {
+      "name": "ade:Home",
+      "place": {
+        "folder": null,
+        "env": "HOME",
+        "default": "/dev/null"
+      },
+      "access": "all"
+    }
+  ],
+  "life": {
+    "start": {
+      "effects": [
+        {
+          "kind": "write",
+          "name": "ade:Open_",
+          "place": {
+            "memory": "Open_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:stdout",
+          "place": {
+            "output": "stdout"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "*",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Origins",
+          "place": {
+            "memory": "Origins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Open_",
+          "place": {
+            "memory": "Open_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_URL",
+          "place": {
+            "variable": "III_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Assets",
+          "place": {
+            "memory": "Assets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:TurnedOff",
+          "place": {
+            "memory": "TurnedOff"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ade::ui::on-assets-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Rings",
+          "place": {
+            "memory": "Rings"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "ade::workspace::on-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Origins",
+          "place": {
+            "memory": "Origins"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_NAMESPACE",
+          "place": {
+            "variable": "III_NAMESPACE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_COMPOSE_NAMESPACE",
+          "place": {
+            "variable": "III_COMPOSE_NAMESPACE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_COMPOSE_FILE",
+          "place": {
+            "variable": "III_COMPOSE_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Accounts",
+          "place": {
+            "memory": "Accounts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Accounts",
+          "place": {
+            "memory": "Accounts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_CLOUD_URL",
+          "place": {
+            "variable": "III_CLOUD_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Accounts",
+          "place": {
+            "memory": "Accounts"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Addresses",
+          "place": {
+            "memory": "Addresses"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Addresses",
+          "place": {
+            "memory": "Addresses"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Signing",
+          "place": {
+            "memory": "Signing"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Signing",
+          "place": {
+            "memory": "Signing"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Signing",
+          "place": {
+            "memory": "Signing"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Addresses",
+          "place": {
+            "memory": "Addresses"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "iii-telemetry::settings",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "iii-telemetry::settings",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "http::configuration-id",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "http::configuration-id",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.POSTHOG_PROJECT_API_KEY",
+          "place": {
+            "variable": "POSTHOG_PROJECT_API_KEY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.POSTHOG_API_KEY",
+          "place": {
+            "variable": "POSTHOG_API_KEY"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.POSTHOG_HOST",
+          "place": {
+            "variable": "POSTHOG_HOST"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "name": "namespace:*",
+          "function": "secrets::status",
+          "place": {
+            "engine": "namespace:*"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "secrets::status",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_TELEMETRY_ENABLED",
+          "place": {
+            "variable": "III_TELEMETRY_ENABLED"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.CI",
+          "place": {
+            "variable": "CI"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.GITHUB_ACTIONS",
+          "place": {
+            "variable": "GITHUB_ACTIONS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.GITLAB_CI",
+          "place": {
+            "variable": "GITLAB_CI"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.CIRCLECI",
+          "place": {
+            "variable": "CIRCLECI"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.JENKINS_URL",
+          "place": {
+            "variable": "JENKINS_URL"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.TRAVIS",
+          "place": {
+            "variable": "TRAVIS"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.BUILDKITE",
+          "place": {
+            "variable": "BUILDKITE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.TF_BUILD",
+          "place": {
+            "variable": "TF_BUILD"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.CODEBUILD_BUILD_ID",
+          "place": {
+            "variable": "CODEBUILD_BUILD_ID"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.BITBUCKET_BUILD_NUMBER",
+          "place": {
+            "variable": "BITBUCKET_BUILD_NUMBER"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.DRONE",
+          "place": {
+            "variable": "DRONE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.TEAMCITY_VERSION",
+          "place": {
+            "variable": "TEAMCITY_VERSION"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_TELEMETRY_DEV",
+          "place": {
+            "variable": "III_TELEMETRY_DEV"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:env.III_SECRETS_MANAGER_TOKEN",
+          "place": {
+            "variable": "III_SECRETS_MANAGER_TOKEN"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Web_",
+          "place": {
+            "folder": null,
+            "env": "ADE_WEB_DIR",
+            "default": "dist/web"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Secrets",
+          "place": {
+            "folder": null,
+            "env": "ADE_SECRETS_DIR",
+            "default": "data/secrets"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "ade:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Data",
+          "place": {
+            "folder": null,
+            "env": "ADE_DATA_DIR",
+            "default": "data/ade"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Home",
+          "place": {
+            "folder": null,
+            "env": "HOME",
+            "default": "/dev/null"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Door",
+          "place": {
+            "protocol": "tcp",
+            "listen": null,
+            "env": "ADE_LISTEN",
+            "default": "127.0.0.1:3113"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Outside",
+          "place": {
+            "protocol": "tcp",
+            "env": "ADE_HOSTS",
+            "default": "iii.dev:443, *.iii.dev:443, *.workers.iii.dev:443, iii.cloud:443, *.iii.cloud:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:HttpWorker",
+          "place": {
+            "protocol": "tcp",
+            "env": "ADE_HTTP_WORKER",
+            "default": "127.0.0.1:3111"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Engine",
+          "place": {
+            "protocol": "tcp",
+            "env": "III_URL",
+            "default": "ws://127.0.0.1:49134"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "http::configuration-id",
+          "from": {
+            "function": "http::configuration-id",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "iii-telemetry::settings",
+          "from": {
+            "function": "iii-telemetry::settings",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "secrets::status",
+          "from": {
+            "function": "secrets::status",
+            "grade": "unknown"
+          }
+        }
+      ],
+      "grade": "declared",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `http::configuration-id` does",
+          "nobody says what `iii-telemetry::settings` does",
+          "nobody says what `secrets::status` does",
+          "only the run says which namespace the call of `http::configuration-id` goes to",
+          "only the run says which namespace the call of `secrets::status` goes to"
+        ],
+        "varies": true
+      }
+    },
+    "stop": {
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ade:Open_",
+          "place": {
+            "memory": "Open_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ade:Open_",
+          "place": {
+            "memory": "Open_"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Door",
+          "place": {
+            "protocol": "tcp",
+            "listen": null,
+            "env": "ADE_LISTEN",
+            "default": "127.0.0.1:3113"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Outside",
+          "place": {
+            "protocol": "tcp",
+            "env": "ADE_HOSTS",
+            "default": "iii.dev:443, *.iii.dev:443, *.workers.iii.dev:443, iii.cloud:443, *.iii.cloud:443"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:HttpWorker",
+          "place": {
+            "protocol": "tcp",
+            "env": "ADE_HTTP_WORKER",
+            "default": "127.0.0.1:3111"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ade:Engine",
+          "place": {
+            "protocol": "tcp",
+            "env": "III_URL",
+            "default": "ws://127.0.0.1:49134"
+          },
+          "evidence": "in code"
+        }
+      ],
+      "grade": "confirmed",
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [],
+        "varies": false
+      }
+    }
+  },
+  "observes": [
+    "configuration::on-updated"
+  ]
+}

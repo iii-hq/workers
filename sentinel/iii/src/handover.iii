@@ -60,7 +60,7 @@ fn next_kept(): Job? {
 
 fn enqueue(j: Job) throws Refusal {
   const payload: Json = j
-  call("sentinel::ingest", payload) with { queue: INGEST_QUEUE, trace: own_trace() } ?> { Ok(_) => {}, Err(e) => throw Down { why: "enqueue: ${e.code}: ${e.message}" } }
+  call("sentinel::ingest", payload) with { queue: INGEST_QUEUE, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(_) => {}, Err(e) => throw Down { why: "enqueue: ${e.code}: ${e.message}" } }
 }
 fn queue_is_away(why: String) {
   if !queue_is_down() { log.warn("the queue does not take jobs; keeping them until it does", { error: why }) }
@@ -103,7 +103,7 @@ fn define_queue() throws Refusal {
   throw Down { why: "could not define the ${INGEST_QUEUE} queue: ${why}" }
 }
 fn define_as(rules: Json): String? =
-  call("queue::define", { queue: INGEST_QUEUE, config: rules }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(_) => None, Err(e) => Some("sentinel/dependency: queue::define: ${e.code}: ${e.message}") }
+  call("queue::define", { queue: INGEST_QUEUE, config: rules }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(_) => None, Err(e) => Some("sentinel/dependency: queue::define: ${e.code}: ${e.message}") }
 
 /// Asks the queue what it holds: whether it is there, how far behind this worker is, and what it gave up.
 fn look_at_queue() {
@@ -115,7 +115,7 @@ type Depth = { waiting: Int, failed: Int }
 fn depth(): Depth? throws Refusal {
   const STATS = "engine::queue::topic_stats"
   if is_there(STATS) ?> { Ok(yes) => yes, Err(_) => false } {
-    call(STATS, { queue: INGEST_QUEUE }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> {
+    call(STATS, { queue: INGEST_QUEUE }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> {
       Ok(s) => { const j: Json = s; return j.get("depth").then(d => d.int()).map(waiting => Depth { waiting, failed: whole(j, "dlq_depth") }) }
       Err(_) => {}
     }

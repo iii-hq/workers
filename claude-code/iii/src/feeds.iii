@@ -1,0 +1,88 @@
+// The two live feeds: what the console and the acp worker draw, and each message of Claude Code as it came. Nothing is stored
+// or told again: who comes later reads the record of the session, or its transcript.
+
+/// Who observes a feed names the session whose frames it wants.
+type FeedSession = String where it.char_count() >= 1 && it.char_count() <= 512
+enum FeedError { ObserverLimit "OBSERVER_LIMIT" { feed: String } says "${feed}: observer limit (256) reached" }
+const MOST_OBSERVERS = 256
+
+/// Translated AgentEvent frames of one Claude Code session (claude::run, claude::start, claude::task and the console terminal). Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
+export event on_agent_event as "on-agent-event"(
+  session_id: String,
+  /// Unique per frame; `<session_id>-<epoch>-<seq:08>` unless the frame has a stable id.
+  event_id: String,
+  /// Contiguous per (feed, session_id, epoch) from 0.
+  seq: Count,
+  /// Per-process uuid.
+  epoch: String,
+  /// The agent: `claude`.
+  source: String,
+  /// The AgentEvent frame, or the raw Claude Code message.
+  event: Json,
+) for (
+  /// The session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("claude::on-agent-event", id) }
+leaves (id, asked) => { Observers.delete("claude::on-agent-event", id) }
+
+/// Raw Claude Code messages (system/init, assistant, user, result, stream_event) of one session, verbatim. Private: observe it with args { session_id }. Event: { session_id, event_id, seq, epoch, source, event }. Ephemeral: not stored or replayed.
+export event on_raw_event as "on-raw-event"(
+  session_id: String,
+  /// Unique per frame; `<session_id>-<epoch>-<seq:08>` unless the frame has a stable id.
+  event_id: String,
+  /// Contiguous per (feed, session_id, epoch) from 0.
+  seq: Count,
+  /// Per-process uuid.
+  epoch: String,
+  /// The agent: `claude`.
+  source: String,
+  /// The AgentEvent frame, or the raw Claude Code message.
+  event: Json,
+) for (
+  /// The session whose frames this observer receives.
+  session_id: FeedSession,
+) if asked.session_id == session_id
+joins (id, asked) => { admit("claude::on-raw-event", id) }
+leaves (id, asked) => { Observers.delete("claude::on-raw-event", id) }
+
+type Count = Int where it >= 0
+resource Observers = groups<Bool>() aside
+/// The next number of a session, and under `epoch` the id of each feed's count.
+resource Frames = groups<Int>() aside
+resource Epochs = memory<String>() aside
+
+fn admit(feed: String, id: String): Unit throws FeedError {
+  if Observers.keys(feed).len() >= MOST_OBSERVERS { throw ObserverLimit { feed } }
+  Observers.set(feed, id, true)
+}
+fn epoch_of(feed: String): String {
+  Epochs.get(feed) ?> { Some(e) => { return e }, None => {} }
+  const e = uuid()
+  Epochs.set(feed, e)
+  return e
+}
+/// The number counts on whether or not somebody observes.
+fn next_frame(feed: String, session_id: String): Int {
+  const seq = Frames.get(feed, session_id).or(0)
+  Frames.set(feed, session_id, seq + 1)
+  return seq
+}
+fn frame_id(session_id: String, epoch: String, seq: Int): String = "${session_id}-${epoch}-${"${seq}".pad_start(8, "0")}"
+
+/// A feed that can not deliver never ends a turn.
+fn tell_agent(session_id: String, event: AgentEvent) {
+  const epoch = epoch_of("agent")
+  const seq = next_frame("agent", session_id)
+  on_agent_event(session_id, frame_id(session_id, epoch, seq), Count(seq), epoch, "claude", event)
+}
+fn tell_raw(session_id: String, event: Json) {
+  const epoch = epoch_of("raw")
+  const seq = next_frame("raw", session_id)
+  on_raw_event(session_id, frame_id(session_id, epoch, seq), Count(seq), epoch, "claude", event)
+}
+
+test "frames of a feed count from 0" {
+  expect next_frame("a", "s") == 0 && next_frame("a", "s") == 1 && next_frame("b", "s") == 0
+  expect frame_id("s", "e", 12) == "s-e-00000012"
+}

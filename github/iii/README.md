@@ -5,9 +5,6 @@ ADE and the native app. All function ids, fields and error codes are those of th
 
 ## What is not there
 
-- **Running `gh`.** iii can not run another program yet. Every function that needs GitHub fails with `spawn_failed` until then:
-  only functions that answer from what is here work. The arguments for `gh`, the reading of its answers, the limits, the
-  masking of the token and the errors are written. `program` in `src/gh.iii` stands for it.
 - **Webhooks.** iii lacks three things for them, and with `webhooks.enabled` on, the worker logs that the storage did not open, and
   each function for webhooks that needs it fails, as the Rust worker does without its database:
   - SQLite (`open_db` and `sql` in `src/hookstore.iii`);
@@ -19,6 +16,9 @@ ADE and the native app. All function ids, fields and error codes are those of th
 
 ## What differs
 
+- `gh` runs in the `shell` worker (`shell::exec`), with the limits of its settings: its longest time, and the most output that it
+  keeps. An answer over that is an error that says it is too big. **A token from the settings goes along as `GH_TOKEN` in that call**,
+  and whoever may observe `shell::exec` sees it. Without one, `gh` uses its own sign-in and nothing goes along.
 - There is no `config.yaml` that seeds the settings. The one of the Rust worker sets `webhooks.notifications` to the profile
   `agent_actionable` and `ignore_self: true`. Without it the defaults in the code count: `all` and `false`.
 - The settings are read by the runtime of iii, so there is no `github::on-config-change`.

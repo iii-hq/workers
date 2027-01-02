@@ -1,0 +1,76 @@
+// What Claude Code says, as the blocks and messages of iii.
+
+/// A call of a tool that has no result yet.
+type Started = { function_id: String, at: Int }
+
+/// `mcp__server__tool` is that server's function, and everything else is a tool of Claude Code.
+fn tool_function(name: String, prefix: String): String =
+  if name.starts_with("mcp__") { name.slice(5, name.len()).replace("__", "::") } else { "${prefix}::${name}" }
+
+fn words(v: Json, key: String): String? = v.get(key).then(x => x.string())
+fn filled(v: Json, key: String): String? = words(v, key).filter(t => t != "")
+fn is(v: Json, key: String, wanted: String): Bool = words(v, key) == Some(wanted)
+
+/// The blocks of an assistant message. Each call of a tool goes into `calls`.
+fn said_blocks(content: Json, mut calls: Map<String, Started>): Block[] {
+  let out: Block[] = []
+  for b in content.items() {
+    words(b, "type").or("") ?> {
+      "text" => { filled(b, "text") ?> { Some(text) => out.push(Text { text }), None => {} } }
+      "thinking" => { filled(b, "thinking") ?> { Some(text) => out.push(Thinking { text }), None => {} } }
+      "tool_use" => {
+        const id = filled(b, "id") ?> { Some(id) => id, None => continue }
+        const name = filled(b, "name") ?> { Some(name) => name, None => continue }
+        const function_id = tool_function(name, "claude-code")
+        calls.set(id, { function_id, at: now() })
+        const given = b.get("input").filter(x => x != null)
+        out.push(FunctionCall { id, function_id, arguments: given.or({}) })
+      }
+      _ => {}
+    }
+  }
+  return out
+}
+/// What a tool answered: a text, or a list of blocks of which only the texts are text.
+fn answer_blocks(raw: Json?): Block[] {
+  const v: Json = raw.or(null)
+  v.string() ?> { Some(text) => { return [Text { text }] }, None => {} }
+  if !is_list(v) { return [Text { text: v.text() }] }
+  return v.items().map(b => Text { text: if is(b, "type", "text") { words(b, "text").or("") } else { b.text() } })
+}
+fn is_list(v: Json): Bool = v ?> { List(_) => true, _ => false }
+fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
+
+fn count_of(v: Json, key: String): Int = v.get(key).then(x => x.int()).or(0)
+fn usage_in(raw: Json?): Usage? = raw.filter(u => is_object(u)).map(u => Usage {
+  input_tokens: count_of(u, "input_tokens"),
+  output_tokens: count_of(u, "output_tokens"),
+  cache_read_tokens: count_of(u, "cache_read_input_tokens"),
+  cache_write_tokens: count_of(u, "cache_creation_input_tokens"),
+})
+fn assistant_says(content: Block[], model: String, usage: Usage?, stop_reason: String): Message =
+  Assistant { content, stop_reason, error_message: Some(None), usage: Some(usage), model, agent: "claude-code", provider: "anthropic", timestamp: now() }
+/// The last assistant message, or the last of all.
+fn last_said(all: Message[]): Message {
+  const said = all.filter(m => m ?> { Assistant { content } => true, _ => false }).last()
+  return if said != None { said } else { all.last() } ?> { Some(m) => m, None => assistant_says([], "", None, "end") }
+}
+
+test "the blocks of a message" {
+  let calls: Map<String, Started> = map()
+  const content: Json = [{ type: "text", text: "a" }, { type: "text", text: "" }, { type: "thinking", thinking: "b" }, { type: "tool_use", id: "t", name: "mcp__iii__iii_call" }, { type: "tool_use", id: "u", name: "Bash", input: { command: "ls" } }, { type: "new" }]
+  const out = said_blocks(content, mut calls)
+  expect out == [Text { text: "a" }, Thinking { text: "b" }, FunctionCall { id: "t", function_id: "iii::iii_call", arguments: {} }, FunctionCall { id: "u", function_id: "claude-code::Bash", arguments: { command: "ls" } }]
+  expect calls.get("u").map(c => c.function_id) == Some("claude-code::Bash")
+}
+test "what a tool answers" {
+  expect answer_blocks(Some("files")) == [Text { text: "files" }]
+  expect answer_blocks(None) == [Text { text: "null" }]
+  const mixed: Json = [{ type: "text", text: "a" }, { type: "image" }]
+  expect answer_blocks(Some(mixed)) == [Text { text: "a" }, Text { text: "{\"type\":\"image\"}" }]
+}
+test "the count of tokens" {
+  const raw: Json = { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 7 }
+  expect usage_in(Some(raw)) == Some(Usage { input_tokens: 5, output_tokens: 2, cache_read_tokens: 7, cache_write_tokens: 0 })
+  expect usage_in(Some(null)) == None
+}

@@ -1,0 +1,177 @@
+// What the browser tells by itself. This runs between two messages of the socket, so nothing in it waits: what takes time
+// goes on beside it.
+
+/// How long texts of a page may be that are kept and told.
+const MOST_TEXT = 2000
+const MOST_ARGUMENT = 300
+const MOST_HTML = 2000
+const MOST_PICKED = 400
+fn shortened(s: String, most: Int): String = if s.len() <= most { s } else { "${s.take(most)}… [truncated]" }
+
+fn heard(from: Target, method: String, p: Json) {
+  const id = Named.get("${from.line} ${from.session}") ?> { Some(id) => id, None => return }
+  method ?> {
+    "Page.frameNavigated" => heard_document(id, p.get("frame").or({}))
+    "Page.navigatedWithinDocument" => heard_move(id, p)
+    "Page.lifecycleEvent" => heard_life(id, p)
+    "Runtime.consoleAPICalled" => heard_console(id, p)
+    "Runtime.exceptionThrown" => heard_exception(id, p.get("exceptionDetails").or({}))
+    "Runtime.bindingCalled" => heard_binding(id, words(p, "name"), words(p, "payload"))
+    "Log.entryAdded" => heard_log(id, p.get("entry").or({}))
+    "Network.requestWillBeSent" => heard_request(id, p)
+    "Network.responseReceived" => heard_response(id, p)
+    "Network.loadingFinished" => heard_end(id, words(p, "requestId"))
+    "Network.loadingFailed" => heard_failure(id, p)
+    "Fetch.requestPaused" => { judge_request(id, from, p) with { wait: false } }
+    "Browser.downloadWillBegin" => heard_download(id, from, p)
+    "Browser.downloadProgress" => heard_progress(id, p)
+    _ => {}
+  }
+}
+
+// ── where the page is
+
+fn heard_document(id: String, frame: Json) {
+  if frame.get("parentId") != None { return }
+  // Chromium tells the `#fragment` apart from the address.
+  const url = words(frame, "url") + words(frame, "urlFragment")
+  clear_refs(id)
+  change_page(id, p => { ..p, url, loader: words(frame, "loaderId"), arrivals: p.arrivals + 1 })
+  change_tab(id, t => arrived(t, url))
+  stir(id)
+  note_visit(id, url) with { wait: false }
+}
+/// Pages of one document move this way too, and it counts as a visit.
+fn heard_move(id: String, e: Json) {
+  if Pages.get(id).map(p => p.frame) != Some(words(e, "frameId")) { return }
+  const url = words(e, "url")
+  change_page(id, p => { ..p, url, arrivals: p.arrivals + 1 })
+  change_tab(id, t => arrived(t, url))
+  stir(id)
+  note_visit(id, url) with { wait: false }
+}
+fn heard_life(id: String, e: Json) {
+  if words(e, "name") != "load" || Pages.get(id).map(p => p.frame) != Some(words(e, "frameId")) { return }
+  change_page(id, p => { ..p, loaded: words(e, "loaderId") })
+  stir(id)
+}
+/// The title is asked for, which can take long. So it comes after the address, and the visits keep their order.
+fn note_visit(id: String, url: String) {
+  using t = turn("visits ${id}") then t.give()
+  const p = Pages.get(id) ?> { Some(p) => p, None => return }
+  const title = title_of(p, 2000).or("")
+  change_tab(id, t => visited({ ..t, title }, url, title))
+  save_if_kept(id)
+  on_navigated(id, url, now())
+}
+fn save_if_kept(id: String) { if Tabs.get(id).map(t => persists(t)).or(false) { save_tabs() } }
+fn heard_binding(id: String, name: String, value: String) {
+  if name == HANDOFF_BINDING { return pressed_in_page(id, value) }
+  const changed = if name == TITLE_BINDING { retitle(id, value) } else { name == ICON_BINDING && set_favicon(id, value) }
+  if changed { tell_change(id) with { wait: false } }
+}
+fn tell_change(id: String) {
+  save_if_kept(id)
+  tell_updated(id, true)
+}
+
+// ── what it writes
+
+fn heard_console(id: String, e: Json) {
+  const text = list_in(e, "args").map(a => shown_value(a)).join(" ")
+  const level = words(e, "type") ?> { "debug" => "debug", "info" => "info", "error" => "error", "warning" => "warning", _ => "log" }
+  keep_entry(id, level, text, None)
+}
+fn shown_value(o: Json): String {
+  const value = o.get("value").map(v => v.string().or(v.text()))
+  const other = o.get("description").or(o.get("unserializableValue").or(null)).string()
+  return shortened(value.or(other.or("[${words(o, "type")}]")), MOST_ARGUMENT)
+}
+fn heard_exception(id: String, d: Json) {
+  const text = d.get("exception").then(x => x.get("description")).then(t => t.string()).or(words(d, "text"))
+  keep_entry(id, "exception", text, place_of(d))
+}
+fn place_of(d: Json): String? = d.get("url").then(u => u.string()).map(u => "${u}:${d.get("lineNumber").then(n => n.int()).or(0)}")
+fn heard_log(id: String, e: Json) {
+  const level = words(e, "level") ?> { "verbose" => "debug", "warning" => "warning", "error" => "error", _ => "info" }
+  keep_entry(id, level, words(e, "text"), place_of(e))
+}
+fn keep_entry(id: String, level: String, text: String, source: String?) {
+  const entry = ConsoleEntry { seq: next_seq(id), timestamp: now(), level, text: shortened(text, MOST_TEXT), source }
+  Consoles.get(id) ?> { Some(k) => { Consoles.set(id, kept_with(k, entry, int(config.console_buffer))) }, None => return }
+  on_console_event(id, entry)
+}
+
+// ── the network
+
+fn heard_request(id: String, e: Json) {
+  const all = Requests.keys(id)
+  if all.len() >= MOST_REQUESTS { for k in all { Requests.delete(id, k) } }
+  const r = e.get("request").or({})
+  Requests.set(id, words(e, "requestId"), { method: words(r, "method"), url: words(r, "url"), started: now() })
+  stir(id)
+}
+fn heard_end(id: String, request: String) {
+  Requests.delete(id, request)
+  stir(id)
+}
+fn heard_response(id: String, e: Json) {
+  const r = e.get("response").or({})
+  const status = r.get("status").then(s => s.int()).or(0)
+  const method = Requests.get(id, words(e, "requestId")).map(q => q.method).or("GET")
+  keep_request(id, { seq: next_seq(id), timestamp: now(), method, url: shortened(words(r, "url"), MOST_TEXT), status: Some(status), mime_type: Some(words(r, "mimeType")), failed: status >= 400, error: None })
+}
+fn heard_failure(id: String, e: Json) {
+  const q = Requests.get(id, words(e, "requestId"))
+  heard_end(id, words(e, "requestId"))
+  if e.get("canceled") == Some(true) { return }
+  keep_request(id, {
+    seq: next_seq(id), timestamp: now(), method: q.map(q => q.method).or("GET"), url: shortened(q.map(q => q.url).or(""), MOST_TEXT),
+    status: None, mime_type: None, failed: true, error: Some(words(e, "errorText")),
+  })
+}
+fn keep_request(id: String, entry: NetworkEntry) {
+  Networks.get(id) ?> { Some(k) => { Networks.set(id, kept_with(k, entry, int(config.network_buffer))) }, None => return }
+  on_network_event(id, entry)
+}
+/// Where the tab itself goes has to be allowed. Frames in the page are not asked about.
+fn judge_request(id: String, to: Target, e: Json) {
+  const request = words(e, "requestId")
+  const top = words(e, "resourceType") == "Document" && Pages.get(id).map(p => p.frame) == Some(words(e, "frameId"))
+  const why = if top { denial(words(e.get("request").or({}), "url"), Access) } else { None }
+  const done = why ?> {
+    Some(w) => {
+      change_page(id, p => { ..p, refusal: Some(p.refusal.or(w)) })
+      cdp_try(to, "Fetch.failRequest", { requestId: request, errorReason: "BlockedByClient" })
+    }
+    None => cdp_try(to, "Fetch.continueRequest", { requestId: request })
+  }
+  if done == None { log.warn("a request that the policies judged got no answer", { session_id: id, refused: why != None }) }
+}
+
+// ── downloads
+
+/// Every regular tab hears of the downloads of all of them. The frame says whose it is.
+fn heard_download(id: String, to: Target, e: Json) {
+  if Tabs.get(id).then(t => t.downloads_dir) == None || Pages.get(id).map(p => p.frame) != Some(words(e, "frameId")) { return }
+  const guid = words(e, "guid")
+  const refused = !may(words(e, "url"), Downloads)
+  if refused { refuse_download(id, to, guid) with { wait: false } } else { download_began(id, guid, words(e, "suggestedFilename"), words(e, "url")) }
+  const began = Began { guid, file_name: words(e, "suggestedFilename"), refused: if refused { Some(true) } else { None } }
+  change_page(id, p => { ..p, began: Some(began), downloads: p.downloads + 1 })
+  stir(id)
+  if !refused { on_download_changed(id, now()) }
+}
+fn refuse_download(id: String, to: Target, guid: String) {
+  const _stopped = cdp_try(to, "Browser.cancelDownload", { guid })
+  Tabs.get(id) ?> { Some(t) => remove_download(t, guid), None => {} }
+}
+/// When each download was told last. Their end is always told, and what comes between every 250 ms.
+resource Told = memory<Int>() aside
+fn heard_progress(id: String, e: Json) {
+  const state = words(e, "state") ?> { "completed" => "completed", "canceled" => "canceled", _ => "in_progress" }
+  if !download_moved(id, words(e, "guid"), int(number(e, "receivedBytes")), int(number(e, "totalBytes")), state) { return }
+  if state == "in_progress" && uptime() - Told.get(id).or(-1000) < 250 { return }
+  Told.set(id, uptime())
+  on_download_changed(id, now())
+}

@@ -1,0 +1,4 @@
+/// The original has one code for all of its failures, and the text says which it is.
+enum BrowserError { Failed "invocation_failed" { why: String } says "${why}" }
+
+fn failed(why: String): BrowserError = Failed { why }

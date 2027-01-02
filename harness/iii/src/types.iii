@@ -1,0 +1,283 @@
+// What a conversation, its messages and its turns are made of, as they go over the mesh and as they are stored.
+
+type Whole = Int where it >= 0
+
+/// Why a call was refused. On the wire each has the code `invocation_failed`, and callers tell them apart by the start of the text.
+enum HarnessError {
+  /// A `harness::send` message whose role is not `user` or `custom`.
+  InvalidMessageRole "invocation_failed" { why: String } says "harness/invalid_message_role: ${why}"
+  /// The request is invalid beyond what its types refuse.
+  InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
+  /// `harness::spawn` past the depth budget.
+  SpawnDepthExceeded "invocation_failed" { why: String } says "harness/spawn_depth_exceeded: ${why}"
+  /// `harness::spawn` past the fan-out budget.
+  SpawnFanoutExceeded "invocation_failed" { why: String } says "harness/spawn_fanout_exceeded: ${why}"
+  /// A call that it can't do without failed (session-manager, llm-router).
+  Dependency "invocation_failed" { why: String } says "harness/dependency: ${why}"
+  /// No context that the provider takes fits into the budget of the model.
+  ContextOverflow "invocation_failed" { why: String } says "harness/context_overflow: ${why}"
+  /// What the loop stands on could not be read or written.
+  State "invocation_failed" { why: String } says "harness/state: ${why}"
+  /// The projects could not be read or written.
+  ProjectStore "invocation_failed" { why: String } says "harness/project_store: ${why}"
+  /// The saved folders could not be read or written.
+  FolderStore "invocation_failed" { why: String } says "harness/folder_store: ${why}"
+  /// Refused with a code that a client acts on (`name_taken`, `not_found`, ..). The text is ONE JSON object, `{"code", "message", ..}`. Made by `rejected`.
+  Rejected "invocation_failed" { why: String } says "${why}"
+  /// Something went wrong in a step of the loop that should not.
+  Internal "invocation_failed" { why: String } says "harness/internal: ${why}"
+}
+/// A `Rejected` with this code and text, and the fields of `extra`.
+fn rejected(code: String, message: String, extra: Json = {}): HarnessError {
+  const body = extra.over({ code, message })
+  return Rejected { why: body.text() }
+}
+/// The code that a client sees in a `Rejected` (`name_taken`, ..).
+fn rejected_code(e: HarnessError): String? = e ?> {
+  Rejected { why } => json_in(why).then(j => j.get("code")).then(c => c.string())
+  _ => None
+}
+/// The code of a failure: what is in front of the `:` on the wire.
+fn code_of(e: HarnessError): String = e ?> { Rejected => "harness/rejected", _ => e.words().before(":") }
+fn words(e: HarnessError): String = e ?> {
+  InvalidMessageRole { why } => "harness/invalid_message_role: ${why}"
+  InvalidRequest { why } => "harness/invalid_request: ${why}"
+  SpawnDepthExceeded { why } => "harness/spawn_depth_exceeded: ${why}"
+  SpawnFanoutExceeded { why } => "harness/spawn_fanout_exceeded: ${why}"
+  Dependency { why } => "harness/dependency: ${why}"
+  ContextOverflow { why } => "harness/context_overflow: ${why}"
+  State { why } => "harness/state: ${why}"
+  ProjectStore { why } => "harness/project_store: ${why}"
+  FolderStore { why } => "harness/folder_store: ${why}"
+  Rejected { why } => why
+  Internal { why } => "harness/internal: ${why}"
+}
+
+// ── JSON
+
+/// The JSON that a text is, when all of it is, and not more than 128 levels deep. `String.json()` takes the start of a text that
+/// breaks off later.
+fn json_in(text: String): Json? {
+  // These two stand for a text and for any other value below, and no JSON has them as they are.
+  if text.matches("[\\x01\\x02]") { return None }
+  let t = text.replace_match("\"([^\"\\\\\\x00-\\x1f]|\\\\[\"\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*\"", m => "\u{1}")
+  t = t.replace_match("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null", m => "\u{2}").replace_match("[ \\t\\r\\n]+", m => "")
+  for _ in 0..128 {
+    if t == "\u{1}" || t == "\u{2}" { return text.json() }
+    const next = t.replace_match("\\[([\\x01\\x02](,[\\x01\\x02])*)?\\]|\\{(\\x01:[\\x01\\x02](,\\x01:[\\x01\\x02])*)?\\}", m => "\u{2}")
+    if next == t { return None }
+    t = next
+  }
+  return None
+}
+/// This object with one more field; an object with only this one when it is none.
+fn and(j: Json, field: String, v: Json): Json {
+  let all: Map<String, Json> = fields_of(j)
+  all.set(field, v)
+  return all
+}
+fn without(j: Json, field: String): Json = j ?> {
+  Object(f) => {
+    let all = f
+    all.delete(field)
+    const left: Json = all
+    left
+  }
+  _ => j
+}
+fn fields_of(j: Json): Map<String, Json> = j ?> { Object(f) => f, _ => map() }
+fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
+fn is_list(j: Json): Bool = j ?> { List(_) => true, _ => false }
+fn is_text(j: Json): Bool = j ?> { Text(_) => true, _ => false }
+/// What is at a path of fields, when it is there and is not null.
+fn within(j: Json, path: String): Json? {
+  let at = j
+  for part in path.split(".") { at = at.get(part)? }
+  return if at == null { None } else { Some(at) }
+}
+fn text_at(j: Json, path: String): String? = j.within(path).then(v => v.string())
+fn int_at(j: Json, path: String): Int? = j.within(path).then(v => v.int())
+fn bool_at(j: Json, path: String): Bool? = j.within(path).then(v => v.bool())
+fn items_at(j: Json, path: String): Json[] = j.within(path).map(v => v.items()).or([])
+fn there(j: Json?): Json? = j.filter(v => v != null)
+fn quoted(s: String): String {
+  const j: Json = s
+  return j.text()
+}
+/// True as `Some(true)` and false as nothing: what is stored only when it is so.
+fn flag(b: Bool): Bool? = if b { Some(true) } else { None }
+fn is_set(b: Bool?): Bool = b.or(false)
+fn some_of<T>(list: T[]): T[]? = if list.is_empty() { None } else { Some(list) }
+fn filled(s: String?): String? = s.map(t => t.trim()).filter(t => t != "")
+
+// ── messages
+
+enum Role {
+  User "user",
+  Assistant "assistant",
+  FunctionResult "function_result",
+  Custom "custom",
+}
+enum StopReason {
+  End "end",
+  Length "length",
+  FunctionCall "function_call",
+  Aborted "aborted",
+  Error "error",
+}
+enum ErrorKind {
+  AuthExpired "auth_expired",
+  RateLimited "rate_limited",
+  ContextOverflow "context_overflow",
+  Transient "transient",
+  Permanent "permanent",
+}
+fn may_pass(k: ErrorKind): Bool = k == RateLimited || k == Transient
+type Usage = {
+  input: Int?,
+  output: Int?,
+  cache_read: Int?,
+  cache_write: Int?,
+  reasoning: Int?,
+  cost_usd: Float?,
+  ..
+}
+
+enum ContentBlock by "type" {
+  Text "text" { text: String, .. }
+  Image "image" {
+    mime: String,
+    data: String,
+    /// The stored original of this picture (`session::put-attachment`). No model sees it.
+    attachment_id: String?,
+    ..
+  }
+  /// An upload in the session's attachment store, by its id: the bytes are never here. A model gets an `<attachment>` text in its place.
+  Attached "file" { attachment_id: String, name: String, mime: String, size: Int, .. }
+  Thinking "thinking" { text: String, signature: String?, .. }
+  /// Goes back to the provider as it came.
+  RedactedThinking "redacted_thinking" { data: String, .. }
+  FunctionCall "function_call" { id: String, function_id: String, arguments: Json??, .. }
+  FunctionResult "function_result" { function_call_id: String, content: ContentBlock[], is_error: Bool?, .. }
+}
+
+/// What a `rate_limited` error says beyond its kind: the usage limit of an account, its window and its reset.
+type ErrorDetails = {
+  /// The account reached its plan's usage limit: retrying before the reset cannot succeed.
+  usage_limit: Bool?,
+  /// The limit's window: `five_hour` or `week`.
+  window: String?,
+  /// When the window resets, in unix milliseconds.
+  resets_at_ms: Int?,
+  ..
+}
+fn is_usage_limit(d: ErrorDetails?): Bool = d.then(x => x.usage_limit).or(false)
+
+/// A message of a conversation: the fields of its role. `message_in` reads one and refuses what its role does not have.
+type Message = {
+  role: Role,
+  content: ContentBlock[],
+  timestamp: Int,
+  stop_reason: StopReason?,
+  native_stop_reason: String?,
+  error_message: String?,
+  error_kind: ErrorKind?,
+  error_details: ErrorDetails?,
+  warnings: String[]?,
+  usage: Usage?,
+  /// The reply is still on its way: `stop_reason` only keeps the place until the last write.
+  streaming: Bool?,
+  model: String?,
+  provider: String?,
+  function_call_id: String?,
+  function_id: String?,
+  details: Json??,
+  is_error: Bool?,
+  custom_type: String?,
+  display: String?,
+  ..
+}
+/// A message, when it has what its role needs.
+fn message_in(j: Json): Message? {
+  const m = j.read<Message>()?
+  const whole = m.role ?> {
+    User => true
+    Assistant => m.stop_reason != None && m.model != None && m.provider != None
+    FunctionResult => m.function_call_id != None && m.function_id != None && m.details != None && m.is_error != None
+    Custom => m.custom_type != None
+  }
+  return if whole { Some(m) } else { None }
+}
+fn said(text: String): ContentBlock = Text { text }
+fn user_text(text: String): Message = Message { role: User, content: [said(text)], timestamp: now() }
+fn empty_assistant(provider: String, model: String): Message =
+  Message { role: Assistant, content: [], stop_reason: Some(End), model: Some(model), provider: Some(provider), timestamp: now() }
+fn result_message(call_id: String, function_id: String, content: ContentBlock[], details: Json, is_error: Bool): Message =
+  Message { role: FunctionResult, content, function_call_id: Some(call_id), function_id: Some(function_id), details: Some(Some(details)), is_error: Some(is_error), timestamp: now() }
+fn custom_message(custom_type: String, content: ContentBlock[], display: String?, details: Json?): Message =
+  Message { role: Custom, content, custom_type: Some(custom_type), display, details: details.map(d => Some(d)), timestamp: now() }
+
+fn is_blank(b: ContentBlock): Bool = b ?> { Text { text } => text.trim() == "", _ => false }
+fn is_call(b: ContentBlock): Bool = b ?> { FunctionCall => true, _ => false }
+fn is_thought(b: ContentBlock): Bool = b ?> { Thinking | RedactedThinking => true, _ => false }
+fn text_in(b: ContentBlock): String? = b ?> { Text { text } => Some(text), _ => None }
+fn has_content(m: Message): Bool = m.content.any(b => !is_blank(b))
+fn has_reply_text(content: ContentBlock[]): Bool = content.any(b => text_in(b).map(t => t.trim() != "").or(false))
+/// Cut at the output limit before any call or text of a reply: the model decided nothing in it.
+fn cut_before_reply(m: Message): Bool = m.stop_reason == Some(Length) && !has_reply_text(m.content) && !m.content.any(b => is_call(b))
+/// The texts, each on a line of its own.
+fn joined(blocks: ContentBlock[]): String {
+  let out = ""
+  for t in blocks.map(b => text_in(b)).compact() { out = if out == "" { t } else { "${out}\n${t}" } }
+  return out
+}
+/// Without blank texts, when there is something else. Anthropic refuses a whole request over one, and a message is never left empty.
+fn without_blanks(blocks: ContentBlock[]): ContentBlock[] = if blocks.any(b => !is_blank(b)) { blocks.filter(b => !is_blank(b)) } else { blocks }
+fn without_thinking(m: Message): Message = if m.role == Assistant { { ..m, content: m.content.filter(b => !is_thought(b)) } } else { m }
+/// The arguments of a call; null when the model gave none.
+fn given(arguments: Json??): Json = arguments.or(None).or(null)
+
+// ── models
+
+enum ThinkingLevel {
+  /// No reasoning at all, where the model advertises `supports_thinking_off`.
+  Off "off",
+  Minimal "minimal",
+  Low "low",
+  Medium "medium",
+  High "high",
+  Xhigh "xhigh",
+}
+type ReasoningEffort = { effort: String, description: String?, .. }
+type Pricing = { input: Float?, output: Float?, cache_read: Float?, cache_write: Float?, .. }
+type Model = {
+  id: String,
+  provider: String,
+  display_name: String?,
+  context_window: Int,
+  max_output_tokens: Int,
+  input_limit: Int?,
+  supports_thinking: Bool?,
+  supports_xhigh: Bool?,
+  /// Whether `thinking_level: off` can switch the model's reasoning off; absent when the provider does not know.
+  supports_thinking_off: Bool?,
+  reasoning_efforts: ReasoningEffort[]?,
+  supports_tools: Bool?,
+  supports_vision: Bool?,
+  supports_cache: Bool?,
+  supports_structured_output: Bool?,
+  thinking_budgets: Map<String, Int>?,
+  pricing: Pricing?,
+  ..
+}
+/// What a provider says to start with.
+type ProviderDefaults = { default_model: String?, default_thinking_level: ThinkingLevel?, .. }
+/// One entry of a provider's `tools`.
+type AgentFunction = { name: String, description: String, parameters: Json, label: String?, execution_mode: String?, .. }
+
+/// Free text by default; `json` constrains the final answer to a JSON value, validated against `schema` when supplied.
+enum OutputContract by "type" {
+  FreeText "text",
+  JsonValue "json" { schema: Json?, .. }
+}
+fn is_json(o: OutputContract): Bool = o != FreeText

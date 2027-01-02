@@ -8,7 +8,7 @@ fn servers_file(): File = Data.at("servers.json")
 
 fn stored_in(f: File): Json? throws IdentityError {
   const raw = f.read() ?> { Ok(b) => b, Err(NoFile { path }) => { return None }, Err(e) => throw Failed { why: "cannot read ${f.path}: ${e.code}" } }
-  return raw.text().then(t => json_in(t)) ?> { Some(j) => Some(j), None => throw Failed { why: "${f.path} is not valid JSON" } }
+  return raw.text().then(t => t.json()) ?> { Some(j) => Some(j), None => throw Failed { why: "${f.path} is not valid JSON" } }
 }
 fn keep(f: File, j: Json) throws IdentityError {
   f.folder().make_folder() ?> { Ok(_) => {}, Err(e) => throw Failed { why: "cannot write ${f.path}: ${e.code}" } }

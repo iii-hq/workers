@@ -1004,6 +1004,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "judge-semif:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "judge-semif:Iii_config",
           "place": {

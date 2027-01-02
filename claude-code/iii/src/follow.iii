@@ -1,0 +1,156 @@
+// Reading what the program says, message by message, until it ends.
+
+/// When nothing more will be asked of us, its input is closed, and then it ends. With the gate that is when it says that it
+/// rests: until then a question can still come.
+type Rest = { state: String?, answered: Bool, until: Int?, error: String?, before_empty: String?, was_empty: Bool }
+const REST_MS = 600000
+
+fn follow(mut p: Progress, talk: String, gated: Bool): Unit throws Trouble {
+  let rest = Rest { state: None, answered: false, until: None, error: None, before_empty: None, was_empty: false }
+  while true {
+    hear(talk, rest.until) ?> {
+      Line { text } => {
+        const m = json_in(text).filter(j => is_object(j)) ?> { Some(m) => m, None => continue }
+        if is_control(talk, m, p.session_id, gated) { continue }
+        const hidden = watch_rest(mut rest, m, talk, gated)
+        if !hidden { take_message(mut p, m) }
+      }
+      Nothing => { rest.until = None; close_input(talk) }
+      Over { ending, errors } => { return how_it_ended(ending, errors, rest)? }
+    }
+  }
+}
+/// Requests and answers between the two programs. They are for nobody else.
+fn is_control(talk: String, m: Json, session_id: String, gated: Bool): Bool {
+  const kind = words(m, "type").or("")
+  if kind == "control_request" { answer_request(talk, m, session_id, gated) with { wait: false } }
+  return ["control_request", "control_response", "control_cancel_request", "keep_alive", "transcript_mirror"].contains(kind)
+}
+/// True for what only says how the program is.
+fn watch_rest(mut s: Rest, m: Json, talk: String, gated: Bool): Bool {
+  const kind = words(m, "type").or("")
+  const about = if kind == "system" { words(m, "subtype").or("") } else { "" }
+  if kind == "result" {
+    s.error = error_of(m)
+    s.was_empty = is(m, "subtype", "success") && m.get("is_error") != Some(true) && m.get("num_turns") == Some(0) && is(m, "result", "")
+    if !s.was_empty { s.before_empty = s.error }
+    s.answered = true
+    if !gated || s.state.or("idle") == "idle" { close_input(talk) } else { s.until = uptime() + REST_MS }
+    return false
+  }
+  if about == "session_state_changed" {
+    const state = words(m, "state").or("")
+    s.state = state
+    if state == "idle" { if s.answered { close_input(talk) } } else if state == "requires_action" { s.until = None } else if s.answered { s.until = uptime() + REST_MS }
+    return m.get("sdk_host_only") == Some(true)
+  }
+  if ["post_turn_summary", "task_summary", "session_metadata", "session_writes_lost", "plugin_install"].contains(about) || kind == "active_goal" || kind == "autocompact_state" { return false }
+  s.error = None
+  if about == "init" { s.was_empty = false } else if kind != "system" || about == "compact_boundary" { s.before_empty = None; s.was_empty = false }
+  if (kind == "assistant" || kind == "stream_event") && m.get("parent_tool_use_id") == Some(null) { s.until = None }
+  return false
+}
+fn error_of(m: Json): String? {
+  if m.get("is_error") != Some(true) { return None }
+  const text = if is(m, "subtype", "success") { words(m, "result").or("") } else { m.get("errors").or(null).items().map(e => plain(e).trim()).filter(t => t != "").join("; ") }
+  return Some(text).filter(t => t != "")
+}
+/// A program that fails after it told of a failure failed because of that one.
+fn how_it_ended(e: Ending, errors: String, s: Rest): Unit throws Trouble {
+  if e.code == Some(0) { return }
+  const told = if s.error == None && s.was_empty { s.before_empty } else { s.error }
+  told ?> { Some(t) => throw Trouble { why: "Claude Code returned an error result: ${t}" }, None => {} }
+  e.code ?> { Some(c) => throw Trouble { why: "Claude Code process exited with code ${c}${errors}" }, None => {} }
+  e.signal ?> { Some(s) => throw Trouble { why: "Claude Code process terminated by signal ${s}${errors}" }, None => {} }
+}
+
+/// One message of Claude Code. The transcript gets it first, so neither a feed nor a record that fails can lose it.
+fn take_message(mut p: Progress, m: Json): Unit throws Trouble {
+  const kind = words(m, "type").or("")
+  if kind == "stream_event" { stream_event(p.run, m.get("event").or(null)) }
+  if kind == "result" { p.stopped_at_end = is_stopped(p.session_id) }
+  tell_raw(p.session_id, m)
+  kind ?> {
+    "system" => {
+      if !is(m, "subtype", "init") { return }
+      const id = words(m, "session_id").or("")
+      mark_headless(id)
+      p.record.claude_session_id = Some(Some(id))
+      save_session(p.record)
+    }
+    "assistant" => take_assistant(mut p, m.get("message").or(null))
+    "user" => { for b in m.get("message").then(x => x.get("content")).or(null).items() { if is(b, "type", "tool_result") { take_result(mut p, b) } } }
+    "result" => take_end(mut p, m)
+    _ => {}
+  }
+}
+fn take_assistant(mut p: Progress, message: Json) {
+  const usage = usage_in(message.get("usage"))
+  const content = said_blocks(message.get("content").or(null), mut p.calls)
+  const model = words(message, "model").or(p.record.model)
+  whole_message(p.run, words(message, "id"), content, model, usage)
+  const said = assistant_says(content, model, usage, "end")
+  p.messages.push(said)
+  tell_agent(p.session_id, MessageComplete { message: said })
+  for b in content {
+    b ?> { FunctionCall { id, function_id, arguments } => tell_agent(p.session_id, ExecutionStart { function_call_id: id, function_id, args: arguments }), _ => {} }
+  }
+}
+fn take_result(mut p: Progress, b: Json) {
+  const id = words(b, "tool_use_id").or("")
+  const call_ = if id == "" { None } else { p.calls.get(id) }
+  const function_id = call_.map(c => c.function_id).or("claude-code::unknown")
+  const content = answer_blocks(b.get("content"))
+  const is_error = b.get("is_error") == Some(true)
+  const message: Message = FunctionResult { function_call_id: id, function_id, content, details: null, is_error, timestamp: now() }
+  add_entry(p.run, message)
+  p.messages.push(message)
+  p.results.push(message)
+  tell_agent(p.session_id, ExecutionEnd { function_call_id: id, function_id, result: { content, details: null }, is_error, duration_ms: call_.map(c => now() - c.at).or(0) })
+}
+fn take_end(mut p: Progress, m: Json) {
+  words(m, "session_id") ?> { Some(id) => { p.record.claude_session_id = Some(Some(id)) }, None => {} }
+  p.record.turns += m.get("num_turns").then(n => n.int()).or(1)
+  p.record.total_cost_usd += m.get("total_cost_usd").then(c => c.float()).or(0.0)
+  p.record.usage = Some(usage_in(m.get("usage")))
+  const why = words(m, "subtype").or("")
+  // One that failed may say why only in `errors`.
+  const text = filled(m, "result").or(m.get("errors").or(null).items().map(e => plain(e)).join("; "))
+  p.outcome = { text, stop: if why == "success" { "end" } else { why }, failed: m.get("is_error") == Some(true) }
+}
+
+// ── what the program asks
+
+fn answer_request(talk: String, m: Json, session_id: String, gated: Bool) {
+  const id = words(m, "request_id").or("")
+  const r: Json = m.get("request").or(null)
+  const answer: Json = words(r, "subtype").or("") ?> {
+    "can_use_tool" => if gated {
+      const said = ask_gate(session_id, words(r, "tool_name").or(""), r.get("input").or({})).and("toolUseID", r.get("tool_use_id").or(null))
+      { subtype: "success", request_id: id, response: said }
+    } else { { subtype: "error", request_id: id, error: "canUseTool callback is not provided." } }
+    "elicitation" => { subtype: "success", request_id: id, response: { action: "decline" } }
+    other => { subtype: "error", request_id: id, error: "Unsupported control request subtype: ${other}" }
+  }
+  const reply: Json = { type: "control_response", response: answer }
+  write_line(talk, reply) ?> { Ok(_) => {}, Err(e) => log.warn("claude-code: claude did not take an answer: ${e.message}") }
+}
+/// Only a clear yes is a yes.
+fn ask_gate(session_id: String, tool: String, input: Json): Json {
+  const said = ask("policy::check_permissions", { session_id, function_id: "claude-code::${tool}", args: input }, 5000) ?> {
+    Ok(v) => given(v, "decision").or(given(v, "behavior").or("deny"))
+    Err(_) => { return { behavior: "deny", message: "approval gate unreachable (fail-closed)" } }
+  }
+  return if said == "allow" { { behavior: "allow", updatedInput: input } } else { { behavior: "deny", message: "denied by approval gate (${plain(said)})" } }
+}
+
+// ── headless sessions load the same plugin, so their hooks come here too. Their settle comes from the run.
+
+resource HeadlessIds = memory<Bool>() aside
+const HEADLESS_KEPT = 1000
+fn mark_headless(id: String) {
+  HeadlessIds.delete(id)
+  HeadlessIds.set(id, true)
+  if HeadlessIds.len() > HEADLESS_KEPT { HeadlessIds.keys().first() ?> { Some(old) => { HeadlessIds.delete(old) }, None => {} } }
+}
+fn is_headless(id: String): Bool = HeadlessIds.get(id) != None

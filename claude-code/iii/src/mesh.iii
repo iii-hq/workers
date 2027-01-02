@@ -1,0 +1,26 @@
+// Calls of other workers, with what went wrong as one text.
+
+enum Trouble { Trouble { why: String } says "${why}" }
+fn in_words(code: String, message: String): String = if code == "" { message } else { "${code}: ${message}" }
+fn ask(id: String, input: Json, within: Int): Json throws Trouble = call(id, input) with { timeout: within } ?> {
+  Ok(v) => v
+  Err(e) => throw Trouble { why: in_words(e.code, e.message) }
+}
+/// With one more field. `over` puts the fields of the left one in place of those of the right one.
+fn and(x: Json, key: String, value: Json): Json {
+  let f: Map<String, Json> = map()
+  f.set(key, value)
+  const more: Json = f
+  return more.over(x)
+}
+/// One line, and an ellipsis when it is longer than this.
+fn one_line(text: String, most: Int): String {
+  const line = text.replace_match(r"\s+", " ").trim()
+  return if line.char_count() > most { "${line.chars().take(most - 1).join("")}…" } else { line }
+}
+fn joined(parts: String[], by: String): String = parts.filter(p => p != "").join(by)
+
+test "one line" {
+  expect one_line(" a\n  b ", 60) == "a b"
+  expect one_line("x".repeat(61), 60) == "${"x".repeat(59)}…"
+}

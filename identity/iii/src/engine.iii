@@ -1,0 +1,69 @@
+// One call to the identity worker of another engine, over a connection of its own that ends with the call. The connection
+// that the language makes goes to this machine's engine only. Nothing of this machine goes there: no name, no namespace, no
+// traces, and never `III_TOKEN`.
+
+/// A team can be on any machine. `check_url` keeps addresses without TLS inside a private network.
+resource Teams = tcp(env "III_IDENTITY_TEAM_HOSTS", "*")
+const REGISTER_MS = 10000
+
+fn call_server(url: String, bearer: String, id: String, what: Json): Json throws IdentityError {
+  const host = host_of(url)
+  const s = enter(url, bearer, uptime() + REGISTER_MS) ?> { Ok(s) => s, Err(_) => throw Unavailable { why: "cannot reach ${host}, or it did not let this machine in" } }
+  using c = s then end_socket(c, 1000, "")
+  const key = uuid()
+  const went = say(s, frame({ type: "invokefunction", invocation_id: key, function_id: id, data: what }))
+  const back = if went { heard_until(s, "invocationresult", key, uptime() + ASK_MS) } else { None }
+  const a = back ?> { Some(a) => a, None => throw Unavailable { why: "${host} did not answer" } }
+  a.get("error").filter(e => e != null) ?> { Some(e) => throw said_there(host, e), None => {} }
+  return a.get("result").or(null)
+}
+fn frame(v: Json): String = v.text()
+/// A connection whose engine has said welcome. `bearer` opens the door in front of it, if there is one.
+fn enter(url: String, bearer: String, until: Int): Socket throws SocketError {
+  const at = url.find_match(r"^(?<scheme>wss?)://(?<host>[^/?#@]+)(?<target>/[^?#]*)?$") ?> { Some(m) => m, None => throw Broken { why: "no address" } }
+  const secure = at.scheme == "wss"
+  const named = if at.host.matches(r":[0-9]+$") { at.host } else { "${at.host}:${if secure { 443 } else { 80 }}" }
+  const c = Teams.connect(named, within: left(until)) ?> { Ok(c) => c, Err(e) => throw Broken { why: why_of(e) } }
+  if secure { c.secure(if at.host.starts_with("[") { at.host.after("[").before("]") } else { at.host.before(":") }, within: left(until)) ?> { Ok(_) => {}, Err(e) => { c.close(); throw Broken { why: why_of(e) } } } }
+  const target = url.after("://").index_of("/").map(i => url.after("://").slice(i, url.after("://").len())).or("/")
+  const s = ask_socket(c, at.host, target, [{ name: "authorization", value: "Bearer ${bearer}" }], left(until)) ?> { Ok(s) => s, Err(e) => { c.close(); throw e } }
+  const me: Json = { runtime: "iii", name: "identity-client-${uuid().replace("-", "")}", description: "Another machine's identity, asking about this team." }
+  say(s, frame({ type: "invokefunction", function_id: "engine::workers::register", action: { type: "void" }, data: me }))
+  if heard_until(s, "workerregistered", "", until) == None { end_socket(s, 1000, ""); throw Quiet }
+  return s
+}
+fn left(until: Int): Int = max(1, until - uptime())
+/// The frame of this type and for this call, or None when the time or the connection is over before.
+fn heard_until(s: Socket, kind: String, key: String, until: Int): Json? {
+  while uptime() < until {
+    const text = next_message(s, within: left(until)) ?> { Ok(Words { text }) => text, Ok(Ended { code: _, why: _ }) => { return None }, Ok(_) => { continue }, Err(_) => { return None } }
+    const v = text.json() ?> { Some(v) => v, None => { continue } }
+    const type_ = v.get("type").then(t => t.string()).or("")
+    if type_ == "ping" && !say(s, frame({ type: "pong" })) { return None }
+    if type_ == kind && v.get("invocation_id").then(i => i.string()).or("") == key { return Some(v) }
+  }
+  return None
+}
+/// What the other engine or its identity worker says went wrong, with its own code.
+fn said_there(host: String, e: Json): IdentityError {
+  const code = e.get("code").then(c => c.string()).or("")
+  const why = e.get("message").then(m => m.string()).or("")
+  return code ?> {
+    "NOT_A_MEMBER" => NotAMember { why }
+    "NOT_JOINED" => NotJoined { why }
+    "SIGN_IN_REQUIRED" => SignInRequired { why }
+    "IDENTITY_UNAVAILABLE" => Unavailable { why }
+    "INVITE_REFUSED" => InviteRefused { why }
+    "CANNOT_KEEP_TOKEN" => CannotKeep { why }
+    "NOT_ALLOWED" => NotAllowed { why }
+    "PERSON_ONLY" => PersonOnly { why }
+    "invocation_failed" => Failed { why }
+    _ => if code.lower() == "function_not_found" { Unavailable { why: "no identity worker on ${host} answers; it may be missing, restarting, or need an update" } } else { Failed { why: "${code}: ${why}" } }
+  }
+}
+
+test "what the other side says keeps its code" {
+  expect said_there("h", { code: "INVITE_REFUSED", message: "used" }) == InviteRefused { why: "used" }
+  expect said_there("h", { code: "FUNCTION_NOT_FOUND", message: "x" }) ?> { Unavailable { why } => why.contains("on h answers"), _ => false }
+  expect said_there("h", { code: "OTHER", message: "x" }) == Failed { why: "OTHER: x" }
+}

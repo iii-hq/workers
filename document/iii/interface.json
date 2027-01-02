@@ -692,6 +692,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "document:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "document:Iii_config",
           "place": {

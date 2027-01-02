@@ -1,0 +1,211 @@
+// Records from before 0.26, which name a kind of event and its settings where today's name the function that is observed.
+
+/// The functions whose observers give arguments. All the others take filters.
+const ARGS_FUNCTIONS = [
+  "cron::on-tick", "http::on-request", "queue::on-message", "database::on-row-changed", "harness::on-timer", "ade::ui::asset",
+  "shell::on-changed", "shell::on-git-changed", "shell::on-job-finished", "github::pr::on-event", "storage::on-object-created",
+  "storage::on-object-deleted", "kanban::on-change", "kanban::on-comment", "stories::on-changed", "computer::on-frame-changed",
+  "browser::on-frame-event", "browser::on-crawl-item", "ios-simulator::on-frame-event", "demo::on-counter-changed",
+]
+/// Settings that only steered how it was registered.
+const DROPPED_KEYS = ["metadata", "condition_function_id"]
+
+fn takes_args(id: String): Bool = ARGS_FUNCTIONS.contains(id) || id.ends_with("::on-agent-event") || id.ends_with("::on-raw-event")
+
+fn args_of(settings: Json): Json? {
+  const left = fields_of(settings).filter((k, v) => !DROPPED_KEYS.contains(k))
+  return if left.is_empty() { None } else { Some(left) }
+}
+/// `api_path` and `http_method` are `path` and `method` now.
+fn http_route_args(settings: Json): Json? {
+  let all = fields_of(args_of(settings)?)
+  all.get("api_path") ?> { Some(p) => all.set("path", p), None => {} }
+  const method = all.get("http_method").or("GET")
+  if !all.has("method") { all.set("method", method) }
+  all.delete("api_path")
+  all.delete("http_method")
+  return Some(all)
+}
+fn equals(v: Json): Json = { "$eq": v }
+/// A filter for each of these settings that is there, on the field of the input with the same or another name.
+fn eq_filters(settings: Json, fields: { from: String, to: String }[]): Map<String, Json> {
+  let out: Map<String, Json> = map()
+  for f in fields {
+    settings.get(f.from).there() ?> { Some(v) => out.set("input.${f.to}", equals(v)), None => {} }
+  }
+  return out
+}
+fn same_names(settings: Json, names: String[]): Map<String, Json> = eq_filters(settings, names.map(n => { from: n, to: n }))
+fn filters_or_none(f: Map<String, Json>): Json? = if f.is_empty() { None } else { Some(f) }
+
+/// Events about a session were chosen by what its metadata holds, and by the role of the message.
+fn session_filters(settings: Json): Map<String, Json> {
+  let out: Map<String, Json> = map()
+  for e in fields_of(settings.get("metadata").or(null)).entries() { out.set("input.session_metadata.${e.key}", equals(e.value)) }
+  settings.get("roles") ?> { Some(List(roles)) => out.set("input.message.role", { "$in": roles }), _ => {} }
+  return out
+}
+fn configuration_filters(settings: Json): Map<String, Json> {
+  let out = eq_filters(settings, [{ from: "configuration_id", to: "id" }])
+  settings.get("event_types") ?> {
+    Some(List(types)) => out.set("input.event_type", if types.len() == 1 { equals(types[0]) } else { { "$in": types } })
+    _ => {}
+  }
+  return out
+}
+fn worker_filters(settings: Json): Map<String, Json> {
+  const named = settings.items_at("operations").map(o => o.string().or("") ?> {
+    "add" => Some("worker_connected")
+    "remove" => Some("worker_disconnected")
+    _ => None
+  }).compact().unique()
+  let out: Map<String, Json> = map()
+  out.set("input.event", { "$in": if named.is_empty() { ["worker_connected", "worker_disconnected"] } else { named } })
+  return out
+}
+/// The function that a worker's own kind of event became: `a::b` is `a::on-b` now.
+fn on_function(kind: String): String? {
+  const at = kind.last_index_of("::")
+  const worker = at ?> { Some(i) => kind.slice(0, i), None => kind.before(":") }
+  const event = at ?> { Some(i) => kind.slice(i + 2, kind.len()), None => kind.after(":") }
+  if worker == "" || event == "" { return None }
+  if at != None && event.starts_with("on-") { return Some(kind) }
+  return Some("${worker}::on-${event}")
+}
+
+fn told_filters(function_id: String, filters: Map<String, Json>): SourceSpec = SourceSpec { function_id, filters: filters_or_none(filters) }
+fn told_args(function_id: String, args: Json?): SourceSpec = SourceSpec { function_id, args }
+fn in_default(s: SourceSpec): SourceSpec = SourceSpec { ..s, namespace: Some("default") }
+
+/// What an old record observes now. None when nothing that an agent may observe takes its place.
+fn translate(kind: String, settings: Json, created_at: Int): SourceSpec? = kind ?> {
+  "timer" => {
+    const at = settings.int_at("at") ?> { Some(at) => at, None => created_at + settings.int_at("in_ms")? }
+    Some(told_args(ON_TIMER_FN, Some({ at })))
+  }
+  "http" => Some(told_args("http::on-request", http_route_args(settings)))
+  "cron" => {
+    const expression = settings.text_at("expression")?
+    Some(told_args("cron::on-tick", Some({ expression })))
+  }
+  "state" => Some(told_filters(STATE_ON_CHANGED_FN, same_names(settings, ["scope", "key"])))
+  "database::row-changed" => Some(told_args("database::on-row-changed", args_of(settings)))
+  "durable:subscriber" => Some(told_args("queue::on-message", args_of(settings)))
+  "subscribe" => Some(told_filters("publish", same_names(settings, ["topic"])))
+  "stream" => Some(in_default(told_filters("stream::on-changed", same_names(settings, ["stream_name", "group_id"]))))
+  "stream:join" => Some(in_default(told_filters("stream::on-join", same_names(settings, ["stream_name", "group_id"]))))
+  "stream:leave" => Some(in_default(told_filters("stream::on-leave", same_names(settings, ["stream_name", "group_id"]))))
+  "compose-operation" => {
+    let filters = same_names(settings, ["operation_id"])
+    if settings.bool_at("terminal_only") == Some(true) { filters.set("input.terminal", equals(true)) }
+    Some(SourceSpec { ..told_filters(COMPOSE_PROGRESS_FN, filters), namespace: compose_namespace() })
+  }
+  "log" => {
+    let filters: Map<String, Json> = map()
+    if settings.text_at("level") == Some("error") { filters.set("input.severity_number", { "$gte": 17 }) }
+    Some(in_default(told_filters("observability::on-log", filters)))
+  }
+  "trace" => Some(in_default(told_filters("observability::on-span", map())))
+  "configuration" => Some(told_filters("configuration::on-updated", configuration_filters(settings)))
+  "engine::functions-available" => Some(told_filters("engine::on-functions-changed", map()))
+  "engine::workers-available" => Some(told_filters("engine::on-workers-changed", map()))
+  "worker" => Some(told_filters("engine::on-workers-changed", worker_filters(settings)))
+  "console:assets" => Some(told_filters("ade::ui::on-assets-changed", map()))
+  "console:script" | "console:style" | "console:module" => None
+  other => if other.starts_with("harness::") { None } else { Some(own_event(other, settings)?) }
+}
+fn own_event(kind: String, settings: Json): SourceSpec? {
+  const id = on_function(kind)?
+  if takes_args(id) { return Some(told_args(id, args_of(settings))) }
+  const plain = fields_of(settings).filter((k, v) => !DROPPED_KEYS.contains(k) && !v.is_object() && !v.is_list())
+  const own = same_names(settings, plain.keys())
+  const of_session = kind.starts_with("session::") || kind.starts_with("approval::")
+  return Some(told_filters(id, if of_session { own.merge(session_filters(settings)) } else { own }))
+}
+
+enum Upgrade {
+  Current
+  Rewrite { next: Binding }
+  Retire { binding: Binding, watched: String, why: String }
+  /// No binding at all, and left as it is.
+  Unreadable
+}
+fn upgrade(raw: Json): Upgrade {
+  const b = binding_of(raw.without("trigger_id").over_old_id(raw)) ?> { Ok(b) => b, Err(_) => return Upgrade::Unreadable }
+  if b.source != None { return if as_json(b) == raw { Current } else { Rewrite { next: b } } }
+  const stored = b.dedup_key.or(null)
+  const kind = stored.text_at("trigger_type")
+  const settings = stored.get("config").or(null)
+  const source = kind.then(k => translate(k, settings, b.created_at)) ?> {
+    Some(s) => s
+    None => return Retire { binding: b, watched: kind.map(k => "`${k}` ${settings}").or("an unrecorded source"), why: why_untranslated(kind.or("")) }
+  }
+  return Rewrite { next: Binding { ..b, observer_id: None, dedup_key: Some(rewritten_key(stored, source)), source: Some(source) } }
+}
+/// The id of the observer had another name.
+fn over_old_id(v: Json, raw: Json): Json = raw.text_at("trigger_id") ?> {
+  Some(id) if v.get("observer_id") == None => v.and("observer_id", id)
+  _ => v
+}
+/// Why nothing takes the place of it, and what its owner can observe instead.
+fn why_untranslated(kind: String): String {
+  if kind == "timer" { return "its stored deadline has neither `at` nor `in_ms`. To be told at a deadline, observe harness::on-timer with args { in_ms } (or { at }, epoch ms) through harness::observe." }
+  if ["console:script", "console:style", "console:module"].contains(kind) { return "an observer of ade::ui::asset serves its asset's content to the console, and a binding's target answers with no content. To be told when console UI assets change, observe ade::ui::on-assets-changed through harness::observe." }
+  if kind.starts_with("harness::") { return "an agent observes no harness function except harness::on-timer. Observe the work itself (the state, stream or function it writes) with harness::observe." }
+  return "nothing observable replaces what it observed. Find the function that emits the event with engine::functions::list and observe it with harness::observe."
+}
+/// The request as it would be made today, so that the same one finds this binding.
+fn rewritten_key(stored: Json, s: SourceSpec): Json = {
+  function_id: s.function_id,
+  namespace: s.namespace.or_null(),
+  args: s.args.or(null),
+  filters: s.filters.or(null),
+  label: stored.get("label").or(null),
+  action: stored.within("metadata.action").or(null),
+  lifecycle: stored.get("lifecycle").or(null),
+  target: stored.get("target").or(null),
+  conditions: stored.get("conditions").or(null),
+}
+fn or_null(s: String?): Json = s ?> { Some(s) => s, None => null }
+
+type Migrated = { rewritten: Int, retired: Int }
+/// Before anything else compares a record with the one that is stored.
+fn migrate_bindings(): Migrated {
+  let done = Migrated { rewritten: 0, retired: 0 }
+  const raws = state_list(BINDING_SCOPE) ?> {
+    Ok(all) => all
+    Err(e) => {
+      log.warn("binding migration skipped: store unreadable", { error: e.message })
+      return done
+    }
+  }
+  for raw in raws {
+    upgrade(raw) ?> {
+      Rewrite { next } => { if put_in_place(next.id, raw, next) { done.rewritten += 1 } }
+      Retire { binding, watched, why } => {
+        if put_in_place(binding.id, raw, null) {
+          done.retired += 1
+          notify_untranslated(binding, watched, why)
+        }
+      }
+      _ => {}
+    }
+  }
+  return done
+}
+fn put_in_place(id: String, raw: Json, next: Json): Bool = cas_value(BINDING_SCOPE, id, Some(raw), next) ?> {
+  Ok(None) => true
+  Ok(Some(_)) => {
+    log.warn("binding moved during migration", { binding: id })
+    false
+  }
+  Err(e) => {
+    log.warn("binding migration failed", { binding: id, error: e.message })
+    false
+  }
+}
+fn notify_untranslated(b: Binding, watched: String, why: String) {
+  notice_about(b, b.owner.session_id, "e_untranslated_${b.id}", "[notification] binding ${b.id} (was watching ${watched}) was RETIRED: ${why}")
+  const record = retirement_record(b, FireOutcome::Invalidated, RetirementReason::Invalidated, Some(why))
+  emit_fired(b.owner.session_id, "e_obsinvalid_${b.id}", record)
+}

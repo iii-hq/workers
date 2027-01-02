@@ -83,7 +83,7 @@ enum NoJudgement { Judged { why: String } says "${why}" }
 fn ask_judge(asking: Json[], c: TriageConfig): Json throws NoJudgement {
   const more: Json = { model: filled(Some(c.model)), provider: c.provider }
   const request: Json = more.over({ timeout_ms: JUDGE_BUDGET, evaluations: asking })
-  const reply: Json = call(JUDGE, request) with { timeout: JUDGE_WAIT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw Judged { why: "sentinel/dependency: ${JUDGE}: ${e.code}: ${e.message}" } }
+  const reply: Json = call(JUDGE, request) with { timeout: JUDGE_WAIT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw Judged { why: "sentinel/dependency: ${JUDGE}: ${e.code}: ${e.message}" } }
   if word_of(reply, "status") != Some("ok") { throw Judged { why: word_of(reply, "code").or("error") } }
   return reply
 }

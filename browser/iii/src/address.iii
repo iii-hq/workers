@@ -1,0 +1,167 @@
+// What an address says: its origin for the policies, its scheme, and whether it is a proxy that a tab may go through.
+
+type Address = { scheme: String, host: String, port: Int?, rest: String, login: Bool }
+
+/// An address with a host. The browser reads addresses as the WHATWG rules say; what is unclear between the two is None
+/// here, so that no policy is asked about another host than the browser goes to.
+fn address_of(text: String): Address? {
+  const m = text.trim().find_match(r"^(?<scheme>[A-Za-z][A-Za-z0-9+.-]*):(?<slashes>[/\\]*)(?<all>[^/\\?#]*)(?<rest>[/\\?#].*)?$")?
+  const scheme = m.scheme.lower()
+  const web = ["http", "https", "ws", "wss", "ftp"].contains(scheme)
+  // `https:example.com` and `https:/\example.com` go to example.com too.
+  if !web && m.slashes != "//" { return None }
+  const at = m.all.last_index_of("@")
+  const place = at ?> { Some(i) => m.all.slice(i + 1, m.all.len()), None => m.all }
+  const p = place.find_match(r"^(?<host>\[[0-9a-fA-F:.]+\]|[^:\s\[\]]+)(:(?<port>\d{0,5}))?$")?
+  const host = (if p.host.contains("%") { p.host.url_decode()? } else { p.host }).lower()
+  if web && host.matches(r"[\x00-\x20#/<>?@\\^|%:]") && !host.starts_with("[") { return None }
+  const given = p.port.then(n => n.int())
+  if given.or(0) > 65535 { return None }
+  return Some({ scheme, host, port: given.filter(n => Some(n) != usual_port(scheme)), rest: m.rest.or("/"), login: at != None })
+}
+fn usual_port(scheme: String): Int? = scheme ?> { "http" | "ws" => Some(80), "https" | "wss" => Some(443), "ftp" => Some(21), _ => None }
+fn scheme_of(text: String): String? = text.trim().find_match(r"^(?<scheme>[A-Za-z][A-Za-z0-9+.-]*):").map(m => m.scheme.lower())
+
+/// `scheme://host[:port]` of a page that has one: a file, a `data:` and an empty page have none.
+fn origin_in(text: String): String? {
+  const a = address_of(text)?
+  if usual_port(a.scheme) == None { return None }
+  return Some("${a.scheme}://${a.host}${a.port.map(n => ":${n}").or("")}")
+}
+fn origin_label(text: String): String = origin_in(text).or(text)
+
+// ── what a site may do
+
+enum Permission { Access "access", Downloads "downloads", Uploads "uploads", Scripting "scripting" }
+
+/// The policy for exactly this address: its origin first, then its host.
+fn own_policy(all: Map<String, OriginPolicy>, url: String): OriginPolicy? {
+  const origin = origin_in(url)
+  const host = address_of(url).map(a => a.host)
+  let by_host: OriginPolicy? = None
+  for e in all.entries() {
+    if address_of(e.key) != None {
+      if origin != None && origin_in(e.key) == origin { return Some(e.value) }
+    } else if Some(e.key.lower()) == host { by_host = Some(e.value) }
+  }
+  return by_host
+}
+fn policy_for(url: String): { policy: OriginPolicy?, from: String } {
+  return config.origin_policies.then(all => own_policy(all, url)) ?> {
+    Some(p) => { policy: Some(p), from: "origin_policies" }
+    None => { policy: config.default_origin_policy, from: "default_origin_policy" }
+  }
+}
+fn ruling(p: OriginPolicy, what: Permission): Ruling? = what ?> { Access => p.access, Downloads => p.downloads, Uploads => p.uploads, Scripting => p.scripting }
+fn may(url: String, what: Permission): Bool = policy_for(url).policy.then(p => ruling(p, what)) != Some(Deny)
+/// Why the site may not do it, and None when it may.
+fn denial(url: String, what: Permission): String? {
+  if may(url, what) { return None }
+  return Some("origin '${origin_label(url)}' is denied by ${policy_for(url).from} (${permission_name(what)})")
+}
+fn permission_name(p: Permission): String = p ?> { Access => "access", Downloads => "downloads", Uploads => "uploads", Scripting => "scripting" }
+fn allow_site(url: String, what: Permission) throws BrowserError { denial(url, what) ?> { Some(why) => throw failed(why), None => {} } }
+fn has_policies(): Bool = config.origin_policies != None || config.default_origin_policy != None
+
+fn allow_scheme(url: String) throws BrowserError {
+  const scheme = scheme_of(url) ?> { Some(s) => s, None => throw failed("invalid url: relative URL without a base") }
+  if ["http", "https"].contains(scheme) && address_of(url) == None { throw failed("invalid url: empty host") }
+  if !config.allowed_schemes.contains(scheme) { throw failed("scheme '${scheme}' is not allowed (allowed: ${config.allowed_schemes.join(", ")})") }
+}
+
+// ── proxies
+
+/// A proxy as Chromium takes it, and only when it is a plain one.
+type Proxy = { server: String, bypass: String? }
+const PROXY_SHAPE = "a proxy is scheme://host:port with scheme http, https, socks4 or socks5"
+const PROXY_LOGIN = "proxy credentials are not supported: the browser worker does not answer a proxy's login; use a proxy that needs none"
+
+/// `scheme://host:port` with the usual port filled in, so that two ways to write one proxy are the same.
+fn plain_proxy(text: String): String? {
+  const a = address_of(text)?
+  const usual = a.scheme ?> { "http" => 80, "https" => 443, "socks4" | "socks5" => 1080, _ => { return None } }
+  if !text.contains("://") || a.login || a.rest != "/" || a.port == Some(0) { return None }
+  // `;`, `,` and `=` part the proxies in Chromium's own text.
+  if !a.host.matches(r"^(\[[0-9a-f:.]+\]|[a-z0-9._-]+)$") { return None }
+  return Some("${a.scheme}://${a.host}:${a.port.or(usual)}")
+}
+fn why_no_proxy(text: String): String = if address_of(text).map(a => a.login) == Some(true) { PROXY_LOGIN } else { PROXY_SHAPE }
+
+/// The proxy that a tab asked for. A refused one is never repeated, for it can hold a password.
+fn proxy_for_tab(incognito: Bool, proxy: String?, bypass: String?): Proxy? throws BrowserError {
+  const without = bypass.map(b => b.trim()).filter(b => b != "")
+  const asked = proxy.map(p => p.trim()) ?> {
+    Some("") => throw failed("proxy is empty; leave it out to use the browser's own network, or name a proxy from allowed_proxies")
+    Some(p) => p
+    None => {
+      if without != None { throw failed("proxy_bypass applies only together with proxy") }
+      return None
+    }
+  }
+  if !incognito { throw failed("proxy applies only to an incognito tab; pass incognito: true (regular tabs share one profile and one network path)") }
+  if config.allowed_proxies.is_empty() { throw failed("per-tab proxies are disabled; list the proxies tabs may use in `allowed_proxies` in the browser worker config") }
+  proxy_fits(config.engine)
+  const server = plain_proxy(asked) ?> { Some(s) => s, None => throw failed(why_no_proxy(asked)) }
+  if !config.allowed_proxies.any(p => plain_proxy(p) == Some(server)) { throw failed("proxy ${server} is not in `allowed_proxies`") }
+  if without.or("").matches(r"[\x00-\x1f\x7f-\x9f]") { throw failed("proxy_bypass must not contain control characters") }
+  return Some({ server, bypass: without })
+}
+fn proxy_fits(engine: Engine) throws BrowserError {
+  if engine != Chromium { throw failed("a per-tab proxy needs the chromium engine; this browser runs ${engine_name(engine)}") }
+}
+fn engine_name(e: Engine): String = e ?> { Chromium => "chromium", Lightpanda => "lightpanda", Obscura => "obscura" }
+
+// ── the way back to http
+
+/// The `http://` twin of an `https://` address of this machine or its network, when the other side speaks no TLS. Others
+/// never lose their TLS.
+fn plain_twin(url: String, error: String): String? {
+  const no_tls = error.starts_with("net::ERR_SSL_") || error.starts_with("net::ERR_CERT_") || ["net::ERR_CONNECTION_CLOSED", "net::ERR_CONNECTION_RESET", "net::ERR_EMPTY_RESPONSE"].contains(error)
+  const a = address_of(url)?
+  if !no_tls || a.scheme != "https" || !is_near(a.host) { return None }
+  return Some("http://${a.host}${a.port.map(n => ":${n}").or("")}${if a.rest.starts_with("/") { a.rest } else { "/${a.rest}" }}")
+}
+fn is_near(host: String): Bool {
+  if host == "localhost" || host.ends_with(".localhost") || host == "[::1]" { return true }
+  const ip = host.find_match(r"^(?<a>\d{1,3})\.(?<b>\d{1,3})\.\d{1,3}\.\d{1,3}$") ?> { Some(m) => m, None => return false }
+  const a = ip.a.int().or(0)
+  const b = ip.b.int().or(0)
+  return a == 127 || a == 10 || a == 172 && b >= 16 && b <= 31 || a == 192 && b == 168 || a == 169 && b == 254
+}
+
+test "the origin of an address" {
+  expect origin_in("https://Example.com:443/a?b") == Some("https://example.com")
+  expect origin_in("http://user:pw@example.com:8080") == Some("http://example.com:8080")
+  expect origin_in("https:\\\\example.com") == Some("https://example.com")
+  expect origin_in("about:blank") == None
+  expect origin_in("file:///etc/hosts") == None
+  expect origin_label("about:blank") == "about:blank"
+}
+test "a policy of the origin comes before the one of the host" {
+  const no = OriginPolicy { access: Some(Deny), downloads: None, uploads: None, scripting: None }
+  const yes = OriginPolicy { ..no, access: Some(Allow), uploads: Some(Deny) }
+  let all: Map<String, OriginPolicy> = map()
+  all.set("example.com", no)
+  all.set("https://example.com", yes)
+  with config = { ..config, default_origin_policy: Some(no), origin_policies: Some(all) }
+  expect may("https://example.com/path", Access)
+  expect !may("https://example.com/path", Uploads)
+  expect denial("http://example.com/", Access) == Some("origin 'http://example.com' is denied by origin_policies (access)")
+  expect denial("https://other.org/x", Access) == Some("origin 'https://other.org' is denied by default_origin_policy (access)")
+}
+test "proxies" {
+  expect plain_proxy("socks5://Relay") == Some("socks5://relay:1080")
+  expect plain_proxy("http://relay:8080/") == Some("http://relay:8080")
+  for bad in ["relay:8080", "http://u:p@relay", "http://relay/x", "ftp://relay", "http://a;b", "http://relay:0"] { expect plain_proxy(bad) == None }
+  expect proxy_for_tab(true, Some("http://relay"), None) throws Failed
+  with config = { ..config, allowed_proxies: ["http://relay:80"] }
+  expect proxy_for_tab(true, Some("http://RELAY"), Some(" ")) == Some({ server: "http://relay:80", bypass: None })
+  expect proxy_for_tab(false, Some("http://relay"), None) throws Failed
+  expect proxy_for_tab(true, Some(" "), None) throws Failed
+}
+test "only what is near falls back to http" {
+  expect plain_twin("https://localhost:3000/x?y", "net::ERR_SSL_PROTOCOL_ERROR") == Some("http://localhost:3000/x?y")
+  expect plain_twin("https://192.168.1.4", "net::ERR_EMPTY_RESPONSE") == Some("http://192.168.1.4/")
+  expect plain_twin("https://example.com", "net::ERR_SSL_PROTOCOL_ERROR") == None
+  expect plain_twin("https://localhost", "net::ERR_NAME_NOT_RESOLVED") == None
+}

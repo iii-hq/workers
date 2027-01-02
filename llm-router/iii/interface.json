@@ -10,21 +10,21 @@
     "src/embed.iii": "sha256:54853ad8f1651c85df7a6622387e796da13a26f00d8377b8048818e7cd314e96",
     "src/entry.iii": "sha256:c8d8ce4ef653d20af1ca9dea6d69f3c4370462a65381ed90f9c141bb8fa26ddb",
     "src/errors.iii": "sha256:5dfaf5902e41859adcf891554e5093687935354e371a0f0054ce69082f4a1d25",
-    "src/events.iii": "sha256:69782d860fdfbaec9fc0ebb0ad12f38780a99955af61ab85c8e198a5b8cccbc8",
+    "src/events.iii": "sha256:3d6229cbb8765834bcca6c67afa4b9f43ef27772b7216d2128b792aa93da03b7",
     "src/frames.iii": "sha256:db71f464993dc8e61feada279eee79a17b4ab72cee1c5db5262040029b973532",
     "src/messages.iii": "sha256:3c27aa730dd4969043082b51e9635e251ac349cefe13580a0a331ec70c3691e1",
     "src/model.iii": "sha256:fad95d51753c9ec22dcc6c62024292bf50e5d7a7cc8a34affccfaad17216258d",
     "src/partial_json.iii": "sha256:ba848b36c87279666f29c3eed1d2d535133ced726b3464779f02f4e23dc31495",
     "src/pipe.iii": "sha256:01d2ec680ee6690b2ed2e3f7229fdc223d905347911a19fa069fab09cd6a47d7",
     "src/refresh.iii": "sha256:5334bb08c715c2dc6fd37bdb0593a5d6319b9578be6fc31351e9ca93544ee9a3",
-    "src/register.iii": "sha256:51244a9b9860cef467da3b182366b62cd810e4a91919e9bd64e605e8125c8dc2",
+    "src/register.iii": "sha256:da66d782dadce361b369a6891308fe0f2fc826ee16a1a388839b63f3cda4d232",
     "src/registry.iii": "sha256:7ee415cb754ddd7b6d1cc7bd86bb96fb11a18cb2ce8aee4ba9809b1be6e26f46",
-    "src/resolve.iii": "sha256:53836bf1839374f577577cb569956f08d1be052f340b1cfda2e8908425ee4d65",
+    "src/resolve.iii": "sha256:45d8f2cca7f8d0ae1453e7c160c5670e54e5374f5651961dc0ca918610a6bb03",
     "src/routing.iii": "sha256:ee400cf2f827741eb038fba37bfc7dea05f2e5627c58f12af3faba1e35853e7e",
     "src/screens.iii": "sha256:ebc4a67e5dc9d974ad16df8ffa1943da4a64b2bf318428f91c14b552781778bf",
     "src/secrets.iii": "sha256:4e99718d7d5169a3f9b2a78bc82c3d965bd46261ea1f09cf48d5d72c294babd5",
     "src/speech.iii": "sha256:12ed5e663b56a8514b17646c83f788cf7b3851ee0923507ab0c4a8985e6ee871",
-    "src/start.iii": "sha256:f1b3e62d1eb55055209b613b2217ec1ba9df191a2d41313989c6983e36c4a6bd",
+    "src/start.iii": "sha256:7f73890a27ad5c3c333f8ef1ca06302179d94e77bce6d0be326e3eec3d065350",
     "src/talk.iii": "sha256:2875bb774a9b4e9bf30e7ee56bcaeef31c6ae150cd0ced550285388be11023bb",
     "src/tests.iii": "sha256:d93a3bbf4c51ba6d3eb2ce68d1d92c1fcb25e2d9c282b6694e95e18d3c800746",
     "src/voices.iii": "sha256:c9175e08da90f20a1953e675f454c72eb10fbdc99825d7223964b5751d00b20f",
@@ -7419,7 +7419,8 @@
             ]
           }
         }
-      ]
+      ],
+      "observable": false
     },
     {
       "id": "router::models::supports",
@@ -10668,7 +10669,8 @@
             ]
           }
         }
-      ]
+      ],
+      "observable": false
     },
     {
       "id": "router::provider::resolve",
@@ -11429,7 +11431,8 @@
             ]
           }
         }
-      ]
+      ],
+      "observable": false
     },
     {
       "id": "router::provider::update_credential",
@@ -11951,7 +11954,8 @@
             ]
           }
         }
-      ]
+      ],
+      "observable": false
     },
     {
       "id": "router::read_pipe",
@@ -16019,17 +16023,17 @@
         },
         {
           "kind": "read",
-          "name": "llm-router:Started",
+          "name": "llm-router:Unheard",
           "place": {
-            "memory": "Started"
+            "memory": "Unheard"
           },
           "evidence": "in code"
         },
         {
           "kind": "read",
-          "name": "llm-router:Unheard",
+          "name": "llm-router:Started",
           "place": {
-            "memory": "Unheard"
+            "memory": "Started"
           },
           "evidence": "in code"
         },
@@ -16044,6 +16048,14 @@
         {
           "kind": "call",
           "function": "router::on-ready",
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Unheard",
+          "place": {
+            "memory": "Unheard"
+          },
           "evidence": "in code"
         },
         {

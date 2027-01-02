@@ -1,0 +1,240 @@
+// How turns run. There are two entries: this worker's own, and `<id>-chat` with what an older harness would refuse in its own.
+
+enum CallReconciliation {
+  /// Dispatch arguments exactly as the model wrote them.
+  Off "off",
+  /// Lossless repairs only: parse stringified JSON the schema rejects.
+  Coerce "coerce",
+  /// `coerce`, then ask the judge worker (when deployed) about the rest.
+  Judge "judge",
+}
+enum BoundaryMode { Auto "auto", OnlyWorkspace "workspace", OnlyRoots "configured_roots" }
+enum AutocompactMode {
+  /// Compact only at the model's own limit, as before autocompact.
+  Off "off",
+  /// Compact at `tokens` (or the model's limit, when smaller).
+  Tokens "tokens",
+}
+type AutocompactConfig = {
+  mode: AutocompactMode?,
+  /// The threshold in tokens, 20,000 to 2,000,000.
+  tokens: Whole?,
+  /// What the summary keeps, up to 1,000 characters: sent with every automatic compaction, as the text after `/compact` is.
+  instructions: String?,
+}
+type DescriptionsConfig = {
+  /// Agents keep each conversation's one-line description up to date with `harness::set-description`, inside the turn they are running. Off leaves the tool out of every turn's tools. On when it is left out.
+  agent_writes: Bool?,
+}
+
+/// How agent turns run and retry.
+config strict "Harness" metadata { ui_form: "harness" } {
+  /// Default per-turn generate-step cap when a send omits `max_turns`.
+  default_max_turns: Whole = 500,
+  /// Default wait guard for a parked pending call (sub-agent / hook hold) before the sweep resolves it with an error. Milliseconds.
+  default_pending_timeout_ms: Whole = 1800000,
+  /// Sub-agent depth budget: `harness::spawn` past this is refused.
+  max_depth: Whole = 3,
+  /// Fan-out budget: child sessions created by a turn past this are refused; appending work to an existing eligible session does not consume a slot.
+  max_children: Whole = 8,
+  /// Output-contract validation retries before a best-effort finalise.
+  max_validation_retries: Whole = 2,
+  /// Retryable provider/router failures in a row to recover from the preserved transcript before the turn is marked failed; a successful generation resets the count. Transport retries remain owned by llm-router.
+  max_transient_resumes: Whole = 3,
+  /// Capture-time byte cap on a function result (`content` + `details`); over it, an elision marker replaces the result. 0 disables, values under 1 KiB are raised to 1 KiB (MOT-4498).
+  max_result_bytes: Whole = 262144,
+  /// Send the system prompt to `router::chat` as `system_sections` (the frozen profile/identity prefix, then the per-session context) plus a `cache_intent` digest, so cache-aware providers can route every session on the same profile to one prefix entry — where the provider supports it and the prefix meets its minimum cacheable size (MOT-4798). `false` sends the flat string only.
+  prompt_cache_sections: Bool = true,
+  /// Tell every agent to end its git commit messages with a `Co-authored-by: iii harness (<model>) <noreply@iii.dev>` trailer naming the turn's model (MOT-5364). A session-context instruction, so best-effort: it reaches every path the agent commits through, but nothing rewrites a commit that omits it. `false` drops the line.
+  co_author: Bool = true,
+  /// Repair malformed function-call arguments against the target's request schema before dispatch (MOT-4847). `coerce` parses values the model sent as stringified JSON (`"true"`, `"[...]"`, `"{...}"`) where the schema wants another type; `judge` also asks `judge::evaluate`, when it is deployed, to settle renamed keys, off-enum values and unknown fields; `off` dispatches arguments exactly as written.
+  call_reconciliation: CallReconciliation = Judge,
+  /// TTL for `harness_idem` webhook-dedupe rows. Seconds.
+  idem_ttl_secs: Whole = 86400,
+  /// RPC timeout for `session::*` calls. Milliseconds.
+  session_timeout_ms: Whole = 10000,
+  /// RPC timeout for `context::assemble`. Milliseconds.
+  context_timeout_ms: Whole = 320000,
+  /// Outer budget for one `router::chat` stream. Milliseconds.
+  router_timeout_ms: Whole = 1520000,
+  /// RPC timeout for `engine::*` and generic `iii.call` dispatch. Milliseconds.
+  dispatch_timeout_ms: Whole = 300000,
+  /// Minimum interval between streamed `session::update-message` writes (delta coalescing). Milliseconds; 0 writes every delta.
+  stream_coalesce_ms: Whole = 150,
+  /// How many `harness-turn` steps the queue runs at once, across all sessions; one session's steps stay in order whatever the value. A step holds its slot for its whole model call, so past this many concurrent sessions steps wait in the queue. llm-router admits 64 provider calls at once, so a value above 64 only moves the wait there. Applies at the next harness start: redefining the queue live would abort the steps in flight.
+  turn_queue_concurrency: Whole = 64,
+  /// Cron expression (6-field) for the pending-call expiry sweep. The one structural field: a change replaces the `cron::on-tick` observer live.
+  sweep_expression: String = "0 0 0 * * *",
+  /// Dispatch policy for a PARENTLESS spawn (a direct/CLI/console `harness::spawn`) whose request carries no `options.functions`. Children of live turns still inherit/subset the parent policy, and explicit options always win; spawned children additionally get the leaf control-plane denies unless `options.orchestrator` is set. Defaults to allowing every function; set to `null` explicitly to restore deny-all.
+  default_functions: FunctionPolicy? = Some({ allow: Some(["*"]), deny: Some([]), expose: Some(AgentCall) }),
+  /// Exact function ids allowed as a ceiling on every send to a session marked with `metadata.side_chat_question`. Client policies can narrow it.
+  side_chat_functions: String[] = ["session::get", "session::messages-tail", "harness::status", "kanban::ticket::get", "kanban::ticket::list", "kanban::question::list", "coder::read-file", "memory::recall"],
+  /// Working-directory root stamped onto the FIRST turn of a session whose send carries no `metadata.fs_scope.root`. Absent/null → the project directory: `III_COMPOSE_DIR` under Compose, else the process's working directory at boot. Not the cwd under Compose: a `path://` worker runs inside its own folder, not the project's (MOT-5340). The literal string `"off"` → never default (sessions stay unscoped unless the caller supplies a root); any other value → that path. Explicit roots on the send always win, and existing sessions are never retroactively scoped.
+  default_filesystem_root: String?,
+  /// The boundary stamped on scoped `shell::*`/`coder::*` calls. `auto` → `workspace` iff approval-gate's filesystem access watch is bound, else `configured_roots`; `workspace` makes `fs_scope.root` plus the session's grants the boundary without approval-gate; `configured_roots` leaves it to the worker's own roots (the root only anchors relative paths).
+  filesystem_boundary: BoundaryMode = Auto,
+  /// JSON file of the chat projects (`harness::projects`): named, coloured groups of folders. Resolved like every other worker path: absolute and `~/` paths are kept, relative paths resolve under `III_COMPOSE_DIR` (or the process cwd outside Compose). Until chat projects, this file held the saved-folder catalogue; at start the harness moves such a file to `folders_file_path` once. Changes take effect on the next project operation without restarting the worker.
+  projects_file_path: String = "data/harness-projects.json",
+  /// JSON file of the saved-folder catalogue (`harness::folders`): the folders the IDE, the Chat and the console's folder pickers list. Resolved like `projects_file_path`; changes take effect on the next folder operation.
+  folders_file_path: String = "data/harness-folders.json",
+  /// Conversation descriptions written by agents (`harness::set-description`). Read and written by devices through `harness::chat-settings::get|set`.
+  descriptions: DescriptionsConfig = { agent_writes: Some(true) },
+  /// The global autocompact setting (chat-projects phase 3): a conversation compacts by itself at the end of a turn once its context passes `tokens`, or at the model's own limit when that comes first. Projects and conversations override it. Read and written by devices through `harness::chat-settings::get|set`. Left out of the stored entry while it is the default, so a harness older than 1.13 still boots on it.
+  autocompact: AutocompactConfig?,
+}
+fn agents_write_descriptions(): Bool = config.descriptions.agent_writes.or(true)
+fn autocompact_setting(): AutocompactConfig = { mode: Some(config.autocompact.then(a => a.mode).or(Off)), tokens: config.autocompact.then(a => a.tokens), instructions: config.autocompact.then(a => a.instructions) }
+
+// ── the entry of the chat
+
+/// The model new conversations start with, and its thinking level.
+type DefaultModel = {
+  /// The catalogue key `"<provider>::<id>"`, e.g. `anthropic::claude-haiku-5-5`. Not checked against the catalogue: a model can be offline.
+  model: String,
+  /// The thinking level (effort) it starts with; `null` for the model's default.
+  thinking_level: String??,
+}
+/// The Chat's settings for the `claude-code` harness.
+type ClaudeCodeConfig = {
+  /// Claude Code runs with `--dangerously-skip-permissions` in the conversations of every project that inherits it: it edits files, runs commands and uses tools without asking. Off by default (D1). A project's `skip_permissions` overrides it.
+  skip_permissions: Bool?,
+  ..
+}
+type ChatSettings = { default_model: DefaultModel?, folder_preload: String[], handoff_budget_bytes: Int, skip_permissions: Bool }
+resource ChatNow = memory<ChatSettings>() aside
+const FOLDER_PRELOAD = ["coder::read-file", "coder::update-file", "coder::create-file", "coder::search", "coder::tree", "coder::list-folder", "shell::exec", "web::fetch"]
+const HANDOFF_BUDGET = 64000
+
+fn chat_settings(): ChatSettings = ChatNow.get("").or({ default_model: None, folder_preload: FOLDER_PRELOAD, handoff_budget_bytes: HANDOFF_BUDGET, skip_permissions: false })
+fn config_id(): String = filled(env("III_CONFIG_NAME")).or("harness")
+fn chat_config_id(): String = "${config_id()}-chat"
+
+/// What is stored for the chat, field by field: one that can't be read keeps its default, and a later harness's are no matter.
+fn chat_in(stored: Json): ChatSettings {
+  if stored != null && !is_object(stored) { log.warn("the harness chat entry is not an object; using its defaults") }
+  return {
+    default_model: there(stored.get("default_model")).then(v => readable(v.read<DefaultModel>(), "default_model")),
+    folder_preload: there(stored.get("folder_preload")).then(v => readable(v.read<String[]>(), "folder_preload")).or(FOLDER_PRELOAD),
+    handoff_budget_bytes: there(stored.get("handoff_budget_bytes")).then(v => readable(v.int().filter(n => n >= 0), "handoff_budget_bytes")).or(HANDOFF_BUDGET),
+    skip_permissions: there(stored.get("claude_code")).then(v => readable(v.read<ClaudeCodeConfig>(), "claude_code")).then(c => c.skip_permissions).or(false),
+  }
+}
+fn readable<T>(v: T?, field: String): T? {
+  if v.is_none() { log.warn("a field of the harness chat entry can not be read; using its default", { field }) }
+  return v
+}
+/// As it is stored: without what is the default.
+fn chat_out(c: ChatSettings): Json {
+  let out: Json = {}
+  c.default_model ?> { Some(m) => { out = out.and("default_model", m) }, None => {} }
+  if c.folder_preload != FOLDER_PRELOAD { out = out.and("folder_preload", c.folder_preload) }
+  if c.handoff_budget_bytes != HANDOFF_BUDGET { out = out.and("handoff_budget_bytes", c.handoff_budget_bytes) }
+  if c.skip_permissions { out = out.and("claude_code", { skip_permissions: true }) }
+  return out
+}
+
+// ── the configuration worker
+
+const CONFIG_WITHIN = 5000
+const CONFIG_TRIES = 3
+type Heard = { value: Json, missing: Bool, why: String? }
+/// Three tries. `missing`: the worker answered that there is no such entry.
+fn configuration(id: String, input: Json): Heard {
+  let why = ""
+  for attempt in 1..CONFIG_TRIES + 1 {
+    const heard = call(id, input) with { timeout: CONFIG_WITHIN, namespace: "default" } ?> {
+      Ok(v) => Heard { value: v, missing: false, why: None }
+      Err(e) => Heard { value: null, missing: e.code == "NOT_FOUND" || e.code == "function_not_found", why: Some(in_words(e.code, e.message)) }
+    }
+    if heard.why == None || heard.missing { return { ..heard, missing: heard.why.map(w => w.contains("(NOT_FOUND)")).or(false) } }
+    why = heard.why.or("")
+    if attempt < CONFIG_TRIES { sleep(250 * attempt) }
+  }
+  return { value: null, missing: false, why: Some("${id} failed after ${CONFIG_TRIES} attempts: ${why}") }
+}
+/// What is stored, as it was written: null when nothing is.
+fn read_entry(id: String, raw: Bool): Json throws HarnessError {
+  const h = configuration("configuration::get", { id, raw })
+  if h.missing { return null }
+  if h.why != None { throw Dependency { why: h.why.or("") } }
+  return h.value.get("value").or(null)
+}
+/// The configuration worker checks it, and tells everybody.
+fn write_entry(id: String, value: Json) throws HarnessError {
+  const h = configuration("configuration::set", { id, value })
+  if h.why != None { throw Dependency { why: h.why.or("") } }
+}
+fn read_stored(): Json throws HarnessError = read_entry(config_id(), true)
+fn write_stored(value: Json) throws HarnessError { write_entry(config_id(), value) }
+fn read_stored_chat(): Json throws HarnessError = read_entry(chat_config_id(), true)
+fn write_stored_chat(value: Json) throws HarnessError { write_entry(chat_config_id(), value) }
+
+/// Before the first turn: the entry of the chat is there, with what an early build had put into the harness's own.
+fn start_chat_settings() throws HarnessError {
+  const moved = fields_of(read_stored()).filter((k, v) => (k == "default_model" || k == "folder_preload") && v != null)
+  const registered = configuration("configuration::register", { id: chat_config_id(), name: "Harness chat", description: "Defaults for new chats and agent handoffs.", schema: chat_schema(), initial_value: {} })
+  if registered.why != None { throw Dependency { why: registered.why.or("") } }
+  if !moved.is_empty() {
+    log.info("moving the chat settings out of the harness configuration entry", { from: config_id(), to: chat_config_id() })
+    const ours: Json = moved
+    write_stored_chat(ours.over(read_stored_chat()))
+  }
+  reload_chat_settings()
+}
+fn reload_chat_settings() throws HarnessError { ChatNow.set("", chat_in(read_entry(chat_config_id(), false))) }
+fn chat_schema(): Json = {
+  "$schema": "http://json-schema.org/draft-07/schema#", title: "ChatEntry", type: "object",
+  description: "The harness's second configuration entry, `<id>-chat` (`default-harness-chat`; harness 1.15.0): the settings a harness older than 1.15 would refuse in its own entry.",
+  properties: {
+    default_model: {
+      description: "The model new conversations start with on this engine, for every device (chat-ux W1.7): the last one picked for a new conversation, also set from Settings. The harness does not apply it to sends: clients send the model. Read and written by devices through `harness::chat-settings::get|set`. Left out while unset.",
+      type: ["object", "null"], required: ["model"], additionalProperties: false,
+      properties: {
+        model: { type: "string", description: "The catalogue key `\"<provider>::<id>\"`, e.g. `anthropic::claude-haiku-5-5`. Not checked against the catalogue: a model can be offline." },
+        thinking_level: { type: ["string", "null"], description: "The thinking level (effort) it starts with; `null` for the model's default." },
+      },
+    },
+    folder_preload: {
+      description: "The functions whose contracts a conversation in a folder starts with (chat-ux W3.1): seeded as `<preloaded_functions>` on its first send, those present on the engine and allowed by its policy. Left out while it is the default.",
+      type: "array", items: { type: "string" },
+    },
+    handoff_budget_bytes: {
+      description: "Bytes of earlier conversation (harness::handoff::render) an agent session that starts on a chat with history gets as text. Message texts over a quarter of it and results over an eighth (at most 8 KiB) keep their head and tail. Left out while it is the default.",
+      type: "integer", minimum: 0,
+    },
+    claude_code: {
+      description: "The Chat's Claude Code settings (claude-code-skip-permissions §1): `skip_permissions`, the global default projects inherit. Read and written by devices through `harness::chat-settings::get|set`. Left out while it is the default.",
+      type: "object",
+      properties: { skip_permissions: { type: "boolean", default: false, description: "Claude Code runs with `--dangerously-skip-permissions` in the conversations of every project that inherits it: it edits files, runs commands and uses tools without asking. Off by default (D1). A project's `skip_permissions` overrides it." } },
+    },
+  },
+}
+
+/// What a failure of a call says, as the other workers write it.
+fn in_words(code: String, message: String): String = code ?> {
+  "TIMEOUT" => "invocation timed out"
+  "engine_lost" | "not_connected" => "iii is not connected"
+  _ => "remote error (${code}): ${message}"
+}
+
+// ── the folder of the project
+
+/// Where a session works when its first message names no folder.
+fn default_root(): String? = config.default_filesystem_root ?> {
+  Some("off") => None
+  Some(path) => Some(path)
+  None => project_folder()
+}
+fn project_folder(): String? = env("III_COMPOSE_DIR").filter(d => d != "").or(env("PWD").or("")) ?> { "" => None, dir => Some(dir) }
+/// A path of the settings: `~/` is the home folder, and what is relative is in the folder of the project.
+fn settled_path(raw: String): String {
+  const path = raw.trim()
+  if path.starts_with("/") { return path }
+  if path == "~" || path.starts_with("~/") { return filled(env("HOME")).map(h => "${h}${path.slice(1, path.len())}").or(path) }
+  return "${project_folder().or(".")}/${path.replace_match(r"^(\./)+", m => "")}"
+}
+test "a field of the chat that can't be read keeps its default" {
+  const c = chat_in({ default_model: { model: "a::b", thinking_level: null }, folder_preload: 3, later: 1 })
+  expect c.default_model.map(m => m.model) == Some("a::b") && c.folder_preload == FOLDER_PRELOAD && !c.skip_permissions
+  expect chat_out({ ..c, skip_permissions: true }) == { default_model: { model: "a::b", thinking_level: null }, claude_code: { skip_permissions: true } }
+}

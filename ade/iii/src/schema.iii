@@ -1,0 +1,111 @@
+// The schema of the entry `console`. What the pages keep in it for themselves stays open, so that they can change without this worker.
+
+fn entry_schema(): Json = {
+    type: "object",
+    properties: {
+        http_port: {
+            type: "integer",
+            minimum: 0,
+            maximum: 65535,
+            default: 3113,
+            description: "Port the ADE serves on. No restart needed."
+        },
+        http_port_up_to: {
+            type: "integer",
+            minimum: 0,
+            maximum: 65535,
+            default: 3999,
+            description: "Highest port tried when http_port is in use: the ADE binds the first free port from http_port up to this one, in order."
+        },
+        http_host: {
+            type: "string",
+            minLength: 1,
+            default: "127.0.0.1",
+            description: "127.0.0.1 keeps the ADE on this machine. 0.0.0.0 exposes it unauthenticated, so put an authenticated TLS proxy in front. Applies at next start."
+        },
+        allowed_origins: {
+            type: "array",
+            items: { type: "string", pattern: "^https?://[^/?#@\\s]+/?$" },
+            default: [],
+            description: "Origins a browser may use the ADE from when it is served under a host name, such as https://console.example behind a TLS proxy. A page opened by IP address or localhost needs no entry. No restart needed."
+        },
+        data_dir: {
+            type: "string",
+            minLength: 1,
+            default: "data/ade",
+            description: "Where the ADE keeps your tab and pane layout. A new folder starts with the default layout."
+        },
+        traces: {
+            type: "object",
+            description: "Traces preferences.",
+            properties: {
+                views: {
+                    type: "array",
+                    description: "Saved trace views.",
+                    items: {
+                        type: "object",
+                        properties: {
+                            id: { type: "string" },
+                            name: { type: "string" }
+                        },
+                        required: ["id", "name"],
+                        additionalProperties: true
+                    }
+                },
+                activeViewId: {
+                    type: ["string", "null"],
+                    description: "View shown when Traces opens. Null shows all traces."
+                },
+                followTurns: {
+                    type: "boolean",
+                    description: "Opens the trace of the active chat's live turn."
+                }
+            },
+            additionalProperties: true
+        },
+        onboarding: {
+            type: "object",
+            description: "First-run setup.",
+            properties: {
+                auto_open: {
+                    type: "boolean",
+                    default: true,
+                    description: "Opens setup until a model is connected. Set false for a deployed ADE."
+                },
+                worker_sources: {
+                    type: "object",
+                    description: "For development: where setup installs each worker from, by registry name.",
+                    additionalProperties: true
+                }
+            },
+            additionalProperties: true
+        },
+        tabs: {
+            type: "object",
+            description: "Tab preferences.",
+            properties: {
+                limit: {
+                    type: "integer",
+                    minimum: 1,
+                    maximum: 64,
+                    default: 10,
+                    description: "Most tabs you can have open. Lowering it closes no tabs."
+                }
+            },
+            additionalProperties: true
+        },
+        injectableUi: {
+            type: "object",
+            description: "Worker pages and forms in the ADE.",
+            properties: {
+                disabledWorkers: {
+                    type: "array",
+                    description: "Workers whose ADE pages and forms are off. The ADE itself can't be turned off.",
+                    items: { type: "string" }
+                }
+            },
+            additionalProperties: true
+        }
+    },
+    additionalProperties: true
+}

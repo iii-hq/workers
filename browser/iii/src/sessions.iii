@@ -1,0 +1,255 @@
+// The tabs, as callers open, list, move and close them.
+
+// Every number a caller counts with.
+type Count = Int where it >= 0
+
+/// Open a browser tab (a session) and return its session_id. Tabs share one browser profile (cookies, logins) and stay open until stopped or until an optional ttl_ms; an unused tab sleeps and wakes on the next call. incognito=true opens a PRIVATE tab: nothing it does is saved, and inactivity closes it for good; with `proxy` (one the operator allowed) that tab's traffic leaves through that proxy while other tabs are unaffected.
+export fn start_session as "sessions::start"(
+  /// URL to open immediately. Omit to start on about:blank.
+  url: String?,
+  /// Force a visible window, overriding the configured `headless` default. Applies when this call launches the browser process; a browser that is already running keeps its mode.
+  headful: Bool?,
+  /// Inspection-only session for its whole lifetime: act, evaluate, execute and styles::write are rejected; navigation and reads work.
+  read_only: Bool?,
+  /// INCOGNITO TAB. Opens the tab in a private browser context: it shares no cookies, logins, or storage with the regular tabs, nothing it does is saved to disk (no cookies, no history, no tab record), it does not come back after a restart, and inactivity closes it for good instead of putting it to sleep. Everything lives in memory for as long as the tab does. Use it for logins you do not want kept, or to see a site signed out.
+  incognito: Bool?,
+  /// Incognito only: send this tab's traffic through a proxy, `scheme://host:port` with scheme http, https, socks4 or socks5 (no credentials: a proxy login is refused, and call inputs are traced). Other tabs keep their own network path. Chromium sends WebRTC UDP direct, and with socks4 resolves hostnames locally; use socks5 or http(s) when DNS must go through the proxy. The operator lists the proxies a tab may use in `allowed_proxies`; with that list empty (the default) every proxy is refused. Use it to browse from another network or region in one tab, or to keep one identity's traffic apart from the rest.
+  proxy: String?,
+  /// With `proxy` only: hosts that skip the proxy, in Chromium's bypass list syntax (hosts and patterns separated by `;` or `,`, e.g. `*.internal.example;10.0.0.0/8`). Chromium sends loopback and link-local addresses direct unless the list has `<-loopback>`.
+  proxy_bypass: String?,
+  /// Optional lifetime in milliseconds: the tab closes on its own this long after it opened, even while in use. Omit for a tab that stays until stopped (what the console does).
+  ttl_ms: Count?,
+  /// Whether consoles pop a live preview of the new tab (default true). The console's own tab controls pass `false`: the page that opened the tab already shows it, in every console window. Agents leave it.
+  preview: Bool?,
+): {
+  /// Pass this to every other browser function.
+  session_id: String,
+  url: String,
+  headless: Bool,
+  read_only: Bool,
+  /// True for a private tab; see `incognito` on the request.
+  incognito: Bool,
+  /// True when the requested url's load event did not fire inside the default navigation timeout; the tab is open and the page may still be usable; snapshot to check.
+  timed_out: Bool,
+  /// Chromium's error text when the requested url did not load and the tab shows the browser's error page instead (a network failure, or an empty HTTP error response such as a 400). Absent when the page came up. The tab is open either way.
+  error: String?,
+} throws BrowserError {
+  url ?> { Some(u) => { allow_scheme(u); allow_site(u, Access) }, None => {} }
+  const private = incognito.or(false)
+  const through = proxy_for_tab(private, proxy, proxy_bypass)
+  const id = new_tab_id()
+  Tabs.set(id, { ..new_tab(id), incognito: private, read_only: read_only.or(false), ttl_ms: ttl_ms.map(t => int(t)), proxy: through, downloads_dir: downloads_of(id, private) })
+  if !private { save_tabs() }
+  if ttl_ms != None { expire_later(id) with { wait: false } }
+  const w = open_first(id, url, headful) ?> {
+    Ok(w) => w
+    Err(e) => {
+      const _was = stop_tab(id, "stopped")
+      throw failed(e.message)
+    }
+  }
+  const p = Pages.get(id) ?> { Some(p) => p, None => throw failed("the tab closed while it opened") }
+  const at = if p.url == "" { "about:blank" } else { p.url }
+  on_session_started(id, at, p.headless, preview.or(true), now())
+  return { session_id: id, url: at, headless: p.headless, read_only: read_only.or(false), incognito: private, timed_out: w.timed_out, error: w.error }
+}
+fn new_tab_id(): String = "b${next_number("slot")}"
+/// Downloads of a private tab are in a folder of their own, which goes with the tab.
+fn downloads_of(id: String, private: Bool): String? {
+  if !private { return Some(Data.at("downloads").path) }
+  return private_folder("iii-browser-dl", id) ?> { Ok(f) => Some(f.path), Err(_) => None }
+}
+fn open_first(id: String, url: String?, headful: Bool?): Went throws BrowserError {
+  const p = wake_tab(id, headful)
+  const u = url ?> { Some(u) => u, None => return { error: None, timed_out: false, download: None } }
+  change_tab(id, t => { ..t, url: u })
+  return go_allowed(p, u, int(config.default_timeout_ms))
+}
+/// Goes there, and fails when the policies refuse it on the way.
+fn go_allowed(p: Page, url: String, budget: Int): Went throws BrowserError {
+  forgive(p.id)
+  const w = go(p, url, config.allowed_schemes.contains("http"), budget)
+  refusal_of(p.id) ?> { Some(why) => throw failed(why), None => {} }
+  return w
+}
+
+/// List every browser tab, live or asleep, with its current URL, title, and activity.
+export fn list_sessions as "sessions::list"(): { sessions: SessionInfo[] } {
+  const known = Tabs.list().map(t => described(t.id))
+  // Read last: a slow tab holds the answer up, and what waits for a human counts as of the answer.
+  return { sessions: known.flat_map(s => s ?> { Some(s) => [{ ..s, handoffs: waiting_handoffs(s.session_id) }], None => [] }) }
+}
+type SessionInfo = {
+  session_id: String,
+  url: String,
+  title: String?,
+  /// The page's icon for a tab strip, as a `data:` URL. Absent when the page has none, when it could not be read or is too big, and until the page reported it.
+  favicon: String?,
+  headless: Bool,
+  read_only: Bool,
+  /// Private tab: nothing persisted, closes instead of sleeping.
+  incognito: Bool,
+  /// True while the tab has its page open. A sleeping tab (false) is listed and usable; the next call on it reopens the page at `url`.
+  active: Bool,
+  /// Lifetime the tab was opened with, when any.
+  ttl_ms: Int?,
+  created_ms: Int,
+  last_used_ms: Int,
+  /// Console entries captured since the page opened; 0 while asleep.
+  console_entries: Int,
+  /// Steps this tab waits for a human to do, oldest first.
+  handoffs: WaitingHandoff[],
+}
+fn described(id: String): SessionInfo? {
+  // A page that still loads does not answer, and keeps the title it had.
+  Pages.get(id) ?> {
+    Some(p) => {
+      const title = title_of(p, 2000)
+      const url = url_of(p)
+      change_tab(id, t => { ..t, url: if url == "" { t.url } else { url }, title: title.or(t.title) })
+    }
+    None => {}
+  }
+  const t = Tabs.get(id)?
+  const p = Pages.get(id)
+  return Some({
+    session_id: id, url: t.url, title: Some(t.title).filter(x => x != ""), favicon: Some(t.favicon).filter(x => x != ""),
+    headless: p.map(p => p.headless).or(config.headless), read_only: t.read_only, incognito: t.incognito, active: p != None, ttl_ms: t.ttl_ms,
+    created_ms: t.created_ms, last_used_ms: t.last_used_ms, console_entries: Consoles.get(id).map(c => c.entries.len()).or(0), handoffs: [],
+  })
+}
+
+/// Close an interactive browser tab (a session from browser::sessions::start or attach) for good; do this when the task is done, since every tab holds a Chromium page. Idempotent: closing an unknown or already-closed tab succeeds with was_running=false. Scraping sessions from browser::session-open close with browser::session-close.
+export fn stop_session as "sessions::stop"(
+  /// Tab to close. Closing an unknown or already-closed id succeeds.
+  session_id: String,
+): {
+  ok: Bool,
+  /// False when the session was already gone.
+  was_running: Bool,
+} = { ok: true, was_running: stop_tab(session_id, "stopped") }
+
+/// Navigate a tab to a URL and wait for the page to load. Like a browser, a network failure or an empty HTTP error response leaves Chromium's error page in the tab and is reported in `error` rather than failing the call. A url that is a file downloads instead: the call returns once the download begins, with `download` set, and the tab stays on its page. Element refs from earlier snapshots are invalidated by navigation.
+export fn navigate(
+  session_id: String,
+  /// Absolute URL; scheme must be on the configured allowlist.
+  url: String,
+  /// Upper bound on the navigation wait; clamped to `max_timeout_ms`.
+  timeout_ms: Count?,
+): {
+  /// False when the tab shows Chromium's error page instead of the site; see `error`.
+  ok: Bool,
+  /// URL after redirects.
+  url: String,
+  title: String?,
+  /// True when the load event did not fire inside the timeout; the page may still be usable; snapshot to check.
+  timed_out: Bool,
+  /// Chromium's error text when the navigation ended on the browser's own error page: a network failure (`net::ERR_NAME_NOT_RESOLVED`), or an empty HTTP error response (`net::ERR_HTTP_RESPONSE_CODE_FAILURE`, a 4xx/5xx with no body). Like a browser, the tab still shows that page and stays usable.
+  error: String?,
+  /// Set when the url was a file: Chromium downloaded it instead of loading a page, and the tab stays on the page it was on. The file is listed by `browser::downloads::list`; read it with `browser::download` and this guid once it completes.
+  download: Began?,
+} throws BrowserError {
+  allow_scheme(url)
+  allow_site(url, Access)
+  const _awake = awake(session_id)
+  using t = navigation_turn(session_id) then t.give()
+  const p = awake(session_id)
+  const w = go_allowed(p, url, time_for(timeout_ms.map(t => int(t))))
+  // A page that still loads does not say its title, and a file left the page as it was.
+  const title = if w.timed_out || w.download != None { None } else { title_of(p) }
+  const at = Some(url_of(p)).filter(u => u != "").or(url)
+  if w.download == None { settle_in(session_id, at, title) }
+  touch(session_id)
+  return { ok: w.error == None, url: at, title, timed_out: w.timed_out, error: w.error, download: w.download }
+}
+fn settle_in(id: String, url: String, title: String?) {
+  commit_location(id, url, title)
+  save_if_kept(id)
+}
+
+/// Go back, go forward, or reload the tab's page. History survives the tab sleeping and the worker restarting. Back/forward at the history edge is a no-op with moved=false.
+export fn move_in_history as "history"(
+  session_id: String,
+  /// `back`, `forward`, or `reload`.
+  action: String,
+): {
+  ok: Bool,
+  /// URL after the action. `back`/`forward` at the history edge is a no-op with ok=true.
+  url: String,
+  /// False when back/forward had no entry to move to.
+  moved: Bool,
+} throws BrowserError {
+  const p = awake(session_id)
+  const moved = action ?> {
+    "reload" => reload_page(p)
+    "back" => step(p, true)
+    "forward" => step(p, false)
+    _ => throw failed("unknown action '${action}' (back, forward, reload)")
+  }
+  const title = if moved { title_of(p) } else { None }
+  const url = url_of(p)
+  if moved { settle_in(session_id, url, title) }
+  touch(session_id)
+  return { ok: true, url, moved }
+}
+fn reload_page(p: Page): Bool throws BrowserError {
+  const before = Pages.get(p.id).or(p)
+  const _told = cdp(p.to, "Page.reload") ?> { Ok(a) => a, Err(e) => throw failed("reload failed: ${e.message}") }
+  const _loaded = until_page(before, min(int(config.default_timeout_ms), LOAD_TIME), q => has_loaded(before, q))
+  return true
+}
+/// Chromium's own list goes first. When its page slept meanwhile, the list of the tab remains.
+fn step(p: Page, back: Bool): Bool throws BrowserError {
+  const list = cdp(p.to, "Page.getNavigationHistory") ?> { Ok(a) => a, Err(e) => throw failed("history read failed: ${e.message}") }
+  const entry = entry_beside(list_in(list, "entries"), int(number(list, "currentIndex")), back)
+  const own = Tabs.get(p.id).then(t => neighbour(t.nav, back))
+  own ?> { Some(o) => change_tab(p.id, t => { ..t, nav: { ..t.nav, pending: Some(o.index) } }), None => {} }
+  entry ?> {
+    Some(id) => {
+      const before = Pages.get(p.id).or(p)
+      const _told = cdp(p.to, "Page.navigateToHistoryEntry", { entryId: id }) ?> { Ok(a) => a, Err(e) => throw failed("history navigation failed: ${e.message}") }
+      await_step(before)
+      return true
+    }
+    None => {}
+  }
+  const o = own ?> { Some(o) => o, None => return false }
+  const _went = go(p, o.url, false, int(config.default_timeout_ms))
+  return true
+}
+/// Every tab starts on an empty page, and no step goes back to it.
+fn entry_beside(entries: Json[], from: Int, back: Bool): Int? {
+  const by = if back { -1 } else { 1 }
+  let i = from + by
+  while entries.get(i).map(e => words(e, "url")) == Some("about:blank") { i += by }
+  return if i < 0 { None } else { entries.get(i).then(e => e.get("id")).then(n => n.int()) }
+}
+/// A page that comes back from memory has no load of its own. So it waits for the arrival, and then for a whole document.
+fn await_step(before: Page) {
+  const end = uptime() + int(config.default_timeout_ms)
+  if !until_page(before, end - uptime(), q => q.arrivals > before.arrivals) { return }
+  const whole = "new Promise((resolve) => document.readyState === 'complete' ? resolve(true) : window.addEventListener('load', () => resolve(true), { once: true }))"
+  ask_page(before.to, whole, min(max(end - uptime(), 0), CDP_TIME)) ?> { Ok(_) => {}, Err(e) => log.debug("the page left before it was whole", { session_id: before.id, error: e.message }) }
+}
+
+/// List the pages this session visited, newest first, for a history panel or address-bar suggestions. Filter with query. browser::history moves back / forward / reloads instead.
+export fn list_history as "history::list"(
+  session_id: String,
+  /// Only entries whose url or title contains this (case-insensitive).
+  query: String?,
+  /// Cap on returned entries. Default 100.
+  limit: Count?,
+): { visits: Visit[] } throws BrowserError {
+  if !config.allow_history_access { throw failed("browser::history::list is denied by allow_history_access=false") }
+  const q = query.or("").lower()
+  const all = tab_of(session_id).history.reverse()
+  return { visits: all.filter(v => v.url.lower().contains(q) || v.title.lower().contains(q)).take(int(limit.or(100))) }
+}
+
+test "a step back leaves out the empty page that each tab starts on" {
+  const list: Json[] = [{ id: 1, url: "about:blank" }, { id: 2, url: "http://a" }, { id: 3, url: "http://b" }]
+  expect entry_beside(list, 2, true) == Some(2)
+  expect entry_beside(list, 1, true) == None
+  expect entry_beside(list, 1, false) == Some(3)
+  expect entry_beside(list, 2, false) == None
+}

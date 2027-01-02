@@ -1,0 +1,65 @@
+// `directory::engine::functions::info`: one function of the engine, in full.
+
+type FunctionDetail = {
+  function_id: String,
+  /// The engine namespace the function was read in.
+  namespace: String?,
+  worker_name: String?,
+  description: String?,
+  request_schema: Json?,
+  response_schema: Json?,
+  metadata: Json?,
+  /// JSON Schema of the args its observers pass; `None` when it takes none.
+  args_format: Json?,
+  /// How many observers the function has.
+  observer_count: Int,
+  /// Only its own worker may call it; others may observe it.
+  private: Bool,
+  /// `false` when nobody may observe it.
+  observable: Bool,
+  /// What it reads, writes, deletes, connects to and calls, with how each is known. Absent: nobody knows, which is not the same as nothing.
+  effects: Json?,
+  /// How well the effects are proved: `self-declared`, `declared`, `confirmed`, `enforced` or `proven`.
+  grade: String?,
+}
+
+/// Where a call to this function without a namespace goes, for a caller in `own`.
+fn home_of(id: String, own: String): String {
+  if ["configuration::", "engine::", "sandbox::"].any(p => id.starts_with(p)) { return "default" }
+  return if id.starts_with("compose::") { of_env(env("III_COMPOSE_NAMESPACE")).or(own) } else { own }
+}
+fn present(v: Json, key: String): Json? = v.get(key).filter(x => x != null)
+fn words(v: Json, key: String): String? = v.get(key).then(x => x.string())
+
+/// Read full detail for one engine function: schemas, owning worker, the args its observers pass (args_format), its observer count, and whether it is private or observable. Proxies to the engine's native engine::functions::info. Pass namespace to read it in another engine namespace.
+export fn function_info as "engine::functions::info"(
+  /// Fully-qualified function id on the bus (e.g. `sandbox::create`).
+  function_id: String,
+  /// Engine namespace to read the function in. Omitted: where a call without one goes (the caller's namespace; default for engine::, configuration:: and sandbox:: ids; for compose:: ids, the Compose namespace this directory runs under, which is the caller's when both run under one Compose daemon, or the caller's namespace when the directory runs under no Compose daemon).
+  namespace: String? = None,
+): FunctionDetail throws DirectoryError {
+  const id = function_id.trim()
+  if id == "" { throw refused("function_id must be non-empty") }
+  const asked = namespace.map(n => n.trim()).filter(n => n != "")
+  const place = asked ?> { Some(n) => Some(n), None => of_env(baggage("iii.own_namespace")).map(own => home_of(id, own)) }
+  let args: Map<String, Json> = map()
+  args.set("function_id", id)
+  place ?> { Some(n) => args.set("namespace", n), None => {} }
+  const v = call("engine::functions::info", args) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw refused("engine::functions::info proxy: ${e.message}") }
+  const owner = id.before("::")
+  return {
+    function_id: id,
+    namespace: words(v, "namespace"),
+    worker_name: words(v, "worker_name") ?> { Some(w) => Some(w), None => if id.contains("::") && owner != "" { Some(owner) } else { None } },
+    description: words(v, "description"),
+    request_schema: if v.get("request_format") != None { present(v, "request_format") } else { present(v, "request_schema") },
+    response_schema: if v.get("response_format") != None { present(v, "response_format") } else { present(v, "response_schema") },
+    metadata: present(v, "metadata"),
+    args_format: present(v, "args_format"),
+    observer_count: v.get("observer_count").then(n => n.int()).or(0),
+    private: v.get("private").then(b => b.bool()).or(false),
+    observable: v.get("observable").then(b => b.bool()).or(true),
+    effects: present(v, "effects"),
+    grade: words(v, "grade").filter(g => g != "unknown"),
+  }
+}

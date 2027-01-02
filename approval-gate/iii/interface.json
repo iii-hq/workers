@@ -7,7 +7,7 @@
     "src/denial.iii": "sha256:6016b31552ac9a1c91af2df8ce491100a32508c4928cc39458c9fefb0356e372",
     "src/folders.iii": "sha256:93ad3ba2d1e0c688aff57884051e15a4ff6ca88933f70c9f86f06800fac10d91",
     "src/gate.iii": "sha256:1321581ab2e032cb16e9ba191816839915cc196c4996aa0c4933ae08739ad8cb",
-    "src/inbox.iii": "sha256:24fc84feac3797b10040cb0e80aa33139f08b211ee289d7efc248125fd251277",
+    "src/inbox.iii": "sha256:cde656b39ea2ab3b22c3acd864617d5522d99300b97a6fd5205f9cbae4dae77f",
     "src/ladder.iii": "sha256:62b31ad72194444240c145239193bda78615539279c509fd704fa04512521dd8",
     "src/policy.iii": "sha256:70694e3d543e797b34011252498534cec543372f3db5c27301206d39bda3553e",
     "src/reach.iii": "sha256:7a042805ddf23c061da883b8255412b918c06eb2048995d055c6bf32e1b18f43",
@@ -2479,6 +2479,14 @@
         {
           "kind": "call",
           "function": "configuration::get",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "approval-gate:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
           "evidence": "in code"
         },
         {

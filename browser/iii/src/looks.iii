@@ -1,0 +1,353 @@
+// How a page looks, and what a person points at: its size, zoom, styles, paper, finds and picks.
+
+// ── size
+
+/// Set the session's live viewport size (CSS pixels). The console calls this as its browser pane resizes so the streamed frame fills the pane with no letterboxing and clicks map 1:1; the device toolbar calls it with a preset. Clamped 200..4000. mobile=true emulates a phone (touch input, an Android Chrome user agent); reload once when mode_changed.
+export fn resize(
+  session_id: String,
+  /// Viewport width in CSS pixels (clamped 200..4000).
+  width: Count,
+  /// Viewport height in CSS pixels (clamped 200..4000).
+  height: Count,
+  /// Device pixel ratio. Default 1.
+  device_scale_factor: Float?,
+  /// Emulate a phone: the mobile viewport (viewport meta, overlay scrollbars), touch input (`navigator.maxTouchPoints`, `(pointer: coarse)`, an `act` left click arrives as a tap) and an Android Chrome user agent with matching client hints. Default false, which restores the desktop browser. The user agent reaches the page on its next load: reload once when `mode_changed`. The device toolbar sets this for phone presets.
+  mobile: Bool?,
+  /// Mark this resize as a pane auto-fit (the console sizing the viewport to its pane). Applied like any resize: the pane in use wins.
+  fit: Bool?,
+): {
+  ok: Bool,
+  /// The clamped size actually applied.
+  width: Int,
+  height: Int,
+  /// The emulation now in force: true for a phone, false for the desktop browser.
+  mobile: Bool,
+  /// True when this call switched between phone and desktop; the page sees the other user agent only after it loads again.
+  mode_changed: Bool,
+} throws BrowserError {
+  const p = writable(session_id, "browser::resize")
+  const phone = mobile.or(false)
+  const w = held(int(width), 200, 4000)
+  const h = held(int(height), 200, 4000)
+  const scale = clamp(device_scale_factor.or(1.0), 0.5, 3.0)
+  using t = emulation_turn(session_id) then t.give()
+  const changed = be_phone(Pages.get(session_id).or(p), phone)
+  const _set = cdp(p.to, "Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: scale, mobile: phone }) ?> { Ok(a) => a, Err(e) => throw failed("resize failed: ${e.message}") }
+  change_page(session_id, q => { ..q, width: w, height: h, scale })
+  return { ok: true, width: w, height: h, mobile: phone, mode_changed: changed }
+}
+/// What makes a phone besides its size: touch, and the name of an Android Chrome. True when that changed.
+fn be_phone(p: Page, phone: Bool): Bool throws BrowserError {
+  if p.mobile == phone { return false }
+  // The small engines know neither.
+  if p.engine == Chromium { if phone { dress_phone(p) } else { dress_desktop(p) } }
+  change_page(p.id, q => { ..q, mobile: phone })
+  log.info("phone emulation switched", { session_id: p.id, mobile: phone })
+  return true
+}
+fn dressed(p: Page, method: String, params: Json, what: String): Json throws BrowserError = cdp(p.to, method, params) ?> {
+  Ok(a) => a
+  Err(e) => throw failed("mobile emulation failed (${what}): ${e.message}")
+}
+fn dress_phone(p: Page) throws BrowserError {
+  const v = dressed(p, "Browser.getVersion", {}, "browser version")
+  const full = chrome_version(words(v, "product")).or(chrome_version(words(v, "userAgent")).or(""))
+  if full == "" { throw failed("mobile emulation needs a Chromium; this browser reports '${words(v, "product")}'") }
+  const _touch = dressed(p, "Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 }, "touch")
+  const _agent = dressed(p, "Emulation.setUserAgentOverride", phone_agent(full), "user agent")
+}
+/// As the tab was opened: with its own name, or in a browser of the user with none.
+fn dress_desktop(p: Page) throws BrowserError {
+  const _touch = dressed(p, "Emulation.setTouchEmulationEnabled", { enabled: p.owner == Ours }, "touch")
+  if p.owner == Ours {
+    const _agent = dressed(p, "Network.setUserAgentOverride", { userAgent: p.user_agent }, "user agent")
+  } else {
+    const _agent = dressed(p, "Emulation.setUserAgentOverride", { userAgent: "" }, "user agent")
+  }
+}
+/// The version in `HeadlessChrome/156.0.8078.4`.
+fn chrome_version(text: String): String? = text.find_match(r"Chrome/(?<v>\d+(\.\S*)?)(\s|$)").map(m => m.v)
+/// An Android Chrome of this version, as it names itself in the header and in the client hints.
+fn phone_agent(full: String): Json {
+  const major = full.split(".").get(0).or(full)
+  return {
+    userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Mobile Safari/537.36",
+    platform: "Linux armv8l",
+    userAgentMetadata: {
+      brands: [{ brand: "Chromium", version: major }, { brand: "Not.A/Brand", version: "99" }],
+      fullVersionList: [{ brand: "Chromium", version: full }, { brand: "Not.A/Brand", version: "99.0.0.0" }],
+      platform: "Android", platformVersion: "14.0.0", architecture: "", model: "Pixel 8", mobile: true, formFactors: ["Mobile"],
+    },
+  }
+}
+
+// ── zoom
+
+const LEVELS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
+/// Zoom the page in, out, to a level (50-200 %) or back to 100 %, the way the browser's zoom menu does. The viewport keeps its size; the page scales inside it. The level belongs to the loaded document and resets on navigation.
+export fn zoom(
+  session_id: String,
+  /// `in`, `out`, `reset`, `set` (default when `level` is given), or `read` to report the current level without changing it.
+  action: String?,
+  /// Explicit level in percent (50–200); snapped to the ladder.
+  level: Count?,
+): {
+  ok: Bool,
+  /// Level in percent now applied to the document.
+  level: Int,
+} throws BrowserError {
+  const what = action.or(if level == None { "reset" } else { "set" })
+  const p = if what == "read" { awake(session_id) } else { writable(session_id, "browser::zoom") }
+  const now = page_says(p, embed("js/zoom_read.js"), "zoom").int().or(100)
+  const to = what ?> {
+    "read" => return { ok: true, level: nearest(now) }
+    "in" => next_level(now, 1)
+    "out" => next_level(now, -1)
+    "reset" => 100
+    "set" => level ?> { Some(l) => nearest(held(int(l), 50, 200)), None => throw failed("set needs a level (50-200)") }
+    _ => throw failed("unknown action '${what}' (in, out, reset, set, read)")
+  }
+  const _done = page_says(p, filled(embed("js/zoom.js"), [{ hole: "LEVEL_HERE", value: to }]), "zoom")
+  return { ok: true, level: to }
+}
+fn nearest(level: Int): Int = LEVELS.sorted_by(l => max(l - level, level - l)).get(0).or(100)
+fn next_level(now: Int, by: Int): Int {
+  const at = LEVELS.index_of(nearest(now)).or(5)
+  return LEVELS.get(held(at + by, 0, LEVELS.len() - 1)).or(100)
+}
+
+// ── find
+
+/// Find text in the page like the browser's find bar: highlights every match in the live document, scrolls the current one into view, and steps with next / previous. close clears the highlights. Returns count and the 1-based index.
+export fn find_in_page(
+  session_id: String,
+  /// Text to look for. Empty with `action: close` clears the search.
+  query: String = "",
+  /// `search` (default: run the query from the top), `next`, `previous`, or `close`.
+  action: String?,
+  /// Match case. Default false.
+  case_sensitive: Bool?,
+): {
+  ok: Bool,
+  /// Number of matches in the visible text of the page.
+  count: Int,
+  /// 1-based index of the highlighted match; 0 when there is none.
+  index: Int,
+  /// The query the counts refer to.
+  query: String,
+} throws BrowserError {
+  const p = writable(session_id, "browser::find-in-page")
+  const what = action.or("search")
+  if !["search", "next", "previous", "close"].contains(what) { throw failed("unknown action '${what}' (search, next, previous, close)") }
+  const script = filled(embed("js/find.js"), [{ hole: "QUERY_HERE", value: query }, { hole: "ACTION_HERE", value: what }, { hole: "CASE_HERE", value: case_sensitive.or(false) }])
+  const a = page_says(p, script, "find")
+  const asked = a.get("query").then(q => q.string()).or(query)
+  return { ok: true, count: int(number(a, "count")), index: int(number(a, "index")), query: if what == "close" { "" } else { asked } }
+}
+
+// ── paper
+
+const MOST_PDF = 20971520
+/// Print the page to a PDF (the browser's Print -> Save as PDF). Returns it base64 with a file name from the title.
+export fn pdf(
+  session_id: String,
+  /// Landscape orientation. Default portrait.
+  landscape: Bool?,
+  /// Print background colours and images. Default true (what the page looks like, not what a printer would save ink on).
+  print_background: Bool?,
+  /// Page scale, 0.1–2. Default 1.
+  scale: Float?,
+): {
+  ok: Bool,
+  /// The PDF, base64.
+  data: String,
+  size_bytes: Int,
+  /// Suggested file name, from the page title.
+  file_name: String,
+  url: String,
+} throws BrowserError {
+  const p = awake(session_id)
+  const how: Json = { landscape: landscape.or(false), printBackground: print_background.or(true) }
+  const sized = scale ?> { Some(s) => plus(how, { scale: clamp(s, 0.1, 2.0) }), None => how }
+  const data = cdp(p.to, "Page.printToPDF", sized) ?> { Ok(a) => words(a, "data"), Err(e) => throw failed("print to pdf failed: ${e.message}") }
+  const size = data.from_base64().map(b => b.len()).or(0)
+  if size > MOST_PDF { throw failed("pdf is ${size} bytes, over the ${MOST_PDF} byte cap; print a narrower page") }
+  const url = url_of(p)
+  return { ok: true, data, size_bytes: size, file_name: pdf_name(title_of(p).or(""), url), url }
+}
+/// The title as a file name, or else the host.
+fn pdf_name(title: String, url: String): String {
+  const host = url.replace_match(r"^(https?://)+", "").split("/").get(0).or("page")
+  const clean = (if title.trim() == "" { host } else { title }).replace_match(r"[^\p{L}\p{N}_. -]+", " ").split_match(r"\s+").filter(w => w != "").join(" ")
+  return "${if clean == "" { "page" } else { clean.chars().take(80).join("") }}.pdf"
+}
+
+// ── styles
+
+/// What a design panel shows, out of some 340.
+const DESIGN = ["display", "position", "flex-direction", "justify-content", "align-items", "gap", "grid-template-columns", "width", "height", "min-width", "max-width", "padding", "margin", "font-family", "font-size", "font-weight", "line-height", "letter-spacing", "text-align", "color", "background-color", "background-image", "border", "border-radius", "box-shadow", "opacity", "overflow", "z-index", "transform", "transition"]
+type StyleProperty = { name: String, value: String }
+
+/// Read an element's computed styles (curated design set by default, or named properties) plus its inline style attribute.
+export fn read_styles as "styles::read"(
+  session_id: String,
+  /// Element ref from `browser::snapshot`, `browser::dom::read`, or a pick.
+  ref: String,
+  /// Computed property names to return. Omit for a curated design-panel set; pass `["*"]` for every computed property.
+  properties: String[]?,
+): {
+  ref: String,
+  properties: StyleProperty[],
+  /// The element's inline `style` attribute, when present.
+  inline_style: String?,
+} throws BrowserError {
+  const p = awake(session_id)
+  const node = pushed_node(p, backend_node(p, ref))
+  const a = cdp(p.to, "CSS.getComputedStyleForNode", { nodeId: node }) ?> { Ok(a) => a, Err(e) => throw failed("computed styles failed: ${e.message}") }
+  const wanted = properties.or(DESIGN)
+  const shown = list_in(a, "computedStyle").map(s => StyleProperty { name: words(s, "name"), value: words(s, "value") }).filter(s => wanted.contains("*") || wanted.contains(s.name))
+  const inline = cdp_try(p.to, "CSS.getInlineStylesForNode", { nodeId: node }).then(a => a.get("inlineStyle")).map(s => words(s, "cssText"))
+  return { ref, properties: shown, inline_style: inline.filter(t => t != "") }
+}
+/// The CSS commands count nodes in a way of their own.
+fn pushed_node(p: Page, node: Int): Int throws BrowserError {
+  const _dom = cdp_try(p.to, "DOM.enable")
+  const _css = cdp_try(p.to, "CSS.enable")
+  const a = cdp(p.to, "DOM.pushNodesByBackendIdsToFrontend", { backendNodeIds: [node] }) ?> { Ok(a) => a, Err(e) => throw failed("node push failed: ${e.message}") }
+  return list_in(a, "nodeIds").get(0).then(n => n.int()) ?> { Some(n) => n, None => throw failed("element no longer exists") }
+}
+
+/// Set one inline CSS property on an element, live in the page. Visual experiment only: the page's source files are untouched, and the edit dies with the next navigation.
+export fn write_styles as "styles::write"(
+  session_id: String,
+  /// Element ref to edit.
+  ref: String,
+  /// CSS property name (`background-color`).
+  property: String,
+  /// CSS value (`#101418`). Empty string removes the inline property.
+  value: String,
+  /// Apply with `!important`.
+  important: Bool?,
+): {
+  ok: Bool,
+  /// The element's inline `style` attribute after the edit.
+  inline_style: String,
+} throws BrowserError {
+  const p = writable(session_id, "browser::styles::write")
+  const group = object_group()
+  using g = group then release_group(p, g)
+  const object = element_of(p, ref, group)
+  const change = "function(p, v, imp) { if (v === '') { this.style.removeProperty(p); } else { this.style.setProperty(p, v, imp); } return this.getAttribute('style') || ''; }"
+  const given: Json[] = [{ value: property }, { value }, { value: if important.or(false) { "important" } else { "" } }]
+  const a = cdp(p.to, "Runtime.callFunctionOn", { functionDeclaration: change, objectId: object, arguments: given, returnByValue: true }) ?> { Ok(a) => a, Err(e) => throw failed("style write failed: ${e.message}") }
+  a.get("exceptionDetails") ?> { Some(e) => throw failed("style write threw: ${words(e, "text")}"), None => {} }
+  touch(session_id)
+  return { ok: true, inline_style: words(a.get("result").or({}), "value") }
+}
+
+// ── picks
+
+/// Internal: element preview at a viewport point (tag, id, classes, bounds) so the console UI can draw a hover highlight in pick mode. Not an agent function.
+export fn hint_pick as "pick::hint"(
+  session_id: String,
+  /// Viewport x of the cursor.
+  x: Float,
+  /// Viewport y of the cursor.
+  y: Float,
+): {
+  /// False when no element sits at the point.
+  hit: Bool,
+  /// Lowercase tag name.
+  tag: String?,
+  id: String?,
+  classes: String?,
+  /// Viewport-space box to draw the highlight over.
+  bounds: Bounds?,
+} throws BrowserError metadata { internal: true } {
+  // The cursor asks all the time, and wakes no tab.
+  const open = page_if_awake(session_id)
+  const p = open ?> { Some(p) => p, None => return { hit: false } }
+  const node = node_at(p, { x: int(x), y: int(y) }) ?> { Ok(n) => n, Err(_) => return { hit: false } }
+  const n = described_node(p, { backendNodeId: node })
+  const named = id_and_classes(n, 120)
+  return { hit: true, tag: Some(words(n, "nodeName").lower()), id: named.id, classes: named.classes, bounds: box_of(p, node) }
+}
+fn node_at(p: Page, where_: Json): Int throws CdpError = cdp(p.to, "DOM.getNodeForLocation", where_).get("backendNodeId").then(n => n.int()).or(0)
+fn box_of(p: Page, node: Int): Bounds? = cdp_try(p.to, "DOM.getBoxModel", { backendNodeId: node }).map(a => bounds_of(corners(a.get("model").or({}))))
+/// The smallest box around the corners.
+fn bounds_of(c: Point[]): Bounds {
+  const first = c.get(0) ?> { Some(p) => p, None => return { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+  const low = c.fold(first, (a, b) => Point { x: min(a.x, b.x), y: min(a.y, b.y) })
+  const high = c.fold(first, (a, b) => Point { x: max(a.x, b.x), y: max(a.y, b.y) })
+  return { x: low.x, y: low.y, width: high.x - low.x, height: high.y - low.y }
+}
+/// Internal: enter pick mode so the human can select an element in the console UI. Not an agent function.
+export fn start_pick as "pick::start"(session_id: String): { ok: Bool } throws BrowserError metadata { internal: true } {
+  const p = awake(session_id)
+  // The click is looked up by its place, so the browser needs no mode of its own.
+  const _on = cdp_try(p.to, "DOM.enable")
+  return { ok: true }
+}
+/// Internal: resolve the element at a clicked viewport point and emit browser::on-picked. The console calls this on a pick-mode click. Not an agent function.
+export fn resolve_pick as "pick::resolve"(
+  session_id: String,
+  /// Viewport x of the click.
+  x: Float,
+  /// Viewport y of the click.
+  y: Float,
+): { ok: Bool } throws BrowserError metadata { internal: true } {
+  const p = awake(session_id)
+  const node = node_at(p, { x: int(x), y: int(y), includeUserAgentShadowDOM: true }) ?> { Ok(n) => n, Err(e) => throw failed("DOM.getNodeForLocation: ${e.message}") }
+  const n = cdp(p.to, "DOM.describeNode", { backendNodeId: node }) ?> { Ok(a) => a.get("node").or({}), Err(e) => throw failed("DOM.describeNode: ${e.message}") }
+  const html = cdp_try(p.to, "DOM.getOuterHTML", { backendNodeId: node }).map(a => shortened(words(a, "outerHTML"), MOST_HTML)).or("")
+  let attributes: Map<String, String> = map()
+  for a in attributes_of(n) { attributes.set(a.name, shortened(a.value, MOST_ARGUMENT)) }
+  const bounds = box_of(p, node).or({ x: 0.0, y: 0.0, width: 0.0, height: 0.0 })
+  change_tab(session_id, t => { ..t, picks: t.picks + 1 })
+  const ref = "p${Tabs.get(session_id).map(t => t.picks).or(1)}"
+  add_ref(session_id, ref, node)
+  const errors = Consoles.get(session_id).map(k => k.entries).or([]).filter(e => e.level == "error" || e.level == "exception").map(e => e.text)
+  on_picked(session_id, { ref, tag: words(n, "nodeName").lower(), attributes, outer_html: html, text: plain_text(html), bounds, url: url_of(p), console_recent: errors.skip(max(errors.len() - 3, 0)) }, now())
+  touch(session_id)
+  return { ok: true }
+}
+/// About what is written in it, which is enough to recognise it.
+fn plain_text(html: String): String = shortened(html.replace_match(r"<[^>]*(>|$)", "").split_match(r"\s+").filter(w => w != "").join(" "), MOST_PICKED)
+/// Internal: leave DevTools inspect mode without picking. Idempotent. Not an agent function.
+export fn stop_pick as "pick::stop"(
+  /// Cancelling pick mode on an unknown session succeeds.
+  session_id: String,
+): { ok: Bool } metadata { internal: true } {
+  Pages.get(session_id) ?> {
+    Some(p) => {
+      touch(session_id)
+      const _off = cdp_try(p.to, "Overlay.setInspectMode", { mode: "none" })
+    }
+    None => {}
+  }
+  return { ok: true }
+}
+
+test "zoom goes by steps and stops at the ends" {
+  expect nearest(120) == 125
+  expect nearest(5) == 50
+  expect next_level(100, 1) == 110
+  expect next_level(200, 1) == 200
+  expect next_level(50, -1) == 50
+  expect next_level(123, 1) == 150
+}
+test "a PDF is named after the title or the host" {
+  expect pdf_name("Example Domain", "https://example.com/") == "Example Domain.pdf"
+  expect pdf_name("  ", "https://example.com/a/b") == "example.com.pdf"
+  expect pdf_name("a/b:c*d", "x") == "a b c d.pdf"
+}
+test "the version of a Chrome" {
+  expect chrome_version("X HeadlessChrome/156.0.8078.4 Safari/537.36") == Some("156.0.8078.4")
+  expect chrome_version("Chrome/148.0.7778.5") == Some("148.0.7778.5")
+  expect chrome_version("Lightpanda/1.0") == None
+  expect chrome_version("Chrome/ beta") == None
+}
+test "the text of a picked element, and its box" {
+  expect plain_text("<p>Hello <b>you</b>\n there</p>") == "Hello you there"
+  expect bounds_of([{ x: 10.0, y: 20.0 }, { x: 110.0, y: 20.0 }, { x: 110.0, y: 70.0 }, { x: 10.0, y: 70.0 }]) == { x: 10.0, y: 20.0, width: 100.0, height: 50.0 }
+}

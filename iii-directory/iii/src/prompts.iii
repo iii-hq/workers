@@ -1,0 +1,195 @@
+// System prompts: a Markdown file in a folder `system-prompts`, with a description at its start.
+
+const PROMPT_NEXT = [Next { id: "directory::system-prompts::list", why: "browse system prompt names" }]
+const PROMPT_WRITE_NEXT = [Next { id: "directory::system-prompts::create", why: "create it (this is the first write)" }, Next { id: "directory::system-prompts::list", why: "browse system prompt names" }]
+const PROMPT_TAKEN_NEXT = [Next { id: "directory::system-prompts::update", why: "edit the existing system prompt" }, Next { id: "directory::system-prompts::list", why: "browse system prompt names" }]
+
+/// The one that comes with this worker. A file with its name stands in front of it.
+const MINIMAL = embed("dist/iii-minimal.md")
+const MINIMAL_NAME = "iii-minimal"
+
+type Prompt = { name: String, description: String, file: File }
+type PromptFront = { name: String?, description: String?, .. }
+
+fn prompt_front(text: String): PromptFront throws DirectoryError {
+  const all = front_json(text)
+  return all.read<PromptFront>() ?> { Some(f) => f, None => throw refused("invalid frontmatter YAML: ${all.misread<PromptFront>().or("it does not fit")}") }
+}
+/// What a file says of itself; None for one that is no prompt.
+fn prompt_in(f: File): Prompt? {
+  const front = f.read_text() ?> { Ok(t) => prompt_front(t) ?> { Ok(p) => p, Err(_) => { return None } }, Err(_) => { return None } }
+  const name = filled(front.name).or(stem(f))
+  if name_problem(name) != None { return None }
+  return Some(Prompt { name, description: filled(front.description)?, file: f })
+}
+fn prompts_in(root: File): { top: String, prompt: Prompt }[] {
+  let seen: Map<String, { top: String, prompt: Prompt }> = map()
+  for f in markdown_in(root) {
+    if class_of(f.rel) != Some(SystemPrompt) { continue }
+    prompt_in(f.file) ?> { Some(p) => { if !seen.has(p.name) { seen.set(p.name, { top: top_of(f.rel), prompt: p }) } }, None => {} }
+  }
+  return seen.values()
+}
+/// A folder of the local root stands in front of the one with its name in the global root, as for skills.
+fn all_prompts(): Prompt[] {
+  const names = folder_names(local_root())
+  const global = prompts_in(skills_root()).filter(p => !names.contains(p.top))
+  return prompts_in(local_root()).concat(global).map(p => p.prompt).sorted_by(p => p.name)
+}
+fn bundled_parts(): { description: String, body: String } {
+  const p = split_front(MINIMAL)
+  const line = p.front.or("").lines().find(l => l.starts_with("description:")).or("")
+  return { description: line.after("description:").trim(), body: p.body.replace_match("^\n+", m => "") }
+}
+
+type PromptRow = {
+  name: String,
+  description: String,
+  modified_at: String,
+  /// Bundled with the worker, no file behind it: editing it creates the local file (which then shadows this entry); there is nothing to delete.
+  builtin: Bool?,
+}
+/// List system prompts (name, description, modified_at) from skills_folder's `system-prompts/` plus the ones bundled with this worker (`builtin: true` until a local file shadows one).
+export fn prompts_list as "system-prompts::list"(): { prompts: PromptRow[] } {
+  let rows = all_prompts().map(p => PromptRow { name: p.name, description: p.description, modified_at: changed_at(p.file), builtin: None })
+  if !rows.any(r => r.name == MINIMAL_NAME) { rows.push(PromptRow { name: MINIMAL_NAME, description: bundled_parts().description, modified_at: "", builtin: Some(true) }) }
+  return { prompts: rows.sorted_by(r => r.name) }
+}
+
+type PromptText = {
+  name: String,
+  description: String,
+  body: String,
+  raw: String?,
+  modified_at: String,
+  /// Served from the copy bundled with the worker (no local file yet): an update creates the local file.
+  builtin: Bool?,
+}
+/// Fetch one system prompt by name — a filesystem-backed entry, or a worker-bundled one (`builtin: true`) when no local file shadows it. Returns the raw markdown body plus name, description, and modified_at — no envelope, no templating.
+export fn prompts_get as "system-prompts::get"(
+  name: String,
+  /// When `true`, the response includes the full on-disk file content (frontmatter included) as `raw`, ready for `directory::system-prompts::update`.
+  raw: Bool? = None,
+  ..
+): PromptText throws DirectoryError {
+  no_problem(name_problem(name))
+  const all = all_prompts()
+  const whole = raw.or(false)
+  all.find(p => p.name == name) ?> {
+    Some(p) => { return PromptText { name, description: p.description, body: parts_of(p.file).body, raw: if whole { Some(raw_of(p.file)) } else { None }, modified_at: changed_at(p.file), builtin: None } }
+    None => {}
+  }
+  if name == MINIMAL_NAME {
+    const own = bundled_parts()
+    return PromptText { name, description: own.description, body: own.body, raw: if whole { Some(MINIMAL) } else { None }, modified_at: "", builtin: Some(true) }
+  }
+  throw not_found("D210", "system prompt", name, closest(all.map(p => p.name).concat([MINIMAL_NAME]), name), PROMPT_NEXT)
+}
+
+type PromptWritten = {
+  name: String,
+  /// Description parsed from the frontmatter.
+  description: String,
+  /// Bytes written.
+  bytes: Int,
+  /// File mtime after the write, RFC 3339.
+  modified_at: String,
+}
+/// What every text that is written has to keep to, so that it can be read again.
+fn check_text(content: String) throws DirectoryError {
+  if content.len() > MOST_BYTES { throw invalid("D113", "content is too large (${content.len()} bytes; max ${MOST_BYTES}).", []) }
+  if split_front(content).body.trim() == "" { throw invalid("D113", "content has an empty body after the frontmatter block; readers reject empty bodies.", []) }
+}
+fn check_prompt(content: String): { name: String?, description: String } throws DirectoryError {
+  check_text(content)
+  const front = prompt_front(content) ?> { Ok(f) => f, Err(Refused { why }) => throw invalid("D213", "${why}.", []) }
+  const description = filled(front.description) ?> { Some(d) => d, None => throw invalid("D213", "frontmatter is missing a non-empty `description`; the next scan would skip this prompt.", []) }
+  return { name: filled(front.name), description }
+}
+/// The place of a new prompt, when nothing is there.
+fn new_prompt_file(name: String): File throws DirectoryError {
+  const f = skills_root().at("system-prompts/${name}.md")
+  if f.exists() { throw invalid("D214", "a file already exists at ${f.path} (currently skipped by the scanner); edit or remove it on disk.", PROMPT_TAKEN_NEXT) }
+  return f
+}
+fn write_new_prompt(name: String, content: String): PromptWritten throws DirectoryError {
+  const f = new_prompt_file(name)
+  const p = check_prompt(content)
+  p.name ?> { Some(n) if n != name => throw invalid("D213", "frontmatter `name` (${quoted(n)}) must match the requested system prompt name (${quoted(name)}).", []), _ => {} }
+  put(f, content)
+  return PromptWritten { name, description: p.description, bytes: content.len(), modified_at: changed_at(f) }
+}
+
+/// Overwrite one existing system prompt with full-file markdown; the frontmatter must keep a non-empty `description`. Updating a bundled prompt (`builtin: true`) creates a local file that shadows it. Returns the effective name (frontmatter `name:` wins over the file stem).
+export fn prompts_update as "system-prompts::update"(
+  /// System prompt name to overwrite, as listed; a bundled prompt (`builtin: true`) is copied to a local file first.
+  name: String,
+  /// Full file content, frontmatter included; `description` must stay non-empty.
+  content: String,
+  ..
+): PromptWritten throws DirectoryError metadata { tool: { label: "Update system prompt" } } {
+  const done = overwrite_prompt(name, content)
+  prompts_changed(op: "update", name: Some(done.name))
+  return done
+}
+fn overwrite_prompt(name: String, content: String): PromptWritten throws DirectoryError {
+  no_problem(name_problem(name))
+  const all = all_prompts()
+  const p = all.find(p => p.name == name) ?> {
+    Some(p) => p
+    None => {
+      if name == MINIMAL_NAME { return write_new_prompt(name, content) }
+      throw not_found("D210", "system prompt", name, closest(all.map(p => p.name), name), PROMPT_WRITE_NEXT)
+    }
+  }
+  const new = check_prompt(content)
+  new.name.then(n => name_problem(n)) ?> { Some(why) => throw invalid("D213", "frontmatter `name` is invalid (${why}); the next scan would skip this prompt.", []), None => {} }
+  put(p.file, content)
+  return PromptWritten { name: new.name.or(stem(p.file)), description: new.description, bytes: content.len(), modified_at: changed_at(p.file) }
+}
+
+/// Create a new system prompt at <skills_folder>/system-prompts/<name>.md from full-file markdown (non-empty frontmatter `description` required; a declared `name` must match). Rejects names or paths that already exist.
+export fn prompts_create as "system-prompts::create"(
+  /// New system prompt name, used as the file stem; same charset as listed names and not already taken.
+  name: String,
+  /// Full file content, frontmatter included; `description` is required and a declared `name` must match.
+  content: String,
+  ..
+): PromptWritten throws DirectoryError metadata { tool: { label: "Create system prompt" } } {
+  no_problem(name_problem(name))
+  if all_prompts().any(p => p.name == name) { throw invalid("D214", "system prompt ${quoted(name)} already exists.", PROMPT_TAKEN_NEXT) }
+  const done = write_new_prompt(name, content)
+  prompts_changed(op: "create", name: Some(name))
+  return done
+}
+
+/// Permanently delete one EXISTING filesystem-backed system prompt by name. Resolves against the same merged scan as directory::system-prompts::list, removes only that prompt's markdown file, and calls directory::system-prompts::on-change with { op: "delete" }.
+export fn prompts_delete as "system-prompts::delete"(
+  /// Existing system prompt name, as returned by `directory::system-prompts::list`.
+  name: String,
+  ..
+): {
+  /// Name of the system prompt whose file was removed.
+  name: String,
+} throws DirectoryError metadata { tool: { label: "Delete system prompt" } } {
+  no_problem(name_problem(name))
+  const all = all_prompts()
+  const p = all.find(p => p.name == name) ?> { Some(p) => p, None => throw not_found("D210", "system prompt", name, closest(all.map(p => p.name), name), PROMPT_WRITE_NEXT) }
+  take_away(p.file)
+  prompts_changed(op: "delete", name: Some(name))
+  return { name }
+}
+
+test "a system prompt from its making to its end" {
+  const text = "---\ndescription: Reads code\n---\nYou read code.\n"
+  expect prompts_create(name: "reviewer", content: text).description == "Reads code"
+  expect prompts_create(name: "reviewer", content: text) throws Refused
+  expect prompts_get(name: "reviewer", raw: Some(true)).raw == Some(text)
+  expect prompts_update(name: "reviewer", content: "---\nname: critic\ndescription: d\n---\nx").name == "critic"
+  expect prompts_update(name: "critic", content: "---\nname: critic\n---\nx") throws Refused
+  expect prompts_list().prompts.map(p => p.name) == ["critic", "iii-minimal"]
+  expect prompts_delete(name: "critic").name == "critic"
+  expect prompts_get(name: "critic") throws Refused
+  expect prompts_get(name: "iii-minimal").builtin == Some(true)
+  expect prompts_create(name: "other", content: "---\nname: x\ndescription: d\n---\nx") throws Refused
+}

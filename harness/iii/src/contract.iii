@@ -1,0 +1,53 @@
+// How a turn that owes a JSON value gets it from the model, and whether what came is one.
+
+enum OutputStrategy {
+  /// The text of the last message.
+  AsText
+  /// The provider holds the model to the schema. Always with one: Anthropic has no JSON mode without.
+  ByProvider { schema: Json }
+  /// The model calls `submit_result`.
+  BySubmitting { schema: Json? }
+}
+fn strategy_of(r: TurnRecord): OutputStrategy = r.options.output ?> {
+  FreeText => AsText
+  JsonValue { schema } => {
+    const provider = r.options.provider.or("")
+    const supports = !r.native_json_refused && schema != None && provider != "" && model_supports(provider, r.options.model, "structured_output")
+    json_strategy(schema, supports)
+  }
+}
+fn json_strategy(schema: Json?, supported: Bool): OutputStrategy = schema.filter(s => supported && closes_cleanly(s)) ?> {
+  Some(s) => ByProvider { schema: s }
+  None => BySubmitting { schema }
+}
+fn response_format(s: OutputStrategy): Json? = s ?> { ByProvider { schema } => Some({ type: "json", schema }), _ => None }
+fn submit_tool(s: OutputStrategy): AgentFunction? = s ?> { BySubmitting { schema } => Some(submit_result_schema(schema)), _ => None }
+fn schema_in(s: OutputStrategy): Json? = s ?> { ByProvider { schema } => Some(schema), BySubmitting { schema } => schema, AsText => None }
+
+const ONE_SCHEMA = ["items", "prefixItems", "additionalItems", "anyOf", "allOf", "oneOf", "not", "if", "then", "else", "contains"]
+const NAMED_SCHEMAS = ["properties", "$defs", "definitions", "patternProperties"]
+/// Whether every object in a schema lists its properties or says `additionalProperties: false`. Strict output closes every object,
+/// so an open one could only be answered with `{}`.
+fn closes_cleanly(schema: Json): Bool throws Never = schema ?> {
+  Object(all) => {
+    const is_open = (all.get("type") ?> { Some(t) => t.texts().contains("object"), None => all.has("properties") }) && fields_of(all.get("properties").or(null)).is_empty() && all.get("additionalProperties") != Some(false)
+    !is_open && all.entries().all(e => if NAMED_SCHEMAS.contains(e.key) && is_object(e.value) { fields_of(e.value).values().all(v => closes_cleanly(v)) } else { !ONE_SCHEMA.contains(e.key) || closes_cleanly(e.value) })
+  }
+  List(items) => items.all(i => closes_cleanly(i))
+  _ => true
+}
+enum Judged { Good { value: Json }, Bad { why: String } }
+/// The JSON value that the last text of a turn is.
+fn json_result(text: String): Judged = json_in(text.trim()) ?> { Some(value) => Good { value }, None => Bad { why: "result is not valid JSON: ${if text.trim() == "" { "EOF while parsing a value" } else { "the text is no JSON value, or not only one" }}" } }
+/// Why a value does not fit its schema. None when it does.
+fn misfit_of(value: Json, schema: Json?): String? {
+  const why = misfits(schema, value)
+  return if why.is_empty() { None } else { Some("result failed schema validation: ${why.join("; ")}") }
+}
+test "only a schema that closes cleanly goes to the provider" {
+  const closed: Json = { type: "object", properties: { a: { type: "string" } } }
+  expect json_strategy(Some(closed), true) == ByProvider { schema: closed }
+  expect json_strategy(Some(closed), false) == BySubmitting { schema: Some(closed) }
+  for open in ["{\"type\":\"object\"}", "{\"type\":\"array\",\"items\":{\"type\":\"object\"}}", "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":[\"object\",\"null\"]}}}"] { expect !closes_cleanly(open.json()?) }
+  expect closes_cleanly({ type: "object", additionalProperties: false }) && json_strategy(None, true) == BySubmitting { schema: None }
+}

@@ -1,0 +1,375 @@
+// What every worker that runs a coding agent has. This file is the same in codex, grok, devin, opencode and pi: change it in
+// codex and copy it. A worker says in its `settings.iii` what is its own:
+//   AGENT             its name, which is also the source of its frames and the front of its scope in `state`
+//   ASKS              what comes before "requires `prompt` .." when there is none
+//   NO_TEXT           why a message without text is refused; "" when it is not
+//   KEEPS_EMPTY_TEXT  whether an empty block counts as a line of the prompt
+//   KEEPS_FIRST_ERRORS  whether the start or the end of a long error output is kept
+// and it has the events `on_agent_event` and `on_raw_event`, and the type `Message` with a `role` and a `content`.
+
+// ── the prompt
+
+enum PromptTrouble { NoPrompt "INVALID_PROMPT" { why: String } says "${why}" }
+
+/// The prompt, also an empty one; without it, the text of the last message of the user.
+fn prompt_of(prompt: String?, messages: Message[]?): String throws PromptTrouble {
+  prompt ?> { Some(p) => { return p }, None => {} }
+  const last = messages.or([]).filter(m => m.role == "user").last() ?> {
+    Some(m) => m
+    None => throw NoPrompt { why: "${ASKS}requires `prompt` or a user message in `messages`" }
+  }
+  return last.content ?> {
+    Text(s) => s
+    List(blocks) => {
+      const texts = blocks.map(b => b.get("text").then(t => t.string())).compact()
+      const text = texts.filter(t => KEEPS_EMPTY_TEXT || t != "").join("\n")
+      if text == "" && NO_TEXT != "" { throw NoPrompt { why: NO_TEXT } }
+      text
+    }
+    _ => throw NoPrompt { why: "unsupported message content: expected a string or an array of content blocks" }
+  }
+}
+
+// ── the two feeds
+
+const MOST_OBSERVERS = 256
+enum NotObserved { TooMany "OBSERVER_LIMIT" { feed: String } says "${feed}: observer limit (256) reached" }
+
+/// The session whose frames an observer of a feed hears.
+type FeedSession = String where it.char_count() >= 1 && it.char_count() <= 512
+
+/// By feed: who observes it.
+resource Observers = groups<Bool>() aside
+/// By feed and session: how many frames there were, heard or not.
+resource Frames = groups<Int>() aside
+/// One id for each run of this program: after a restart the frames count from 0 again.
+resource Epoch = memory<String>() aside
+
+fn admit(feed: String, id: String) throws NotObserved {
+  if Observers.get(feed, id) == None && Observers.len(feed) >= MOST_OBSERVERS { throw TooMany { feed } }
+  Observers.set(feed, id, true)
+}
+fn let_go(feed: String, id: String) { Observers.delete(feed, id) }
+
+fn epoch(): String = Epoch.get("epoch") ?> {
+  Some(e) => e
+  None => {
+    const e = uuid()
+    Epoch.set("epoch", e)
+    e
+  }
+}
+type Place = { event_id: String, seq: Int, epoch: String }
+/// The place of the next frame of a session in a feed.
+fn next_place(feed: String, session: String): Place {
+  const seq = Frames.get(feed, session).or(0)
+  Frames.set(feed, session, seq + 1)
+  return { event_id: "${session}-${epoch()}-${"${seq}".pad_start(8, "0")}", seq, epoch: epoch() }
+}
+fn tell_agent(session: String, event: Json) {
+  const p = next_place("agent", session)
+  on_agent_event(session, p.event_id, p.seq, p.epoch, AGENT, event)
+}
+fn tell_raw(session: String, event: Json) {
+  const p = next_place("raw", session)
+  on_raw_event(session, p.event_id, p.seq, p.epoch, AGENT, event)
+}
+
+// ── what `state` keeps of a session
+
+const STATE_WITHIN = 5000
+enum StateTrouble { NoState "STATE_FAILED" { why: String } says "${why}" }
+
+fn scope(): String = "${AGENT}_sessions"
+fn no_state(id: String, code: String, why: String): StateTrouble = NoState { why: "${id} failed: remote error (${code}): ${why}" }
+fn load_record(session: String): Json? throws StateTrouble {
+  const v: Json = call("state::get", { scope: scope(), key: session }) with { timeout: STATE_WITHIN } ?> { Ok(v) => v, Err(e) => throw no_state("state::get", e.code, e.message) }
+  return if v == null { None } else { Some(v) }
+}
+fn save_record(session: String, record: Json) throws StateTrouble {
+  call("state::set", { scope: scope(), key: session, value: record }) with { timeout: STATE_WITHIN } ?> { Ok(_) => {}, Err(e) => throw no_state("state::set", e.code, e.message) }
+}
+fn list_records(): Json[] throws StateTrouble {
+  const all: Json = call("state::list", { scope: scope() }) with { timeout: STATE_WITHIN } ?> { Ok(v) => v, Err(e) => throw no_state("state::list", e.code, e.message) }
+  return all.items()
+}
+
+/// A run in the background that failed never leaves its session as `working`.
+fn mark_error(session: String) {
+  const record = load_record(session) ?> {
+    Ok(r) => r.or(null)
+    Err(e) => {
+      log.error("a failed session can not be marked", { session_id: session, error: "${e.message}" })
+      return
+    }
+  }
+  if record.get("status") != Some("working") { return }
+  const failed: Json = { status: "error", updated_at_ms: now() }
+  save_record(session, failed.over(record)) ?> {
+    Ok(_) => {}
+    Err(e) => log.error("a failed session can not be marked", { session_id: session, error: "${e.message}" })
+  }
+}
+
+// ── one run at a time in a session
+
+const BUSY = "a run is already active for this session"
+/// By session: its run.
+resource Live = memory<String>() aside
+/// The runs that somebody stopped.
+resource Stopped = memory<Bool>() aside
+
+fn is_live(session: String): Bool = session != "" && Live.get(session) != None || session == "" && Live.keys().contains("")
+/// Takes the one place of a session; None when it is taken.
+fn reserve(session: String): String? {
+  if is_live(session) { return None }
+  const run = uuid()
+  Live.set(session, run)
+  return Some(run)
+}
+fn release(session: String, run: String) {
+  if is_live(session) && Live.get(session) == Some(run) { Live.delete(session) }
+  Stopped.delete(run)
+}
+/// False when nothing runs there.
+fn stop_run(session: String): Bool {
+  if !is_live(session) { return false }
+  const run = Live.get(session) ?> { Some(r) => r, None => { return false } }
+  Stopped.set(run, true)
+  Programs.get(run) ?> { Some(p) => end_program(p), None => {} }
+  return true
+}
+fn is_stopped(run: String): Bool = Stopped.get(run) != None
+/// Nobody hears the programs any more when this worker ends.
+fn stop_all() { Programs.list().at_once(p => end_program(p)) }
+
+// ── the program of a run, which the worker `ide` runs (shell::program::*)
+
+const OPEN_WITHIN = 30000
+const LOOK = 20
+/// After so long without a word from the program, this asks whether anybody still runs it.
+const SILENCE = 30000
+const MOST_ERRORS = 8192
+
+enum ProgramTrouble { NotStarted "PROGRAM_NOT_STARTED" { why: String } says "${why}" }
+
+type Program = { program_id: String, access_key: String, .. }
+/// A piece of what a program writes, or its end.
+type Piece = { stream: String?, data: Bytes, ended: Ending? }
+/// `lost`: nobody knows how it ended, as the worker that ran it is gone.
+type Ending = { exit_code: Int?, signal: Json?, lost: Bool }
+
+/// By run.
+resource Programs = memory<Program>() aside
+/// By run and place: what came and was not read yet.
+resource Pieces = groups<Piece>() aside
+
+/// Reads what a program of one run writes.
+type Reader = {
+  run: String,
+  /// The place of the next piece.
+  at: Int,
+  /// Lines that are whole, and the start of the next one.
+  lines: Bytes[],
+  rest: Bytes,
+  errors: Bytes,
+  ending: Ending?,
+  heard_at: Int,
+}
+enum Heard { Line(String), NoText, Over }
+
+fn output_id(run: String): String = "${AGENT}::output::${run}"
+/// Each run has a function of its own for its output, so that nothing is lost that comes before `open` has answered.
+fn take_output(run: String, sequence: Int, stream: String?, data: String?, exit_code: Int?, signal: Json?, ..) execution { unobservable } {
+  if Live.list().contains(run) {
+    const ended = if stream == None { Some(Ending { exit_code, signal, lost: false }) } else { None }
+    Pieces.set(run, "${sequence}", Piece { stream, data: data.or("").from_base64().or("".bytes()), ended })
+  }
+}
+
+/// The folder of a program, seen from the folder of this worker, which is not that of the one who runs it.
+fn from_here(cwd: String): String? {
+  if cwd.starts_with("/") { return Some(cwd) }
+  const here = env("PWD").or("")
+  if here == "" { return if cwd == "" { None } else { Some(cwd) } }
+  return Some(if cwd == "" { here } else { "${here.replace_match("/+$", "")}/${cwd}" })
+}
+
+/// Starts a program, gives it `input` and closes its input.
+fn run_program(run: String, program: String, args: String[], cwd: String, input: String): Reader throws ProgramTrouble {
+  offer(take_output, output_id(run), given: { run }, about: "Internal: takes what the program of one ${AGENT} run writes.", metadata: { internal: true, trace_hidden: true })
+  let asked: Json = { program, args, output_function_id: output_id(run) }
+  from_here(cwd) ?> {
+    Some(folder_path) => {
+      const place: Json = { cwd: folder_path }
+      asked = place.over(asked)
+    }
+    None => {}
+  }
+  const answer = call("shell::program::open", asked) with { timeout: OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw NotStarted { why: e.message } }
+  const p = answer.read<Program>() ?> { Some(p) => p, None => throw NotStarted { why: "shell::program::open gave no program" } }
+  Programs.set(run, p)
+  call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: input.bytes().base64(), end: true }) ?> {
+    Ok(_) => {}
+    Err(e) => log.debug("the program did not take its input", { run, error: e.message })
+  }
+  if is_stopped(run) { end_program(p) }
+  return { run, at: 0, lines: [], rest: "".bytes(), errors: "".bytes(), ending: None, heard_at: uptime() }
+}
+/// After the last look at a run, however it went.
+fn forget_program(run: String) {
+  const _gone = withdraw(output_id(run))
+  Programs.delete(run)
+  for k in Pieces.keys(run) { Pieces.delete(run, k) }
+}
+fn end_program(p: Program) {
+  call("shell::program::stop", { program_id: p.program_id, access_key: p.access_key }) ?> {
+    Ok(_) => {}
+    Err(e) => log.debug("the program could not be stopped", { program_id: p.program_id, error: e.message })
+  }
+}
+
+/// The next line of its output. `Over`: there is none any more.
+fn next_line(mut r: Reader): Heard {
+  while true {
+    if r.lines.len() > 0 { return r.lines.remove(0).text() ?> { Some(s) => Line(s), None => NoText } }
+    if r.ending != None {
+      if r.rest.len() == 0 { return Over }
+      r.lines.push(r.rest)
+      r.rest = "".bytes()
+      continue
+    }
+    hear(mut r)
+  }
+}
+/// The same, and `Over` as soon as somebody stops the run.
+fn next_line_unless_stopped(mut r: Reader): Heard {
+  while !is_stopped(r.run) {
+    if r.lines.len() > 0 || r.ending != None { return next_line(mut r) }
+    hear(mut r)
+  }
+  return Over
+}
+/// Waits for the end of the program, whatever it still writes.
+fn ending_of(mut r: Reader): Ending {
+  while r.ending == None { hear(mut r) }
+  return r.ending.or(Ending { exit_code: None, signal: None, lost: true })
+}
+
+/// Takes the next piece, or waits a moment.
+fn hear(mut r: Reader) {
+  const piece = Pieces.get(r.run, "${r.at}") ?> {
+    Some(p) => p
+    None => {
+      const silent = uptime() - r.heard_at
+      // Whether the first piece is 0 or 1 is up to who runs the program.
+      if r.at == 0 && silent > 200 && Pieces.get(r.run, "1") != None {
+        r.at = 1
+      } else if silent > SILENCE {
+        r.heard_at = uptime()
+        if is_gone(r.run) { r.ending = Some(Ending { exit_code: None, signal: None, lost: true }) }
+      } else { sleep(LOOK) }
+      return
+    }
+  }
+  Pieces.delete(r.run, "${r.at}")
+  r.at += 1
+  r.heard_at = uptime()
+  if piece.ended != None {
+    r.ending = piece.ended
+  } else if piece.stream == Some("stderr") {
+    r.errors = kept(r.errors.concat(piece.data))
+  } else { take_lines(mut r, piece.data) }
+}
+fn kept(errors: Bytes): Bytes = if errors.len() <= MOST_ERRORS { errors } else if KEEPS_FIRST_ERRORS { errors.slice(0, MOST_ERRORS) } else { errors.slice(errors.len() - MOST_ERRORS, errors.len()) }
+
+fn take_lines(mut r: Reader, data: Bytes) {
+  let from = 0
+  for i in 0..data.len() {
+    if data.at(i) == 10 {
+      const line = r.rest.concat(data.slice(from, i))
+      r.lines.push(if line.len() > 0 && line.at(line.len() - 1) == 13 { line.slice(0, line.len() - 1) } else { line })
+      r.rest = "".bytes()
+      from = i + 1
+    }
+  }
+  r.rest = r.rest.concat(data.slice(from, data.len()))
+}
+
+/// A program of a worker that is not there any more ends without a word.
+fn is_gone(run: String): Bool {
+  const p = Programs.get(run) ?> { Some(p) => p, None => { return true } }
+  return call("shell::program::write", { program_id: p.program_id, access_key: p.access_key, data: "" }) with { timeout: 5000 } ?> {
+    Ok(_) => false
+    Err(e) => e.code.lower().contains("not_found")
+  }
+}
+
+/// What the program wrote to its error output, as far as it was kept: a cut character at either end is left out.
+fn error_text(r: Reader): String {
+  const b = r.errors
+  for cut in 0..4 {
+    for start in 0..4 {
+      if start + cut <= b.len() { b.slice(start, b.len() - cut).text() ?> { Some(s) => { return s.trim() }, None => {} } }
+    }
+  }
+  return ""
+}
+fn first_chars(s: String, n: Int): String = if s.len() <= n { s } else { s.chars().take(n).join("") }
+
+fn went_well(e: Ending): Bool = e.exit_code == Some(0)
+/// In the words of the system: `exit status: 1`, `signal: 9 (SIGKILL)`.
+fn ending_text(e: Ending): String {
+  if e.lost { return "no word: the worker that ran it is gone" }
+  return e.exit_code ?> {
+    Some(n) => "exit status: ${n}"
+    None => e.signal.or(null) ?> {
+      Int(n) => "signal: ${n}${signal_name(n)}"
+      Text(s) => "signal: ${s}"
+      _ => "unknown"
+    }
+  }
+}
+fn signal_name(n: Int): String = n ?> { 1 => " (SIGHUP)", 2 => " (SIGINT)", 6 => " (SIGABRT)", 9 => " (SIGKILL)", 11 => " (SIGSEGV)", 13 => " (SIGPIPE)", 15 => " (SIGTERM)", _ => "" }
+
+fn test_reader(): Reader = { run: "r", at: 0, lines: [], rest: "".bytes(), errors: "".bytes(), ending: None, heard_at: uptime() }
+fn test_piece(at: Int, stream: String?, data: String) { take_output("r", at, stream, Some(data.bytes().base64()), if stream == None { Some(3) } else { None }, None) }
+test "lines come whole and in their order, also when their pieces do not" {
+  Live.set("s", "r")
+  const out = Some("stdout")
+  test_piece(3, out, "\nlast")
+  test_piece(2, Some("stderr"), " oh no ")
+  test_piece(1, out, "one\r\ntw")
+  let r = test_reader()
+  expect next_line(mut r) == Line("one")
+  test_piece(4, None, "")
+  expect next_line(mut r) == Line("tw") && next_line(mut r) == Line("last") && next_line(mut r) == Over
+  expect error_text(r) == "oh no" && ending_text(ending_of(mut r)) == "exit status: 3"
+}
+test "a stopped run hears nothing more, and one place is for one run" {
+  const run = reserve("s")?
+  expect reserve("s") == None && !stop_run("other") && stop_run("s")
+  let r = Reader { ..test_reader(), run }
+  expect next_line_unless_stopped(mut r) == Over
+  release("s", run)
+  expect !is_live("s") && reserve("s") != None
+}
+test "the prompt" {
+  const first = Message { role: "user", content: [{ type: "text", text: "first" }] }
+  const reply = Message { role: "assistant", content: "reply" }
+  expect prompt_of(Some(""), Some([first])) == ""
+  expect prompt_of(None, Some([first, reply, Message { role: "user", content: "second" }])) == "second"
+  expect prompt_of(None, Some([first, reply])) == "first"
+  expect prompt_of(None, Some([reply])) throws NoPrompt
+  expect prompt_of(None, Some([Message { role: "user", content: { unexpected: "object" } }])) throws NoPrompt
+}
+test "frames count for each feed and session, and a feed has room for 256" {
+  const a = next_place("agent", "s1")
+  expect a.seq == 0 && a.event_id == "s1-${a.epoch}-00000000" && next_place("agent", "s1").seq == 1
+  expect next_place("raw", "s1").seq == 0 && next_place("agent", "s2").seq == 0
+  for i in 0..MOST_OBSERVERS { admit("f", "o${i}") }
+  expect admit("f", "more") throws TooMany
+  admit("f", "o0")
+  let_go("f", "o0")
+  admit("f", "more")
+}

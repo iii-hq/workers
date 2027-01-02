@@ -1,0 +1,100 @@
+// A browser on the iii bus: tabs that agents and people share.
+
+fn start() {
+  restore_tabs()
+  for t in Tabs.list() { expire_later(t.id) with { wait: false } }
+  // Said now, and not when the first tab opens.
+  if config.engine == Chromium { tell_chromium() with { wait: false } }
+}
+fn tell_chromium() {
+  const f = find_chromium() ?> { Some(f) => f, None => return log.warn(missing_chromium()) }
+  version_of(Chromium, f.path) ?> {
+    Some(version) => log.info("chromium found", { path: f.path, source: f.source, version })
+    None => log.warn("chromium found but `--version` printed nothing; sessions will fail to start (a wrapper script may exec a missing binary)", { path: f.path, source: f.source })
+  }
+}
+/// Closes the pages and the browser, which writes the profile to the disk. Regular tabs come back asleep.
+fn stop() {
+  using t = turn("browser") then t.give()
+  for p in Pages.list() { put_to_sleep(p.id, "stopped") }
+  close_browser()
+}
+
+// ── doctor
+
+/// One degraded capability plus the way to enable it.
+type DoctorIssue = { what: String, enable_how: String }
+const NO_SANDBOX_HOW = "install Chromium or Google Chrome from your distribution (its package ships the AppArmor profile the sandbox needs), or allow unprivileged user namespaces (in a container, allow `CLONE_NEWUSER` in its seccomp profile); until then the downloaded Chromium runs with --no-sandbox"
+
+/// The first line of its version.
+fn version_of(engine: Engine, path: String): String? {
+  const text = said_by(path, [if engine == Lightpanda { "version" } else { "--version" }])?
+  return text.split("\n").get(0).map(l => l.trim()).filter(l => l != "")
+}
+
+/// Diagnose the browser environment: which Chromium the worker would launch, its version, session capacity, and any degraded capability with how to enable it. Never starts a browser.
+export fn doctor(): {
+  /// True when sessions can start right now.
+  ok: Bool,
+  /// Configured engine: `chromium`, `lightpanda`, or `obscura`.
+  engine: String,
+  /// The engine binary the worker would launch (a Chromium/Chrome, or the `lightpanda` / `obscura` binary). The field name predates the `engine` setting.
+  chromium_path: String?,
+  /// `<binary> --version`, first line.
+  chromium_version: String?,
+  /// Where the Chromium came from: `configured`, `env`, `system`, `managed` (downloaded by browser::chromium::install), `playwright`, or `puppeteer`. Absent for Lightpanda, Obscura, or when nothing was found.
+  chromium_source: Source?,
+  headless_default: Bool,
+  /// Live-tab cap (`max_sessions`).
+  max_sessions: Int,
+  /// Tabs with a page open right now.
+  active_sessions: Int,
+  /// Every tab, live or asleep.
+  open_tabs: Int,
+  /// Whether the shared Chromium process is running.
+  browser_running: Bool,
+  /// Where the profile, downloads and tab list live.
+  data_dir: String,
+  allowed_schemes: String[],
+  configured_origin_policies: Int,
+  default_origin_policy_set: Bool,
+  allow_history_access: Bool,
+  allow_cookie_import: Bool,
+  /// Whether attach mode is enabled (allow_attach).
+  attach_enabled: Bool,
+  /// How many proxies an incognito tab may be opened through (`allowed_proxies`); 0 = per-tab proxies are off.
+  allowed_proxy_count: Int,
+  /// Whether ffmpeg is on PATH, which browser::recording requires.
+  recording_available: Bool,
+  issues: DoctorIssue[],
+} {
+  const found = find_engine(config.engine)
+  const version = found.then(f => version_of(config.engine, f.path))
+  const silent = config.engine == Chromium && version == None
+  let issues: DoctorIssue[] = []
+  found ?> {
+    None => {
+      const i = missing_engine(config.engine)
+      issues.push({ what: i.what, enable_how: i.enable_how })
+    }
+    Some(f) => {
+      if silent { issues.push({ what: "executable '${f.path}' printed no version", enable_how: "run it with --version by hand; if it is a wrapper, fix the path it execs" }) }
+      if f.source.map(s => is_cache_copy(s)).or(false) && sandbox_blocked() {
+        issues.push({ what: "Chromium runs without its sandbox: this Linux blocks the user-namespace sandbox for a Chromium that has no AppArmor profile", enable_how: NO_SANDBOX_HOW })
+      }
+    }
+  }
+  const active = Pages.len()
+  const most = int(config.max_sessions)
+  if active >= most { issues.push({ what: "session capacity reached (${active}/${most})", enable_how: "stop a session with browser::sessions::stop, or raise `max_sessions` in the worker config" }) }
+  const films = said_by("ffmpeg", ["-version"]) != None
+  if !films { issues.push({ what: "ffmpeg not found; browser::recording is unavailable", enable_how: "install ffmpeg and put it on PATH" }) }
+  return {
+    ok: found != None && !silent && active < most, engine: engine_name(config.engine),
+    chromium_path: found.map(f => f.path), chromium_version: version, chromium_source: found.then(f => f.source),
+    headless_default: config.headless, max_sessions: most, active_sessions: active, open_tabs: Tabs.len(), browser_running: Shared.get(OWN) != None,
+    data_dir: config.data_dir, allowed_schemes: config.allowed_schemes, configured_origin_policies: config.origin_policies.map(p => p.len()).or(0),
+    default_origin_policy_set: config.default_origin_policy != None, allow_history_access: config.allow_history_access, allow_cookie_import: config.allow_cookie_import,
+    attach_enabled: config.allow_attach, allowed_proxy_count: config.allowed_proxies.len(), recording_available: films, issues,
+  }
+}

@@ -1,0 +1,58 @@
+// The settings, in the entry `claude-code` of the configuration worker.
+
+/// Claude Code worker: per-turn defaults (model, permission mode, max turns, working directory, system-prompt append, allowed/disallowed tools), the approval-gate toggle, the claude CLI path, whether to inject the iii runtime context, and the terminal block — the binary, argv, workspace, and install/setup toggles for the console terminal page, which runs on the ide worker’s host, not this one.
+config "Claude Code" metadata { ui_form: "claude-code" } {
+  /// Per-turn defaults applied when a claude::run payload omits a field
+  defaults: Defaults = Defaults {},
+  /// Route tool calls through the approval-gate worker
+  approval_gate: Bool = false,
+  /// Deprecated, ignored. AgentEvent frames are published on the claude::on-agent-event function.
+  events_stream: String?,
+  /// Deprecated, ignored. Raw Claude Code messages are published on the claude::on-raw-event function.
+  raw_events_stream: String?,
+  /// Prepend the iii runtime context so the agent discovers engine functions
+  iii_context: Bool = true,
+  /// Path to the claude CLI; empty = resolve on PATH
+  claude_executable: String = "",
+  /// claude::agents::list shows every Claude Code session on the terminal host, not only this worker's runs and the sessions whose hooks reached it, and its background ones may be opened and stopped
+  external_sessions: Bool = false,
+  /// The console terminal page: what runs when a person opens `claude` in the console
+  terminal: TerminalSettings = TerminalSettings {},
+} changed (was) => { if was.terminal != config.terminal { prepare_host_soon() } }
+
+enum PermissionMode { Default "default", AcceptEdits "acceptEdits", Plan "plan", BypassPermissions "bypassPermissions" }
+type Turns = Int where it >= 1
+type Defaults = {
+  /// Model id or alias; empty = Claude Code default
+  model: String?,
+  /// Claude Code permission mode for headless turns. Default acceptEdits.
+  permission_mode: PermissionMode?,
+  /// Max agent turns before the run stops. Default 50.
+  max_turns: Turns?,
+  /// Default working directory a turn runs in
+  cwd: String?,
+  /// Text appended to the Claude Code system prompt
+  append_system_prompt: String?,
+  /// Tools Claude Code may use (empty = its default set)
+  allowed_tools: String[]?,
+  /// Tools Claude Code may never use
+  disallowed_tools: String[]?,
+}
+type TerminalSettings = {
+  /// Path to the claude binary on the TERMINAL host. Empty: resolve `claude` on PATH there, installing it first when auto_install is on. Unrelated to claude_executable, which is this worker’s own host.
+  executable: String?,
+  /// Extra argv appended to every terminal session
+  args: String[]?,
+  /// The worker's own folder on the terminal host (it keeps iii-profile.md there). Empty: `claude-code` under the ide worker's primary root. Not where sessions run: each runs in the folder the console page picks, else the compose project folder.
+  workspace_dir: String?,
+  /// Install Claude Code from https://claude.ai/install.sh when it is missing. Default true.
+  auto_install: Bool?,
+  /// Before every session: install the published iii plugin (iii@iii, scope local) in its folder when missing, and append the default profile. Default true.
+  setup_workspace: Bool?,
+}
+
+fn usual_mode(): PermissionMode = config.defaults.permission_mode.or(AcceptEdits)
+fn installs(t: TerminalSettings): Bool = t.auto_install.or(true)
+fn equips(t: TerminalSettings): Bool = t.setup_workspace.or(true)
+/// The program of a headless turn. `shell` finds a bare name on its PATH.
+fn headless_claude(): String = if config.claude_executable == "" { "claude" } else { config.claude_executable }

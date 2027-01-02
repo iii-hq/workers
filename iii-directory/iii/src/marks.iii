@@ -1,0 +1,14 @@
+// What a worker's download leaves in its folder, so that the next one knows which files nobody changed here.
+
+const MARK_FILE = ".iii-skill-complete"
+type Mark = {
+  worker: String, source: String, tag_or_version: String, schema: Int, version: String?,
+  /// The SHA-256 of each profile that it wrote, by its id.
+  agents: Map<String, String>?,
+  /// The same for its other files, by their path.
+  files: Map<String, String>?,
+  ..
+}
+fn mark_in(folder: File): Mark? = folder.at(MARK_FILE).read_text() ?> { Ok(t) => json_in(t).then(j => j.read<Mark>()), Err(_) => None }
+/// Of all workers, by their names.
+fn all_marks(): Mark[] = listed(skills_root()).filter(f => is_folder(f)).map(f => mark_in(f)).compact().sorted_by(m => m.worker)

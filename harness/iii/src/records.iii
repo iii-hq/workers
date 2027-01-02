@@ -1,0 +1,618 @@
+// A turn as it is stored in `harness_turn/<session id>`, and what it is made of.
+//
+// In memory each field that always has a value has one. What a record of an older harness leaves out is filled in by `turn_in`, and
+// what is stored only when it says something is left out by `turn_out`.
+
+enum TurnStatus {
+  Running "running",
+  AwaitingFunctions "awaiting_functions",
+  Completed "completed",
+  Cancelled "cancelled",
+  Failed "failed",
+}
+fn is_over(s: TurnStatus): Bool = s == Completed || s == Cancelled || s == Failed
+
+/// How allowed functions reach the model.
+enum ExposeMode {
+  /// Through the one function `agent_call`.
+  AgentCall "agent_call",
+  /// Each as a tool of its own.
+  Native "native",
+}
+
+/// Which functions a turn may call. Without one, none. A call is judged in this order: `deny` refuses it, `ask_each` asks for it, `allow` runs it, `ask` asks for it, and a function no list reaches is refused.
+type FunctionPolicy = {
+  allow: String[]?,
+  deny: String[]?,
+  /// Functions that run only after the person says yes on a card. The card may offer to always allow that function in the conversation. A policy that has this list, even an empty one, stays with the conversation: a later send without it does not replace it.
+  ask: String[]?,
+  /// Functions reached by `allow` or `ask` that ask at every call, with no way to always allow them. It grants nothing by itself.
+  ask_each: String[]?,
+  /// What the calls may do, themselves and through every function they lead to: whatever is in one of these effect sets, as `allowed_effects` in `worker-compose.yaml` has them. The engine refuses any other call before it runs (`FX_DENIED`), and one of a function that nobody vouches for at the set's `grade`. It grants nothing by itself. It stays with the conversation as a policy that asks does, and its sub-agents have it too.
+  allowed_effects: Json?,
+  /// Which edition of the policy this is, for a sender that changes it while messages sent under an earlier one are still on their way: over a conversation's that asks and has a number, one with a lower number, or with none, changes nothing. It is a small counter of whoever owns the policy, from 1 on, and never a clock: any other sender's would be behind it for good.
+  rev: Whole?,
+  /// Whoever sends this knows that the conversation's harness may not hold it to a policy that asks, and has the message go there all the same. Without it, a harness that does not declare `limits` gets no message under such a policy (`limits_not_held`). To say only where the person was told so. iii holds every policy, whatever this says.
+  unheld: Bool?,
+  expose: ExposeMode?,
+  ..
+}
+fn allowed(p: FunctionPolicy): String[] = p.allow.or([])
+fn denied(p: FunctionPolicy): String[] = p.deny.or([])
+/// The globs that wait for a yes.
+fn asked(p: FunctionPolicy): String[] = p.ask.or([])
+fn asked_each(p: FunctionPolicy): String[] = p.ask_each.or([])
+/// Every glob that a call may match, whether it runs or asks.
+fn reach(p: FunctionPolicy): String[] = p.allowed().concat(p.asked())
+fn exposed(p: FunctionPolicy): ExposeMode = p.expose.or(AgentCall)
+/// Whether some call waits for the person: it is then the conversation's own.
+fn asks(p: FunctionPolicy): Bool = p.ask != None || !p.asked_each().is_empty()
+fn has_effects(p: FunctionPolicy): Bool = !effect_lists(p.allowed_effects).or([]).is_empty()
+/// Whether this is the conversation's own, for it asks or has effect sets.
+fn stays(p: FunctionPolicy): Bool = p.asks() || p.has_effects()
+/// Whether a message that brings `p` takes `kept`, the conversation's, away from it. Effect sets go only for others: who knows nothing of them does not take them off.
+fn replaces(p: FunctionPolicy, kept: FunctionPolicy): Bool =
+  !kept.stays() || p.stays() && p.rev.map(n => int(n)).or(0 - 1) >= kept.rev.map(n => int(n)).or(0 - 1) && (!kept.has_effects() || p.has_effects())
+/// As it is stored: what is always written is there, and nothing that says nothing.
+fn plain(p: FunctionPolicy): FunctionPolicy = {
+  ..p, allow: Some(p.allowed()), deny: Some(p.denied()), ask_each: some_of(p.asked_each()),
+  allowed_effects: if p.has_effects() { p.allowed_effects } else { None }, unheld: flag(is_set(p.unheld)), expose: Some(p.exposed()),
+}
+
+// ── effect sets
+
+/// Lists of effect sets. A call is within one list when it is within one of its sets, and it must be within every list: a
+/// sub-agent has its parent's beside its own. Written as the sets of one list, `[{ name, grade, effects }]`, or as a list of
+/// such lists. None when it is neither.
+fn effect_lists(limits: Json?): Json[][]? {
+  const given_ = limits.or([])
+  if !is_list(given_) { return None }
+  const all = given_.items()
+  if all.is_empty() { return Some([]) }
+  if all.all(x => is_object(x)) { return Some([all]) }
+  if !all.all(x => is_list(x) && !x.items().is_empty() && x.items().all(s => is_object(s))) { return None }
+  return Some(all.map(x => x.items()))
+}
+const NO_EFFECT_SETS = "`allowed_effects` is a list of effect sets ({ name, grade, effects }), or a list of such lists"
+fn effects_out(lists: Json[][]): Json? {
+  if lists.is_empty() { return None }
+  if lists.len() == 1 { return Some(lists[0]) }
+  return Some(lists)
+}
+/// Held to the effects of both.
+fn both_effects(a: Json?, b: Json?): Json? {
+  let all = effect_lists(a).or([])
+  for sets in effect_lists(b).or([]) { if !all.contains(sets) { all.push(sets) } }
+  return effects_out(all)
+}
+/// Whether whoever is within `a` is within `b` too, because its sets are among them.
+fn effects_include(a: Json?, b: Json?): Bool {
+  const own = effect_lists(a).or([])
+  return effect_lists(b).or([]).all(sets => own.contains(sets))
+}
+const CALL_WITHIN = "engine::fx::call"
+type Aimed = { id: String, payload: Json }
+/// The call to make for a function: itself without limits, else through the engine's own function, which refuses it (`FX_DENIED`)
+/// before anything runs.
+fn within_effects(limits: Json?, namespace: String, id: String, payload: Json): Aimed {
+  let inner = Aimed { id, payload }
+  for sets in effect_lists(limits).or([]) {
+    const asked_: Json = { function_id: inner.id, payload: inner.payload, allowed_effects: sets }
+    inner = { id: CALL_WITHIN, payload: if inner.id == CALL_WITHIN { asked_ } else { asked_.and("namespace", namespace) } }
+  }
+  return inner
+}
+
+// ── what a turn runs with
+
+/// What holds a session to its folder: the folder, and what it could call. Without `functions` it could call nothing.
+type Hold = { root: String?, functions: FunctionPolicy?, .. }
+/// The skills that a session knows by name. `filter`: only these; all without one. `baseline`: the index as its system prompt has it.
+type SkillContext = { filter: String[]?, baseline: String?, baseline_ref: String?, .. }
+/// The skills that the session saw last. No `fingerprint`: they were taken away.
+type SkillAck = { generation: Int, fingerprint: String?, ids: String[]?, .. }
+/// The agent profile a turn runs as, frozen when it was resolved.
+type AgentIdentity = {
+  id: String,
+  /// Display name frozen with the profile so clients never need to resolve the mutable Directory catalog to label an established session.
+  name: String?,
+  icon: String?,
+  color: String?,
+  /// The profile's `functions_policy` ceiling (a missing `allow` is `["*"]`). Every send that keeps this identity has its `options.functions` clamped to it; shed together with the identity.
+  functions_policy: FunctionPolicy?,
+  ..
+}
+/// The language that a session's texts are written in: found in the first message with enough prose, and then kept.
+type ResponseLanguage = {
+  /// ISO 639-3 code (`eng`, `por`, `spa`).
+  code: String,
+  /// English name (`English`, `Portuguese`, `Spanish`).
+  name: String,
+  ..
+}
+/// A budget ledger several root sessions share, keyed by an opaque id (the workflow worker sends `wf:<run id>`, or `wfo:<objective>` for runs that share one). Created by the first send that names it; only `harness::budget::raise` changes its limits after that.
+type BudgetLedger = {
+  /// 1 to 128 characters.
+  id: String,
+  /// Input-plus-output token cap shared by every session on the ledger.
+  max_total_tokens: Whole?,
+  /// USD cap shared by every session on the ledger; every model used must advertise catalog pricing.
+  max_cost_usd: Float?,
+  /// Objective ledgers (`wfo:`) only: how many generations of every session on the ledger, sub-agents included, may be in flight at once.
+  max_parallel: Int?,
+}
+/// What a turn runs with, frozen when it begins.
+type TurnOptions = {
+  model: String,
+  provider: String?,
+  system_prompt: String?,
+  /// The key of the text in `harness_prompt`. Only this is stored, as `"system_prompt": {"$ref": ..}`.
+  system_prompt_ref: String?,
+  /// The bodies of skills that an old session has in its prompt. No new session has any.
+  skills_prompt: String?,
+  /// Absent in an old session, and in one of a profile with `skills_index: false`.
+  skill_context: SkillContext?,
+  max_turns: Int,
+  max_output_tokens: Int?,
+  /// Input and output together, of this root turn and every sub-agent it starts.
+  max_total_tokens: Int?,
+  max_cost_usd: Float?,
+  /// The root session whose budget this turn charges.
+  budget_root_session_id: String?,
+  budget_ledger: BudgetLedger?,
+  thinking_level: ThinkingLevel?,
+  provider_options: Map<String, Json>?,
+  output: OutputContract,
+  /// Without one, no call.
+  functions: FunctionPolicy?,
+  metadata: Json?,
+  agent: AgentIdentity?,
+  /// The functions whose contracts are in the prompt, each with the digest of its contract; null for one that was not there.
+  preloaded_contracts: Map<String, Json>?,
+  /// A `<preloaded_functions>` text that stands after the part of the prompt that sessions share.
+  seeded_contracts: String?,
+  /// The profiles that the session added to its prompt with `harness::agent::extend`, in their order.
+  agent_extensions: String[],
+  response_language: ResponseLanguage?,
+  /// What the person picked in the composer for the turn's agent profile.
+  composer_args: String?,
+  max_validation_retries: Int,
+  max_transient_resumes: Int,
+  ..
+}
+
+enum CallState { Dispatched "dispatched", Pending "pending", Done "done" }
+enum ChangeKind {
+  /// A text that held JSON of the right type was read.
+  Parsed "parsed",
+  /// An argument with a wrong name went to the one that the judge chose.
+  Renamed "renamed",
+  /// A value that is not allowed was replaced by the one that the judge chose.
+  Replaced "replaced",
+  /// Arguments that the function does not take were left out, and the judge said that the call stays what it was.
+  Dropped "dropped",
+}
+/// One repair of the arguments of a call. `path` is a JSON pointer, `""` for all of them.
+type Repair = { path: String, kind: ChangeKind, from: Json??, to: Json??, .. }
+/// Where a call of a turn stands. `held_by`: a hook holds it. `child_*`: it started a sub-agent.
+type CallCheckpoint = {
+  state: CallState,
+  function_id: String?,
+  entry_id: String?,
+  child_session_id: String?,
+  child_turn_id: String?,
+  /// The sub-agent's session was there before.
+  child_session_reused: Bool,
+  held_by: String?,
+  /// The arguments as the hooks before the hold made them: these run when it is let go.
+  held_arguments: Json?,
+  reconciled: Repair[]?,
+  pending_timeout_ms: Int?,
+  pending_at: Int?,
+  /// The namespace that the call named.
+  namespace: String?,
+  ..
+}
+type ParentLink = { session_id: String, turn_id: String, function_call_id: String, .. }
+/// A contract that the model was shown in this session. `eligible`: it still sees it. `repeats`: how often this turn answered a request for it with the one it has.
+type ContractRow = { contract_digest: String, source_function_call_id: String, source_content_digest: String, eligible: Bool, repeats: Int?, .. }
+/// The same call, failed the same way this many times one after the other.
+type FailedCall = { error_digest: String, count: Int, .. }
+/// Why a turn failed.
+type TurnFailure = {
+  /// The failure code, e.g. `router/provider_transient` or `harness.turn_internal`.
+  code: String,
+  /// The failure is temporary, so a later send into the session may succeed: a provider outage, rate limit or cut stream that outlasted the turn's `max_transient_resumes` consecutive recovery generations, or a turn the harness could not schedule.
+  retryable: Bool,
+  /// What the code alone does not say: for `llm.usage_limit`, the limit's window and reset and the account that hit it; for `harness.unknown_account`, the account that is gone.
+  details: TurnFailureDetails?,
+  ..
+}
+type TurnFailureDetails = {
+  /// The Claude Code account reached its plan's usage limit.
+  usage_limit: Bool?,
+  /// The limit's window: `five_hour` or `week`.
+  window: String?,
+  /// When the limit's window resets, in unix milliseconds.
+  resets_at_ms: Int?,
+  /// The tmux account id the turn ran on, or was pinned to.
+  account: String?,
+  ..
+}
+/// Why a turn runs on its account (contract D).
+enum AccountSource {
+  /// The conversation names it (`metadata.claude_account`).
+  Session "session",
+  /// The conversation's project is pinned to it.
+  Project "project",
+  /// It is the global account (nothing pins the conversation, or it names `"global"`).
+  Global "global",
+  /// The family's built-in account, Codex's own sign-in: the worker that holds the family didn't answer, and the default it listed last is another account (harness-hub W8, D479). `why` says so.
+  Fallback "fallback",
+}
+/// The account that a turn runs on. `family` is there when it is not Claude Code's.
+type TurnAccount = { id: String, source: AccountSource, project_id: String?, family: String?, name: String?, why: String?, .. }
+enum RuleScope { GlobalRule "global", ProjectRule "project", SessionRule "session" }
+/// The rule that decided a conversation's setting.
+type AutocompactRule = { scope: RuleScope, project_id: String?, project_name: String?, .. }
+/// Why a conversation is not compacted again yet (`harness_autocompact/<session id>`). `reason`: `failed`, `small_gain` or `empty`.
+type Backoff = { at_tokens: Int, reason: String, at_ms: Int, .. }
+/// The autocompact setting that a turn follows. `paused`: one try inside this turn failed or gained little.
+type TurnAutocompact = { setting_tokens: Int??, rule: AutocompactRule, paused: Bool?, backoff: Backoff?, .. }
+
+/// A send that a turn took in, also stored as `harness_idem/<idempotency key>`. `person`: a person wrote it.
+type IdemRecord = { session_id: String, turn_id: String, entry_id: String, ts: Int, person: Bool?, .. }
+fn idem_of(session_id: String, turn_id: String, entry_id: String, m: Message, person: Bool): IdemRecord =
+  { session_id, turn_id, entry_id, ts: now(), person: flag(person && m.role == User && joined(m.content).trim() != "") }
+
+// ── how full the context is
+
+type SnapshotMessages = { user: Int, assistant: Int, function_result: Int, custom: Int, .. }
+type SnapshotCategories = {
+  /// Final assembled system prompt excluding tokens attributed to `skills` and `summary`: identity, per-step aids, and the compaction summary section only when the context-manager does not report it apart.
+  system_prompt: Int,
+  /// The compaction summary section of the system prompt, apart from `system_prompt` (0 without a summary). Absent when the context-manager predates `breakdown.summary_tokens` (1.4.0): the summary then counts in `system_prompt`, as before.
+  summary: Int?,
+  /// Selected skill bodies contained in the system prompt.
+  skills: Int?,
+  /// Function schemas exposed to the model.
+  tools: Int,
+  messages: SnapshotMessages,
+  /// Provider framing plus response_format / provider_options fields.
+  overhead: Int,
+  hook_guidance: Int?,
+  ..
+}
+/// `ContextSnapshotV1.autocompact`: the threshold the meters mark.
+type SnapshotAutocompact = {
+  /// The resolved setting; `null` for off.
+  setting_tokens: Int??,
+  /// Where the conversation compacts at the end of a turn: the setting when it is below `usable`; `null` when the model's own limit applies.
+  effective_tokens: Int??,
+  /// The budget inside a turn, `setting + max(10 %, 20k)`; `null` without a setting. context-manager compacts inline at `min(usable, cap)`.
+  cap_tokens: Int??,
+  /// The level that decided; `null` when none was resolved.
+  rule: AutocompactRule??,
+  ..
+}
+type Inherited = {
+  /// The conversation's context total when the side chat opened.
+  tokens: Int,
+  /// The conversation.
+  session_id: String,
+  /// The conversation's entry the side chat was forked at.
+  entry_id: String,
+  ..
+}
+/// A message that was sent before and is now sent otherwise, which costs the provider's cache.
+type PrefixDivergence = {
+  turn_id: String,
+  step: Int,
+  /// First row (0 = system prompt, then one per message) that differs from the session's previous request. Absent when only the provider's wire mapping changed.
+  index: Int?,
+  /// Rows the previous request carried.
+  prev_len: Int?,
+  role: String?,
+  call_id: String?,
+  /// What rewrote the row, as far as the harness can tell: `prune` (context-manager pruned or reduced function results to fit the budget that step) or `system_prompt` (row 0: a compaction summary or a prompt change).
+  cause: String?,
+  /// The provider's own wire-level finding, cause included, when it reported one.
+  provider_note: String?,
+  /// `usage.cache_read` of the rewriting request: what the provider still reused.
+  cache_read: Int?,
+  ..
+}
+/// One generation's context accounting. `free = usable - total`, floored at zero: once provider usage lands, `total` is what was billed, which can exceed the `usable` budget the window was fit into.
+type ContextSnapshot = {
+  session_id: String,
+  turn_id: String,
+  step: Int,
+  model: String,
+  provider: String?,
+  /// Which estimator produced the numbers (`heuristic` until the context-manager resolves a real tokenizer). Absent when the context-manager predates the breakdown response.
+  estimator: String?,
+  /// The input budget the window was fit into.
+  usable: Int,
+  /// Output allocation `usable` was derived against.
+  effective_max_output_tokens: Int,
+  /// Final request estimate: categories plus post-assembly growth.
+  total: Int,
+  free: Int,
+  categories: SnapshotCategories,
+  /// The context carries a conversation summary: compacted on this step, or anchored on an earlier compaction entry (a previous step, the console's `/compact`). The summary's tokens count in `categories.summary`, or in `system_prompt` without it.
+  compacted: Bool,
+  /// Size of the history that summary replaced.
+  summarized_head_tokens: Int?,
+  /// Actual provider usage for this generation, stamped after the terminal frame; absent when the provider returned none (or the generation never completed).
+  usage: Usage?,
+  /// Running cost of the whole session in USD, accumulated across every generation step.
+  session_cost_usd: Float?,
+  /// Identity of the shared prompt prefix this generation went out with (`sha256:` of the stable section) — present only when the request carried `system_sections`. A local identity, never a provider hit; `usage.cache_read` is the reuse signal.
+  prompt_surface_digest: String?,
+  /// Why no shared prefix went out: `disabled` (config), `no_stable_prefix` (empty identity prompt) or `prefix_rewritten` (a pre_generate hook replaced the prompt head; its prompt still wins, it just shares nothing).
+  prompt_sections_fallback: String?,
+  /// Already-sent rows this session's requests rewrote, newest last, carried from step to step.
+  prefix_divergences: PrefixDivergence[]?,
+  /// The autocompact threshold the meters mark: the setting this step followed, where the end of a turn compacts and the inline budget context-manager applied. Absent from a harness that predates it.
+  autocompact: SnapshotAutocompact?,
+  /// A side chat's context came from its conversation: the conversation's snapshot at the fork, carried into each next snapshot of the side chat until a compaction replaces the copied history.
+  inherited: Inherited?,
+  timestamp: Int,
+  ..
+}
+
+// ── the record
+
+/// A tool that does not have the name of its function: where that one is. Stored as `[namespace, id]`.
+type NativeNames = Map<String, String[]>
+
+type TurnRecord = {
+  turn_id: String,
+  session_id: String,
+  /// What the step found of earlier recalls. It holds the person's words, and is never stored.
+  recall_context: Json?,
+  /// A step sent recall provenance to Memory: then the end of the turn records where an extraction ends, also when Memory is gone.
+  recall_sent: Bool,
+  status: TurnStatus,
+  /// Counts up; a step that comes twice or late is known by it.
+  step: Int,
+  /// Generations of this turn, for `max_turns`.
+  turn_count: Int,
+  /// 0 for a turn that is no sub-agent's.
+  depth: Int,
+  /// The start of the message that began the turn, for the traces.
+  message_preview: String?,
+  abort: Bool,
+  /// When the last stop that reached this turn was asked for. This and the next two are ticks (`tick`), of when the stop or the message came.
+  stopped_at: Int?,
+  /// When the last message of a person that this turn took in came.
+  written_at: Int?,
+  /// The `written_at` that this turn began with.
+  opened_at: Int?,
+  /// The sends with a key that this turn took in, stored with the turn: the harness can die before it notes them under `harness_idem`. Read them with `taken`.
+  sends: IdemRecord[],
+  /// A stopped turn told its end already.
+  exchange_finished: Bool,
+  /// A finished turn took a waiting message, and the next turn is on its way.
+  continues: Bool,
+  /// A row of the queue that was delivered and could not be taken away. The next turn gets this id, so that it does not start turns for ever.
+  reseed_queue_id: String?,
+  /// A finished turn gave up the next one, and has not told its end yet.
+  owes_completion: Bool,
+  /// Observers whose notification this turn took out of the queue itself: their records do not keep it waiting.
+  fired_observers: String[],
+  watermark_entry_id: String?,
+  stream_request_id: String?,
+  options: TurnOptions,
+  calls: Map<String, CallCheckpoint>,
+  parent: ParentLink?,
+  /// The session that this one is shown under, when it has no parent turn.
+  display_parent_session_id: String?,
+  /// Digests of the functions that the session may call, as it last heard of them.
+  functions_acknowledged: Int[]?,
+  function_contract_ledger: Map<String, ContractRow>,
+  /// By the digest of `[namespace, function_id, arguments]`.
+  failed_calls: Map<String, FailedCall>,
+  skill_ack: SkillAck?,
+  /// A generation has begun with the skills that the session knows. Before, what comes first can still become the baseline.
+  skills_started: Bool,
+  context_snapshot: ContextSnapshot?,
+  /// What hooks put into the system prompt when it was last measured.
+  pre_generate_hook_tokens: Int?,
+  result: Json?,
+  result_error: String?,
+  /// Why a completed turn stopped when the model did not end it: `max_turns`.
+  stop_reason: String?,
+  failure: TurnFailure?,
+  account: TurnAccount?,
+  autocompact: TurnAutocompact?,
+  /// The compaction that the end of this turn runs, while it does.
+  compacting: String?,
+  /// A stop ended that compaction, and only it.
+  compaction_stopped: Bool,
+  /// Functions that the turn may call by id and that are not shown as tools.
+  dispatch_only_functions: String[],
+  /// The names of the tools of the last request. Its reply is read with these, also when it comes again.
+  native_names: NativeNames,
+  validation_retries: Int,
+  /// Retries one after the other; a generation that succeeds begins anew.
+  transient_resumes: Int,
+  /// All of them, for the ids of their entries.
+  transient_resumes_total: Int,
+  /// Replies in a row that were cut before they said anything.
+  length_cuts: Int,
+  /// The provider refused the JSON schema: the later steps use `submit_result`.
+  native_json_refused: Bool,
+  /// The step whose `harness::ask` was accepted.
+  ask_step: Int?,
+  /// The step in which one was last decided, either way: there is only one in a step.
+  ask_seen_step: Int?,
+  /// The last reply whose only calls were descriptions. The turn ends with it when the next step says nothing.
+  kept_reply: String?,
+  created_at: Int,
+  updated_at: Int,
+  ..
+}
+
+fn turn_defaults(): Json = {
+  recall_sent: false, abort: false, sends: [], exchange_finished: false, continues: false, owes_completion: false, fired_observers: [], calls: {},
+  function_contract_ledger: {}, failed_calls: {}, skills_started: false, compaction_stopped: false, dispatch_only_functions: [], native_names: {},
+  validation_retries: 0, transient_resumes: 0, transient_resumes_total: 0, length_cuts: 0, native_json_refused: false,
+}
+fn option_defaults(): Json = { output: { type: "text" }, agent_extensions: [], max_validation_retries: 2, max_transient_resumes: 3 }
+/// Stored only when they are true, or have something in them.
+const STORED_WHEN_SET = ["recall_sent", "sends", "exchange_finished", "continues", "owes_completion", "fired_observers", "function_contract_ledger", "failed_calls", "compaction_stopped", "dispatch_only_functions", "native_names", "native_json_refused"]
+
+/// Each value of an object changed by `f`.
+fn each_value(j: Json, f: (Json) => Json): Json {
+  const all: Json = fields_of(j).map_values(v => f(v))
+  return all
+}
+/// A field changed by `f`, when it is there.
+fn with_changed(j: Json, field: String, f: (Json) => Json): Json = there(j.get(field)) ?> { Some(v) => j.and(field, f(v)), None => j }
+/// A stored record, with its references back in their own fields. None when it does not fit: another harness wrote it.
+fn turn_in(stored: Json): TurnRecord? = refs_out(stored).read<TurnRecord>()
+/// The names that an older harness used, and what it left out.
+fn refs_out(stored: Json): Json {
+  let r = stored.over(turn_defaults())
+  // `took_wakes` is what `fired_observers` was called.
+  const old = r.get("took_wakes")
+  if old != None && stored.get("fired_observers") == None { r = r.and("fired_observers", old.or([])) }
+  r = r.with_changed("calls", all => all.each_value(c => {
+    const whole = c.over({ child_session_reused: false })
+    return if c.get("state") == Some("triggered") { whole.and("state", "dispatched") } else { whole }
+  }))
+  r = r.with_changed("function_contract_ledger", all => all.each_value(c => c.over({ eligible: false })))
+  return r.with_changed("options", o => {
+    const options = own_ref(o.over(option_defaults()), "system_prompt", "system_prompt_ref").with_changed("skill_context", c => own_ref(c, "baseline", "baseline_ref"))
+    return options.with_changed("functions", p => old_expose(p)).with_changed("agent", a => a.with_changed("functions_policy", p => old_expose(p)))
+  })
+}
+fn old_expose(p: Json): Json = if p.get("expose") == Some("agent_trigger") { p.and("expose", "agent_call") } else { p }
+fn own_ref(j: Json, text: String, ref: String): Json = j.get(text).then(t => t.get("$ref")) ?> { Some(digest) => j.without(text).and(ref, digest), None => j }
+fn ref_in_place(j: Json, text: String, ref: String): Json = there(j.get(ref)) ?> { Some(digest) => j.without(ref).and(text, { "$ref": digest }), None => j }
+/// A record as it is stored. Its frozen texts are gone from it by then (`frozen`), and only their references are left: each in the
+/// place of its text, so that a harness that knows no references fails to read it and does not run without the prompt.
+fn turn_out(r: TurnRecord): Json {
+  const options = { ..r.options, functions: r.options.functions.map(p => plain(p)), agent: r.options.agent.map(a => { ..a, functions_policy: a.functions_policy.map(p => plain(p)) }) }
+  let j: Json = { ..r, recall_context: None, options }
+  for field in STORED_WHEN_SET { if j.get(field).map(v => says_nothing(v)).or(false) { j = j.without(field) } }
+  return j.with_changed("options", o => {
+    const lean = if r.options.agent_extensions.is_empty() { o.without("agent_extensions") } else { o }
+    return ref_in_place(lean, "system_prompt", "system_prompt_ref").with_changed("skill_context", c => ref_in_place(c, "baseline", "baseline_ref"))
+  })
+}
+fn says_nothing(v: Json): Bool = v ?> { Bool(b) => !b, List(l) => l.is_empty(), Object(o) => o.is_empty(), _ => false }
+
+/// A person wrote after this turn was stopped: the stop was not about that message, and it gets a turn of its own.
+fn written_after_stop(r: TurnRecord): Bool = r.stopped_at.map(at => r.written_since(at)).or(false)
+fn written_since(r: TurnRecord, at: Int): Bool = r.written_at.map(w => w >= at).or(false)
+/// This turn answers a message that came after the stop of `at`, which was for the turn before.
+fn began_after(r: TurnRecord, at: Int): Bool = r.opened_at.map(o => o >= at).or(false)
+/// The sends that this turn answers. None when it was stopped and nothing follows: who never heard of its send makes it again.
+fn taken(r: TurnRecord): IdemRecord[] = if (r.abort || r.status == Cancelled) && !r.written_after_stop() { [] } else { r.sends }
+fn took(r: TurnRecord, entry_id: String): IdemRecord? = r.taken().find(s => s.entry_id == entry_id)
+/// Whether a step must still run: it does, or it owes the next turn or the news of its end.
+fn awaits_step(r: TurnRecord): Bool = r.status == Running || is_over(r.status) && (r.continues || r.owes_completion)
+fn pending_call_ids(r: TurnRecord): String[] = r.calls.entries().filter(e => e.value.state != Done).map(e => e.key)
+/// The sub-agents that this turn gave work, also in sessions that were there before.
+fn spawned_children(r: TurnRecord): ParentLink[] =
+  r.calls.entries().filter(e => e.value.is_child()).map(e => { session_id: e.value.child_session_id.or(""), turn_id: e.value.child_turn_id.or(""), function_call_id: e.key })
+fn is_child(c: CallCheckpoint): Bool = c.child_session_id != None && c.child_turn_id != None
+/// How many sessions it made for them.
+fn created_child_count(r: TurnRecord): Int = r.calls.values().count(c => c.is_child() && !c.child_session_reused)
+/// Without what only a running turn reads. Open calls stay, and so do those with a sub-agent.
+fn slim(r: TurnRecord): TurnRecord = {
+  ..r, calls: r.calls.filter((id, c) => c.state != Done || c.child_session_id != None || c.child_turn_id != None), failed_calls: map(), watermark_entry_id: None, stream_request_id: None,
+}
+fn checkpoint(state: CallState, function_id: String?): CallCheckpoint = { state, function_id, child_session_reused: false }
+
+// ── the folder that a turn is held to
+
+const FS_SCOPE = "fs_scope"
+enum FilesystemBoundary { Workspace "workspace", ConfiguredRoots "configured_roots" }
+/// `{ fs_scope: { root } }`, as the metadata of a send has it.
+fn fs_scope_metadata(root: String): Json = { fs_scope: { root } }
+/// The folder that the turn works in: `metadata.fs_scope.root`.
+fn filesystem_root(o: TurnOptions): String? = o.metadata.then(m => m.get(FS_SCOPE)).filter(s => is_object(s)).then(s => s.text_at("root"))
+/// Whether the send asked for the narrow boundary: calls then reach the folder and the session's grants only, and the session keeps
+/// its functions. Any other value asks for nothing.
+fn keeps_to_folder(o: TurnOptions): Bool = o.metadata.then(m => m.text_at("fs_scope.boundary")) == Some("workspace")
+fn with_scope(o: TurnOptions, field: String, value: String): TurnOptions {
+  const about = o.metadata.filter(m => is_object(m)).or({})
+  const scope = about.get(FS_SCOPE).filter(s => is_object(s)).or({})
+  return { ..o, metadata: Some(about.and(FS_SCOPE, scope.and(field, value))) }
+}
+fn with_root(o: TurnOptions, root: String): TurnOptions {
+  const next = { ..o, metadata: o.metadata.map(m => m.without(FS_SCOPE)) }.with_scope("root", root)
+  return if o.keeps_to_folder() { next.with_scope("boundary", "workspace") } else { next }
+}
+fn held_to(o: TurnOptions, root: String?): TurnOptions {
+  const named = if o.filesystem_root() == None { root ?> { Some(r) => o.with_root(r), None => o } } else { o }
+  return named.with_scope("boundary", "workspace")
+}
+/// What holds this turn to its folder, when something does.
+fn hold(o: TurnOptions): Hold? = if o.keeps_to_folder() { Some({ root: o.filesystem_root(), functions: o.functions }) } else { None }
+/// The next turn of a session that is held to its folder keeps what holds it, whatever its message brings: the narrow boundary, and
+/// no function that the turn before could not call. A message may narrow, never widen.
+fn stay_held_as(o: TurnOptions, prior: TurnOptions): TurnOptions = prior.hold() ?> { Some(h) => o.stay_held_by(h), None => o }
+fn stay_held_by(o: TurnOptions, h: Hold): TurnOptions = { ..o, functions: kept_within(o.functions, h.functions) }.held_to(h.root)
+fn keep_to_folder_as(o: TurnOptions, prior: TurnOptions): TurnOptions = if prior.keeps_to_folder() { o.held_to(prior.filesystem_root()) } else { o }
+/// A policy that asks or has effect sets stays with its conversation: a client sends `functions: { allow: ["*"] }` with every
+/// message, which would otherwise undo it.
+fn keep_asking_as(o: TurnOptions, prior: FunctionPolicy?): TurnOptions = prior.filter(p => p.stays() && !o.functions.map(sent => sent.replaces(p)).or(false)) ?> {
+  Some(p) => { ..o, functions: Some(p) }
+  None => o
+}
+
+// ── messages that wait
+
+/// How a message reached a session: `direct` from a person (or a client acting as one), `notification` from an observer or the system, `invoked-agent` as a sub-agent's opening task.
+enum DeliveryChannel { Direct "direct", InvokedAgent "invoked-agent", Notification "notification" }
+/// The message was said aloud, and its reply will be read aloud.
+type SpokenMessage = {
+  /// The person cut the last reply short: the end of what they heard of it, empty when they heard nothing. Omit when they heard it all.
+  heard: String?,
+  /// Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a "yes" must not reach the agent after the person tapped No. In any conversation; what else is here counts in side chats alone.
+  returnable: Bool?,
+  /// The person may still be speaking: until `harness::side-chat::settle` names this message, its turn only reads, asks the person nothing, and `harness::side-chat::take-back` can take it back. Needs an `idempotency_key`; a side chat of another harness's conversation only.
+  settles: Bool?,
+  ..
+}
+/// What a send named for its turn in a session that another harness runs. Its worker gets it as it is.
+type TurnOpts = {
+  model: String?,
+  provider: String?,
+  thinking_level: ThinkingLevel?,
+  /// The session's working folder (`options.metadata.fs_scope.root`).
+  cwd: String?,
+  /// The iii session that an agent started this conversation from: the turn's end reports to it. Only the harness sets it.
+  parent_session_id: String?,
+  /// `options.system_prompt`, for a harness that declares `instructions`.
+  instructions: String?,
+  /// `options.functions` when it asks the person: the conversation's limits.
+  limits: FunctionPolicy?,
+  /// The turn's message is a person's own.
+  person: Bool?,
+  /// The harness's own worker tells of work that its agent does already. Never stored.
+  already_runs: Bool?,
+  ..
+}
+/// A message that came while a step ran, until the loop puts it into the conversation (`harness_queue/<session id>:<id>`).
+type QueuedMessage = {
+  id: String,
+  session_id: String,
+  message: Message,
+  /// The entry it will be: the same one when it is delivered twice.
+  entry_id: String,
+  origin: Json?,
+  /// Absent in a row of an older harness. Only `direct` ones are shown to the person as waiting.
+  channel: DeliveryChannel?,
+  /// When a person's own message was queued. It stays when the queue is put in another order, and tells what came after a stop.
+  written_at: Int?,
+  /// What the send named for the turn it starts, in a session that another harness runs.
+  turn_opts: TurnOpts?,
+  voice: SpokenMessage?,
+  queued_at: Int,
+  ..
+}

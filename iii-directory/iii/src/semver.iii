@@ -1,0 +1,87 @@
+// Versions and version ranges, as Cargo and the registry read them: `1.3.0`, `^1.3`, `~1.2.0`, `>=1, <2`.
+
+type Version = { major: Int, minor: Int, patch: Int, pre: String[] }
+fn version_of(text: String): Version? {
+  const m = text.find_match(r"^(?<a>0|[1-9]\d*)\.(?<b>0|[1-9]\d*)\.(?<c>0|[1-9]\d*)(-(?<pre>[0-9A-Za-z.-]+))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$")?
+  const pre = m.pre ?> { Some(p) => p.split("."), None => [] }
+  if !pre.all(p => p.matches(r"^(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)$")) { return None }
+  return Some({ major: m.a.int()?, minor: m.b.int()?, patch: m.c.int()?, pre })
+}
+fn version_text(v: Version): String = "${v.major}.${v.minor}.${v.patch}${if v.pre.is_empty() { "" } else { "-${v.pre.join(".")}" }}"
+fn sign(a: Int, b: Int): Int = if a < b { -1 } else if a > b { 1 } else { 0 }
+/// Below 0 when `a` comes first. A prerelease comes before its release.
+fn compared(a: Version, b: Version): Int {
+  const numbers = [sign(a.major, b.major), sign(a.minor, b.minor), sign(a.patch, b.patch)].find(s => s != 0)
+  numbers ?> { Some(s) => { return s }, None => {} }
+  if a.pre.is_empty() || b.pre.is_empty() { return sign(b.pre.len(), a.pre.len()) }
+  for i in 0..min(a.pre.len(), b.pre.len()) {
+    const s = compared_part(a.pre[i], b.pre[i])
+    if s != 0 { return s }
+  }
+  return sign(a.pre.len(), b.pre.len())
+}
+fn compared_part(a: String, b: String): Int {
+  const x = if a.matches(r"^\d+$") { a.int() } else { None }
+  const y = if b.matches(r"^\d+$") { b.int() } else { None }
+  if (x != None) != (y != None) { return if x != None { -1 } else { 1 } }
+  if x != None { return sign(x.or(0), y.or(0)) }
+  if a == b { return 0 }
+  return if [a, b].sorted()[0] == a { -1 } else { 1 }
+}
+
+/// One condition. `parts`: how many numbers it names, 0 for `*`.
+type Rule = { op: String, parts: Int, v: Version }
+fn rules_of(range: String): Rule[]? {
+  const text = range.trim()
+  if text == "*" { return Some([Rule { op: "=", parts: 0, v: { major: 0, minor: 0, patch: 0, pre: [] } }]) }
+  let all: Rule[] = []
+  for one in text.split(",") { all.push(rule_of(one.trim())?) }
+  return Some(all)
+}
+fn rule_of(text: String): Rule? {
+  const m = text.find_match(r"^(?<op>\^|~|>=|<=|>|<|=)?\s*(?<a>0|[1-9]\d*)(\.(?<b>0|[1-9]\d*|[*xX])(\.(?<c>0|[1-9]\d*|[*xX])(-(?<pre>[0-9A-Za-z.-]+))?(\+[0-9A-Za-z.-]+)?)?)?$")?
+  const b = m.b.then(n => n.int())
+  const c = m.c.then(n => n.int())
+  const wild = m.b.map(n => n.int() == None).or(false) || m.c.map(n => n.int() == None).or(false)
+  if b == None && c != None || m.pre != None && c == None { return None }
+  const parts = if b == None { 1 } else if c == None { 2 } else { 3 }
+  return Some({ op: m.op.or(if wild { "=" } else { "^" }), parts, v: { major: m.a.int()?, minor: b.or(0), patch: c.or(0), pre: m.pre.map(p => p.split(".")).or([]) } })
+}
+/// The first version after all that start with the named numbers.
+fn after(r: Rule): Version {
+  const v = r.v
+  if r.parts == 1 { return { major: v.major + 1, minor: 0, patch: 0, pre: [] } }
+  if r.parts == 2 { return { major: v.major, minor: v.minor + 1, patch: 0, pre: [] } }
+  return { major: v.major, minor: v.minor, patch: v.patch + 1, pre: [] }
+}
+fn is_below(v: Version, end: Version): Bool = compared({ ..v, pre: [] }, end) < 0
+fn meets(r: Rule, v: Version): Bool {
+  if r.parts == 0 { return true }
+  const from = compared(v, r.v)
+  return r.op ?> {
+    ">=" => from >= 0
+    "<" => from < 0
+    ">" => if r.parts == 3 { from > 0 } else { compared(v, after(r)) >= 0 }
+    "<=" => if r.parts == 3 { from <= 0 } else { is_below(v, after(r)) }
+    "=" => if r.parts == 3 { from == 0 } else { from >= 0 && is_below(v, after(r)) }
+    "~" => from >= 0 && is_below(v, after({ ..r, parts: min(r.parts, 2) }))
+    _ => from >= 0 && is_below(v, after({ ..r, parts: if r.v.major > 0 || r.parts == 1 { 1 } else if r.v.minor > 0 || r.parts == 2 { 2 } else { 3 } }))
+  }
+}
+/// A prerelease only counts when a condition names one of the same release.
+fn all_met(rules: Rule[], v: Version): Bool = rules.all(r => meets(r, v)) && (v.pre.is_empty() || rules.any(r => !r.v.pre.is_empty() && { ..r.v, pre: [] } == { ..v, pre: [] }))
+
+fn fits(range: String, version: String): Bool = all_met(rules_of(range).or([]), version_of(version).or({ major: 0, minor: 0, patch: 0, pre: [] }))
+test "a range takes what Cargo takes" {
+  expect fits("^1.3", "1.9.0") && !fits("^1.3", "2.0.0") && !fits("^1.3", "1.2.9") && fits("1.2.3", "1.4.0")
+  expect fits("^0.2.1", "0.2.9") && !fits("^0.2.1", "0.3.0") && !fits("^0.0.3", "0.0.4") && fits("^0", "0.9.0")
+  expect fits("~1.2.0", "1.2.8") && !fits("~1.2.0", "1.3.0") && fits("~1", "1.8.0") && fits(">=1, <2", "1.5.0") && !fits(">=1, <2", "2.0.0")
+  expect fits("1.*", "1.7.0") && !fits("1.*", "2.0.0") && fits("*", "3.0.0") && !fits("*", "3.0.0-rc.1") && fits("^1.0.0-rc.1", "1.0.0-rc.2")
+  expect !fits("^1.2.3", "2.0.0-rc.1") && !fits(">1.2", "1.2.9") && fits("<=1.2", "1.2.9")
+  for bad in ["", "1..2", ">=", "^1.x.3", "latest", "1.2-rc"] { expect rules_of(bad) == None }
+}
+test "a prerelease comes before its release" {
+  const order = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0", "1.0.1"].map(t => version_of(t)).compact()
+  expect order.len() == 7 && (0..6).all(i => compared(order[i], order[i + 1]) < 0)
+  expect version_of("1.2") == None && version_of("01.2.3") == None && version_of("1.0.0-01") == None
+}

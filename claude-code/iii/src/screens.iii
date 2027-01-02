@@ -1,0 +1,17 @@
+// The page of the console: the terminal and the list of sessions beside it. Built from `ui/`.
+
+const PAGE = embed("dist/page.js")
+const STYLES = embed("dist/styles.css")
+
+enum ScreenError { UnknownAsset "UNKNOWN_UI_ASSET" { path: String } says "unknown ui asset: ${path}" }
+
+/// Console UI asset content (console plumbing).
+export fn ui_content as "ui-content"(path: String): { content: String, content_type: String? } metadata { internal: true, trace_hidden: true } {
+  return path ?> {
+    "claude/page.js" => { content: PAGE, content_type: "text/javascript" }
+    "claude/styles.css" => { content: STYLES, content_type: "text/css" }
+    _ => throw UnknownAsset { path }
+  }
+}
+ade::ui::asset { kind: "script", path: "claude/page.js" } ~> ui_content
+ade::ui::asset { kind: "style", path: "claude/styles.css" } ~> ui_content

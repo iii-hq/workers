@@ -1332,6 +1332,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "workflow:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "workflow:Iii_config",
           "place": {

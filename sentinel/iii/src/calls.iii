@@ -39,7 +39,7 @@ fn answer_to(ask: Ask): Json throws Refusal = ask ?> {
 
 /// Whether a function is there. A call to one that is not is an error to the engine, which this worker would read back as a problem.
 fn is_there(function_id: String): Bool throws Refusal =
-  call("engine::functions::info", { function_id }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> {
+  call("engine::functions::info", { function_id }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> {
     Ok(_) => true
     Err(e) => if "${e.code} ${e.message}".lower().contains("not_found") { false } else { throw no_answer("engine::functions::info", e.code, e.message) }
   }
@@ -80,19 +80,19 @@ fn texts_of(j: Json): Map<String, String> {
 fn items_of(j: Json, field: String): Json[] = j.get(field).map(x => x.items()).or([])
 
 fn traces(ids: String[]): TraceSummary[] throws Refusal =
-  call("engine::traces::list", { trace_ids: ids, limit: max(ids.len(), 1) }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> {
+  call("engine::traces::list", { trace_ids: ids, limit: max(ids.len(), 1) }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> {
     Ok(v) => items_of(v, "traces").map(t => summary_of(t))
     Err(e) => throw no_answer("engine::traces::list", e.code, e.message)
   }
 fn trace_row(trace_id: String): Json throws Refusal =
-  call("engine::traces::list", { trace_ids: [trace_id], limit: 1 }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::list", e.code, e.message) }
+  call("engine::traces::list", { trace_ids: [trace_id], limit: 1 }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::list", e.code, e.message) }
 fn traces_patiently(trace_id: String): TraceSummary[] = items_of(patiently(Row { trace_id }), "traces").map(t => summary_of(t))
 fn trace_exists(trace_id: String): Bool = traces([trace_id]) ?> { Ok(all) => !all.is_empty(), Err(_) => false }
 
 fn whole_tree(trace_id: String): Json throws Refusal =
-  call("engine::traces::tree", { trace_id }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::tree", e.code, e.message) }
+  call("engine::traces::tree", { trace_id }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::tree", e.code, e.message) }
 fn spans_of(query: Json): Json throws Refusal =
-  call("engine::traces::spans", query) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::spans", e.code, e.message) }
+  call("engine::traces::spans", query) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::spans", e.code, e.message) }
 /// A trace's tree, or of one that is too big its error spans alone, nested by their own parent links: that is the failure and the way it
 /// came up.
 fn tree_of(trace_id: String): Json[] {
@@ -133,7 +133,7 @@ fn with_children(s: Json, spans: Json[], mut placed: String[]): Json throws Neve
   return more.over(s)
 }
 fn trace_logs(trace_id: String): Json[] =
-  call("engine::logs::list", { trace_id, severity_min: LOG_SEVERITY, limit: LOG_LIMIT }) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> {
+  call("engine::logs::list", { trace_id, severity_min: LOG_SEVERITY, limit: LOG_LIMIT }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> {
     Ok(v) => items_of(v, "logs")
     Err(_) => []
   }

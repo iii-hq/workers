@@ -1,0 +1,285 @@
+// What the harness asks of the session-manager: conversations, their messages and what is known about them.
+
+/// One entry of the active path.
+type LoadedEntry = {
+  entry_id: String,
+  message: Message?,
+  custom: LoadedCustom?,
+  /// Who wrote it: absent on a person's message, `notification: true` on an observer's, `{turn_id}` on an agent worker's own.
+  origin: Json?,
+  ..
+}
+type LoadedCustom = { custom_type: String, data: Json??, .. }
+/// The fields of a session that the harness reads.
+type SessionSummary = {
+  session_id: String,
+  title: String?,
+  description: String?,
+  status: String?,
+  metadata: Map<String, Json>?,
+  message_count: Int?,
+  created_at: Int?,
+  updated_at: Int?,
+  /// `user`, `automation` or `e2e`.
+  kind: String?,
+  /// The session that this one was forked from.
+  forked_from: String?,
+  /// The harness that runs it, as it was recorded; see `session_harness`.
+  harness: String?,
+  ..
+}
+/// A session that an agent started. `read_only`: an agent's own sub-agent, which its worker answers for.
+type SessionLink = { session_id: String, parent_session_id: String, parent_turn_id: String?, status: String?, read_only: Bool }
+/// `harness`: where the session runs. `stored_harness`: what was recorded, by which a send is routed.
+type Ensured = { created: Bool, metadata: Map<String, Json>, harness: String, stored_harness: String? }
+const SESSION_PAGE = 500
+
+fn ask_sessions(id: String, input: Json): Json throws HarnessError = call(id, input) with { timeout: int(config.session_timeout_ms) } ?> {
+  Ok(v) => v
+  Err(e) => throw Dependency { why: "${id}: ${in_words(e.code, e.message)}" }
+}
+/// A field for a call, when there is a value: left out it has the other side's default, and null would be a value.
+fn also<T>(j: Json, field: String, v: T?): Json = v ?> { Some(x) => j.and(field, x), None => j }
+
+// ── what is known about a session
+
+/// What was recorded, else `metadata.agent`, which agent workers wrote before the field existed, else `iii`.
+fn session_harness(harness: String?, metadata: Map<String, Json>?): String =
+  harness.filter(h => h != "").or(metadata.then(m => m.get("agent")).then(a => a.string()).filter(a => a != "").or("iii"))
+/// None when there is no such session.
+fn session_summary(session_id: String): SessionSummary? throws HarnessError {
+  const found = ask_sessions("session::get", { session_id })
+  if found == null { return None }
+  const meta = found.get("meta").or(null)
+  return meta.read<SessionSummary>() ?> {
+    Some(s) => Some(s)
+    None => throw Dependency { why: "session::get returned malformed metadata for ${session_id}: ${meta.misread<SessionSummary>().or("it does not fit")}" }
+  }
+}
+fn metadata_of(s: SessionSummary): Map<String, Json> = s.metadata.or(map())
+fn session_metadata(session_id: String): Map<String, Json>? throws HarnessError {
+  const s = session_summary(session_id)
+  return s.map(x => metadata_of(x))
+}
+fn session_exists(session_id: String): Bool throws HarnessError = session_summary(session_id) != None
+/// A text in the metadata, when it has something in it.
+fn meta_text(s: SessionSummary, key: String): String? = s.metadata.then(m => m.get(key)).then(v => v.string()).filter(v => v != "")
+/// A sub-agent's name: the title that it got since it started, else the name it was started with, else its title.
+fn subagent_name(s: SessionSummary): String? {
+  const title = filled(s.title)
+  const about: Json = metadata_of(s)
+  const renamed = about.bool_at("title_manual") == Some(true) || about.text_at("title_by") == Some("agent")
+  const display = filled(about.text_at("subagent_display.name"))
+  return if renamed && title != None { title } else if display != None { display } else { title }
+}
+type TurnHints = { title: String?, judge_provider: String? }
+/// For the traces and the judge. Nothing when it can't be read: a hint never holds up a step.
+fn turn_hints(session_id: String): TurnHints = call("session::get", { session_id }) with { timeout: int(config.session_timeout_ms) } ?> {
+  Ok(v) => { title: filled(v.text_at("meta.title")), judge_provider: v.text_at("meta.metadata.judge_provider").filter(p => p.matches("^[a-z0-9-]{1,64}$")) }
+  Err(_) => { title: None, judge_provider: None }
+}
+
+// ── lists of sessions
+
+type SessionPage = { sessions: SessionSummary[], next_cursor: String?, .. }
+/// Every session that fits, page by page. A cursor that comes twice is a failure: half a list must not pass for all of it.
+fn all_sessions(asked_: Json, what: String): SessionSummary[] throws HarnessError {
+  let all: SessionSummary[] = []
+  let seen: Set<String> = set()
+  let cursor: String? = None
+  while true {
+    const v = ask_sessions("session::list", asked_.over({ limit: SESSION_PAGE }).also("cursor", cursor))
+    const page = v.read<SessionPage>() ?> { Some(p) => p, None => throw Dependency { why: "session::list returned malformed metadata${what}: ${v.misread<SessionPage>().or("it does not fit")}" } }
+    all = all.concat(page.sessions)
+    const next = page.next_cursor.filter(c => c != "") ?> { Some(c) => c, None => { return all } }
+    if seen.has(next) { throw Dependency { why: "session::list repeated a cursor${what}" } }
+    seen.add(next)
+    cursor = Some(next)
+  }
+}
+/// Those whose metadata has all that `metadata` has; all without it.
+fn list_summaries(metadata: Json?): SessionSummary[] throws HarnessError {
+  const asked_: Json = { order: "created_asc" }
+  return all_sessions(asked_.also("metadata", metadata), "")
+}
+/// The newest 500 sessions that nobody spawned, of those that are wanted. One that is gone or older is not there.
+fn root_summaries(wanted: Set<String>): Map<String, SessionSummary> throws HarnessError {
+  const v = ask_sessions("session::list", { limit: SESSION_PAGE, order: "updated_desc", roots: true })
+  const page = v.read<SessionPage>() ?> { Some(p) => p, None => throw Dependency { why: "session::list returned a malformed page: ${v.misread<SessionPage>().or("it does not fit")}" } }
+  return page.sessions.filter(s => wanted.has(s.session_id)).key_by(s => s.session_id)
+}
+fn working_sessions(): SessionSummary[] throws HarnessError = all_sessions({ status: "working" }, " while listing working sessions")
+/// The sessions whose metadata says that this one started them.
+fn session_children(parent_session_id: String): SessionLink[] throws HarnessError {
+  const found = all_sessions({ order: "created_asc", metadata: { parent_session_id } }, " while loading children of ${parent_session_id}")
+  return found.map(s => {
+    const about: Json = metadata_of(s)
+    about.text_at("parent_session_id").map(p => SessionLink { session_id: s.session_id, parent_session_id: p, parent_turn_id: about.text_at("parent_turn_id"), status: s.status, read_only: about.bool_at("read_only") == Some(true) })
+  }).compact().sorted_by(l => l.session_id)
+}
+
+// ── making and changing sessions
+
+fn new_session_fields(harness: String, title: String?, metadata: Json?, kind: String?): Json {
+  const named_: Json = { harness }
+  return named_.also("title", title).also("metadata", metadata).also("kind", kind)
+}
+type EnsuredAnswer = { meta: SessionSummary, created: Bool, .. }
+/// Makes the session when it is not there. Its metadata is only used then. What can't be read is a failure: it must not pass for a session that was there.
+fn ensure_session(session_id: String, harness: String, title: String?, metadata: Json?, kind: String?): Ensured throws HarnessError {
+  const v = ask_sessions("session::ensure", new_session_fields(harness, title, metadata, kind).and("session_id", session_id))
+  const a = v.read<EnsuredAnswer>() ?> { Some(a) => a, None => throw Dependency { why: "session::ensure returned a malformed response for ${session_id}: ${v.misread<EnsuredAnswer>().or("it does not fit")}" } }
+  if a.meta.session_id != session_id { throw Dependency { why: "session::ensure returned session_id `${a.meta.session_id}` for requested `${session_id}`" } }
+  return { created: a.created, metadata: metadata_of(a.meta), harness: session_harness(a.meta.harness, a.meta.metadata), stored_harness: a.meta.harness }
+}
+fn create_session(harness: String, title: String?, metadata: Json?, kind: String?): String throws HarnessError =
+  ask_sessions("session::create", new_session_fields(harness, title, metadata, kind)).text_at("session_id") ?> { Some(id) => id, None => throw Dependency { why: "session::create: no session_id" } }
+/// Replaces all of it: who calls has put its own into what was there.
+fn set_metadata(session_id: String, metadata: Map<String, Json>) throws HarnessError { ask_sessions("session::set-meta", { session_id, metadata }) }
+
+/// A change of a session: `set` replaces these keys of its metadata whole, `unset` takes keys away, every other key stays. Without
+/// `quiet` it counts as activity, and lists that go by it change their order.
+type MetaPatch = { title: String?, description: String?, set: Map<String, Json>, unset: String[], quiet: Bool }
+fn no_change(): MetaPatch = { set: map(), unset: [], quiet: false }
+fn setting_meta(key: String, v: Json): MetaPatch {
+  let all: Map<String, Json> = map()
+  all.set(key, v)
+  return { ..no_change(), set: all }
+}
+fn unsetting_meta(key: String): MetaPatch = { ..no_change(), unset: [key] }
+fn patch_input(session_id: String, p: MetaPatch): Json {
+  const one: Json = { session_id }
+  const changes: Json = p.set
+  return one.also("title", p.title).also("description", p.description).also("set", if p.set.is_empty() { None } else { Some(changes) }).also("unset", some_of(p.unset)).also("touch", if p.quiet { Some(false) } else { None })
+}
+/// The session after the change. A session-manager without `session::patch-meta` is read, changed here and written.
+fn patch_meta(session_id: String, p: MetaPatch): Json throws HarnessError {
+  const done = call("session::patch-meta", patch_input(session_id, p)) with { timeout: int(config.session_timeout_ms) } ?> {
+    Ok(v) => Some(v)
+    Err(e) if e.code == "function_not_found" => None
+    Err(e) => throw Dependency { why: "session::patch-meta: ${in_words(e.code, e.message)}" }
+  }
+  const answer = done ?> {
+    Some(v) => v
+    None => {
+      const held = session_metadata(session_id)
+      const was = held ?> { Some(m) => m, None => throw Dependency { why: "session ${session_id} does not exist" } }
+      const next: Json = was.filter((k, v) => !p.unset.contains(k)).merge(p.set)
+      const one: Json = { session_id, metadata: next }
+      ask_sessions("session::set-meta", one.also("title", p.title).also("description", p.description))
+    }
+  }
+  return answer.get("meta").or(answer)
+}
+/// `idle`, `working`, `done` or `error`.
+fn set_session_status(session_id: String, status: String, reason: String?) throws HarnessError {
+  const one: Json = { session_id, status }
+  ask_sessions("session::set-status", one.also("reason", reason))
+}
+fn set_session_harness(session_id: String, harness: String, unset: String[]) throws HarnessError { ask_sessions("session::set-harness", { session_id, harness, unset }) }
+
+// ── messages
+
+/// Gives the id of the entry. With an `entry_id` the same message twice is one entry.
+fn append_message(session_id: String, message: Message, entry_id: String?, parent_id: String?, origin: Json?): String throws HarnessError {
+  const one: Json = { session_id, message }
+  const v = ask_sessions("session::append", one.also("entry_id", entry_id).also("parent_id", parent_id).also("origin", origin))
+  return v.text_at("entry_id") ?> { Some(id) => id, None => throw Dependency { why: "session::append: no entry_id" } }
+}
+/// A record about the conversation. It goes in the field `custom`: a message with the role `custom` would be an entry of another kind, and never be found as a record.
+fn append_custom(session_id: String, custom_type: String, data: Json, entry_id: String, origin: Json?) throws HarnessError {
+  const one: Json = { session_id, entry_id, custom: { custom_type, data } }
+  ask_sessions("session::append", one.also("origin", origin))
+}
+/// A write over a reply. `stop_reason` and `timestamp` come with the last one only, `streaming` with every other, and `provider` when the place was kept before anybody knew it.
+type ReplyWrite = { content: ContentBlock[], usage: Usage?, stop_reason: StopReason?, streaming: Bool, timestamp: Int?, origin: Json?, provider: String? }
+/// Gives the entry's new revision. There are dozens in a turn, so the traces keep them apart.
+fn update_message(session_id: String, entry_id: String, w: ReplyWrite): Int throws HarnessError {
+  const one: Json = { session_id, entry_id, content: w.content }
+  const input = one.also("timestamp", w.timestamp).also("stop_reason", w.stop_reason).also("streaming", flag(w.streaming)).also("usage", w.usage).also("origin", w.origin).also("provider", w.provider.filter(p => p != ""))
+  const v = call("session::update-message", input) with { timeout: int(config.session_timeout_ms), baggage: { "iii.tag.hidden": "session updates" } } ?> {
+    Ok(v) => v
+    Err(e) => throw Dependency { why: "session::update-message: ${in_words(e.code, e.message)}" }
+  }
+  return v.int_at("revision").or(0)
+}
+/// An entry of any kind, without the bytes of pictures.
+fn stored_entry(session_id: String, entry_id: String): Json? throws HarnessError = there(ask_sessions("session::get-message", { session_id, entry_id, include_image_data: false }).get("entry"))
+/// A message with its pictures.
+fn stored_message(session_id: String, entry_id: String): Message? throws HarnessError = ask_sessions("session::get-message", { session_id, entry_id }).within("entry.message").then(m => message_in(m))
+/// Each write moves it. 0 when the entry is gone.
+fn entry_revision(session_id: String, entry_id: String): Int throws HarnessError = ask_sessions("session::get-message", { session_id, entry_id }).int_at("entry.revision").or(0)
+
+fn entry_in(j: Json): LoadedEntry? {
+  const e = j.read<LoadedEntry>()?
+  const m = there(j.get("message"))
+  return if m != None && m.then(x => message_in(x)) == None { None } else { Some(e) }
+}
+enum Strictness {
+  /// An entry that can't be read is left out, with a word in the log.
+  Lenient
+  /// It fails the whole read: for evidence.
+  Strict
+}
+/// Every page of the active path. `first` is only asked of the first page.
+fn read_path(session_id: String, asked_: Json, first: Json, how: Strictness, what: String): LoadedEntry[] throws HarnessError {
+  let all: LoadedEntry[] = []
+  let seen: Set<String> = set()
+  let cursor: String? = None
+  while true {
+    const page: Json = { session_id, limit: SESSION_PAGE }
+    const v = ask_sessions("session::messages", asked_.over(page).over(if cursor == None { first } else { {} }).also("cursor", cursor))
+    if how == Strict && !v.get("messages").map(m => is_list(m)).or(false) { throw Dependency { why: "session::messages returned no messages array for ${session_id}" } }
+    for item in v.get("messages").or([]).items() {
+      entry_in(item) ?> {
+        Some(e) => { all.push(e) }
+        None if how == Strict => throw Dependency { why: "session::messages returned malformed evidence for ${session_id}: ${item.misread<LoadedEntry>().or("its message lacks what its role needs")}" }
+        None => log.warn("skipping unparseable session entry", { session_id, error: item.misread<LoadedEntry>().or("its message lacks what its role needs") })
+      }
+    }
+    const next = v.text_at("next_cursor").filter(c => c != "") ?> { Some(c) => c, None => { return all } }
+    if seen.has(next) { throw Dependency { why: "session::messages repeated cursor while loading ${what}${session_id}" } }
+    seen.add(next)
+    cursor = Some(next)
+  }
+}
+/// The whole active path, the oldest first. `with_custom`: also the records, such as those of compactions.
+fn session_messages(session_id: String, with_custom: Bool): LoadedEntry[] throws HarnessError = read_path(session_id, { include_custom: with_custom }, {}, Lenient, "")
+/// For a hand-off: with the records that it keeps, and without the bytes of pictures.
+fn messages_without_images(session_id: String): LoadedEntry[] throws HarnessError = read_path(session_id, { include_custom: true, include_image_data: false, custom_types: KEPT_CUSTOM_TYPES }, {}, Lenient, "")
+/// The records that a hand-off keeps.
+const KEPT_CUSTOM_TYPES = ["notice", "error", "harness_switch"]
+fn messages_strict(session_id: String): LoadedEntry[] throws HarnessError = messages_from(session_id, None, false)
+const SUPERSEDED_GENERATION = "superseded_generation"
+/// All of the path, or what is after an entry. When that is no longer on it, it fails with `session/invalid_cursor`. `only_usage`: without the contents, and with the generations that were written over, which were paid for.
+fn messages_from(session_id: String, after: String?, only_usage: Bool): LoadedEntry[] throws HarnessError {
+  const all: Json = { include_custom: only_usage }
+  const lean: Json = { content: "usage", custom_types: [SUPERSEDED_GENERATION] }
+  return read_path(session_id, if only_usage { lean.over(all) } else { all }.also("after_entry_id", after), {}, Strict, "")
+}
+/// What came after an entry. None when that one is no longer on the path: read all of it then.
+fn messages_after(session_id: String, after_entry_id: String, with_custom: Bool): LoadedEntry[]? throws HarnessError =
+  read_path(session_id, { include_custom: with_custom }, { after_entry_id }, Lenient, "entries after ${after_entry_id} in ") ?> {
+    Ok(all) => Some(all)
+    Err(e) if e.message.contains("session/invalid_cursor") => None
+    Err(e) => throw e
+  }
+/// Whether the path that ends at `from_entry_id` has a result of this function that is no error.
+fn path_has_result(session_id: String, function_id: String, from_entry_id: String?): Bool throws HarnessError {
+  const all: Json = { roles: ["function_result"], content: "usage" }
+  const found = read_path(session_id, all.also("from_entry_id", from_entry_id), {}, Lenient, "")
+  return found.any(e => e.message.map(m => m.role == Role::FunctionResult && m.function_id == Some(function_id) && m.is_error != Some(true)).or(false))
+}
+
+test "a sub-agent is called what it was renamed to" {
+  const about: Json = { subagent_display: { name: "Ada" } }
+  const renamed: Json = { subagent_display: { name: "Ada" }, title_manual: true }
+  const s = SessionSummary { session_id: "s", title: Some(" T "), metadata: Some(fields_of(about)) }
+  expect subagent_name(s) == Some("Ada")
+  expect subagent_name({ ..s, metadata: Some(fields_of(renamed)) }) == Some("T")
+  expect session_harness(None, None) == "iii" && session_harness(Some(""), None) == "iii"
+}
+test "a patch sends only what it changes" {
+  expect patch_input("s", { ..setting_meta("a", 1), quiet: true }) == { session_id: "s", set: { a: 1 }, touch: false }
+  expect patch_input("s", unsetting_meta("a")) == { session_id: "s", unset: ["a"] }
+}

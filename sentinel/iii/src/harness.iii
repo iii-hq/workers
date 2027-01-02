@@ -2,7 +2,7 @@
 // away costs the conversation and never the data. Only `harness::send` changes what is recorded: one that never began has failed.
 
 fn ask_mesh(function_id: String, args: Json): Json throws Refusal =
-  call(function_id, args) with { timeout: CALL_TIMEOUT, trace: own_trace() } ?> { Ok(v) => v, Err(e) => throw no_answer(function_id, e.code, e.message) }
+  call(function_id, args) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer(function_id, e.code, e.message) }
 /// None when nobody has the function, or it fails.
 fn ask_if_there(function_id: String, args: Json): Json? = is_there(function_id) ?> {
   Ok(yes) => if yes { ask_mesh(function_id, args) ?> { Ok(v) => Some(v), Err(_) => None } } else { None }

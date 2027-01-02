@@ -1243,6 +1243,14 @@
           "evidence": "in code"
         },
         {
+          "kind": "read",
+          "name": "judge-openai:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
           "name": "judge-openai:Iii_config",
           "place": {

@@ -1,0 +1,43 @@
+// Ported from the tests of the other harness: what an answer says, and what the limits look at.
+
+fn a_question(several: Bool): AskQuestion = { header: "Where", question: "Where to? It is only a demo.", multi_select: Some(several), options: [{ label: "a" }, { label: "b" }] }
+fn a_card(q: AskQuestion): AskEntry = {
+  session_id: "s", question_id: "q", turn_id: "t", questions: [q], about: stored_about(None), asked_at: 1, on_expiry: "block", state: Open,
+}
+test "an answer reads as the chat card writes it" {
+  expect answer_lines(a_card(a_question(false)), [{ header: "Where", choice: Some("b") }]) == "Where: b"
+  expect answer_lines(a_card(a_question(true)), [{ header: "Where", choices: Some(["b", "a"]), other: Some(" c ") }]) == "Where: a, b, c"
+  expect answer_lines(a_card(a_question(false)), [{ header: "Where", skipped: Some(true) }]) == "Where: (skipped)"
+  expect answer_lines(a_card(a_question(false)), [{ header: "Where", choice: Some("z") }]) throws InvalidRequest
+  expect answer_lines(a_card(a_question(false)), [{ header: "Else", choice: Some("a") }]) throws InvalidRequest
+  expect answer_lines(a_card({ ..a_question(false), free_text: Some(false) }), [{ header: "Where", other: Some("z") }]) throws InvalidRequest
+}
+test "a dismissal names the question without its context" {
+  expect dismiss_text([a_question(false)]).contains("- Where: \"Where to?\"\n")
+}
+test "only low stakes may be left to the agent" {
+  const by = AnswerBy { channel: Chat }
+  expect reserved(a_card(a_question(false)), None, true, by).outcome == Some(EndDismissed)
+  expect reserved({ ..a_card(a_question(false)), about: { class: Some(Security) } }, None, true, by) throws InvalidRequest
+  expect reserved({ ..a_card(a_question(false)), state: Answered }, None, true, by) throws InvalidRequest
+}
+test "what is stored of a card says what always stands there and leaves out the rest" {
+  const stored = ask_json(a_card(stored_question({ ..a_question(false), multi_select: None, free_text: Some(true) })))
+  expect stored.text_at("about.class") == Some("scope")
+  expect stored.get("relay") == None
+  expect stored.items_at("questions")[0].bool_at("multi_select") == Some(false)
+  expect stored.items_at("questions")[0].get("free_text") == None
+}
+test "no agent writes what the engine keeps" {
+  expect own_records("state::set", { scope: "harness_turn", key: "s" }) != None
+  expect own_records("laptop::state::delete", { scope: "approval_pending" }) != None
+  expect own_records("state::get", { scope: "harness_turn" }) == None
+  expect own_records("state::set", { scope: "mine" }) == None
+}
+test "a result that lands where the limits read hides it" {
+  expect hides("shell::exec", "/command")
+  expect hides("state::set", "")
+  expect hides("old::shell::exec", "/args/0")
+  expect !hides("shell::exec", "/cwd")
+  expect !hides("home::look", "/value")
+}

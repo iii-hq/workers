@@ -1,0 +1,173 @@
+// What the harness asks of the engine, and the calls that it makes for an agent.
+
+/// What a call that an engine restart cut off ends with, in the conversation too.
+const ENGINE_RESTART_INTERRUPTED = "execution interrupted by engine restart; the call ran at most once and its result is unknown"
+/// A failure with one of these may have run.
+const OUTCOME_UNKNOWN_CODES = ["invocation_stopped", "invocation_error", "timeout", "engine_restart", "engine_lost", "not_connected"]
+fn invocation_outcome_unknown(code: String): Bool = OUTCOME_UNKNOWN_CODES.contains(code.lower())
+/// Names the session that a call is made for, in the metadata of the call: agents can't set that, and who is called sees it.
+const SESSION_STAMP = "__harness_session"
+const APPROVAL_GATE_ID = "approval::gate"
+const PROBE_WITHIN = 3000
+
+type FunctionDescriptor = { function_id: String, namespace: String, description: String?, parameters: Json? }
+/// `outcome_unknown`: it may have run, or still be running.
+type DispatchError = { code: String?, message: String, outcome_unknown: Bool }
+enum Dispatched_ { Answer { value: Json }, Broken { error: DispatchError } }
+
+// ── where a function runs
+
+/// The namespace that this harness is in.
+fn own_namespace(): String = env("III_NAMESPACE").filter(n => n.trim() != "").or("default")
+/// The compose file that every `compose::*` call of this harness is about, when Compose started it.
+fn compose_file(): String? = filled(env("III_COMPOSE_FILE"))
+/// `named`, else where such a function is: the engine's own in `default`, Compose's with the daemon, and all others here. The one rule for policies, hooks and calls.
+fn resolve_namespace(id: String, named: String? = None): String {
+  if named != None { return named.or("") }
+  if id.starts_with("configuration::") || id.starts_with("engine::") || id.starts_with("sandbox::") { return "default" }
+  return if id.starts_with("compose::") { compose_namespace().or(own_namespace()) } else { own_namespace() }
+}
+/// A call of Compose is always about this harness's own stack, and so is a question about its functions.
+fn compose_bound(id: String, payload: Json): Json {
+  if id == "engine::functions::info" {
+    const one = payload.get("function_id")
+    const many = payload.get("function_ids")
+    const names = if many == None { [one.or(null)] } else if one == None { many.or([]).items() } else { [] }
+    const only = !names.is_empty() && names.all(n => n.string().map(s => s.starts_with("compose::")).or(false))
+    return if only && payload.get("namespace") == None { payload.also("namespace", compose_namespace()) } else { payload }
+  }
+  if !id.starts_with("compose::") { return payload }
+  const given_: Json = if payload == null { {} } else { payload }
+  return if is_object(given_) { given_.also("file", compose_file()).also("namespace", compose_namespace()) } else { given_ }
+}
+
+// ── one call
+
+/// The calls that are on their way: each has a bell, which rings when it is answered and when the engine's workers change.
+resource OnTheWay = memory<Dispatched_?>() aside
+/// For who observes `engine::on-workers-changed`.
+fn note_engine_change() { for bell in OnTheWay.keys() { ring(bell) } }
+
+/// A call for an agent, within its effect sets. When the engine starts again in the meantime, its answer can't come any more: the call
+/// then ends at once, and not when its time is up.
+fn dispatch_within(limits: Json?, session_id: String?, id: String, namespace: String?, payload: Json): Dispatched_ {
+  const to = resolve_namespace(id, namespace)
+  const target = within_effects(limits, to, id, compose_bound(id, payload))
+  const held = effect_lists(limits) != Some([])
+  // Limits that can't be read must not pass for none.
+  if effect_lists(limits) == None { return Broken { error: { message: "${id}: ${NO_EFFECT_SETS}", outcome_unknown: false } } }
+  const epoch = engine_epoch()
+  using bell = hung_up("call ${short_uuid()}") then forget_call(bell)
+  OnTheWay.set(bell, None)
+  make_call(bell, target, if held { "default" } else { to }, id, session_id) with { wait: false }
+  const until = uptime() + int(config.dispatch_timeout_ms) + PROBE_WITHIN
+  while true {
+    nap(bell, until)
+    OnTheWay.get(bell).or(None) ?> { Some(answer) => { return answer }, None => {} }
+    const now_ = if epoch == None { None } else { engine_epoch() }
+    OnTheWay.get(bell).or(None) ?> { Some(answer) => { return answer }, None => {} }
+    if now_ != None && now_ != epoch { return Broken { error: { code: Some("engine_restart"), message: "${id}: ${ENGINE_RESTART_INTERRUPTED}", outcome_unknown: true } } }
+    if uptime() >= until { return Broken { error: { message: "${id}: invocation timed out", outcome_unknown: true } } }
+  }
+}
+fn dispatch(session_id: String?, id: String, namespace: String?, payload: Json): Dispatched_ = dispatch_within(None, session_id, id, namespace, payload)
+fn forget_call(bell: String) {
+  OnTheWay.delete(bell)
+  put_away(bell)
+}
+fn make_call(bell: String, target: Aimed, namespace: String, id: String, session_id: String?) {
+  const none: Json = {}
+  const answer = call(target.id, target.payload) with { timeout: int(config.dispatch_timeout_ms), namespace, metadata: none.also(SESSION_STAMP, session_id) } ?> {
+    Ok(v) => Answer { value: v }
+    Err(e) => Broken { error: dispatch_error(id, e.code, e.message) }
+  }
+  if OnTheWay.get(bell) == None { return }
+  OnTheWay.set(bell, Some(answer))
+  ring(bell)
+}
+fn dispatch_error(id: String, code: String, message: String): DispatchError {
+  const raw = in_words(code, message)
+  const local = code == "TIMEOUT" || code == "engine_lost" || code == "not_connected"
+  const found = error_within(raw).or({ code: if local { None } else { Some(code) }, message: raw })
+  const hint = if found.code == Some("function_not_found") && found.message.contains("It is registered in namespace(s):") { " Pass `namespace` in agent_call to call it in one of those namespaces." } else { "" }
+  return { code: found.code, message: "${id}: ${found.message}${hint}", outcome_unknown: invocation_outcome_unknown(code) }
+}
+type Said = { code: String?, message: String }
+/// The `{code, message}` that a failure ends with, as JSON, which can be in a text of its own.
+fn error_within(raw: String): Said? {
+  for m in raw.match_all("[{\"]") {
+    const found = json_in(raw.slice(m.start, raw.len())).then(j => error_in(j))
+    if found != None { return found }
+  }
+  return None
+}
+fn error_in(j: Json): Said? throws Never = j ?> {
+  Text(s) => json_in(s).then(inner => error_in(inner))
+  Object(_) => {
+    const message = j.text_at("message")?
+    const code = j.text_at("code")
+    if code != None { Some({ code, message }) } else { json_in(message) ?> { Some(inner) => error_in(inner), None => Some({ message }) } }
+  }
+  _ => None
+}
+/// When the engine started: the first of its own workers came then. Another one says that no call from before is answered any more.
+fn engine_epoch(): Int? = call("engine::workers::list", {}) with { timeout: PROBE_WITHIN } ?> {
+  Ok(v) => v.items_at("workers").filter(w => w.text_at("runtime") == Some("engine")).map(w => w.int_at("connected_at_ms")).compact().sorted().first()
+  Err(_) => None
+}
+
+// ── what there is to call
+
+fn function_rows(internal_too: Bool): Json? = call("engine::functions::list", if internal_too { { include_internal: true } } else { {} }) with { timeout: int(config.dispatch_timeout_ms) } ?> {
+  Ok(v) => Some(v)
+  Err(e) => {
+    log.warn("engine::functions::list failed", { error: in_words(e.code, e.message), internal_too })
+    None
+  }
+}
+fn rows_in(v: Json): Json[] = v ?> {
+  List(all) => all
+  Object(o) => o.get("functions").or(o.get("items").or(null)) ?> { List(all) => all, _ => o.values() }
+  _ => []
+}
+fn row_id(v: Json): String? = v.get("function_id").or(v.get("id").or(v.get("name").or(null))).string()
+fn descriptor_of(v: Json): FunctionDescriptor? = row_id(v).map(function_id => {
+  const shape = v.get("parameters").or(v.get("request_format").or(v.get("request_schema").or(null)))
+  FunctionDescriptor { function_id, namespace: v.text_at("namespace").or("default"), description: v.text_at("description"), parameters: there(Some(shape)) }
+})
+/// Every function that is not private. Empty when nobody answers.
+fn functions_list(): FunctionDescriptor[] = function_rows(false).map(v => rows_in(v)).or([]).filter(r => r.get("private") != Some(true)).map(r => descriptor_of(r)).compact()
+/// Every id, internal ones too. None when nobody answers: then what was known stays.
+fn all_function_ids(): Set<String>? = function_rows(true).map(v => rows_in(v).map(r => row_id(r)).compact().set())
+/// Whether the gate for approvals can have a call in another namespace approved; asked anew each time. An old copy among them says no.
+fn approval_gate_calls_namespaces(): Bool {
+  const gates = function_rows(false).map(v => rows_in(v)).or([]).filter(r => row_id(r) == Some(APPROVAL_GATE_ID))
+  return !gates.is_empty() && gates.all(g => g.bool_at("metadata.call_namespace") == Some(true))
+}
+resource RouterReadFails = memory<Bool>() aside
+/// The adapter that the engine's sandbox router has now.
+fn sandbox_router_adapter(): String? = call("sandbox::adapter::info", {}) with { timeout: PROBE_WITHIN, namespace: "default" } ?> {
+  Ok(v) => {
+    RouterReadFails.delete("")
+    v.text_at("adapter")
+  }
+  Err(e) => {
+    if RouterReadFails.get("") == None { log.warn("sandbox::adapter::info failed: until a read succeeds, a deny on a sandbox::* id does not cover a custom adapter's own ids", { error: in_words(e.code, e.message) }) }
+    RouterReadFails.set("", true)
+    None
+  }
+}
+fn function_details(asked_: Json, within_: Int): Json? = call("engine::functions::info", asked_) with { timeout: within_ } ?> { Ok(v) => there(Some(v)), Err(_) => None }
+fn functions_info(namespace: String, function_id: String): FunctionDescriptor? = function_details({ function_id, namespace }, int(config.dispatch_timeout_ms)).then(v => descriptor_of(v))
+/// Several at once. None when the engine can't do that: ask for each then.
+fn functions_info_batch(namespace: String, function_ids: String[]): FunctionDescriptor[]? =
+  function_details({ function_ids, namespace }, int(config.dispatch_timeout_ms)).then(v => v.get("functions")).filter(f => is_list(f)).map(f => f.items().map(r => descriptor_of(r)).compact())
+/// Whether the engine says that there is no such function. Anything else, also no answer, is no.
+fn function_not_found(namespace: String, function_id: String): Bool =
+  function_details({ function_ids: [function_id], namespace }, PROBE_WITHIN).map(v => v.items_at("functions").any(r => r.text_at("function_id") == Some(function_id) && r.text_at("error") == Some("not_found"))).or(false)
+
+test "what a call failed with is found in its text" {
+  expect dispatch_error("a::b", "x", "handler: {\"code\":\"E1\",\"message\":\"no\"}") == DispatchError { code: Some("E1"), message: "a::b: no", outcome_unknown: false }
+  expect dispatch_error("a::b", "TIMEOUT", "") == DispatchError { message: "a::b: invocation timed out", outcome_unknown: true }
+  expect dispatch_error("a::b", "function_not_found", "gone").code == Some("function_not_found")
+}

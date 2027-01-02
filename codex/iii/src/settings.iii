@@ -1,0 +1,34 @@
+const AGENT = "codex"
+const ASKS = "codex::run "
+const NO_TEXT = ""
+const KEEPS_EMPTY_TEXT = true
+const KEEPS_FIRST_ERRORS = true
+
+/// Defaults for Codex chats.
+config "Codex" metadata { ui_form: "codex" } {
+  /// Per-turn defaults applied when a `codex::run` payload omits a field.
+  defaults: Defaults = { model: "", sandbox_mode: "workspace-write", approval_policy: "never", reasoning_effort: "", cwd: "", skip_git_repo_check: true },
+  /// Path to the Codex CLI binary. Empty = resolve `codex` on PATH.
+  codex_executable: String = "",
+  /// Override the API base URL (passed to the SDK as baseUrl). Empty = default.
+  base_url: String = "",
+  /// Prepend the iii runtime context to the turn so the agent discovers and calls engine functions through the `iii` CLI.
+  iii_context: Bool = true,
+}
+type Defaults = {
+  /// Model id used when a run omits one. Empty = the Codex CLI's own default.
+  model: String?,
+  /// Codex sandbox mode: read-only | workspace-write | danger-full-access; workspace-write by default.
+  sandbox_mode: String?,
+  /// Codex approval policy: never | on-request | on-failure | untrusted. Headless callers leave it at never, the default.
+  approval_policy: String?,
+  /// Model reasoning effort: minimal | low | medium | high | xhigh. Empty = the Codex default.
+  reasoning_effort: String?,
+  /// Default working directory a turn runs in when a run omits `cwd`. Empty = the worker's process directory.
+  cwd: String?,
+  /// Allow running outside a git repository (skip the repo check); on by default.
+  skip_git_repo_check: Bool?,
+  ..
+}
+
+fn stop() { stop_all() }

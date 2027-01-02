@@ -1,0 +1,213 @@
+/// The iii runtime context: the same rules as in the prompts of the harness, for the `iii` CLI that the agent reaches through its shell.
+const CONTEXT = embed("context.md").trim_end()
+
+type Message = {
+  role: String,
+  /// Either a plain string or an array of content blocks.
+  content: Json,
+  ..
+}
+/// The arguments of `run` and `start`.
+type RunRequest = {
+  session_id: String?,
+  prompt: String?,
+  messages: Message[]?,
+  model: String?,
+  cwd: String?,
+  always_approve: Bool?,
+  iii_context: Bool?,
+  timeout_ms: U64?,
+  ..
+}
+type RunAnswer = {
+  session_id: String,
+  grok_thread_id: String??,
+  result: String?,
+  stop_reason: String?,
+  is_error: Bool?,
+  num_turns: Int?,
+  busy: Bool?,
+  reason: String?,
+}
+
+enum Status { Working "working", Done "done", Broke "error" }
+/// What `state` keeps: with the same session, the Grok thread goes on.
+type SessionRecord = { session_id: String, grok_thread_id: String??, cwd: String, model: String, status: Status, turns: Int, updated_at_ms: Int, .. }
+
+fn load_session(session: String): SessionRecord? throws StateTrouble {
+  const v = load_record(session)? ?> { Some(v) => v, None => { return None } }
+  return v.read<SessionRecord>() ?> {
+    Some(r) => Some(r)
+    None => throw NoState { why: "corrupt session record for ${session}: ${v.misread<SessionRecord>().or("")}" }
+  }
+}
+/// A turn does not fail because its record can not be kept.
+fn keep(r: SessionRecord) { save_record(r.session_id, r) ?> { Ok(_) => {}, Err(e) => log.warn("the session can not be kept", { session_id: r.session_id, error: "${e.message}" }) } }
+
+/// Run a Grok coding-agent turn and wait for its result. Accepts `prompt` or a `messages` array; delivers raw Grok events on grok::on-raw-event and AgentEvent frames on grok::on-agent-event; returns {session_id, result, stop_reason}.
+export fn run(
+  /// iii session id; reuse to resume the same Grok thread.
+  session_id: String?,
+  /// The user prompt for this turn.
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt.
+  messages: Message[]?,
+  /// Model id; empty = Grok default (e.g. grok-build-0.1).
+  model: String?,
+  /// Working directory the turn runs in (--cwd).
+  cwd: String?,
+  /// Auto-approve tool/command execution for this headless turn (--always-approve).
+  always_approve: Bool?,
+  /// Inject the iii runtime discovery prompt as the leading instructions (default true via config).
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded.
+  timeout_ms: U64?,
+  ..
+): RunAnswer = turn_in(session_id.or_else(() => uuid()), RunRequest { session_id, prompt, messages, model, cwd, always_approve, iii_context, timeout_ms })
+
+fn turn_in(session: String, r: RunRequest): RunAnswer {
+  const run = reserve(session) ?> { Some(run) => run, None => { return { session_id: session, busy: true, reason: BUSY } } }
+  using place = run then release(session, place)
+  const prompt = prompt_of(r.prompt, r.messages) ?> { Ok(p) => p, Err(e) => { return { session_id: session, is_error: true, result: "${e.message}" } } }
+  // Without it the next turn would begin a new thread over the old record, so the turn fails and what is stored stays.
+  const prior = load_session(session) ?> { Ok(p) => p, Err(e) => { return { session_id: session, is_error: true, stop_reason: "error", result: "could not load prior session state: ${e.message}" } } }
+  return grok_turn(session, run, prompt, prior, r)
+}
+
+fn grok_turn(session: String, run: String, prompt: String, prior: SessionRecord?, r: RunRequest): RunAnswer {
+  const c = config
+  const o = options_of(r, c, prior)
+  let record = SessionRecord { ..prior.or(SessionRecord { session_id: session, grok_thread_id: Some(None), cwd: o.cwd, model: o.model, status: Working, turns: 0, updated_at_ms: now() }), cwd: o.cwd, model: o.model }
+  using over = run then forget_program(over)
+  let reader = run_program(run, if c.grok_executable == "" { "grok" } else { c.grok_executable }, args_of(prompt, o, record.grok_thread_id.then(t => t)), "", "") ?> {
+    Ok(p) => p
+    Err(e) => { return { session_id: session, is_error: true, stop_reason: "error", result: "failed to spawn grok: ${e.message}" } }
+  }
+  record.status = Working
+  record.updated_at_ms = now()
+  keep(record)
+  const t = follow(mut reader, mut record)
+
+  record.status = if t.is_error { Broke } else { Done }
+  record.turns += 1
+  record.updated_at_ms = now()
+  keep(record)
+  // Before the last frames: who hears them may begin the next turn.
+  release(session, run)
+  tell_agent(session, { type: "turn_end", message: assistant_message([{ type: "text", text: t.result }], record.model, t.stop_reason), function_results: [] })
+  tell_agent(session, { type: "agent_end", messages: [] })
+  return { session_id: session, grok_thread_id: Some(record.grok_thread_id.then(x => x)), result: t.result, stop_reason: t.stop_reason, is_error: t.is_error, num_turns: record.turns }
+}
+
+/// Tells what Grok writes until its end, and how the turn went.
+fn follow(mut reader: Reader, mut record: SessionRecord): Turned {
+  let t = new_turn(record.model)
+  let unreadable = false
+  while !unreadable {
+    const line = next_line_unless_stopped(mut reader) ?> {
+      Line(s) => s
+      NoText => {
+        unreadable = true
+        continue
+      }
+      Over => break
+    }
+    if line.trim() == "" { continue }
+    const raw = json_in(line) ?> {
+      Some(v) => v
+      None => {
+        log.debug("a line of grok is no JSON, so it is left out", { session_id: record.session_id })
+        continue
+      }
+    }
+    tell_raw(record.session_id, raw)
+    const known = t.thread_id != None
+    const frames = step(mut t, raw)
+    if !known && t.thread_id != None {
+      // From now on the thread can go on, also when this turn breaks off.
+      record.grok_thread_id = Some(t.thread_id)
+      keep(record)
+    }
+    for f in frames { tell_agent(record.session_id, f) }
+  }
+  const stopped = is_stopped(reader.run)
+  const end = ending_of(mut reader)
+  if stopped { return Turned { ..t, result: "", stop_reason: "aborted", is_error: false } }
+  if unreadable { return Turned { ..t, result: "stdout read error: stream did not contain valid UTF-8", stop_reason: "error", is_error: true } }
+  return judged(t, end, error_text(reader))
+}
+/// A program that ends badly without a word about it did not do its work.
+fn judged(t: Turned, end: Ending, errors: String): Turned {
+  // Grok can say itself that it was broken off.
+  if !t.is_error && (went_well(end) || t.stop_reason == "aborted") { return t }
+  const why = if t.result != "" { t.result } else if t.is_error { first_chars(errors, 2000) } else { "grok exited with ${ending_text(end)}" }
+  return Turned { ..t, result: why, is_error: true, stop_reason: "error" }
+}
+
+/// Start a Grok turn and return immediately; observe grok::on-agent-event (or grok::on-raw-event) with args { session_id } for progress and turn_end, or poll grok::status.
+export fn start_turn as "start"(
+  /// iii session id; reuse to resume the same Grok thread.
+  session_id: String?,
+  /// The user prompt for this turn.
+  prompt: String?,
+  /// Alternative to prompt: role/content messages; the last user entry becomes the prompt.
+  messages: Message[]?,
+  /// Model id; empty = Grok default (e.g. grok-build-0.1).
+  model: String?,
+  /// Working directory the turn runs in (--cwd).
+  cwd: String?,
+  /// Auto-approve tool/command execution for this headless turn (--always-approve).
+  always_approve: Bool?,
+  /// Inject the iii runtime discovery prompt as the leading instructions (default true via config).
+  iii_context: Bool?,
+  /// Reserved for callers; not forwarded.
+  timeout_ms: U64?,
+  ..
+): { session_id: String, started: Bool } {
+  const session = session_id.or_else(() => uuid())
+  behind(session, RunRequest { session_id, prompt, messages, model, cwd, always_approve, iii_context, timeout_ms }) with { wait: false }
+  return { session_id: session, started: true }
+}
+fn behind(session: String, request: RunRequest) { if turn_in(session, request).is_error == Some(true) { mark_error(session) } }
+
+/// Interrupt a live Grok run for a session.
+export fn stop_session as "stop"(
+  /// iii session id returned by grok::run / grok::start.
+  session_id: String,
+  ..
+): { session_id: String, stopped: Bool, reason: String?? } {
+  const stopped = stop_run(session_id)
+  return { session_id, stopped, reason: Some(if stopped { None } else { Some("no live run") }) }
+}
+
+/// Check the status of one Grok session.
+export fn status(
+  /// iii session id returned by grok::run / grok::start.
+  session_id: String,
+  ..
+): { session_id: String, live: Bool, record: SessionRecord?? } {
+  const record = load_session(session_id) ?> { Ok(r) => r, Err(_) => None }
+  return { session_id, live: is_live(session_id), record: Some(record) }
+}
+
+/// List every Grok session this worker has run.
+export fn list_sessions as "sessions::list"(): { sessions: SessionRecord[] } {
+  const all = list_records() ?> { Ok(all) => all, Err(_) => [] }
+  return { sessions: all.map(v => v.read<SessionRecord>()).compact() }
+}
+
+test "what Grok writes becomes the turn and its record" {
+  Live.set("s", "r")
+  const lines = "no json\n\n{\"type\":\"text\",\"data\":\"done\"}\n{\"type\":\"end\",\"sessionId\":\"th-1\"}\n"
+  test_piece(0, Some("stdout"), lines)
+  test_piece(1, None, "")
+  let reader = test_reader()
+  let record = SessionRecord { session_id: "s", grok_thread_id: Some(None), cwd: "", model: "m", status: Working, turns: 0, updated_at_ms: 0 }
+  // It ends with 3, which is a failure, and what it said stays.
+  const t = follow(mut reader, mut record)
+  expect t.result == "done" && t.is_error && t.stop_reason == "error" && record.grok_thread_id == Some(Some("th-1"))
+  expect judged(new_turn("m"), Ending { exit_code: None, signal: Some(9), lost: false }, "x").result == "grok exited with signal: 9 (SIGKILL)"
+  expect judged(Turned { ..new_turn("m"), is_error: true }, Ending { exit_code: Some(1), signal: None, lost: false }, "no login").result == "no login"
+}
+
+test "without a prompt it says so" { expect turn_in("s", {}).result == Some("grok::run requires `prompt` or a user message in `messages`") }

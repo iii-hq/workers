@@ -1,9 +1,1 @@
-/// What this worker needs of the language before it may hold a token. Without the first, every member could observe
-/// `identity::team::call` and read the tokens of all. Without the second, an agent could invite people through another worker.
-const MISSING = ["functions that nobody can observe", "the baggage of a call"]
-
-fn start() throws Unfit | IdentityError {
-  if !MISSING.is_empty() { throw Failed { why: "the identity worker written in iii does not start yet, as it could not keep a team safe. The language has no: ${MISSING.join(", ")}. Use the one written in Rust." } }
-  read_settings()
-  log.info("identity ready")
-}
+fn start() { log.info("identity ready") }
