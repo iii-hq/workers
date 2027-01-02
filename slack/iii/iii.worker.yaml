@@ -9,6 +9,7 @@ scripts:
   build: iiic build .
   start: ./build/slack
 dependencies:
+  http-client: "latest"
   configuration: "latest"
   state: "latest"
   harness: "latest"

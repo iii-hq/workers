@@ -1,5 +1,7 @@
 // Files: up to Slack, and down from it. The token of a download goes to the one machine that it is for.
 
+import { request, events as pieces, Header } from http-client
+
 /// Upload a file to Slack and optionally share it to a channel.
 export fn files_upload as "files::upload"(
   filename: String,
@@ -28,13 +30,8 @@ export fn files_upload as "files::upload"(
   const place = slack_with(x, "files.getUploadURLExternal", { filename, length: bytes.len() })
   const to = place.text_at("upload_url") ?> { Some(u) => u, None => throw Failed { why: "files.upload: missing upload_url" } }
   const file_id = place.text_at("file_id") ?> { Some(id) => id, None => throw Failed { why: "files.upload: missing file_id" } }
-  const url = url_of(to) ?> { Some(u) => u, None => throw Failed { why: "files.upload post: the address is no URL" } }
-  const mark = "iii-${uuid()}"
-  const name = filename.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
-  const before = "--${mark}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"${name}\"\r\n\r\n".bytes()
-  const r = Request { method: "POST", url, headers: [{ name: "content-type", value: "multipart/form-data; boundary=${mark}" }], body: before.concat(bytes).concat("\r\n--${mark}--\r\n".bytes()) }
-  const a = ask(r, 1.hours()) ?> { Ok(a) => a, Err(e) => throw Failed { why: "files.upload post: ${e.message}" } }
-  if !is_good(a.head) { throw Failed { why: "files.upload: upload returned HTTP ${status(a.head)}" } }
+  const a = request(method: "POST", url: to, form: [{ name: "file", file: Some(filename), data: Some(bytes.base64()) }], timeout_ms: 1.hours()) ?> { Ok(a) => a, Err(e) => throw Failed { why: "files.upload post: ${e.message}" } }
+  if !is_good(a.status) { throw Failed { why: "files.upload: upload returned HTTP ${"${a.status} ${a.reason}".trim()}" } }
   slack_with(x, "files.completeUploadExternal", { files: [{ id: file_id, title }], channel_id, initial_comment, thread_ts })
   return { ok: true, file_id }
 }
@@ -93,12 +90,14 @@ fn file_at(f: Found, key: String, most: Int): Bytes throws Failed {
   let at = first
   let kept = true
   for i in 0..MOST_REDIRECTS + 1 {
-    const until = uptime() + within
-    const r = Request { method: "GET", url: at, headers: if kept { [bearer(f.x.token)] } else { [] }, body: "".bytes() }
-    let a = opened(r, until) ?> { Ok(a) => a, Err(e) => throw no_file(e.message) }
-    if a.head.status < 300 || a.head.status >= 400 { return file_body(mut a, first, at, is_page, until, most) }
-    a.c.close()
-    const location = header(a.head, "location") ?> { Some(l) => l, None => throw no_file("HTTP ${status(a.head)} without a location") }
+    const a = loaded(at, if kept { [bearer(f.x.token)] } else { [] }, within, most)
+    if a.status < 300 || a.status >= 400 {
+      if !is_good(a.status) { throw no_file("HTTP ${a.said}") }
+      if is_sign_in(a.type, is_page, first, at) { throw no_file("Slack answered with its sign-in page instead of the file; the token may have expired or lack the files:read scope") }
+      if a.size > most { throw no_file("file is ${a.size} bytes, above the ${most}-byte limit") }
+      return a.body ?> { Some(b) => b, None => throw no_file("file is above the ${most}-byte limit") }
+    }
+    const location = a.location ?> { Some(l) => l, None => throw no_file("HTTP ${a.said} without a location") }
     at = redirected(at, location) ?> { Some(u) => u, None => throw no_file("redirect location is not a URL") }
     hop(at, home, kept) ?> {
       WithToken => {}
@@ -108,11 +107,32 @@ fn file_at(f: Found, key: String, most: Int): Bytes throws Failed {
   }
   throw no_file("more than ${MOST_REDIRECTS} redirects")
 }
-fn file_body(mut a: Answer, first: Url, last: Url, is_page: Bool, until: Int, most: Int): Bytes throws Failed {
-  const length = header(a.head, "content-length").then(n => n.int()).or(0)
-  const why = if !is_good(a.head) { "HTTP ${status(a.head)}" } else if is_sign_in(header(a.head, "content-type").or(""), is_page, first, last) { "Slack answered with its sign-in page instead of the file; the token may have expired or lack the files:read scope" } else if length > most { "file is ${length} bytes, above the ${most}-byte limit" } else { "" }
-  if why != "" { a.c.close(); throw no_file(why) }
-  return read_all(mut a, until, most) ?> { Ok(b) => b, Err(TooLong { most: m }) => throw no_file("file is above the ${m}-byte limit"), Err(e) => throw no_file(e.message) }
+/// `size`: as its headers say. `body`: None when there is more of it than was asked for.
+type Loaded = { status: Int, said: String, type: String, location: String?, size: Int, body: Bytes? }
+fn value_of(all: Header[], name: String): String? = all.find(h => h.name == name).map(h => h.value)
+/// What one address answers. It is read on only when it is a file of a fitting size.
+fn loaded(at: Url, headers: Header[], within: Int, most: Int): Loaded throws Failed {
+  const until = uptime() + within
+  let a: Loaded? = None
+  let body = "".bytes()
+  for p in pieces(method: "GET", url: text(at), headers: headers, raw: true, quiet_ms: 500) {
+    p ?> {
+      Started { status, reason, headers: all } => {
+        const head = Loaded { status, said: "${status} ${reason}".trim(), type: value_of(all, "content-type").or(""), location: value_of(all, "location"), size: value_of(all, "content-length").then(n => n.int()).or(0) }
+        if !is_good(status) || head.size > most { return head }
+        a = Some(head)
+      }
+      Data { data } => {
+        if body.len() + data.len() > most { return a ?> { Some(h) => h, None => throw no_file("the answer has no head") } }
+        body = body.concat(data)
+      }
+      Over { rest: _ } => break
+      CutOff { why } | Unasked { code: _, why } => throw no_file(why)
+      _ => {}
+    }
+    if uptime() > until { throw no_file("it did not answer in time") }
+  }
+  return a ?> { Some(h) => Loaded { ..h, body: Some(body) }, None => throw no_file("the connection broke") }
 }
 
 /// Download a Slack file's content (base64) by file id, up to a size limit.

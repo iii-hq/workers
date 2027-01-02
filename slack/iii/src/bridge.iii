@@ -4,7 +4,6 @@ fn start() {
   spawn keep_listening()
   spawn follow_settings()
 }
-fn stop() { OpenSocket.get("") ?> { Some(s) => end_socket(s, 1005, ""), None => {} } }
 /// What the settings last said of the bot and the ways in.
 resource SetUp = memory<String>() aside
 /// At the start, and with each change: the settings can name another bot, or another way in.

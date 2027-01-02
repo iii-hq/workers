@@ -1,5 +1,7 @@
 // The calls to Slack's Web API. The token is read anew for each one, so one that was changed counts at once.
 
+import { request, Header } from http-client
+
 /// Slack reads the arguments of these only from a form: it refuses JSON, or leaves out what it says.
 const AS_FORM = [
   "conversations.list", "conversations.info", "conversations.history", "conversations.replies", "conversations.members",
@@ -43,21 +45,22 @@ fn bearer(token: String): Header = { name: "authorization", value: "Bearer ${tok
 /// Calls a method. What Slack refuses is an error with Slack's own word for it.
 fn slack_with(x: Credentials, method: String, params: Json): Json throws Failed {
   const as_form = AS_FORM.contains(method)
-  const url = url_of("${x.root}/${method}") ?> { Some(u) => u, None => throw Failed { why: "slack http ${method}: this is no name of a method" } }
-  const r = Request {
-    method: "POST", url,
+  const a = request(
+    method: "POST",
+    url: "${x.root}/${method}",
     headers: [bearer(x.token), { name: "content-type", value: if as_form { "application/x-www-form-urlencoded" } else { "application/json; charset=utf-8" } }],
-    body: (if as_form { form(params) } else { params.text() }).bytes(),
-  }
-  const a = ask(r, max(x.within, 1000)) ?> { Ok(a) => a, Err(e) => throw Failed { why: "slack http ${method}: ${e.message}" } }
-  const said = a.body.text().then(t => t.json()) ?> {
+    body: if as_form { form(params) } else { params.text() },
+    timeout_ms: max(x.within, 1000),
+  ) ?> { Ok(a) => a, Err(e) => throw Failed { why: "slack http ${method}: ${e.message}" } }
+  const said = a.body.json() ?> {
     Some(j) => j
-    None => throw Failed { why: if is_good(a.head) { "slack json ${method}: the answer is no JSON" } else { "slack ${method} failed: HTTP ${a.head.status}" } }
+    None => throw Failed { why: if is_good(a.status) { "slack json ${method}: the answer is no JSON" } else { "slack ${method} failed: HTTP ${a.status}" } }
   }
   if !is_ok(said) { throw Failed { why: "slack ${method} failed: ${said.get("error").then(e => e.string()).or("unknown_error")}" } }
-  if !is_good(a.head) { throw Failed { why: "slack ${method} failed: HTTP ${a.head.status}" } }
+  if !is_good(a.status) { throw Failed { why: "slack ${method} failed: HTTP ${a.status}" } }
   return said
 }
+fn is_good(status: Int): Bool = status >= 200 && status < 300
 fn is_ok(answer: Json): Bool = answer.get("ok") == Some(true)
 fn slack_as(route: Route, method: String, params: Json): Json throws Failed = slack_with(credentials(method, route), method, params)
 /// As the bot of the default workspace: how the bridge talks.

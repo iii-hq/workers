@@ -1,5 +1,7 @@
 // Socket Mode: this worker asks Slack for a WebSocket and hears the events there, so it needs no address of its own.
 
+import { socket, tell, cancel } from http-client
+
 /// What a connection is for. One whose settings have moved on would bring the events of another workspace. None while nothing
 /// asks for one.
 fn socket_for(c: Config): String? {
@@ -8,8 +10,6 @@ fn socket_for(c: Config): String? {
   return Some("${w.name}\n${root_key(w)}\n${c.app_token.or("").trim()}".sha256().hex())
 }
 fn is_wanted(key: String): Bool = socket_for(settings()) == Some(key)
-/// The connection that is open, for the end of this worker.
-resource OpenSocket = memory<Socket>() aside
 
 /// Keeps one connection for as long as the settings ask for it.
 fn keep_listening() {
@@ -38,35 +38,33 @@ fn keep_listening() {
 }
 /// One connection, until Slack or the settings end it.
 fn listen_once(key: String) throws Failed {
-  const s = socket_at(address_of_socket(key))
-  log.info("socket mode connected")
-  OpenSocket.set("", s)
-  const why = listened(s, key)
-  OpenSocket.delete("")
-  end_socket(s, 1005, "")
-  if why != None { throw Failed { why: "socket read: ${why.or("")}" } }
-}
-/// Why it broke, or None when it came to an end.
-fn listened(s: Socket, key: String): String? {
-  while is_wanted(key) {
-    // A second, so that new settings count soon.
-    const m = next_message(s, 1000) ?> { Ok(m) => m, Err(Quiet) => { continue }, Err(e) => { return Some(e.message) } }
-    const text = m ?> { Words { text: t } => t, Ended { code: _, why: _ } => { return None }, _ => { continue } }
+  const link = uuid()
+  using l = link then { cancel(l) ?> { Ok(_) => {}, Err(_) => {} } }
+  let doing = "connect"
+  // A second, so that new settings count soon.
+  for h in socket(url: socket_url(address_of_socket(key)), id: link, quiet_ms: 1000, timeout_ms: 15000) {
+    const text = h ?> {
+      Opened => { log.info("socket mode connected"); doing = "read"; continue }
+      Text { text: t } => t
+      Closed { code: _, why: _ } => { return }
+      Refused { status: n, body: _ } => throw Failed { why: "socket connect: HTTP ${n}" }
+      Broke { why } | NotAsked { code: _, why } => throw Failed { why: "socket ${doing}: ${why}" }
+      _ => if is_wanted(key) { continue } else { return }
+    }
     const f = object_of(text) ?> { Some(f) => f, None => { log.warn("a socket frame that is no JSON"); continue } }
     const kind = f.text_at("type").or("")
     if kind == "hello" { log.info("socket mode hello") }
-    if kind == "disconnect" { log.info("socket mode disconnect frame; reconnecting"); return None }
+    if kind == "disconnect" { log.info("socket mode disconnect frame; reconnecting"); return }
     const id = f.text_at("envelope_id") ?> { Some(id) => id, None => { continue } }
     // Without an answer Slack sends it again, to the connection that the settings ask for now.
-    if !is_wanted(key) { log.info("socket mode frame left unacknowledged: this connection is being replaced"); return None }
+    if !is_wanted(key) { log.info("socket mode frame left unacknowledged: this connection is being replaced"); return }
     const yes: Json = { envelope_id: id }
-    if !say(s, yes.text()) { log.warn("socket ack failed"); return None }
+    if !(tell(id: link, text: yes.text()) ?> { Ok(r) => r.told, Err(_) => false }) { log.warn("socket ack failed"); return }
     const payload = f.get("payload").or(null)
     if kind == "events_api" { hear_in_turn(thread_of(payload), payload) with { wait: false } }
     // Not in line with the messages: a decision can take a while.
     if kind == "interactive" { clicked(payload) with { wait: false } }
   }
-  return None
 }
 /// After those before it in its thread. A file that came with a message can take a while to read, and the other threads do not
 /// wait for it.
@@ -82,14 +80,10 @@ fn address_of_socket(key: String): String throws Failed {
   const a = slack_with({ token, root: root_of(default_of(c)), within: 15000 }, "apps.connections.open", {})
   return a.text_at("url") ?> { Some(u) => u, None => throw Failed { why: "apps.connections.open: missing url" } }
 }
-fn socket_at(address: String): Socket throws Failed {
-  const u = url_of(if address.starts_with("wss://") { address.replace("wss://", "https://") } else { address.replace("ws://", "http://") }).filter(u => u.tls || is_here(u) && loopback_is_fine()) ?> { Some(u) => u, None => throw Failed { why: "socket connect: this is no address of a socket" } }
-  const to = connection_to(u) ?> { Ok(t) => t, Err(e) => throw Failed { why: "socket connect: ${e.message}" } }
-  return ask_socket(to.c, u, [], MESSAGE_MOST, 15000) ?> {
-    Ok(Yes { s }) => s
-    Ok(No { status: n, body: _ }) => { to.c.close(); throw Failed { why: "socket connect: HTTP ${n}" } }
-    Err(e) => { to.c.close(); throw Failed { why: "socket connect: ${e.message}" } }
-  }
+/// The address, when it is one that a token may go to: Slack's over TLS, or a stand-in on this machine.
+fn socket_url(address: String): String throws Failed {
+  const u = url_of(address.replace_match("^ws", "http")).filter(u => u.tls || is_here(u) && loopback_is_fine())
+  return if u.is_some() { address } else { throw Failed { why: "socket connect: this is no address of a socket" } }
 }
 
 test "what a connection is for" {
@@ -101,6 +95,7 @@ test "what a connection is for" {
   expect socket_for(Config { ..c, bot_token: "", user_token: Some("xoxp") }) == None
 }
 test "an address of a socket" {
-  expect socket_at("ws://example.com/x") throws Failed
+  expect socket_url("ws://example.com/x") throws Failed
+  expect socket_url("wss://wss.slack.com/x?ticket=1")? == "wss://wss.slack.com/x?ticket=1"
   expect thread_of({ event: { channel: "C1", ts: "2", thread_ts: "1" } }) == "C1 1"
 }
