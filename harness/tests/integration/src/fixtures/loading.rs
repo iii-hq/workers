@@ -111,6 +111,9 @@ pub enum ScenarioIntervention {
     /// Stop the turn while its controlled function holds its response, then
     /// release the target only after the turn is durably cancelled.
     StopHeldCall,
+    /// The person answers each permission card of the turn, one after the
+    /// other, with the option of this label.
+    AnswerCards { labels: Vec<String> },
 }
 
 /// The probe action that observes rather than calls: its payload is
@@ -294,6 +297,9 @@ impl ScenarioFixture {
                         self.expected_turn_statuses == ["completed"],
                         "queued-edit scenario must end with one completed turn"
                     );
+                }
+                ScenarioIntervention::AnswerCards { labels } => {
+                    anyhow::ensure!(!labels.is_empty(), "answer-cards needs a label per card");
                 }
                 ScenarioIntervention::StopHeldCall => {
                     anyhow::ensure!(

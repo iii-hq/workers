@@ -37,6 +37,7 @@ mod function_contract_reuse;
 mod harness_crash_recovery;
 mod idempotency_key_collision;
 mod leaf_denied_control_plane;
+mod limits_ask_the_person;
 mod multi_turn_traces;
 mod observer_after_spawn_silences_report;
 mod observer_expiry_notice;
@@ -111,6 +112,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         harness_crash_recovery::scenario(),
         idempotency_key_collision::scenario(),
         leaf_denied_control_plane::scenario(),
+        limits_ask_the_person::scenario(),
         multi_turn_traces::scenario(),
         oversized_function_result::scenario(),
         call_argument_reconciliation::scenario(),

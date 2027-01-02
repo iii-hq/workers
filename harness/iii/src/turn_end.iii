@@ -41,59 +41,70 @@ fn ended_as(r: TurnRecord, terminal: Bool, result: Json?, error: String?, reason
 fn put_or_warn(r: TurnRecord, what: String) { put_turn(r) ?> { Ok(_) => {}, Err(e) => log.warn(what, { session_id: r.session_id, error: e.message }) } }
 fn resolve_own_parent(r: TurnRecord, status: String, result: Json?, reason: String?) { r.parent ?> { Some(p) => { resolve_parent(p, status, result, reason) }, None => {} } }
 
-// ── completed
+// ── the one way that a turn ends
 
-fn finalize_completed(turn_: TurnRecord, result: Json?): StepDone throws HarnessError execution { in_order } {
-  if is_fired(turn_.turn_id) || guard_owner(turn_.session_id) != None { return finalize_cancelled(turn_, "cancelled by user") }
-  const first = drain_at_end(autocompact_at_end(turn_), None)
-  const done = { ..slim({ ..first.record, status: TurnStatus::Completed, result, result_error: None, updated_at: now() }), continues: first.has_more }
-  put_turn(done)
-  clear_cancel(done.turn_id)
-  const late = drain_at_end(done, None)
-  const continues = first.has_more || late.has_more
-  const drained = { ..late.record, continues }
-  if late.has_more && !first.has_more { put_or_warn(drained, "could not mark the finished turn as continuing") }
-  record_summary_reply(drained)
-  const terminal = !continues && turn_is_terminal(drained)
-  const r = if terminal { { ..drained, exchange_finished: true } } else { drained }
-  if terminal { put_or_warn(r, "could not mark the finished turn's exchange as over") }
+/// `trouble` and `message`: why it failed. `error` and `reason`: what whoever waits for the end is told.
+type TurnEnding = { status: TurnStatus, result: Json?, error: String?, reason: String?, trouble: TurnTrouble?, message: String = "" }
+
+/// What waits goes into the conversation, the record is stored as over, and then everybody hears of it. A message that the model must
+/// still read, or that a person wrote after they stopped the turn, gets the next turn.
+fn end_turn(turn_: TurnRecord, e: TurnEnding): TurnRecord throws HarnessError execution { in_order } {
+  const first = drain_at_end(turn_, e.trouble)
+  const continues = first.goes_on(e)
+  const over = !continues && turn_is_terminal(first.record)
+  const ended = slim({ ..first.record, status: e.status, continues, exchange_finished: over, result_error: e.error, updated_at: now() })
+  put_terminal_turn(ended)
+  // What came while it was stored.
+  const late = drain_at_end(ended, e.trouble)
+  const follows = !continues && late.goes_on(e)
+  const terminal = over && !follows
+  const r = if follows { { ..late.record, continues: true, exchange_finished: false } } else { late.record }
+  if follows { put_or_warn(r, "could not mark the finished turn as continuing") }
+  const stopped = e.status == TurnStatus::Cancelled
+  if !stopped { clear_cancel(r.turn_id) }
+  write_end(r, e)
   finish_extraction(r, terminal)
   project_status(r)
   child_completed(r, terminal)
-  emit_completed(ended_as(r, terminal, result, None, None))
-  report_usage(r, r.stop_reason.filter(s => s == "max_turns").or("completed"), None)
-  title_after_turn(r, terminal)
+  emit_completed(ended_as(r, terminal, if stopped { None } else { r.result }, e.error, e.reason))
+  report_usage(r, usage_name(r), e.trouble.map(f => failure_class(f)))
+  return { ..r, exchange_finished: terminal }
+}
+fn goes_on(d: EndDrain, e: TurnEnding): Bool = if e.status == TurnStatus::Cancelled { answers_next(d.record) } else { d.has_more }
+/// What the conversation shows of the end.
+fn write_end(r: TurnRecord, e: TurnEnding) {
+  r.status ?> {
+    Cancelled => append_stopped_notice(r)
+    Completed => record_summary_reply(r)
+    _ => {}
+  }
+  e.trouble ?> {
+    Some(f) => { append_custom(r.session_id, "error", error_row(r, e.message, f, advice(e.message, f)), "e_${r.turn_id}_error", Some(origin_of(r.turn_id))) ?> { Ok(_) => {}, Err(_) => {} } }
+    None => {}
+  }
+}
+fn usage_name(r: TurnRecord): String = r.status ?> {
+  Completed => r.stop_reason.filter(s => s == "max_turns").or("completed")
+  Cancelled => "cancelled"
+  _ => "failed"
+}
+
+fn finalize_completed(turn_: TurnRecord, result: Json?): StepDone throws HarnessError execution { in_order } {
+  if is_fired(turn_.turn_id) || guard_owner(turn_.session_id) != None { return finalize_cancelled(turn_, "cancelled by user") }
+  const r = end_turn({ ..autocompact_at_end(turn_), result }, { status: TurnStatus::Completed, result })
+  title_after_turn(r, r.exchange_finished)
   if r.parent != None { if is_or_may_be_going(r.session_id) { resolve_own_parent(r, "cancelled", None, Some("cancelled by user")) } else { resolve_own_parent(r, "completed", result, None) } }
-  if continues { reseed_or_suspect(r) }
+  if r.continues { reseed_or_suspect(r) }
   deletion_moved()
   return step_done(r)
 }
 
-// ── failed
-
 fn finalize_failed(turn_: TurnRecord, message: String, f: TurnTrouble): StepDone throws HarnessError execution { in_order } {
+  log.error("turn failed", { session_id: turn_.session_id, turn_id: turn_.turn_id, code: f.code, phase: f.phase, retryable: f.retryable, error: f.detail.or(message) })
   withdraw_limits_cards(turn_)
-  const first = drain_at_end(turn_, Some(f))
-  const say = advice(message, f)
-  const over = !first.has_more && turn_is_terminal(first.record)
-  const failed = slim({
-    ..first.record, status: TurnStatus::Failed, exchange_finished: over, continues: first.has_more, result_error: Some(say.summary), failure: Some(kept_failure(first.record, f)), updated_at: now(),
-  })
-  log.error("turn failed", { session_id: failed.session_id, turn_id: failed.turn_id, code: f.code, phase: f.phase, retryable: f.retryable, error: f.detail.or(message) })
-  put_terminal_turn(failed)
-  const late = drain_at_end(failed, Some(f))
-  const follows = late.has_more && !first.has_more
-  const terminal = over && !follows
-  const r = if follows { { ..late.record, exchange_finished: false, continues: true } } else { late.record }
-  if follows { put_or_warn(r, "could not mark the failed turn as continuing") }
-  finish_extraction(r, terminal)
-  clear_cancel(r.turn_id)
-  append_custom(r.session_id, "error", error_row(r, message, f, say), "e_${r.turn_id}_error", Some(origin_of(r.turn_id))) ?> { Ok(_) => {}, Err(_) => {} }
-  project_status(r)
-  child_completed(r, terminal)
-  emit_completed(ended_as(r, terminal, r.result, Some(say.summary), Some(say.summary)))
-  report_usage(r, "failed", Some(failure_class(f)))
-  resolve_own_parent(r, "failed", r.result, Some(say.summary))
+  const say = advice(message, f).summary
+  const r = end_turn({ ..turn_, failure: Some(kept_failure(turn_, f)) }, { status: TurnStatus::Failed, error: Some(say), reason: Some(say), trouble: Some(f), message })
+  resolve_own_parent(r, "failed", r.result, Some(say))
   if r.continues { reseed_or_suspect(r) }
   deletion_moved()
   return step_done(r)
@@ -129,24 +140,10 @@ fn finalize_cancelled(turn_: TurnRecord, reason: String): StepDone throws Harnes
   withdraw_limits_cards(turn_)
   const at = later_of(turn_.stopped_at, last_stopped_at(turn_.turn_id)).or(turn_.written_at.or(0) + 1)
   const stopped = noting_what_waits({ ..turn_, stopped_at: Some(at) })
+  // Before what was written after the stop.
   if stopped.written_after_stop() { append_stopped_notice(stopped) }
-  const first = drain_at_end(stopped, None).record
-  drop_own_reports(first.session_id)
-  const continues = answers_next(first)
-  const over = !continues && turn_is_terminal(first)
-  const ended = slim({ ..first, status: TurnStatus::Cancelled, continues, exchange_finished: over, updated_at: now() })
-  put_turn(ended)
-  append_stopped_notice(ended)
-  const late = drain_at_end(ended, None).record
-  const follows = !continues && answers_next(late)
-  const r = if follows { { ..late, continues: true, exchange_finished: false } } else { late }
-  const terminal = over && !follows
-  if follows { put_or_warn(r, "could not mark the stopped turn as continuing") }
-  finish_extraction(r, terminal)
-  project_status(r)
-  emit_completed(ended_as(r, terminal, None, None, Some(reason)))
-  child_completed(r, terminal)
-  report_usage(r, "cancelled", None)
+  drop_own_reports(stopped.session_id)
+  const r = end_turn(stopped, { status: TurnStatus::Cancelled, reason: Some(reason) })
   resolve_own_parent(r, "cancelled", None, Some(reason))
   if r.continues { answer_after_stop(r) }
   clear_cancel(r.turn_id)

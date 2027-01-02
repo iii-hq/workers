@@ -376,6 +376,13 @@ impl Scenario {
         self
     }
 
+    /// Answer the permission cards of the turn, in the order they open.
+    pub(super) fn answer_cards(mut self, labels: &[&str]) -> Self {
+        let labels = labels.iter().map(|label| label.to_string()).collect();
+        self.intervention = Some(ScenarioIntervention::AnswerCards { labels });
+        self
+    }
+
     /// Hold the first generation while the runner queues four messages, edits
     /// one in place, removes another by its client-visible entry id, and then
     /// releases the turn to drain the remaining three in their original order.
@@ -595,6 +602,8 @@ pub(super) struct Send {
     idempotency_key: Option<String>,
     allowed_functions: Vec<String>,
     denied_functions: Vec<String>,
+    asked_functions: Vec<String>,
+    asked_each_time: Vec<String>,
     omit_functions: bool,
     agent: Option<String>,
     expose: CompiledFunctionExposureV1,
@@ -608,6 +617,8 @@ impl Send {
             idempotency_key: None,
             allowed_functions: Vec::new(),
             denied_functions: Vec::new(),
+            asked_functions: Vec::new(),
+            asked_each_time: Vec::new(),
             omit_functions: false,
             agent: None,
             expose: CompiledFunctionExposureV1::Native,
@@ -683,6 +694,18 @@ impl Send {
         self
     }
 
+    /// Ask the person before this function runs.
+    pub(super) fn ask_id(mut self, function_id: &str) -> Self {
+        self.asked_functions.push(function_id.to_string());
+        self
+    }
+
+    /// Allow a function that the person is asked about every time.
+    pub(super) fn ask_each_id(mut self, function_id: &str) -> Self {
+        self.asked_each_time.push(function_id.to_string());
+        self.allow_id(function_id)
+    }
+
     /// Expose the harness's single `agent_call` wrapper while retaining
     /// the concrete target in the compiled allow-list. This is the public
     /// model surface for harness-owned functions such as `harness::spawn`.
@@ -704,6 +727,8 @@ impl Send {
                 functions: (!self.omit_functions).then_some(CompiledFunctionPolicyV1 {
                     allow: self.allowed_functions,
                     deny: self.denied_functions,
+                    ask: (!self.asked_functions.is_empty()).then_some(self.asked_functions),
+                    ask_each: self.asked_each_time,
                     expose: self.expose,
                 }),
                 agent: self.agent,

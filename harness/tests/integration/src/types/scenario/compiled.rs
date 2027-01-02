@@ -68,6 +68,10 @@ pub struct CompiledSendOptionsV1 {
 pub struct CompiledFunctionPolicyV1 {
     pub allow: Vec<String>,
     pub deny: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask_each: Vec<String>,
     pub expose: CompiledFunctionExposureV1,
 }
 

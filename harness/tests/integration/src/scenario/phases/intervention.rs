@@ -59,6 +59,9 @@ impl ScenarioRunner<'_> {
                 .await
             }
             ScenarioIntervention::StopHeldCall => self.run_stop_held_call(services, active).await,
+            ScenarioIntervention::AnswerCards { labels } => {
+                self.run_answer_cards(services, active, &labels).await
+            }
         };
 
         match result {
@@ -322,6 +325,56 @@ impl ScenarioRunner<'_> {
             "status_while_held": status_while_held,
             "released": true,
         });
+        Ok((control, vec![self.session_id.clone()]))
+    }
+
+    /// Answers the permission cards of held calls as the person's client does.
+    async fn run_answer_cards(
+        &self,
+        services: &RunServices,
+        active: &ActiveTurn,
+        labels: &[String],
+    ) -> Result<(Value, Vec<String>), RunError> {
+        let deadline = active.deadline;
+        let failed = |what: &str, error: anyhow::Error| {
+            RunError::with_source(RunPhase::Intervene, RunErrorKind::Contract, what, error)
+        };
+        let mut cards: Vec<Value> = Vec::new();
+        for label in labels {
+            let card = loop {
+                let listed = services
+                    .client()
+                    .call_with_deadline(
+                        "harness::ask::list",
+                        json!({ "session_id": self.session_id, "state": "open" }),
+                        deadline,
+                        DEFAULT_CALL_TIMEOUT_MS,
+                    )
+                    .await
+                    .map_err(|error| failed("list the open cards", anyhow::anyhow!(error)))?;
+                if let Some(card) = listed["entries"].get(0) {
+                    break card.clone();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            };
+            services
+                .client()
+                .call_with_deadline(
+                    "harness::ask::answer",
+                    json!({
+                        "session_id": self.session_id,
+                        "question_id": card["question_id"],
+                        "answers": [{ "header": card["questions"][0]["header"], "choice": label }],
+                        "by": { "channel": "chat" },
+                    }),
+                    deadline,
+                    DEFAULT_CALL_TIMEOUT_MS,
+                )
+                .await
+                .map_err(|error| failed("answer a permission card", anyhow::anyhow!(error)))?;
+            cards.push(card);
+        }
+        let control = json!({ "kind": "answer_cards", "labels": labels, "cards": cards });
         Ok((control, vec![self.session_id.clone()]))
     }
 
