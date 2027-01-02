@@ -30,12 +30,22 @@ vi.mock('@/lib/conversations-context', async (original) => ({
       error: null,
     },
     getDraftText: () => undefined,
+    setDraftText: () => {},
     getDraftAttachments: () => undefined,
+    setDraftAttachments: () => {},
     shellAvailable: false,
     worktreeAvailable: false,
     setSessionMetadata: () => {},
     ...gate,
   }),
+}))
+vi.mock('./ChatAside', async (original) => ({
+  ...(await original<object>()),
+  ChatAside: () => null,
+}))
+vi.mock('./MessageList', async (original) => ({
+  ...(await original<object>()),
+  MessageList: () => null,
 }))
 
 import { ChatView } from './ChatView'
