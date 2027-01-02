@@ -3,6 +3,7 @@
 
 import { InputRule, wrappingInputRule } from '@tiptap/core'
 import type { NodeType, ResolvedPos } from '@tiptap/pm/model'
+import { isInDiffHunk } from '@/lib/composer-editor/diff-hunk'
 import { convertBulletItemToTask } from '@/lib/composer-editor/list-commands'
 
 /** Wait for a character after '- ' so task markers reach their input rule before becoming bullets. */
@@ -20,6 +21,7 @@ export function listMarkerInputRule(
       const $from = state.doc.resolve(range.from)
       if ($from.parent.type.name !== 'paragraph' || $from.depth !== 1)
         return null
+      if (isInDiffHunk(state.doc, $from.before())) return null
       const command = chain()
         .deleteRange(range)
         .wrapInList(
@@ -72,10 +74,13 @@ export function taskInputRule(type: NodeType): InputRule {
   })
   return new InputRule({
     find: rule.find,
-    handler: (props) =>
-      props.state.doc.resolve(props.range.from).depth === 1
+    handler: (props) => {
+      const { doc } = props.state
+      const $from = doc.resolve(props.range.from)
+      return $from.depth === 1 && !isInDiffHunk(doc, $from.before())
         ? rule.handler(props)
-        : null,
+        : null
+    },
   })
 }
 

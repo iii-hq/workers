@@ -8,6 +8,7 @@ import { act, createRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { dropDiffHunkLines } from '@/lib/composer-editor/diff-hunk'
 import { buildDocJson } from '@/lib/composer-editor/from-markdown'
 import { flatToPm, markdownToFlat } from '@/lib/composer-editor/offsets'
 import { openDraft } from '@/lib/composer-editor/opened-draft'
@@ -15,6 +16,7 @@ import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 import type { Attachment } from '@/types/chat'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { copiedDraft, markdownSelection } from './draft'
+import { COMPOSER_SCHEMA } from './extensions'
 
 const file = (id: string): Attachment => ({
   id,
@@ -781,6 +783,42 @@ it('sends a pasted diff as it was, also with words behind it', async () => {
     editor.view.dispatch(editor.state.tr.insertText(' ok'))
   })
   expect(serializeEditorDoc(editor.state.doc).value).toBe(`${diff} ok`)
+})
+
+// Prevents: a changed line that becomes a list while its indent is corrected.
+it.each([
+  ['+', ' ', '-old\n+ new'],
+  ['-', ' x', '- xold\n+new'],
+])(
+  'leaves a diff one while you type behind its %s',
+  async (sign, keys, lines) => {
+    const diff = (changed: string) => `@@ -1,2 +1,2 @@\n${changed}\n context`
+    const editor = (await open()).editor()!
+    await paste(diff('-old\n+new'))
+    let at = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.text?.startsWith(sign)) at = pos + 1
+    })
+    await act(async () => {
+      editor.commands.setTextSelection(at)
+    })
+    await type(keys)
+    expect(serializeEditorDoc(editor.state.doc).value).toBe(diff(lines))
+  },
+)
+
+it('reads a long diff at once', async () => {
+  const lines = Array.from({ length: 4_000 }, (_, i) => `+  line ${i}`)
+  const diff = ['@@ -0,0 +1,4000 @@', ...lines].join('\n')
+  const doc = COMPOSER_SCHEMA.nodeFromJSON(buildDocJson(diff))
+  const places = new Set<number>()
+  doc.forEach((_node, pos) => {
+    places.add(pos)
+  })
+  const resolve = vi.spyOn(doc, 'resolve')
+  dropDiffHunkLines(doc, places)
+  expect(places.size).toBe(0)
+  expect(resolve.mock.calls.length).toBeLessThan(10)
 })
 
 // Prevents: code pasted into a list or a quote read as its next lines. `|` is

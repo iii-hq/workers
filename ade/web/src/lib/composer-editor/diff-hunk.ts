@@ -79,6 +79,8 @@ export function dropDiffHunkLines(
   }
   let scanned = 0
   for (const pos of [...positions].sort((a, b) => a - b)) {
+    // Found with a line above it. Looking for its place takes long in a long paste.
+    if (!positions.has(pos)) continue
     const $pos = doc.resolve(pos)
     if ($pos.depth !== 0 || $pos.index() < scanned) continue
     let header = $pos.index() - 1
@@ -96,4 +98,11 @@ export function dropDiffHunkLines(
     }
     scanned = Math.max(scanned, index)
   }
+}
+
+/** Whether the top-level line at `pos` is in a hunk. */
+export function isInDiffHunk(doc: ProseMirrorNode, pos: number): boolean {
+  const line = new Set([pos])
+  dropDiffHunkLines(doc, line)
+  return line.size === 0
 }
