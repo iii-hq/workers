@@ -124,7 +124,7 @@ async fn serve(listener: TcpListener, state: Shared) {
     }
 }
 
-async fn boot(agent: &str, url: String) -> Real {
+async fn boot(agent: &str, url: String, idle: Option<Duration>) -> Real {
     let folders = tempfile::tempdir().unwrap();
     let entry = if agent == "kilo" {
         kilo_entry()
@@ -153,7 +153,7 @@ exec fx "$@"
         goose_profiles: Some(folders.path().join("profiles")),
         ..Default::default()
     };
-    options.run.idle = Some(Duration::from_secs(2));
+    options.run.idle = idle;
     let s = boot_with_options(json!({}), entry, top, options).await;
     ask_open_echo(&s.host);
     Real {
@@ -245,7 +245,7 @@ async fn start(agent: &str) -> (Real, Shared, tokio::task::JoinHandle<()>) {
     let url = format!("http://{}", listener.local_addr().unwrap());
     let state = Shared::default();
     let server = tokio::spawn(serve(listener, state.clone()));
-    let real = boot(agent, url).await;
+    let real = boot(agent, url, Some(Duration::from_secs(2))).await;
     let s = &real.s;
     real.on("manual");
     let listed = s.manager.models("fake").await.unwrap();
@@ -331,6 +331,12 @@ async fn connections(real: &Real, state: &Shared) {
                     .any(|a| a.agent == "fake" && a.live_sessions == 0)
             })
             .await;
+            if real.agent == "goose" {
+                let config = real.folders.path().join("profiles/fake/config");
+                std::fs::write(config.join("config.yaml"), "previous_setting: true\n").unwrap();
+                std::fs::write(config.join("permission.yaml"), "previous_permission: {}\n")
+                    .unwrap();
+            }
         }
         let before = state.lock().unwrap().posts.len();
         if real.agent == "goose" {
@@ -366,6 +372,19 @@ async fn connections(real: &Real, state: &Shared) {
             assert_eq!(body.pointer(effort).and_then(Value::as_str), Some("high"));
         }
         if turn == "idle" {
+            if real.agent == "goose" {
+                let config = real.folders.path().join("profiles/fake/config");
+                assert!(
+                    !std::fs::read_to_string(config.join("config.yaml"))
+                        .unwrap()
+                        .contains("previous_setting")
+                );
+                assert!(
+                    !std::fs::read_to_string(config.join("permission.yaml"))
+                        .unwrap_or_default()
+                        .contains("previous_permission")
+                );
+            }
             assert!(body["messages"].to_string().contains("Chat answered."));
         }
     }
@@ -386,6 +405,22 @@ async fn goose_switches_gateway_connections_and_checks_its_settings() {
     assert!(posted.contains("remember goose project hints"));
     assert!(posted.contains("remember project instructions"));
     goose::check_settings(&real).await;
+    real.s.manager.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "needs a real program: tests/real-agents.sh pinned goose or latest goose"]
+async fn goose_continues_while_another_chat_refreshes_the_same_profile() {
+    if std::env::var("REAL_AGENT").as_deref() != Ok("goose") {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(serve(listener, Shared::default()));
+    let real = boot("goose", url, None).await;
+    real.on("manual");
+    goose::shared_profile(&real).await;
     real.s.manager.shutdown().await;
     server.abort();
 }

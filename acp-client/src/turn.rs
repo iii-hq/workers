@@ -1980,7 +1980,12 @@ impl Turn {
             if kept {
                 continue;
             }
-            let by_chat = chat
+            let by_chat = if goose_asks {
+                Some(ChatMode::Manual)
+            } else {
+                chat
+            };
+            let by_chat = by_chat
                 .filter(|_| is_ruled && theirs)
                 .and_then(|chat| modes.given(chat, known.as_ref()?, start.as_ref()));
             let picked = record.values.get(&id).cloned();
@@ -3303,6 +3308,15 @@ impl Turn {
         let setting = self.manager.auto_allow();
         let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
         let saved = shared.mode().and_then(|mode| mode.current);
+        let unknown = habits.is_goose()
+            && self.profile_model.is_some()
+            && !self.entry.env.contains_key(variable)
+            && saved.is_none();
+        let chat = if unknown {
+            Some(ChatMode::Manual)
+        } else {
+            chat
+        };
         let mode = habits.chat_starts_in(chat, saved.as_deref())?;
         Some(Begun {
             variable,

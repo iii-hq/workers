@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Mutex;
 
 use serde_json::json;
 
@@ -21,6 +22,8 @@ pub(super) fn provider(speaks: Speaks) -> &'static str {
 
 pub(super) fn launch(env: &mut Env, root: String, connection: &str, id: &str) {
     env.retain(|key, _| !key.eq_ignore_ascii_case("GOOSE_ADDITIONAL_CONFIG_FILES"));
+    env.entry("GOOSE_MODE".into())
+        .or_insert_with(|| "approve".into());
     for (name, value) in [
         ("GOOSE_PATH_ROOT", root.as_str()),
         ("GOOSE_DISABLE_KEYRING", "1"),
@@ -54,11 +57,50 @@ pub(super) fn prepare(
 }
 
 fn write(home: &Path, own: Option<&Path>, url: &str, models: &[Model]) -> io::Result<()> {
+    // A second start waits until the first has renamed its temporary files.
+    static WRITER: Mutex<()> = Mutex::new(());
+    let _writer = WRITER
+        .lock()
+        .map_err(|_| io::Error::other("Goose could not refresh its profile."))?;
     files::directory(home, own)?;
+    for name in [".agents", ".config"] {
+        files::remove(&home.join(name))?;
+    }
+    let data = home.join("data");
+    files::directory(&data, None)?;
+    for name in [
+        "model_catalog",
+        "projects",
+        "apps",
+        "schedule.json",
+        "scheduled_recipes",
+    ] {
+        files::remove(&data.join(name))?;
+    }
+    let state = home.join("state");
+    files::directory(&state, None)?;
+    files::remove(&state.join("github_recipes"))?;
     let config = home.join("config");
     files::directory(&config, None)?;
+    files::replace(&config, "config.yaml", b"{}\n")?;
+    for entry in fs::read_dir(&config)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if matches!(name.as_ref(), "config.yaml" | "custom_providers") {
+            continue;
+        }
+        // A running Goose saves settings and permissions beside these files.
+        if (name.ends_with(".lock") || name.ends_with(".tmp") || name.starts_with(".tmp"))
+            && entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        files::remove(&entry.path())?;
+    }
     let dir = config.join("custom_providers");
     files::directory(&dir, None)?;
+    let mut providers = Vec::new();
     for speaks in [Speaks::Chat, Speaks::Responses, Speaks::Messages] {
         let name = provider(speaks);
         let file = format!("{name}.json");
@@ -71,10 +113,7 @@ fn write(home: &Path, own: Option<&Path>, url: &str, models: &[Model]) -> io::Re
             })
             .collect();
         if rows.is_empty() {
-            match fs::remove_file(dir.join(file)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => continue,
-            }
+            continue;
         }
         // Goose treats the usual v1/chat/completions as a hint to choose
         // Responses by model name. Its versionless path always means Chat.
@@ -89,6 +128,13 @@ fn write(home: &Path, own: Option<&Path>, url: &str, models: &[Model]) -> io::Re
             "skip_canonical_filtering":true, "supports_streaming":true, "models":rows
         });
         files::replace(&dir, &file, &serde_json::to_vec(&settings)?)?;
+        providers.push(dir.join(file));
+    }
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if !providers.contains(&path) {
+            files::remove(&path)?;
+        }
     }
     Ok(())
 }

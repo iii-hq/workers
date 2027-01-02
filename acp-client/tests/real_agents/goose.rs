@@ -116,3 +116,45 @@ pub(super) async fn check_settings(real: &Real) {
         println!("Goose {mode} settings write (cards, changed) {outcomes:?}");
     }
 }
+
+pub(super) async fn shared_profile(real: &Real) {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+
+    let config = real.folders.path().join("profiles/fake/config/config.yaml");
+    let session = || {
+        real.s
+            .host
+            .state_value(acp_client::runtime::SESSION_SCOPE, "first")
+            .unwrap()["acp_session_id"]
+            .clone()
+    };
+    let say = |chat, turn| {
+        real.say_with_model(
+            (chat, turn),
+            real.s.folder.path(),
+            "Hello",
+            false,
+            Some("iii-gateway/chat"),
+        )
+    };
+    assert!(say("first", "one").await.is_empty());
+    let id = session();
+    assert!(id.as_str().is_some_and(|id| !id.is_empty()));
+    let initial = fs::read(&config).unwrap();
+    let before = fs::File::open(&config).unwrap();
+    assert!(say("second", "two").await.is_empty());
+    assert_eq!(real.s.manager.list().await.agents[0].live_sessions, 2);
+    let replaced = fs::File::open(&config).unwrap();
+    assert_ne!(
+        before.metadata().unwrap().ino(),
+        replaced.metadata().unwrap().ino()
+    );
+    assert_eq!(fs::read(&config).unwrap(), initial);
+    assert!(say("first", "three").await.is_empty());
+    assert_eq!(session(), id);
+    assert_eq!(
+        replaced.metadata().unwrap().ino(),
+        fs::metadata(&config).unwrap().ino()
+    );
+}

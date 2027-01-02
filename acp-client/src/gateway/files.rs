@@ -6,6 +6,12 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
 pub(super) fn directory(home: &Path, own: Option<&Path>) -> io::Result<()> {
+    let data = iii_worker_paths::project_path("data");
+    for parent in home.ancestors().skip(1).take_while(|p| p.starts_with(&data)) {
+        if parent.is_symlink() {
+            return Err(io::Error::other("The gateway folder needs a direct path."));
+        }
+    }
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -16,7 +22,7 @@ pub(super) fn directory(home: &Path, own: Option<&Path>) -> io::Result<()> {
     }
     if let Some(own) = own
         && own.try_exists()?
-        && own.canonicalize()? == home.canonicalize()?
+        && own.canonicalize()?.starts_with(home.canonicalize()?)
     {
         return Err(io::Error::other(
             "The agent's own profile is in the gateway folder.",
@@ -37,4 +43,16 @@ pub(super) fn replace(home: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.persist(home.join(name)).map_err(|e| e.error)?;
     Ok(())
+}
+
+pub(super) fn remove(path: &Path) -> io::Result<()> {
+    let result = match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }
