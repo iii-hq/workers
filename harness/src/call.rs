@@ -767,6 +767,8 @@ pub(crate) async fn invoke_target_classified(
                 post_filter_discovery(&mut value, policy);
             } else if function_id == "engine::functions::info" {
                 post_filter_info(&mut value, policy);
+            } else {
+                crate::tell::held::keep_from_agents(&mut value);
             }
             let mut result = normalized_result(value);
             if let Some(note) = start_note {

@@ -8,20 +8,24 @@
  *
  * Installed once by `setup`, so it works whatever is on screen, chat or
  * not. fn is heard by the worker (`voice::on-hotkey`; browsers never see a bare
- * fn), the dictation key by the page. While a key dictation runs and the
- * composer's own recording bar is not on screen, a small pill at the bottom
- * of the window shows it listening.
+ * fn), the dictation key by the page. While a dictation runs and nothing else
+ * on screen shows it, a small pill at the bottom of the window does, with its
+ * own Finish and Discard: an open microphone is never out of sight.
+ *
+ * Escape throws the running dictation away (`../lib/escape`).
  */
 
 import type { Host } from '@iii-dev/console-ui'
-import { useSyncExternalStore } from 'react'
+import { Check, X } from '@iii-workers/icons'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { doctor } from '../lib/client'
 import type { AsSaid } from '../lib/as-said'
 import { type DictationController, useDictation } from '../lib/dictation'
+import { createEscape, onlyHintOpen } from '../lib/escape'
 import { createDictationKeyGesture, createHoldGesture } from '../lib/dictation-key'
 import { readDictationKey } from '../lib/dictation-key-setting'
-import { deepActiveElement, editableTarget } from '../lib/focus-target'
+import { deepActiveElement, editableTarget, isChatComposer, setDictationStartedByTouch } from '../lib/focus-target'
 import { LiveWaveform } from '../lib/live-waveform'
 import { deliverTranscript, toggleDictation } from '../lib/mic'
 
@@ -50,6 +54,8 @@ export interface DictationKeys {
 export function installDictationKeys(host: Host, controller: DictationController, asSaid: AsSaid): DictationKeys & { dispose(): void } {
   /** The field that had focus when the running dictation began. */
   let target: HTMLElement | null = null
+  /** `target` is the next dictation's: whoever starts one without a field has none from the last. */
+  let captured = false
   /** The running dictation came from a key: the pill may show it. */
   let fromKey = false
   let fnReady = false
@@ -64,8 +70,15 @@ export function installDictationKeys(host: Host, controller: DictationController
     return status === 'listening' || status === 'starting'
   }
 
+  /** Where somebody types, unless that is a message box: the words come to those by themselves. */
+  const fieldInFocus = () => {
+    const field = editableTarget(deepActiveElement())
+    return field && !isChatComposer(field) ? field : null
+  }
   const captureTarget = () => {
-    if (isIdle()) target = editableTarget(deepActiveElement())
+    if (!isIdle()) return
+    target = fieldInFocus()
+    captured = true
   }
   const finish = (text: string) => {
     const field = target
@@ -110,6 +123,12 @@ export function installDictationKeys(host: Host, controller: DictationController
       void controller.cancel()
     },
   })
+  const discard = () => {
+    heldBy = null
+    target = null
+    setDictationStartedByTouch(false)
+    void controller.cancel()
+  }
   const optionKey = createDictationKeyGesture(holdActions('key'), undefined, readDictationKey)
   const fnKey = createHoldGesture(holdActions('fn'), FN_HOLD_MS)
 
@@ -136,7 +155,23 @@ export function installDictationKeys(host: Host, controller: DictationController
     })
     .catch(() => {})
 
-  const onKeyDown = (event: KeyboardEvent) => optionKey.keydown(event)
+  const onEscape = createEscape({
+    // Only a dictation still recording is thrown away by Escape. While it is
+    // finishing (stopping), Escape goes through to stop a running agent; the
+    // finishing text still arrives through the held place.
+    running: isListening,
+    discard,
+    isFor: (dialog) => (target !== null && dialog.contains(target)) || dialog.querySelector('.voice-recording-bar') !== null,
+    onlyHint: onlyHintOpen,
+    holdFocus: () => {
+      const at = deepActiveElement()
+      return () => { if (at instanceof HTMLElement && at.isConnected && deepActiveElement() !== at) at.focus({ preventScroll: true }) }
+    },
+  })
+  const onKeyDown = (event: KeyboardEvent) => {
+    onEscape(event)
+    optionKey.keydown(event)
+  }
   const onKeyUp = (event: KeyboardEvent) => optionKey.keyup(event)
   // A click or a scroll with the key down makes it a modifier, not dictation;
   // Voice's own controls (Finish, Discard, the mic) decide for themselves.
@@ -159,16 +194,27 @@ export function installDictationKeys(host: Host, controller: DictationController
   const pillHost = document.createElement('div')
   pillHost.dataset.iiiUi = 'voice'
   pillHost.className = 'voice-pill-host'
+  // Read out, and not hidden from a screen reader by a dialog that is open over the page.
+  pillHost.setAttribute('aria-live', 'polite')
   document.body.appendChild(pillHost)
   const root = createRoot(pillHost)
+  let over = true
   const offStatus = controller.subscribe(() => {
     if (isIdle()) {
       fromKey = false
       // That dictation is over; a later one is not the hold's.
       heldBy = null
-    } else asSaid.end()
+      over = true
+      captured = false
+      return
+    }
+    if (over && !captured) target = fieldInFocus()
+    over = false
+    asSaid.end()
   })
-  root.render(<DictationPill controller={controller} fromKey={() => fromKey} />)
+  const isFromKey = () => fromKey
+  root.render(<DictationPill controller={controller} fromKey={isFromKey}
+    onFinish={() => void toggleDictation(controller, finish)} onDiscard={discard} />)
 
   return {
     captureTarget,
@@ -202,21 +248,49 @@ export function useFnAvailable(keys: DictationKeys): boolean {
   return useSyncExternalStore(keys.subscribeFn, keys.fnAvailable, () => false)
 }
 
-/** The composer's own recording bar is on screen: it shows the dictation. */
-function composerBarVisible(): boolean {
-  const bar = document.querySelector('.voice-recording-bar')
-  if (!(bar instanceof HTMLElement)) return false
-  const box = bar.getBoundingClientRect()
-  return box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < window.innerHeight
+/** What shows a running dictation by itself, with its own way to end it. */
+const SHOWN_BY = '.voice-recording-bar, .voice-hero, .voice-chip-root'
+
+/** Whether one of them can be seen: on the screen, and not under a dialog, a sheet or another page. */
+function shownElsewhere(): boolean {
+  return [...document.querySelectorAll(SHOWN_BY)].some((element) => {
+    // A held mic keeps its own bar; the pill's buttons must not land on it and lose the dictation.
+    if (element.hasAttribute('data-holding')) return true
+    const box = element.getBoundingClientRect()
+    if (box.width === 0 || box.height === 0) return false
+    const there = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    return there !== null && (element.contains(there) || there.contains(element))
+  })
 }
 
-function DictationPill({ controller, fromKey }: { controller: DictationController; fromKey: () => boolean }) {
+/** Another screen or a dialog can cover the place at any time, without a word to this page. */
+const LOOK_MS = 400
+
+function DictationPill({ controller, fromKey, onFinish, onDiscard }: {
+  controller: DictationController
+  fromKey: () => boolean
+  onFinish: () => void
+  onDiscard: () => void
+}) {
   const { state } = useDictation(controller)
   const active = state.status === 'starting' || state.status === 'listening' || state.status === 'stopping'
-  if (!active || !fromKey() || composerBarVisible()) return null
+  const [needed, setNeeded] = useState(false)
+  useEffect(() => {
+    if (!active) return
+    const look = () => setNeeded(!shownElsewhere())
+    // A key's comes at once, as soon as the composer had its turn to draw a bar; the mic's own bar is there first.
+    const first = window.setTimeout(look, fromKey() ? 40 : LOOK_MS)
+    const timer = window.setInterval(look, LOOK_MS)
+    return () => {
+      window.clearTimeout(first)
+      window.clearInterval(timer)
+      setNeeded(false)
+    }
+  }, [active, fromKey])
+  if (!active || !needed) return null
   const stopping = state.status === 'stopping'
   return (
-    <div className="voice-pill" data-status={state.status} role="status" aria-live="polite">
+    <div className="voice-pill" data-status={state.status}>
       <LiveWaveform
         className="voice-pill-wave"
         active={state.status === 'listening'}
@@ -225,6 +299,14 @@ function DictationPill({ controller, fromKey }: { controller: DictationControlle
         fadeWidth={16}
       />
       <span className="voice-pill-label">{stopping ? 'Writing…' : 'Listening'}</span>
+      {stopping ? null : (
+        // The cursor stays where the words go.
+        // biome-ignore lint/a11y/noStaticElementInteractions: it only keeps the focus where it is
+        <span className="voice-pill-ends" onMouseDown={(event) => event.preventDefault()}>
+          <button type="button" className="voice-turn-action" aria-label="Discard dictation" title="Discard" onClick={onDiscard}><X size={16} /></button>
+          <button type="button" className="voice-turn-action" aria-label="Finish dictation" title="Finish" onClick={onFinish}><Check size={16} /></button>
+        </span>
+      )}
     </div>
   )
 }

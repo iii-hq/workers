@@ -1,0 +1,26 @@
+{
+  "description": "Internal: the names of the places that have settings of their own for texts, such as a repository, a channel or an account, for the console's window that writes one. Only the names, no setting.",
+  "function_id": "router::writing-places",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "PlacesRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "scopes": {
+        "description": "The names of the places, as callers send them in `scope`, such as `repo:owner/name`.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "scopes"
+    ],
+    "title": "PlacesResponse",
+    "type": "object"
+  }
+}

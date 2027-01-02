@@ -423,8 +423,9 @@ def sync_lock_self_version(lock_path: Path, name: str, new_version: str) -> bool
 
 
 # Not published yet, and linted and tested like the workers that are. Every other
-# unpublished one is deprecated, and no longer tested.
-UNRELEASED_WORKERS = frozenset({"widgets"})
+# unpublished one is deprecated, and no longer tested. `home`: 0.3 comes after the
+# first release of `cockpit`, which it depends on.
+UNRELEASED_WORKERS = frozenset({"cockpit", "home"})
 
 
 @dataclass(frozen=True)

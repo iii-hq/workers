@@ -20,6 +20,7 @@ pub const FIRST_AT_ITS_LIMIT: &str = "the first model is at its limit";
 pub const ALL_AT_THEIR_LIMIT: &str = "every model is at its limit";
 pub const FIRST_CUT_OFF: &str = "the first model is cut off";
 pub const REFUSED: &str = "no model wants this";
+pub const SHOWS_THE_GOAL: &str = "cargo test: 41 passed, 0 failed";
 /// The first model gets this text and never answers.
 pub const FIRST_STALLS: &str = "the first model stalls";
 
@@ -128,6 +129,10 @@ fn complete(request: &Value) -> (&'static str, &'static str, String) {
         (format!("I can't help with {MARKER}."), "stop")
     } else if model == FIRST && says(FIRST_CUT_OFF) {
         (r#"{"title": "Cut"#.to_string(), "length")
+    } else if says("You check whether an agent") {
+        let met = says(SHOWS_THE_GOAL);
+        let verdict = json!({ "reason": format!("Judged by {model}"), "met": met, "asks": false });
+        (verdict.to_string(), "stop")
     } else if says("<draft>") {
         (format!("<draft>Drafted by {model}</draft>"), "stop")
     } else {

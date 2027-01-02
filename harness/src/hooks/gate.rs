@@ -27,8 +27,8 @@ const TICK: Duration = Duration::from_millis(250);
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
 const LIST_TIMEOUT_MS: u64 = 10_000;
 
-/// The gate's worker, as a compose file names it.
-const GATE_WORKER: &str = "approval-gate";
+/// The gate's worker, as a compose file names it and as it registers.
+pub(crate) const GATE_WORKER: &str = "approval-gate";
 
 /// Why a call did not run while the project's approval gate is away.
 pub(crate) const GATE_AWAY: &str = "This call did not run: this project's approval gate checks \
@@ -235,6 +235,7 @@ impl HookRegistry {
     #[allow(clippy::too_many_arguments)]
     pub async fn run_pre_call(
         &self,
+        deps: &crate::deps::Deps,
         record: &TurnRecord,
         step: u64,
         call_id: &str,
@@ -254,6 +255,7 @@ impl HookRegistry {
         };
         let outcome = self
             .pre_call_chain(
+                deps,
                 record,
                 step,
                 call_id,

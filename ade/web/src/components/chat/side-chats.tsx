@@ -396,7 +396,7 @@ export function SideChatToast({
         data-side-chat-toast=""
         className="fixed bottom-[calc(env(safe-area-inset-bottom)+5.5rem)] left-1/2 z-[60] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg bg-popover py-2 pr-2 pl-3.5 font-inter text-sm text-ink shadow-floating ring-1 ring-popover-edge"
       >
-        <span className="min-w-0 truncate">{toast.text}</span>
+        <span className="line-clamp-2 min-w-0">{toast.text}</span>
         {toast.action ? (
           <Button
             type="button"
