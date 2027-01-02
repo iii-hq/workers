@@ -1,0 +1,55 @@
+resource Done = memory<Int>()
+
+type World = { talk: Talk, script: Entry[], steps: Int }
+
+/// Does one thing. `dies` ends the process at the worst moment: what was done is done, and what came of it is not written.
+fn step(w: World, dies: Bool): World {
+  let t = w.talk
+  let script = w.script
+  next(t) ?> {
+    Take(a) => {
+      t.entries.push(Said { id: a.id, text: a.text })
+      if dies { return { ..w, talk: t, steps: w.steps + 1 } }
+      t.inbox = t.inbox.filter(x => x.id != a.id)
+    }
+    Generate => {
+      if dies { return { ..w, steps: w.steps + 1 } }
+      const r = script.first().or(Reply { text: "done", calls: [] })
+      script = script.skip(1)
+      t.entries.push(r)
+    }
+    Run(c) => {
+      t.entries.push(Began { call: c.id })
+      Done.set(c.id, Done.get(c.id).or(0) + 1)
+      if !dies { t.entries.push(Came { call: c.id, how: Answered, text: "ok" }) }
+    }
+    Close { call, how } => { if !dies { t.entries.push(Came { call, how, text: "" }) } }
+    Wait => {}
+    End => {}
+  }
+  return { talk: t, script, steps: w.steps + 1 }
+}
+fn is_end(d: Do): Bool = d ?> { End => true, _ => false }
+
+test "it ends, and no call runs twice, wherever it dies" (deaths: Bool[], many: Int, steers: Bool) {
+  const n = (many % 4).abs() + 1
+  let script: Entry[] = []
+  for i in 0..n { script.push(Reply { text: "", calls: [Call { id: "a${i}", function: "f" }, Call { id: "b${i}", function: "r", again: true }] }) }
+  let w = World { talk: Talk { entries: [], inbox: [Arrival { id: "m1", text: "hi" }, Arrival { id: "m2", text: "and", steers }] }, script, steps: 0 }
+  while !is_end(next(w.talk)) {
+    w = step(w, deaths.get(w.steps).or(false))
+    expect w.steps < 400
+  }
+  for i in 0..n {
+    expect Done.get("a${i}").or(0) == 1
+    expect w.talk.entries.filter(e => e ?> { Came { call } => call == "a${i}", _ => false }).len() == 1
+    expect w.talk.entries.filter(e => e ?> { Came { call } => call == "b${i}", _ => false }).len() == 1
+  }
+  expect w.talk.inbox.is_empty()
+  expect w.talk.entries.filter(e => e ?> { Said => true, _ => false }).len() == 2
+}
+test "a stop closes what is open" {
+  const t = Talk { entries: [Reply { text: "", calls: [Call { id: "a", function: "f" }] }, Held { call: "a" }], stopped: true }
+  expect next({ ..t, stopped: false }) == Wait
+  expect next(t) == Close { call: "a", how: Cancelled }
+}

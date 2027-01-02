@@ -1,0 +1,67 @@
+/// What is in a conversation, in the order in which it came.
+enum Entry {
+  Said { id: String, text: String }
+  Reply { text: String, calls: Call[] }
+  /// Written before a call runs, so that whoever comes after a crash knows that it may have.
+  Began { call: String }
+  Held { call: String }
+  Came { call: String, how: How, text: String }
+}
+enum How { Answered, Refused, Interrupted, Cancelled }
+type Call = { id: String, function: String, again: Bool = false }
+type Arrival = { id: String, text: String, steers: Bool = false }
+type Talk = { entries: Entry[], inbox: Arrival[] = [], stopped: Bool = false }
+
+/// The one thing to do next.
+enum Do {
+  Take(Arrival)
+  Generate
+  Run(Call)
+  Close { call: String, how: How }
+  Wait
+  End { stopped: Bool }
+}
+
+/// Decides from what is written and nothing else: a harness that starts again asks the same question and goes on.
+fn next(t: Talk): Do {
+  for c in t.entries.open_calls() {
+    const was = t.entries.state_of(c.id)
+    if t.stopped { return Close { call: c.id, how: Cancelled } }
+    if was == "held" { return Wait }
+    if was == "began" && !c.again { return Close { call: c.id, how: Interrupted } }
+    return Run(c)
+  }
+  if t.stopped { return End { stopped: true } }
+  const over = t.entries.is_over()
+  for a in t.inbox { if a.steers || over { return Take(a) } }
+  return if over { End { stopped: false } } else { Generate }
+}
+
+fn open_calls(all: Entry[]): Call[] {
+  let open: Call[] = []
+  for e in all {
+    e ?> {
+      Reply { calls } => { for c in calls { open.push(c) } }
+      Came { call } => { open = open.filter(c => c.id != call) }
+      _ => {}
+    }
+  }
+  return open
+}
+fn state_of(all: Entry[], id: String): String {
+  let s = "new"
+  for e in all {
+    e ?> {
+      Began { call } if call == id => { s = "began" }
+      Held { call } if call == id => { s = "held" }
+      _ => {}
+    }
+  }
+  return s
+}
+/// The model has answered, and asked for nothing more.
+fn is_over(all: Entry[]): Bool = all.last() ?> {
+  Some(Reply { calls }) => calls.is_empty()
+  None => true
+  _ => false
+}

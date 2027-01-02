@@ -1,0 +1,11 @@
+workers:
+  - name: configuration
+    config:
+      adapter:
+        name: fs
+        config:
+          directory: ./config
+  - name: iii-worker-manager
+    config:
+      port: 49301
+      host: 127.0.0.1

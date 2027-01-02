@@ -1,0 +1,68 @@
+/// What the engine says that a call can touch (`engine::fx::check`).
+type Touch = { kind: String, name: String? }
+type Checked = { id: String, allowed: Bool = true, touches: Touch[]?, missing: Touch[] = [] }
+
+enum Verdict { Goes, Asks { grant: Touch[] }, Refused { why: String } }
+
+/// What happens to a call: the lists of the conversation first, then what the engine says of its effects.
+fn judge(denied: Bool, listed: Bool, asks: Bool, someone_there: Bool, c: Checked): Verdict {
+  if denied { return Refused { why: "denied by the policy" } }
+  const beyond = !c.allowed
+  if listed && !asks && !beyond { return Goes }
+  if !listed && !asks { return Refused { why: "not in the policy" } }
+  if !someone_there { return Refused { why: "nobody can be asked" } }
+  return Asks { grant: if beyond { c.missing } else { [] } }
+}
+
+/// Two calls that may run at the same time: it is known what each touches, and neither changes what the other one touches.
+fn apart(a: Checked, b: Checked): Bool = a.touches ?> {
+  None => false
+  Some(x) => b.touches ?> {
+    None => false
+    Some(y) => !x.any(t => y.any(u => clash(t, u)))
+  }
+}
+fn clash(a: Touch, b: Touch): Bool {
+  if a.kind == "unknown" || b.kind == "unknown" { return true }
+  if a.kind == "read" && b.kind == "read" { return false }
+  return a.name == None || b.name == None || a.name == b.name
+}
+/// The calls of one reply in groups. A group runs side by side, and the next one starts when it is done.
+fn groups_of(calls: Checked[]): Checked[][] {
+  let all: Checked[][] = []
+  let now: Checked[] = []
+  for c in calls {
+    if now.any(x => !apart(x, c)) {
+      all.push(now)
+      now = []
+    }
+    now.push(c)
+  }
+  if !now.is_empty() { all.push(now) }
+  return all
+}
+
+test "a group never holds two calls that could disturb each other, and no call changes its place" (kinds: Int[], names: Int[]) {
+  const words = ["read", "write", "delete", "connect", "unknown"]
+  let calls: Checked[] = []
+  for i in 0..kinds.len() {
+    const k = (kinds.get(i).or(0) % 6).abs()
+    const n = (names.get(i).or(0) % 3).abs()
+    calls.push(Checked { id: "${i}", touches: words.get(k).map(kind => [Touch { kind, name: "r${n}" }]) })
+  }
+  const g = groups_of(calls)
+  expect g.flat_map(x => x).map(c => c.id) == calls.map(c => c.id)
+  for group in g { for a in group { for b in group { if a.id != b.id { expect apart(a, b) } } } }
+}
+test "reads go together, a write waits for them" {
+  const read = Checked { id: "a", touches: [Touch { kind: "read", name: "shop:Order" }] }
+  const other = Checked { id: "b", touches: [Touch { kind: "write", name: "shop:Stock" }] }
+  const write = Checked { id: "c", touches: [Touch { kind: "delete", name: "shop:Order" }] }
+  expect groups_of([read, other, { ..read, id: "d" }, write]).map(g => g.len()) == [3, 1]
+}
+test "what goes beyond the limits is asked for by its effect" {
+  const wipe = Checked { id: "a", allowed: false, missing: [Touch { kind: "delete", name: "shop:Order" }] }
+  expect judge(false, true, false, true, wipe) == Asks { grant: wipe.missing }
+  expect judge(false, true, false, false, wipe) == Refused { why: "nobody can be asked" }
+  expect judge(true, true, true, true, wipe) == Refused { why: "denied by the policy" }
+}
