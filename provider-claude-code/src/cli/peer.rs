@@ -46,6 +46,14 @@ const LINE_LOOKS: u32 = 4;
 const LINE_LOOK_MS: u64 = 100;
 /// Messages the setting released whose transcript line is still to come.
 const RELEASED_KEPT: usize = 32;
+/// The most a result of `SendMessage` waits for who got the message.
+const RECIPIENT_TIME: std::time::Duration = std::time::Duration::from_secs(1);
+/// What Claude Code says after who got a `SendMessage`, by name and by socket
+/// (570 of them read): anything else may be more of another's name.
+const AFTER: [&str; 2] = [
+    " (another Claude session on this machine; ",
+    "; in that session's inbox, ",
+];
 /// The marker of a turn a delivered message starts ([`Worker::on_turn`]
 /// follows it); the send's key and the entry's id come of it.
 const MARKER: &str = "peer_";
@@ -157,6 +165,86 @@ fn claimed_by_another(folders: &[PathBuf], id: uuid::Uuid, pid: u32) -> bool {
                     .and_then(|other| u32::try_from(other).ok())
                     .is_some_and(|other| other != pid && runs(other, said["procStart"].as_str()))
         })
+}
+
+/// A live process that says it is a session, as its file says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Live {
+    pid: u32,
+    /// `uds:<socket>`, as an [`Address`] has it.
+    from: String,
+    started: Option<String>,
+    name: Option<String>,
+}
+
+/// A `SendMessage` whose result is still to come: who it is for, as the call
+/// says it, when it was made, and the sender's folder then, where Claude Code
+/// looked for the name (the conversation may have moved to another since).
+#[derive(Debug, Clone)]
+pub struct Going {
+    pub to: String,
+    pub made: u64,
+    pub folder: PathBuf,
+}
+
+/// The session a `SendMessage` to `to`, called at `made`, went to: the one
+/// that has that socket, in any of `folders`, or that had that name by then,
+/// in `own`, the sender's folder then (Claude Code finds by name only there);
+/// it ran by then.
+/// None when it is not one alone.
+fn addressed(folders: &[PathBuf], own: &Path, to: &str, made: u64) -> Option<Live> {
+    let socket = to.strip_prefix("uds:");
+    let own = [own.to_path_buf()];
+    let folders = if socket.is_some() { folders } else { &own };
+    let by_then = |at: &Value| at.as_u64().is_none_or(|at| at <= made);
+    let mut found = folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder.join("sessions")).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|entry| session_file(&entry.path()))
+        .filter(|said| match socket {
+            Some(socket) => said["messagingSocketPath"] == socket,
+            None => said["name"] == to,
+        })
+        .filter_map(|said| {
+            let pid = u32::try_from(said["pid"].as_u64()?).ok()?;
+            let started = said["procStart"].as_str();
+            let live = Live {
+                pid,
+                from: format!("uds:{}", said["messagingSocketPath"].as_str()?),
+                started: started.map(str::to_string),
+                name: said["name"].as_str().map(str::to_string),
+            };
+            let had_it =
+                by_then(&said["startedAt"]) && (socket.is_some() || by_then(&said["nameSince"]));
+            runs(pid, started).then_some((live, had_it))
+        });
+    // One that has the name only since may have it from the one that got the
+    // message, which ended; and one that began since, its number and socket.
+    let (one, had_it) = found.next()?;
+    (had_it && found.all(|(other, _)| other.pid == one.pid)).then_some(one)
+}
+
+/// Whether `block`, the result of a `SendMessage` to `to`, says the message
+/// went there. Not for one to a sub-agent, which has no message id, one that
+/// did not go (`success: false`, and no error), one a hook sent elsewhere
+/// (2.1.357), and one to a name with the ` [ref]` that tells two of it apart,
+/// which the result leaves out: no session file says whose the reference is,
+/// so once the other has ended the one left may not be the one that got it.
+fn went_to(block: &Value, to: &str) -> bool {
+    if block["is_error"] == true {
+        return false;
+    }
+    let text = crate::cli::background::text_of(&block["content"]);
+    let said: Value = serde_json::from_str(text.trim()).unwrap_or_default();
+    if said["success"] != true || !said["msg_id"].is_string() {
+        return false;
+    }
+    said["message"]
+        .as_str()
+        .and_then(|message| message.rsplit_once("→ ")?.1.strip_prefix(to))
+        .is_some_and(|after| AFTER.iter().any(|known| after.starts_with(known)))
 }
 
 /// What the daemon of the Claude Code folder `folder` runs, by background
@@ -499,11 +587,17 @@ impl Worker {
     /// when the daemon runs another. When the daemon does not say, it is a
     /// session of this computer, and not known to be the conversation.
     pub(crate) async fn session_at(&self, address: Address<'_>) -> Option<Session> {
-        let process = address.pid?;
+        address.pid?;
         let folders = self.claude_folders().await.unwrap_or_else(|error| {
             tracing::warn!(%error, "the Claude Code accounts could not be listed; a session is looked for in the other folders");
             self.known_folders()
         });
+        self.session_in(folders, address).await
+    }
+
+    /// [`Self::session_at`], among those of `folders`.
+    async fn session_in(&self, folders: Vec<PathBuf>, address: Address<'_>) -> Option<Session> {
+        let process = address.pid?;
         let (from, pid, started) = (
             address.from.map(str::to_string),
             address.pid,
@@ -590,6 +684,44 @@ impl Worker {
                 .filter(|title| !title.trim().is_empty()),
         };
         Sender::here(title.as_deref().or(claimed), conversation, &session.cwd)
+    }
+
+    /// The conversation the `SendMessage` `call` of the conversation `id`
+    /// went to, when its result `block` says it did, by the checks a sender
+    /// goes through. None when that is not sure, or takes too long: the Chat
+    /// then shows the call, as it always did.
+    pub(crate) async fn recipient(&self, id: &str, call: &str, block: &Value) -> Option<Value> {
+        let going = self.with(id, |s| s.sends.remove(&call.to_string()))??;
+        if !went_to(block, &going.to) {
+            return None;
+        }
+        let look = async {
+            // A conversation runs in a folder the worker knows by itself: no
+            // need to ask for the accounts'.
+            let folders = self.known_folders();
+            let all = folders.clone();
+            let live = tokio::task::spawn_blocking(move || {
+                addressed(&all, &going.folder, &going.to, going.made)
+            })
+            .await
+            .ok()
+            .flatten()?;
+            let at = Address {
+                from: Some(&live.from),
+                pid: Some(live.pid),
+                started: live.started.as_deref(),
+            };
+            let session = self.session_in(folders, at).await?;
+            session.conversation.as_ref()?;
+            let who = self.sender(Some(&session), live.name.as_deref()).await;
+            Some(json!({ "session_id": who.session_id, "name": who.name }))
+        };
+        // The conversation's next lines wait for this one, and a reply too.
+        let until = tokio::time::Instant::now() + RECIPIENT_TIME;
+        self.with(id, |s| s.looks_until = Some(until));
+        let got = tokio::time::timeout_at(until, look).await;
+        self.with(id, |s| s.looks_until = None);
+        got.ok().flatten()
     }
 
     /// The transcript line `entry` is a message from another session that

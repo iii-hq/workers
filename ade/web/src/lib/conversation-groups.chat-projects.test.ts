@@ -5,7 +5,6 @@ import {
   capProjectRoots,
   groupByChatProject,
   groupConversationRoots,
-  noProjectRowFolder,
 } from './conversation-groups'
 import type { ConvNode } from './conversation-tree'
 
@@ -119,41 +118,23 @@ describe('capProjectRoots: the 3 newest, then "N more"', () => {
       ...roots.slice(0, 4),
       node('e', 1, {}, [node('e-child', 1, { parentId: 'e' })]),
     ]
-    const { shown, hidden } = capProjectRoots(nested, false, 'e-child')
+    const more = [...nested, node('f', 0)]
+    const { shown, hidden } = capProjectRoots(more, false, 'e-child')
     expect(shown.map((n) => n.conversation.id)).toEqual(['a', 'b', 'c', 'e'])
-    expect(hidden).toBe(1)
+    expect(hidden).toBe(2)
+  })
+
+  // Prevents: "1 more", as tall as the one row it hides.
+  it('shows a single one that would be left, in its place', () => {
+    const four = roots.slice(0, 4)
+    expect(capProjectRoots(four, false)).toEqual({ shown: four, hidden: 0 })
+    expect(capProjectRoots(roots, false, 'e')).toEqual({
+      shown: roots,
+      hidden: 0,
+    })
   })
 
   it('has nothing to fold at three or fewer', () => {
     expect(capProjectRoots(roots.slice(0, 3), false).hidden).toBe(0)
-  })
-})
-
-describe('the folder a No project row shows', () => {
-  const row = (workingDir: string | null, depth = 0) => ({
-    conversation: node('c', 0, { workingDir }).conversation,
-    depth,
-    hasChildren: false,
-  })
-  const loose = { noProject: true }
-
-  it('shows the folder of a root chat with a folder but no project', () => {
-    expect(noProjectRowFolder(loose, row('/w/api/'), '/stack')).toBe('/w/api')
-  })
-
-  it('shows none for the launch folder, no folder, a sub-agent or a project', () => {
-    expect(noProjectRowFolder(loose, row('/stack/'), '/stack')).toBeNull()
-    expect(noProjectRowFolder(loose, row(null), '/stack')).toBeNull()
-    expect(noProjectRowFolder(loose, row('/w/api', 1), '/stack')).toBeNull()
-    expect(noProjectRowFolder({}, row('/w/api'), '/stack')).toBeNull()
-    expect(
-      noProjectRowFolder(loose, {
-        kind: 'inactive-toggle',
-        parentId: 'c',
-        depth: 1,
-        inactive: 2,
-        expanded: false,
-      }),
-    ).toBeNull()
   })
 })

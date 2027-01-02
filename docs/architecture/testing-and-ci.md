@@ -68,6 +68,10 @@ gates still apply only to workers the PR author edited).
 6. `screenshots/screenshots.yaml`, when present, passes the Registry's limits
    (see [`../sops/screenshots.md`](../sops/screenshots.md))
 
+[`new_for_home.py`](../../.github/scripts/new_for_home.py) warns, and never
+fails, when the pull request adds a function that nobody has sorted for the chat
+on the iii app's Dashboard (`cockpit/src/dashboard/chat/lines.rs`).
+
 Skill documentation is optional and is not part of this validation gate.
 
 ## Language jobs
@@ -211,7 +215,7 @@ Some workers have harness-level e2e beyond unit tests:
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
 | `mesh-e2e.yml` | `mesh` (deprecated, manual runs only), with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
 | `router-writing-e2e.yml` | The titles and drafts of `llm-router`, with real `state` and `provider-openai` binaries and a made-up model server |
-| `router-writing-prompts.yml` | The prompts of those titles and drafts with a real model, every Monday and on demand; not on pull requests |
+| `router-writing-prompts.yml` | The prompts of those titles and drafts, and of the check of a goal, with a real model, every Monday and on demand; not on pull requests |
 
 The suites with live models
 ([`harness-e2e.yml`](../../.github/workflows/harness-e2e.yml): the harness `pr`

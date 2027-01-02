@@ -464,3 +464,28 @@ async fn after_a_restart_the_turn_still_asks_before_a_call() {
         assert_eq!((runs, asks), (at_most.is_none(), at_most.is_some()));
     }
 }
+
+/// Prevents: a private form of a turn that asks first, whose answer starts one that
+/// doesn't, because the person wrote something else in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_answer_of_a_form_is_held_to_the_turn_that_opened_it() {
+    for at_most in [ASKS, None] {
+        let stack = Stack::new().await;
+        let mut turn = ended(&stack, at_most).await;
+        let ask = serde_json::from_value(json!({ "about": { "class": "routine" },
+            "questions": [{ "header": "Key", "question": "The key?",
+                "options": [{ "label": "Save" }, { "label": "Not now" }] }] }));
+        let (card, worker) = (Default::default(), Some("secrets".to_string()));
+        ask_store::accept_card_of(&stack.deps, &mut turn, "f", &ask.unwrap(), &card, worker)
+            .await
+            .unwrap();
+        assert_eq!(turn.asked_marked, at_most.is_some());
+        // The person wrote something else: the chat's last turn is theirs now.
+        ended(&stack, None).await;
+        let held = ask_store::held_to(&stack.deps, "s", "f").await.unwrap();
+        assert_eq!(held, Held::To(at_most));
+        // A card nobody knows leaves it as it was.
+        let none = ask_store::held_to(&stack.deps, "s", "none").await.unwrap();
+        assert_eq!(none, Held::AsTheTurnBefore);
+    }
+}

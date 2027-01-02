@@ -15,6 +15,7 @@ use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
 use crate::policy;
+use crate::private_form::{Held as HeldBack, NOBODY, Reader};
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
 use crate::stack::boxed;
@@ -154,6 +155,13 @@ pub struct SendOptions {
     /// yes to the provider whose model consults that conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult: Option<crate::side_chat::consult::ConsultOptions>,
+    /// Nobody sits in front of this message, as with a schedule's: a turn that
+    /// answers it and fails at the provider's usage limit goes on by itself, and so
+    /// does one that got no answer because the provider is away or wants a new
+    /// sign-in, unless it had written something. `harness::status` says so meanwhile
+    /// (`waiting_for_limit`, `waiting_for_provider`). Not for a later message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on: Option<bool>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -350,7 +358,7 @@ pub struct StartOutcome {
 
 impl StartOutcome {
     /// The answer to a send that was already taken in.
-    fn deduplicated(first: &IdemRecord) -> Self {
+    pub(crate) fn deduplicated(first: &IdemRecord) -> Self {
         Self {
             session_id: first.session_id.clone(),
             turn_id: first.turn_id.clone(),
@@ -364,20 +372,10 @@ impl StartOutcome {
 
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
     let held = Held::default();
+    let direct = DeliveryChannel::Direct;
     // Boxed, as below: a send's future is deep, and callers wrap this one.
-    boxed(|| {
-        handle_with_delivery_lock(
-            deps,
-            req,
-            false,
-            DeliveryChannel::Direct,
-            false,
-            None,
-            None,
-            held,
-        )
-    })
-    .await
+    boxed(|| handle_with_delivery_lock(deps, req, false, direct, None, false, None, None, held))
+        .await
 }
 
 /// The registered `harness::send`: [`handle`], then a person's message
@@ -411,7 +409,7 @@ pub(crate) async fn send_and_settle(
         _ if person => Held::To(None),
         _ => held_by_sender(deps, caller.as_ref()).await?,
     };
-    let sender = crate::calling_chat::current(deps).await;
+    let sender = crate::calling_chat::current(deps, req.session_id.as_deref()).await;
     // Boxed: a send's future is deep, and this one wraps it.
     let response = boxed(|| {
         handle_with_delivery_lock(
@@ -419,6 +417,7 @@ pub(crate) async fn send_and_settle(
             req,
             false,
             DeliveryChannel::Direct,
+            None,
             false,
             written_at,
             sender,
@@ -517,6 +516,35 @@ fn written_by_a_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) 
     !automated && written && req.idempotency_key.is_some()
 }
 
+/// What a person writes with. The engine says who calls, and a caller that is
+/// not here is a worker like any other: what it says is cut ([`typed`]).
+const PERSONS_CLIENTS: [&str; 4] = ["provider-claude-code", "slack", "telegram-bot", "voice"];
+/// The same, by how their names begin: each window has one of its own. The
+/// last is a page in a browser, as the ADE is.
+const PERSONS_WINDOWS: [&str; 5] = [
+    "ide-android-",
+    "ide-apple-",
+    "iii-desktop-",
+    "harness-tui-",
+    "browser:",
+];
+
+/// Whether a person typed or said this message, so that it is theirs to say
+/// whatever they like. By who sends it alone: a worker that tries again sends
+/// with an `idempotency_key` too, and quotes what it was given.
+fn typed(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
+    let client = ctx
+        .and_then(|ctx| ctx.caller.as_ref())
+        .and_then(|caller| caller.worker_name.as_deref())
+        .is_some_and(|name| {
+            PERSONS_CLIENTS.contains(&name)
+                || PERSONS_WINDOWS
+                    .iter()
+                    .any(|window| name.starts_with(window))
+        });
+    client && written_by_a_person(ctx, req)
+}
+
 /// The text of a person's message that may answer a card, `None` when it has
 /// none (attachments only) or was said aloud (`options.voice`): a card takes a
 /// tap, never a voice.
@@ -542,19 +570,9 @@ pub(crate) async fn handle_ask(
         ));
     }
     // Boxed, as in `send_and_settle`: an ask's delivery wraps this future in four more.
-    boxed(|| {
-        handle_with_delivery_lock(
-            deps,
-            req,
-            false,
-            DeliveryChannel::Direct,
-            true,
-            None,
-            None,
-            held,
-        )
-    })
-    .await
+    let direct = DeliveryChannel::Direct;
+    boxed(|| handle_with_delivery_lock(deps, req, false, direct, None, true, None, None, held))
+        .await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is
@@ -583,6 +601,7 @@ pub(crate) async fn handle_from_invoke(
             req,
             caller_holds_target_session_lock,
             DeliveryChannel::InvokedAgent,
+            Some(caller_session_id),
             false,
             None,
             sender,
@@ -592,12 +611,14 @@ pub(crate) async fn handle_from_invoke(
     .await
 }
 
+/// `asked_by`: the conversation whose agent sends, where the caller knows it.
 #[allow(clippy::too_many_arguments)]
 async fn handle_with_delivery_lock(
     deps: &Deps,
-    req: SendRequest,
+    mut req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
+    asked_by: Option<&str>,
     allow_reserved_idempotency_key: bool,
     written_at: Option<i64>,
     sender: Option<Sender>,
@@ -612,6 +633,26 @@ async fn handle_with_delivery_lock(
         return Err(HarnessError::InvalidRequest(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
+    }
+    // A program that asks for structured output isn't holding a conversation.
+    let named_after_send = !req
+        .options
+        .as_ref()
+        .and_then(|options| options.output.as_ref())
+        .is_some_and(OutputContract::is_json);
+    // A worker's message, or a script's, can quote what no conversation may
+    // hold. What a person wrote is theirs, and what the agent wrote it knew.
+    let a_workers = channel == DeliveryChannel::Direct
+        && !allow_reserved_idempotency_key
+        && !typed(iii_sdk::current_invocation().as_ref(), &req);
+    let through = a_workers.then(sent_for).flatten();
+    let asked_by = asked_by.or(through.as_deref());
+    // A schedule's, a script's: nobody can say for which conversation.
+    let asked_by = asked_by.or(a_workers.then_some(NOBODY));
+    if let (true, Some(by)) = (a_workers, asked_by) {
+        let to = req.session_id.clone();
+        let reader = Reader::sent(to.as_deref(), by);
+        req.message = without_private_values(deps, reader, req.message).await?;
     }
     if asks_the_person(&req) && made_by_an_agent(channel) {
         return Err(HarnessError::rejected(
@@ -659,7 +700,13 @@ async fn handle_with_delivery_lock(
         let person = channel == DeliveryChannel::Direct
             && !spoken(&req)
             && written_by_a_person(iii_sdk::current_invocation().as_ref(), &req);
-        return boxed(|| super::ext_turn::send(deps, req, target, stored, person, sender)).await;
+        let sent =
+            boxed(|| super::ext_turn::send(deps, req, target, stored, person, asked_by, sender))
+                .await?;
+        if named_after_send {
+            crate::titles::after_send(deps, &sent.session_id);
+        }
+        return Ok(sent);
     }
     if let Some(command) = command_of(&req) {
         return boxed(|| start_compaction(deps, req, command)).await;
@@ -670,12 +717,16 @@ async fn handle_with_delivery_lock(
             req,
             caller_holds_target_session_lock,
             channel,
+            asked_by,
             written_at,
             sender.as_ref(),
             held,
         )
     })
     .await?;
+    if named_after_send {
+        crate::titles::after_send(deps, &out.session_id);
+    }
     Ok(SendResponse {
         session_id: out.session_id,
         turn_id: out.turn_id,
@@ -685,6 +736,69 @@ async fn handle_with_delivery_lock(
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
         compaction: None,
+    })
+}
+
+/// What a worker sends, without private values. When it cannot be said that
+/// there is none in it, the send is refused: its sender would hear that it was
+/// taken in, and the agent would read why it was held back in place of its
+/// task.
+async fn without_private_values(
+    deps: &Deps,
+    reader: Reader<'_>,
+    message: MessageInput,
+) -> Result<MessageInput, HarnessError> {
+    use crate::private_form::{checked_message, clean_value};
+    let checked = match message {
+        MessageInput::Text(text) => match clean_value(deps, reader, Value::String(text)).await {
+            Ok(Value::String(text)) => Ok(MessageInput::Text(text)),
+            Ok(_) => Err(HeldBack::Unchecked),
+            Err(held) => Err(held),
+        },
+        MessageInput::Message(message) => checked_message(deps, reader, *message)
+            .await
+            .map(|message| MessageInput::Message(Box::new(message))),
+    };
+    checked.map_err(not_taken_in)
+}
+
+/// What the sender of a message that is held back hears.
+pub(crate) fn not_taken_in(held: HeldBack) -> HarnessError {
+    match held {
+        HeldBack::Unchecked => HarnessError::Dependency(
+            "the message was not taken in: a person gave this engine a private value, and \
+             `secrets`, which cuts such values out of what workers send, does not answer. Send \
+             it again later."
+                .into(),
+        ),
+        HeldBack::Late => HarnessError::Dependency(
+            "the message was not taken in: it could not be checked for private values in time. \
+             Send it again, or a shorter one."
+                .into(),
+        ),
+        HeldBack::Guesses | HeldBack::Again => HarnessError::rejected(
+            "message_held_back",
+            "The message was not taken in: it has a person's private value in it, among others \
+             like it or once more after several. Send it without them.",
+            Value::Null,
+        ),
+    }
+}
+
+/// The conversation that a worker's send comes from: stamped by the harness, or
+/// in the baggage of the call that it is a part of. A schedule has neither, nor
+/// has a script of `code-runner`.
+pub(crate) fn sent_for() -> Option<String> {
+    use iii_helpers::observability::opentelemetry::{Context, baggage::BaggageExt as _};
+    let ctx = iii_sdk::current_invocation()?;
+    let stamped = (ctx.metadata.as_ref())
+        .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    stamped.or_else(|| {
+        let context = Context::current();
+        let session = context.baggage().get("iii.session.id")?.to_string();
+        (!session.is_empty()).then_some(session)
     })
 }
 
@@ -955,8 +1069,8 @@ async fn remember_compact_send(
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
     let held = Held::default();
-    boxed(|| start_with_delivery_lock(deps, req, false, DeliveryChannel::Direct, None, None, held))
-        .await
+    let direct = DeliveryChannel::Direct;
+    boxed(|| start_with_delivery_lock(deps, req, false, direct, None, None, None, held)).await
 }
 
 async fn start_with_delivery_lock(
@@ -964,6 +1078,7 @@ async fn start_with_delivery_lock(
     req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
+    asked_by: Option<&str>,
     written_at: Option<i64>,
     sender: Option<&Sender>,
     held: Held,
@@ -1156,21 +1271,12 @@ async fn start_with_delivery_lock(
     let inherits_prompt = prev.is_some() && prompt_fields_omitted(req.options.as_ref());
     // A profile IS the identity, so the stored/embedded default is only
     // fetched (a directory round trip) when no profile is set.
-    let identity = match agent.as_mut() {
-        Some(agent) => {
-            if agent.iiis_words {
-                agent.prompt = with_lines(deps, functions.as_ref(), None, &agent.prompt).await;
-            }
-            String::new()
-        }
-        None => {
-            let default = crate::prompt::effective_default(deps).await;
-            let prev = prev.as_ref().map(|turn| &turn.options);
-            match default.stored {
-                true => default.identity,
-                false => with_lines(deps, functions.as_ref(), prev, &default.identity).await,
-            }
-        }
+    let json = (req.options.as_ref())
+        .and_then(|options| options.output.as_ref())
+        .is_some_and(OutputContract::is_json);
+    let identity = {
+        let prev = prev.as_ref().map(|turn| &turn.options);
+        identity(deps, functions.as_ref(), prev, json, agent.as_mut()).await
     };
     let mut options = build_options(&cfg, &req, model, provider, agent.as_ref(), &identity);
     // A new session that names neither reasoning field starts on the
@@ -1366,7 +1472,7 @@ async fn start_with_delivery_lock(
             // Console materialises its draft before calling harness::send, so
             // ensure cannot apply the authoritative Directory snapshot, nor a
             // response language pinned by this send, on creation. Merge them
-            // into the stored whole-object metadata once.
+            // into the stored metadata once.
             let agent_snapshot = agent
                 .as_ref()
                 .map(|agent| agent.session_metadata())
@@ -1384,18 +1490,21 @@ async fn start_with_delivery_lock(
                 .filter(|(key, _)| !ensured.metadata.contains_key(key.as_str()))
                 .collect();
             if agent_snapshot.is_some() || language.is_some() || !missing_mirror.is_empty() {
-                let mut stored = ensured.metadata;
+                // Only these keys: the rest may have changed since `ensure`.
+                let mut patch = MetaPatch::default();
                 let agent_stale = agent_snapshot.is_some();
                 if let Some(snapshot) = agent_snapshot {
-                    stored.insert("agent_profile".into(), snapshot);
+                    patch.set.insert("agent_profile".into(), snapshot);
                 }
                 if let Some(language) = language {
-                    stored.insert(crate::language::METADATA_KEY.into(), language);
+                    patch
+                        .set
+                        .insert(crate::language::METADATA_KEY.into(), language);
                 }
                 for (key, value) in missing_mirror {
-                    stored.insert(key.clone(), value.clone());
+                    patch.set.insert(key.clone(), value.clone());
                 }
-                match session.set_metadata(id, stored).await {
+                match session.patch_meta(id, &patch).await {
                     Err(error) if agent_stale => return Err(error),
                     // The turn record carries the language, folder and
                     // model too; only their durable mirror is missing, so
@@ -1405,7 +1514,7 @@ async fn start_with_delivery_lock(
                         error = %error,
                         "could not store the response language, folder or model in session metadata"
                     ),
-                    Ok(()) => {}
+                    Ok(_) => {}
                 }
             }
             id.clone()
@@ -1434,6 +1543,12 @@ async fn start_with_delivery_lock(
     )?;
 
     drop(topology);
+    // Its first turn is no person's: it counts with the one that asked for it.
+    if prev.is_none()
+        && let Some(asked_by) = asked_by
+    {
+        crate::private_form::opened(deps, &session_id, asked_by).await?;
+    }
     // Membership on send (D8): a conversation without `project_id` whose
     // working folder belongs to a project joins it before its turn, through
     // session::patch-meta. `"none"` (kept out on purpose) is never stamped.
@@ -1611,6 +1726,27 @@ pub async fn inject(
     origin: Option<&Value>,
     held: Held,
 ) -> Result<StartOutcome, HarnessError> {
+    let marks = super::ext_turn::Marks {
+        origin,
+        ..Default::default()
+    };
+    inject_from(deps, session_id, message, entry_id, marks, held).await
+}
+
+/// [`inject`] with all a message's entry says about it: who sent it, when
+/// another chat's agent did, and whether a running turn is offered it at once.
+pub(crate) async fn inject_from(
+    deps: &Deps,
+    session_id: &str,
+    message: AgentMessage,
+    entry_id: Option<&str>,
+    marks: super::ext_turn::Marks<'_>,
+    held: Held,
+) -> Result<StartOutcome, HarnessError> {
+    // Before it waits in a queue: a notification says what a worker said.
+    let message = crate::private_form::clean_message(deps, session_id, &message)
+        .await
+        .unwrap_or(message);
     if let Some(stored) = deps.session().await.stored(session_id).await? {
         ensure_writable(&stored.metadata, session_id)?;
         if super::harnesses::wanted_harness(None, Some(session_id), Some(&stored))?
@@ -1618,7 +1754,7 @@ pub async fn inject(
         {
             held_by_iii_only(held.known(), "another harness")?;
             // Boxed like the delivery below: an observer's fire wraps this.
-            return boxed(|| super::ext_turn::inject(deps, session_id, message, entry_id, origin))
+            return boxed(|| super::ext_turn::inject(deps, session_id, message, entry_id, marks))
                 .await;
         }
     }
@@ -1626,7 +1762,13 @@ pub async fn inject(
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
+        .map(|rec| TurnOptions {
+            // Its message asked for that, not this notification.
+            carry_on: false,
+            news: false,
+            carry_on_at: None,
+            ..rec.options
+        })
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
@@ -1646,8 +1788,8 @@ pub async fn inject(
                 continuation_entry_id: None,
                 message: &message,
                 entry_id,
-                origin,
-                sender: None,
+                origin: marks.origin,
+                sender: marks.sender,
                 lineage: &lineage,
                 caller_holds_session_lock: false,
                 skills_explicit: false,
@@ -2021,6 +2163,8 @@ async fn try_enqueue(
         turn_opts: None,
         voice: d.voice.cloned(),
         at_most: d.held.after(Some(&existing)),
+        carry_on: options.carry_on,
+        carry_on_at: options.carry_on_at,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -2622,6 +2766,9 @@ fn build_options(
         preloaded_contracts: agent.map(|a| a.contract_digests.clone()),
         seeded_contracts: None,
         agent_extensions: Vec::new(),
+        carry_on: opts.carry_on.unwrap_or_default(),
+        news: false,
+        carry_on_at: opts.carry_on.unwrap_or_default().then(AgentMessage::now_ms),
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
@@ -3152,21 +3299,57 @@ fn inherit_prior_reasoning(options: &mut TurnOptions, prev: &TurnOptions) {
     options.provider_options = prev.provider_options.clone();
 }
 
-/// iii's own prompt with what it says of functions that are there. The first
-/// prompt of a conversation decides, by the engine and by `functions`; one that
-/// is resolved again (`prev`) keeps what the conversation has.
+/// Who a conversation that a person can answer is, with what the harness says
+/// of the functions that are there: `agent`, whose words get that, or else the
+/// default, which is the answer. The person's own default is left alone.
+/// `prev`, `json`: as for [`with_lines`].
+pub(crate) async fn identity(
+    deps: &Deps,
+    functions: Option<&FunctionPolicy>,
+    prev: Option<&TurnOptions>,
+    json: bool,
+    agent: Option<&mut crate::agents::ResolvedAgent>,
+) -> String {
+    if let Some(agent) = agent {
+        let iiis = agent.iiis_words;
+        agent.prompt = with_lines(deps, functions, prev, iiis, json, &agent.prompt).await;
+        return String::new();
+    }
+    let default = prompt::effective_default(deps).await;
+    match default.stored {
+        true => default.identity,
+        false => with_lines(deps, functions, prev, true, json, &default.identity).await,
+    }
+}
+
+/// `prompt`, and what the harness says of the functions that the engine has
+/// and `functions` offers. `iiis`: the words are iii's own. Under a profile
+/// that a person or another kit wrote goes only what is for every profile.
+/// `json`: the turn owes a JSON value, so no person answers it. The first
+/// prompt of a conversation decides all that: one that is resolved again
+/// (`prev`) keeps what the conversation has.
 pub(super) async fn with_lines(
     deps: &Deps,
     functions: Option<&FunctionPolicy>,
     prev: Option<&TurnOptions>,
+    iiis: bool,
+    json: bool,
     prompt: &str,
 ) -> String {
     if let Some(prev) = prev {
-        return prompt::with_lines_of(prompt, prev.system_prompt.as_deref());
+        let had = prev.system_prompt.as_deref();
+        return prompt::with_lines(prompt, |line| {
+            (iiis || line.every_profile) && line.is_in(had)
+        });
     }
     let registry = deps.functions().await;
     let policy = crate::policy::CompiledPolicy::from(functions);
-    prompt::with_lines(prompt, |id| registry.lists(id) && policy.offers(id))
+    prompt::with_lines(prompt, |line| {
+        (iiis || line.every_profile)
+            && !(json && line.asks)
+            && registry.lists(line.function)
+            && policy.offers(line.function)
+    })
 }
 
 /// Resolve `options.agent` for this send, or `None` when absent, clamping
@@ -3358,6 +3541,9 @@ async fn seed_or_merge(
         existing.is_none() && copy.is_none(),
         cfg.resolved_default_filesystem_root().as_deref(),
     );
+    // Nobody sits in front of news that starts a turn of its own.
+    let news = d.channel == DeliveryChannel::Notification
+        && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await;
     match existing {
         Some(rec) if !rec.status.is_terminal() => {
             // Merge path: the message is already appended; the running loop's
@@ -3373,6 +3559,7 @@ async fn seed_or_merge(
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
+                        | (!queued && r.options.carry_on_with(options.carry_on_at))
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
                         | crate::bindings::note_fired_observer(
                             &mut r,
@@ -3389,6 +3576,7 @@ async fn seed_or_merge(
                     let changed =
                         changed | (!queued && r.take_in(d.written_at.is_some(), d.own_origin()));
                     let changed = changed | (!queued && r.limit(d.held.known()));
+                    r.asked_now |= written_at.is_some() && !options.carry_on;
                     let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
                     if changed || written_at.is_some() || send.is_some() {
                         r.sends.extend(send);
@@ -3406,6 +3594,9 @@ async fn seed_or_merge(
                 }
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
+                    if news {
+                        options.carry_on_news(AgentMessage::now_ms());
+                    }
                     rebase_seed_options(&mut options, Some(previous), d)?;
                     boxed(|| {
                         seed_new(
@@ -3423,6 +3614,9 @@ async fn seed_or_merge(
             }
         }
         previous => {
+            if news {
+                options.carry_on_news(AgentMessage::now_ms());
+            }
             rebase_seed_options(&mut options, previous.as_ref(), d)?;
             boxed(|| {
                 seed_new(
@@ -3522,6 +3716,10 @@ pub(crate) struct Opening {
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
+    /// Who starts it, for a chat that waits for its usage limit.
+    pub by: crate::limit_wait::Trier,
+    /// See [`TurnRecord::asked_now`].
+    pub asked_now: bool,
 }
 
 impl Opening {
@@ -3534,6 +3732,8 @@ impl Opening {
             held: d.held,
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
+            by: Default::default(),
+            asked_now: false,
         }
     }
 }
@@ -3674,6 +3874,7 @@ pub(crate) async fn seed_new(
         opened_by: opening.opened_by,
         at_most: opening.held.after(prior),
         asked_marked: prior.is_some_and(|prior| prior.asked_marked),
+        asked_now: opening.asked_now,
         sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
@@ -3693,6 +3894,7 @@ pub(crate) async fn seed_new(
         let timeout = cfg.session_timeout_ms;
         boxed(|| crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
+    Box::pin(crate::limit_wait::starting(deps, session_id, opening.by)).await?;
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
@@ -3714,6 +3916,8 @@ pub(crate) async fn seed_new(
         // Finalize it as failed so the error is visible and the session
         // accepts new sends.
         let mut record = record;
+        // Whoever sent it hears the error, and sends it again or not.
+        record.options.carry_on &= opening.by == crate::limit_wait::Trier::Harness;
         boxed(|| turn_loop::fail_unenqueued_turn(deps, &mut record, &error)).await;
         return Err(error);
     }
@@ -3820,6 +4024,52 @@ mod tests {
         ] {
             assert_eq!(person_text(None, &send(other.clone())), None, "{other}");
         }
+    }
+
+    /// Prevents: a worker that sends with a key of its own, as one that tries
+    /// again does, taken for a person, with what it quotes left as it is.
+    #[test]
+    fn only_what_a_person_writes_with_is_not_cut() {
+        let send = |key: Option<&str>| -> SendRequest {
+            serde_json::from_value(serde_json::json!({ "session_id": "s",
+                "message": "charge 71 failed", "idempotency_key": key }))
+            .unwrap()
+        };
+        let keyed = send(Some("charge-71"));
+        for name in [
+            "ide-android-ab12-9f3c01aa",
+            "ide-apple-ab12-9f3c01aa",
+            "iii-desktop-9f3c01aa",
+            "harness-tui-9f3c",
+            "browser:9f3c",
+            "slack",
+            "telegram-bot",
+            "voice",
+            "provider-claude-code",
+        ] {
+            assert!(typed(Some(&ctx(None, false, Some(name))), &keyed), "{name}");
+            // One of an agent, made through it.
+            let stamp = crate::clients::engine::session_stamp("agent");
+            assert!(
+                !typed(Some(&ctx(Some(stamp), false, Some(name))), &keyed),
+                "{name}"
+            );
+        }
+        for name in [
+            "payments",
+            "browser",
+            "slack-2",
+            "my-iii-desktop-1",
+            "queue",
+        ] {
+            assert!(
+                !typed(Some(&ctx(None, false, Some(name))), &keyed),
+                "{name}"
+            );
+        }
+        assert!(!typed(Some(&ctx(None, false, None)), &keyed));
+        assert!(!typed(None, &keyed));
+        assert!(!typed(Some(&ctx(None, false, Some("slack"))), &send(None)));
     }
 
     fn catalog_model(row: serde_json::Value) -> Model {
@@ -4597,6 +4847,8 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 at_most: None,
+                carry_on: false,
+                carry_on_at: None,
                 queued_at: 0,
             }
         }
@@ -4621,6 +4873,8 @@ mod tests {
                 turn_opts: None,
                 voice: None,
                 at_most: None,
+                carry_on: false,
+                carry_on_at: None,
                 queued_at: at,
             }
         }
@@ -4666,6 +4920,8 @@ mod tests {
             turn_opts: None,
             voice: None,
             at_most: None,
+            carry_on: false,
+            carry_on_at: None,
             queued_at: 4242,
         };
         let before = (
@@ -4763,6 +5019,9 @@ mod tests {
             system_prompt_ref: None,
             response_language: None,
             composer_args: None,
+            carry_on: false,
+            news: false,
+            carry_on_at: None,
         }
     }
 
@@ -4816,6 +5075,7 @@ mod tests {
             asked_marked: false,
             opened_by: None,
             last_from: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

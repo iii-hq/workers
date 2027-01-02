@@ -60,6 +60,9 @@ pub const UNKNOWN_ACCOUNT_CODE: &str = "harness.unknown_account";
 /// turn started: retryable.
 pub const ACCOUNTS_UNAVAILABLE_CODE: &str = "harness.accounts_unavailable";
 pub const USAGE_LIMIT_CODE: &str = "llm.usage_limit";
+/// Of a turn that would run into a limit the harness knows of, and doesn't start.
+pub const KNOWN_LIMIT_MESSAGE: &str =
+    "The usage limit is reached, so this message waits until it is back.";
 
 const ACCOUNTS_LIST_ID: &str = "tmux::accounts::list";
 const USAGE_READ_ID: &str = "tmux::usage::read";
@@ -976,10 +979,26 @@ fn retry_gate(record: Option<&TurnRecord>, session_id: &str) -> Result<(), Harne
 /// the failed turn left partial output), seeded with the failed turn's
 /// options and lineage. Its first step resolves the account anew.
 pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, HarnessError> {
+    // Asking the harnesses what they are can take seconds. Before the lock, so
+    // the look-up under it is answered from memory; it also says what is wrong.
+    let _ = crate::functions::harnesses::resolve_route(deps, None, Some(&req.session_id)).await;
+    // The turn's first step takes the same lock: the nudge lands before it reads.
+    let _guard = deps.locks.guard(&req.session_id).await;
+    retry_locked(deps, &req, crate::limit_wait::Trier::Person).await
+}
+
+/// [`retry`] under the session lock its caller holds, for whoever starts it:
+/// a chat whose wait for its usage limit is over starts the same way.
+pub(crate) async fn retry_locked(
+    deps: &Deps,
+    req: &RetryRequest,
+    by: crate::limit_wait::Trier,
+) -> Result<RetryResponse, HarnessError> {
     let session_id = req.session_id.as_str();
     // Another harness's session: its worker continues the conversation
     // when the harness declares `retry`, else the retry is refused.
-    if let Some(turn_id) = crate::functions::ext_turn::retry(deps, session_id).await? {
+    let foreign = crate::functions::ext_turn::retry_locked(deps, session_id, by).await?;
+    if let Some(turn_id) = foreign {
         return Ok(RetryResponse { turn_id });
     }
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
@@ -988,15 +1007,19 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     if let Some(metadata) = session.metadata_of(session_id).await? {
         crate::functions::send::ensure_writable(&metadata, session_id)?;
     }
-    // The turn's first step takes the same lock: the nudge lands before it reads.
-    let _guard = deps.locks.guard(session_id).await;
     let failed = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms).await?;
     retry_gate(failed.as_ref(), session_id)?;
     let failed = failed.expect("the gate refuses a missing turn");
     // The session's current options, as a send naming nothing would take
     // them; the account resolves anew when the turn starts (a sub-agent's
     // from its parent's current turn).
-    let options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
+    let mut options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
+    // Somebody who starts it themselves is there, unless it still waits for its send.
+    options.carry_on = failed.options.carry_on
+        && (by == crate::limit_wait::Trier::Harness
+            || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
+    options.news = options.carry_on && failed.options.news;
+    options.carry_on_at = failed.options.carry_on_at;
     let lineage = crate::functions::send::TurnLineage::continuing(&failed);
     // A sub-agent's parent heard the failure: it hears the retried end too.
     let readded = match req.report_to_parent {
@@ -1012,6 +1035,8 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
         crate::functions::send::Opening {
             preview: failed.message_preview.clone(),
             opened_by: failed.opened_by.clone(),
+            by,
+            asked_now: by == crate::limit_wait::Trier::Person,
             ..Default::default()
         },
         &lineage,

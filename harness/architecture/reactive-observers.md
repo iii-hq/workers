@@ -93,6 +93,12 @@ work *writes*.
 And **a call target is never `harness::*`**: an observer notifies its owner or
 calls a plain function, and never starts an agent.
 
+**A function that is not an event is asked about.** Its calls are other
+people's, with what they asked and what they got, so the approval gate must allow
+the function by itself when you observe, and each call with its own arguments
+before it is delivered. Prefer the worker's event (`<worker>::on-<event>`): the
+gate is not asked about those.
+
 ### The two shapes
 
 **Notify me** — omit `target`. Each delivered call arrives as a `[notification]`

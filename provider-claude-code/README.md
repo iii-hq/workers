@@ -268,10 +268,9 @@ iii call harness::harnesses::list
 `state` is `install` when the `claude` binary is missing or too old to have
 background sessions; `detail` says which.
 
-The conversation takes the name Claude Code gives its session, and Claude
-Code's one-line summary of the work as its description
-(`harness::agent-named`), as they change. A name or a description the person
-typed stays, and so does a sub-agent's name.
+The name Claude Code gives its session is passed on (`harness::agent-named`).
+The harness takes the first one, and only while nobody has named the
+conversation.
 
 ```bash
 # A conversation in a project folder.
@@ -360,19 +359,33 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
+- **The Enter of a message never chooses in a dialog.** The worker pastes a
+  message, then presses Enter. When a dialog, such as a permission's, has the
+  keys by then, because somebody at the terminal sent the text or cleared it,
+  the Enter waits until the person answered the dialog. What they write in the
+  prompt meanwhile is theirs to send. When they cleared the message for it, and
+  it was no command, the Chat says that it did not reach Claude Code. A message
+  that waits for a dialog before it is pasted is not typed behind what stands in
+  the prompt once the dialog is gone: its turn fails and says why, and so does a
+  later one's, or a retry's, while those words stand there. For one sent into a
+  turn, the Chat says why. With no such message before it, one that waited only
+  in the harness's queue is typed behind a draft of theirs.
 - **Stop** presses Escape. A message stopped before Claude answered anything
   is put back in the prompt by Claude Code, and so is a `!` command that was not
   over. The Chat keeps it as sent, so the worker erases it there, and the next
   message goes alone; the turn ends as it does. It goes only when it is all that
   stands in the prompt: with the person's words beside it, or once they moved the
   cursor in it, it stays, and the next message is typed behind it, as behind any
-  draft of theirs. A long one is there as `[Pasted text #2 +5 lines]`, and is told
-  from a paste of theirs by its number. An Escape pressed in the terminal leaves
-  the message for whoever pressed it, until the Chat sends another; one taller
-  than the prompt, which shows only its end, stays then too. A message typed in
-  the terminal is never erased.
+  draft of theirs, unless a message waited for a dialog, as above. A long one is
+  there as `[Pasted text #2 +5 lines]`, and is told from a paste of theirs by its
+  number. An Escape pressed in the terminal leaves the message for whoever
+  pressed it, until the Chat sends another; one taller than the prompt, which
+  shows only its end, stays then too. A message typed in the terminal is never
+  erased.
 - **Slash commands** Claude Code runs from a prompt work from the Chat; a command
-  that only opens a screen (such as `/status`) comes back as that screen's text.
+  that only opens a screen (such as `/status`) comes back as that screen's text,
+  unless somebody at the terminal sent it or cleared it before the worker's Enter
+  and wrote on.
 - **A message that starts with `!`** runs in the shell, with no question asked,
   and what it printed comes before Claude's reply, in a block of code. It comes
   once the command is over, errors with the rest, with colours left out. A very
@@ -513,10 +526,12 @@ tool. The worker gives it three things:
   the worker may have another conversation's; see below.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
   how to call and find iii functions, how to link another chat in a reply
-  (`@session(id="…")`, which the console draws as its title), what not to
-  run, and to link each file a reply names by its absolute path, which the
-  console opens on a click. It is sent only when `iii` is on the PATH the
-  worker gives `claude`. Your own
+  (`@session(id="…")`, which the console draws as its title), when to show
+  screens on a canvas (the [`canvas`](../canvas/) worker), where its guide is
+  and that every `canvas::` call gives the session id, what not to run, and to
+  link each file a reply names by its absolute path, which the console opens
+  on a click. It is sent only when `iii` is on the PATH the worker gives
+  `claude`. Your own
   `--append-system-prompt` in `claude_args` keeps its text and the note
   follows it. With `--append-system-prompt-file` there, no note is sent.
 
@@ -578,7 +593,8 @@ call says another. Claude Code has nothing to do for it.
   conversation's id for as long as it runs.
 - Claude Code could write the field itself, so it proves nothing. Never for
   `harness::`, `session::` and `engine::` functions, whose `session_id` is
-  whichever conversation the call is about.
+  whichever conversation the call is about, but for `harness::tell` and
+  `harness::peers`, where it is the one that writes.
 
 A conversation that already runs when you update the worker gets its ids the
 next time Claude Code starts for it. Until then it has none, or, when Claude
@@ -590,6 +606,22 @@ with its next change of model, effort or account.
 Unless permission questions are off, Claude Code asks before every command with
 a variable in it, even one that a rule allows. So the note tells the session to
 read the id once, with `printenv III_SESSION_ID`, and to write it out.
+
+In the modes that ask you about commands (`manual` and `acceptEdits`), two calls
+run without a card: a message to another conversation's agent
+(`iii call harness::tell`) and the list of those it can write to
+(`harness::peers`; with `all=true` that is the title, folder and id of the
+conversations of every project). The harness decides who writes to whom and asks
+you about a message itself where its rule says so, so Claude Code's question
+would only come on top. The gate that sees every call allows them when the
+command is that one call and nothing else: no second command, variable,
+redirection or other option (`--engine` would send it to another computer), no
+other conversation's id, and only in a session that started with this engine's
+`III_URL`. Any other form is asked about. Your own `deny` and `ask` rules win over
+it, and in a conversation with limits the harness judges, as for every call of
+iii. `auto`, `dontAsk` and `plan` treat the two as any other command. A
+conversation that already runs when you update the worker is asked as before
+until Claude Code next starts for it.
 
 This is not an access policy. A session has a shell on this computer, so it
 can reach any engine this computer can connect to and call any function there.
@@ -619,6 +651,10 @@ git's force push, hard reset and forced clean, and output sent over a file
 wget, ssh, scp, rsync to a host, nc and git clone get `network`, and code
 piped from the internet to a shell or an interpreter (through `env`, `sudo`
 and the like too) gets `network` "Runs code downloaded from the internet.".
+A Monitor that runs a command is asked about as `Bash` is ("Watch tail -f
+deploy.log in acme-web"), with the same marks and the same Always choices; one
+that opens a WebSocket is asked about by its address, with `network`. What
+else the Monitor was given is in the details' `input`.
 An MCP tool whose name starts with a read verb (`read_comment`,
 `get_release`) does not count words such as comment or release as writes.
 Every text the card shows from the tool's input or the terminal (and every
@@ -698,7 +734,8 @@ else the folder's or the account's `defaultMode` (`default` is passed as
 the PreToolUse gate every tool call passes (`hook --gate`) answers
 `permissionDecision: "ask"` for a call the removed rule would still allow
 (for a removed "accept edits", every edit and every shell command: the mode
-also approves common file commands), so Claude Code asks again; any other
+also approves common file commands; a removed `Bash` rule counts for a
+Monitor's command too), so Claude Code asks again; any other
 call gets an empty answer (about 1.5 ms with the release build). While the
 worker does not answer within 3 s (a restart), or does not know the Claude
 session, the gate asks the same from the removed rules the worker keeps
@@ -1109,6 +1146,18 @@ in every conversation, Decline.
   to the main agent is none. An entry the Chat did not take goes again, and
   those of later messages wait behind it: for as long as the Chat is out of
   reach, and for 100 rounds where it answers with an error.
+- **What Claude sent** with `SendMessage` to another conversation here says to
+  which: the call's result has `details.recipient` (`session_id`, and its title
+  as `name`), by the checks a sender goes through. It is the session that has
+  the socket the call names, or the only one of the same Claude Code folder
+  that had the name by then, when it ran by then and Claude Code's answer says
+  that the message went there. In every other case the result has no
+  `recipient`: among them a sub-agent, a Claude Code that is no conversation
+  here, two of one name (also when the call tells them apart, as
+  `Release checklist [3c]`), a process that ended since, an answer read after a
+  restart of the worker, and a look that took more than a second. It does not
+  say that the message was read: the other session may hold it, and its person
+  decline it.
 - **"In this conversation"** is a rule of the conversation's ledger, of kind
   `peer_messages`: it delivers what a session found on this computer sends,
   with no card. `claude-code::permissions::remove` drops it at once.

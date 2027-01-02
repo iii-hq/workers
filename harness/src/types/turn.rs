@@ -243,6 +243,16 @@ pub struct BudgetLedger {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnOptions {
     pub model: String,
+    /// `options.carry_on` of the send this turn answers. A new turn doesn't
+    /// inherit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
+    /// `carry_on` is there only because news started the turn: no send asked for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
+    /// When that was last asked (epoch ms): what somebody ended since then is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -356,6 +366,26 @@ fn default_max_transient_resumes() -> u32 {
 }
 
 impl TurnOptions {
+    /// The turn answers one more message, whose send asked at `asked_at` to be carried
+    /// on, or didn't. True when that is new.
+    pub(crate) fn carry_on_with(&mut self, asked_at: Option<i64>) -> bool {
+        let by_send = self.carry_on && !self.news;
+        let before = self.carry_on_at.filter(|_| by_send);
+        if asked_at.is_none() || (by_send && asked_at <= before) {
+            return false;
+        }
+        (self.carry_on, self.news, self.carry_on_at) = (true, false, asked_at);
+        true
+    }
+
+    /// Nobody sits in front of the turn, which news that came at `at` starts: where no
+    /// send asked for it, it is carried on all the same.
+    pub(crate) fn carry_on_news(&mut self, at: i64) {
+        if !self.carry_on {
+            (self.carry_on, self.news, self.carry_on_at) = (true, true, Some(at));
+        }
+    }
+
     /// The filesystem root this turn is scoped to:
     /// `metadata.fs_scope.root`.
     pub fn filesystem_root(&self) -> Option<&str> {
@@ -593,7 +623,8 @@ pub struct TurnFailure {
     pub retryable: bool,
     /// What the code alone does not say: for `llm.usage_limit`, the limit's
     /// window and reset and the account that hit it; for
-    /// `harness.unknown_account`, the account that is gone.
+    /// `harness.unknown_account`, the account that is gone; for a provider's own
+    /// code, that it wants a new sign-in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<TurnFailureDetails>,
 }
@@ -613,6 +644,9 @@ pub struct TurnFailureDetails {
     /// The tmux account id the turn ran on, or was pinned to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The provider wants a new sign-in, whatever code it says so with.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_out: bool,
 }
 
 /// The durable loop record (`harness_turn/<session_id>`). Seeded by CAS from
@@ -677,6 +711,11 @@ pub struct TurnRecord {
     /// session: a person's message may answer it, and then carries its mark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked_marked: bool,
+    /// Somebody asks for this turn now: they started the last answer again, or wrote
+    /// into it. It goes to the provider whatever is known of a usage limit. Once it
+    /// ends, whether that holds for the turn that follows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked_now: bool,
     /// The sends with an idempotency key that this turn took in, written with
     /// the turn itself: the harness can die before it notes them under
     /// `harness_idem`. Read them through [`Self::taken`].
@@ -843,10 +882,10 @@ pub struct TurnRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_seen_step: Option<u64>,
     /// Under the text contract, the reply text of the last step whose only
-    /// calls were descriptions and that went on to the model. If the step
+    /// calls were `harness::todo` lists and that went on to the model. If the step
     /// after it ends with no text, the turn completes with this reply instead
     /// of an empty result. Reset by every step with calls, except
-    /// description-only steps with no text, and by a newly read user message.
+    /// list-only steps with no text, and by a newly read user message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept_reply: Option<String>,
     pub created_at: i64,
@@ -1210,6 +1249,9 @@ pub(crate) mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                carry_on: false,
+                news: false,
+                carry_on_at: None,
             },
             calls: Default::default(),
             parent: None,
@@ -1237,6 +1279,7 @@ pub(crate) mod tests {
             last_from: None,
             at_most: None,
             asked_marked: false,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

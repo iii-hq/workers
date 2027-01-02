@@ -727,6 +727,13 @@ async fn the_first_prompt_of_a_new_session_carries_the_iii_note() {
         "a failed turn's reason is in `result_error` and `failure`",
         "use it and remove the observer as below",
         "`iii call harness::unobserve session_id=$III_SESSION_ID id=<its observer_id>`",
+        // How to work with a canvas, and as whom.
+        "- When the `canvas::` functions exist, show screens on a canvas before you build them",
+        "`iii call directory::skills::get id=canvas`, then `id=canvas/craft`",
+        "with no guide there, `iii call engine::functions::list prefix=canvas::`",
+        "`canvas::notes::read` takes the person's notes: never call it for a look",
+        "Give your `session_id`, written out as `printenv III_SESSION_ID` prints it, in every `canvas::` call",
+        "without it the call counts as the person's, and their notes don't reach you",
     ] {
         assert!(note.contains(call), "{call} is missing from the note");
     }
@@ -884,6 +891,15 @@ fn the_note_says_how_to_link_a_chat() {
     let system = iii_cli_system_prompt(idle, None);
     let text = system["content"][0]["text"].as_str().unwrap();
     assert!(text.contains(rule), "{text}");
+}
+
+#[test]
+fn the_note_says_how_to_write_to_another_agent() {
+    let note = iii_cli_note(fast_run().turn_idle.unwrap(), None);
+    assert!(
+        note.contains(r#"iii call harness::tell --json '{"to": "#),
+        "{note}"
+    );
 }
 
 #[test]

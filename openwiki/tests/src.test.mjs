@@ -15,6 +15,14 @@ await fs.writeFile(path.join(repo, 'README.md'), '# Demo\nhello world\n');
 await fs.writeFile(path.join(repo, 'src', 'a.ts'), 'export const x = 1;\nexport const y = 2;\nconsole.log(x);\n');
 
 const src = await import('../src/lib/src.mjs');
+const store = await import('../src/lib/store.mjs');
+const stateCalls = [];
+store.setWorker({
+  call: async ({ function_id }) => {
+    stateCalls.push(function_id);
+    return function_id === 'state::list' ? [] : null;
+  },
+});
 
 test('srcList lists files with metadata', async () => {
   const { files } = await src.srcList(wikiId);
@@ -62,4 +70,43 @@ test('invalidateInventory forces a re-walk so new files appear', async () => {
     files.some((f) => f.path === 'NEW.md'),
     true,
   ); // fresh walk
+});
+
+test('an id that is not one folder name is refused, and the other folders keep their files', async () => {
+  const other = path.join(root, 'other');
+  await fs.mkdir(other);
+  await fs.writeFile(path.join(other, 'note.md'), 'a line\n');
+  const separators = ['../other', 'x/../../other', `${wikiId}/src`, `${wikiId}/`, '..\\other'];
+  const dots = ['.', '..'];
+  const absolute = ['/', other];
+  const notOneName = ['', `${wikiId}\n`, `${wikiId}\0`, 'a'.repeat(65), 'a'.repeat(5000), undefined, null, 7, [wikiId]];
+  for (const id of [...separators, ...dots, ...absolute, ...notOneName]) {
+    const refused = { code: 'openwiki/bad_request', message: /not a wiki id/ };
+    const label = JSON.stringify(id)?.slice(0, 80);
+    assert.throws(() => store.repoDir(id), refused, `repoDir ${label}`);
+    await assert.rejects(() => src.srcRead(id, 'note.md'), refused, `read ${label}`);
+    await assert.rejects(() => src.srcList(id), refused, `list ${label}`);
+    await assert.rejects(() => src.srcGrep(id, 'a line'), refused, `grep ${label}`);
+    await assert.rejects(() => src.srcGrep(id, '['), refused, `grep with a pattern that is no regex ${label}`);
+    stateCalls.length = 0;
+    await assert.rejects(() => store.deleteWiki(id), refused, `delete ${label}`);
+    assert.deepEqual(stateCalls, [], `delete ${label} reads or removes nothing in state`);
+  }
+  assert.equal(await fs.readFile(path.join(other, 'note.md'), 'utf8'), 'a line\n');
+  assert.ok((await fs.stat(repo)).isDirectory());
+});
+
+test('an ordinary id names its own clone, and deleteWiki removes that clone alone', async () => {
+  for (const id of [crypto.randomUUID(), 'w_1', 'W2', 'a'.repeat(64)]) {
+    const own = path.join(root, 'repos', id);
+    assert.equal(store.repoDir(id), own);
+    await fs.mkdir(own);
+    await fs.writeFile(path.join(own, 'README.md'), 'own line\n');
+    assert.equal((await src.srcRead(id, 'README.md')).content, 'own line\n');
+    assert.equal((await src.srcList(id)).files.length, 1);
+    assert.equal((await src.srcGrep(id, 'own line')).matches.length, 1);
+    await store.deleteWiki(id);
+    await assert.rejects(() => fs.stat(own), { code: 'ENOENT' });
+    assert.ok((await fs.stat(repo)).isDirectory());
+  }
 });

@@ -39,4 +39,14 @@ describe('touch-started dictation', () => {
     expect(host.chat.compose).toHaveBeenCalledWith({ text: 'hello ' })
     expect(window.setTimeout).not.toHaveBeenCalled()
   })
+
+  it('keeps to the message box when a search has the focus by then', async () => {
+    class Field extends HTMLElement { isConnected = true; value = ''; selectionStart = 0; closest = () => null; focus = vi.fn() }
+    vi.stubGlobal('HTMLTextAreaElement', Field)
+    vi.stubGlobal('document', { activeElement: new Field(), execCommand: () => true })
+    const host = { chat: { compose: vi.fn() } }
+    // Nobody looked where the person was: it goes where the cursor is.
+    expect(await deliverTranscript(host, 'hello')).toBe('field')
+    expect(await deliverTranscript(host, 'hello', null)).toBe('composer')
+  })
 })

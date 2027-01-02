@@ -1,14 +1,23 @@
-use std::sync::Arc;
+//! The worker `home` of before, for the projects that name it: it is there, and
+//! brings `cockpit`, which it depends on and which serves `home::*`.
+
+use std::time::Duration;
 
 use anyhow::Result;
 use clap::Parser;
+use iii_sdk::errors::Error;
 use iii_sdk::runtime::WorkerMetadata;
-use iii_sdk::{InitOptions, register_worker};
+use iii_sdk::{IIIClient, InitOptions, RegisterFunction, register_worker};
+use serde_json::{Value, json};
+
+/// Nobody calls it. `cockpit` finds it among the engine's functions, and knows
+/// by it that no older `home`, which had the Dashboard, is coming back.
+const MOVED_FN: &str = "home::moved";
 
 #[derive(Parser, Debug)]
 #[command(
     name = "home",
-    about = "Keeps the views and widgets of the iii app's Home."
+    about = "Brings cockpit, which keeps the iii app's Home."
 )]
 struct Cli {
     /// The engine passes a worker's `config:` block as `--config <file>`. This
@@ -42,32 +51,42 @@ async fn main() -> Result<()> {
         tracing::info!(path = %path, "the home worker has no settings; --config is not read");
     }
 
-    let iii = Arc::new(register_worker(
+    let iii = register_worker(
         &cli.url,
         InitOptions {
             metadata: Some(worker_metadata()),
             ..InitOptions::default()
         },
-    ));
+    );
+    iii.register_function(
+        MOVED_FN,
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "to": "cockpit" })))
+            .description(
+                "Internal: says that the cockpit worker serves the other home::* functions.",
+            )
+            .metadata(json!({ "internal": true }))
+            .private(),
+    );
+    tracing::info!("home ready: the cockpit worker serves home::*");
 
-    let boot = iii_home::boot::start(iii.clone());
-    tracing::info!("home ready");
+    let ended = tokio::select! {
+        signal = tokio::signal::ctrl_c() => signal.map_err(anyhow::Error::new),
+        refused = refused(&iii) => Err(anyhow::Error::new(refused).context(
+            "the engine refused this worker's registration: another home worker is \
+             connected to it",
+        )),
+    };
+    iii.shutdown_async().await;
+    ended
+}
 
-    tokio::select! {
-        signal = tokio::signal::ctrl_c() => {
-            signal?;
-            tracing::info!("home shutting down");
-            boot.shutdown();
-            iii.shutdown_async().await;
-            Ok(())
+/// Resolves with the error that stopped `iii` for good. The SDK does not connect
+/// again after it, so the process should exit.
+async fn refused(iii: &IIIClient) -> iii_sdk::Error {
+    loop {
+        if let Some(error) = iii.fatal_error() {
+            return error;
         }
-        err = iii_home::boot::refused(&iii) => {
-            boot.shutdown();
-            iii.shutdown_async().await;
-            Err(anyhow::Error::new(err).context(
-                "the engine refused this worker's registration: another home worker is \
-                 connected to it",
-            ))
-        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }

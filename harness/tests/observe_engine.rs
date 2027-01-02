@@ -16,6 +16,8 @@
 //!   ancestors' bindings only, a `publish` reaches every session's, and a
 //!   binding observed before the session stamp was captured is observed again
 //!   with it;
+//! - another worker's call of a function reaches a binding only while the
+//!   approval gate allows that very call, and the gate's own calls never do;
 //! - `harness::observe` answers with the observer when a one-shot fired before
 //!   it was done, and with the refusal when its function's worker refuses it.
 
@@ -71,6 +73,9 @@ struct Stack {
     appended: Arc<Mutex<Vec<Value>>>,
     /// Let a binding's first fire be over before its observer is attached.
     fires_first: Arc<AtomicBool>,
+    /// While set, the approval gate asks the person about every function but
+    /// `sink::record`. It always asks about a call that names a `scope`.
+    gate_asks: Arc<AtomicBool>,
 }
 
 impl Stack {
@@ -157,7 +162,12 @@ impl Stack {
                 self.appended.lock().unwrap().push(data.clone());
                 json!({ "entry_id": data["entry_id"] })
             }
-            "approval::evaluate" => json!({ "verdict": "allow" }),
+            "approval::evaluate" => {
+                let asks = !data["arguments"]["scope"].is_null()
+                    || self.gate_asks.load(Ordering::SeqCst)
+                        && data["function_id"] != "sink::record";
+                json!({ "verdict": if asks { "needs_approval" } else { "allow" } })
+            }
             "sink::record" => {
                 self.sink.lock().unwrap().push(data.clone());
                 json!({ "recorded": true })
@@ -760,6 +770,60 @@ async fn a_sessions_calls_reach_its_own_and_its_ancestors_bindings_only() {
     stub.shutdown_async().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_workers_call_is_heard_while_the_gate_allows_the_function() {
+    let Some(engine) = isolated_engine().await else {
+        eprintln!("skipping: iii engine is unavailable");
+        return;
+    };
+    let stack = Stack::default();
+    let stub = register_worker(&engine.url, worker_options("stack"));
+    stack.register(&stub);
+    stub.wait_until_registered(Duration::from_secs(5))
+        .await
+        .expect("stack registered");
+    let tools = tools(&engine).await;
+    let gate = register_worker(&engine.url, worker_options("approval-gate"));
+    let deps = harness_connection(&engine).await;
+    store_turn(&stack, "s_a", None);
+    observe(&deps, &stack, &owned_binding("sub_a", "demo::work", "s_a")).await;
+
+    stack.gate_asks.store(true, Ordering::SeqCst);
+    for n in [1, 2] {
+        emit(&tools, "demo::work", json!({ "n": n })).await;
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while stack.fired("sub_a").len() < 2 {
+        assert!(Instant::now() < deadline, "{:?}", stack.fired("sub_a"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Both under the one id, which session-manager keeps once.
+    for record in stack.fired("sub_a") {
+        assert_eq!(record["entry_id"], "e_obsskip_sub_a_source");
+        let note = record["custom"]["data"]["note"].as_str().unwrap();
+        assert!(note.contains("`demo::work` is `needs_approval`"), "{note}");
+    }
+
+    stack.gate_asks.store(false, Ordering::SeqCst);
+    emit(&gate, "demo::work", json!({ "n": 3 })).await;
+    // Judged by its own arguments, as the engine hands them over.
+    emit(&tools, "demo::work", json!({ "n": 4, "scope": "all" })).await;
+    emit(&tools, "demo::work", Value::Null).await;
+    emit(&tools, "demo::work", json!({ "n": 5 })).await;
+    stack.wait_sink(2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let heard = [Value::Null, json!({ "n": 5 })];
+    assert_eq!(
+        fires(&stack),
+        heard.map(|event| ("sub_a".to_string(), event))
+    );
+    assert_eq!(stack.fired("sub_a").len(), 5, "three held back, two heard");
+
+    for worker in [&tools, &gate, &deps.iii, &stub] {
+        worker.shutdown_async().await;
+    }
+}
+
 /// An agent's call (through the one invocation chokepoint) and a binding's
 /// target call are both made for their session: each reaches that session's
 /// binding and not another session's.
@@ -1146,13 +1210,13 @@ async fn a_stored_provider_binding_is_retired_by_its_first_delivery() {
     stub.shutdown_async().await;
 }
 
-/// A worker whose `demo::over` sends each new observer its event at once, as
+/// A worker whose `demo::on-over` sends each new observer its event at once, as
 /// `workflow::on-run-completed` does for a run that already ended, and whose
 /// `demo::refuses` refuses every observer.
 async fn already_over(engine: &Engine) -> IIIClient {
     let worker = register_worker(&engine.url, worker_options("already-over"));
     let client = worker.clone();
-    worker.on_observer_added_for("demo::over", move |obs: Observer| {
+    worker.on_observer_added_for("demo::on-over", move |obs: Observer| {
         let client = client.clone();
         async move {
             tokio::spawn(async move {
@@ -1167,7 +1231,7 @@ async fn already_over(engine: &Engine) -> IIIClient {
     worker.on_observer_added_for("demo::refuses", |_: Observer| async {
         Err::<(), _>(ObserveRejection::new("UNKNOWN_RUN", "no such run"))
     });
-    for function_id in ["demo::over", "demo::refuses"] {
+    for function_id in ["demo::on-over", "demo::refuses"] {
         worker.register_function(
             function_id,
             RegisterFunction::new(|event: Value| Ok::<Value, iii_sdk::Error>(event)).private(),
@@ -1211,7 +1275,7 @@ async fn a_one_shot_that_fires_at_once_is_no_failed_observe() {
             .await
     };
 
-    let answer = observe("demo::over").await;
+    let answer = observe("demo::on-over").await;
     let sink = stack.wait_sink(1).await;
     assert_eq!(sink[0]["event"]["ended"], true, "{sink:?}");
     let answer = answer.expect("the observe that delivered is no failure");
