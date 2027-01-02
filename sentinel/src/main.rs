@@ -34,13 +34,13 @@ use sentinel::registry::Registry;
 use sentinel::service::Service;
 use sentinel::store::Store;
 use sentinel::triage::Triage;
-use sentinel::{Counters, IngestJob, configuration, dependencies, events, functions, manifest};
+use sentinel::{Counters, Db, IngestJob, configuration, dependencies, events, functions, manifest};
 use tokio::sync::RwLock;
 
 /// How often the observers are reconciled and stale work is swept.
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(30);
-/// How long the parked-log sweep waits to try again while the store is not
-/// ready or cannot be read.
+/// How long the parked-log sweep waits between passes, so that a row which
+/// stays due whatever the store does costs two passes a second and no more.
 const JOIN_SWEEP_INTERVAL: Duration = Duration::from_millis(500);
 /// Parked logs promoted per sweep.
 const JOIN_SWEEP_BATCH: usize = 100;
@@ -246,21 +246,20 @@ async fn claim_dependencies(
 }
 
 /// Promote the logs whose wait for a span has run out.
-async fn sweep_parked_logs(
-    store: Arc<Store<IiiDb>>,
+async fn sweep_parked_logs<D: Db>(
+    store: Arc<Store<D>>,
     handover: Arc<Handover>,
     counters: Arc<Counters>,
 ) {
     loop {
+        tokio::time::sleep(JOIN_SWEEP_INTERVAL).await;
         if !counters.is_ready() {
-            tokio::time::sleep(JOIN_SWEEP_INTERVAL).await;
             continue;
         }
         let due = match store.next_due_pending_logs(JOIN_SWEEP_BATCH).await {
             Ok(due) => due,
             Err(error) => {
                 tracing::warn!(%error, "could not read the parked logs");
-                tokio::time::sleep(JOIN_SWEEP_INTERVAL).await;
                 continue;
             }
         };
@@ -296,5 +295,94 @@ async fn sweep_triage(
             Ok(labelled) => tracing::info!(labelled, "triaged groups"),
             Err(error) => tracing::warn!(%error, "could not triage groups"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use async_trait::async_trait;
+    use sentinel::handover::{JobQueue, QueueDepth};
+    use sentinel::{NamedRow, SentinelError, Statement, StepResult};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// A parked log that is due whatever is written to it.
+    struct StuckDb {
+        claimed: u64,
+        passes: Arc<AtomicU64>,
+    }
+
+    #[async_trait]
+    impl Db for StuckDb {
+        async fn query(&self, sql: &str, _: Vec<Value>) -> Result<Vec<NamedRow>, SentinelError> {
+            let row = if sql.contains("MIN(join_deadline_ms)") {
+                self.passes.fetch_add(1, Ordering::Relaxed);
+                json!({ "deadline": 1 })
+            } else {
+                json!({ "id": "occ_stuck" })
+            };
+            // A paused clock only moves while the sweep waits for something.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            Ok(vec![row.as_object().cloned().unwrap()])
+        }
+        async fn execute(&self, _: &str, _: Vec<Value>) -> Result<u64, SentinelError> {
+            Ok(self.claimed)
+        }
+        async fn transaction(&self, _: &[Statement]) -> Result<Vec<StepResult>, SentinelError> {
+            unreachable!("the sweep writes one statement")
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingQueue(AtomicU64);
+
+    #[async_trait]
+    impl JobQueue for CountingQueue {
+        async fn enqueue(&self, _: &IngestJob) -> Result<(), SentinelError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        async fn depth(&self) -> Result<Option<QueueDepth>, SentinelError> {
+            Ok(None)
+        }
+    }
+
+    /// How many passes the sweep makes over a stuck row in ten seconds, and how
+    /// many jobs it hands on.
+    async fn ten_seconds_of_sweeping(claimed: u64) -> (u64, u64) {
+        let passes = Arc::new(AtomicU64::new(0));
+        let store = Arc::new(Store::new(StuckDb {
+            claimed,
+            passes: passes.clone(),
+        }));
+        let queue = Arc::new(CountingQueue::default());
+        let counters = Arc::new(Counters::default());
+        counters.mark_ready();
+        let handover = Arc::new(Handover::new(queue.clone(), counters.clone()));
+        let sweep = sweep_parked_logs(store, handover, counters);
+        tokio::time::timeout(Duration::from_secs(10), sweep)
+            .await
+            .expect_err("the sweep never ends");
+        (
+            passes.load(Ordering::Relaxed),
+            queue.0.load(Ordering::Relaxed),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_row_that_stays_due_is_handed_on_at_most_once_an_interval() {
+        let (passes, handed) = ten_seconds_of_sweeping(1).await;
+        assert!((2..=20).contains(&passes), "{passes} passes");
+        assert_eq!(handed, passes);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_row_that_cannot_be_claimed_is_looked_at_once_an_interval_and_never_handed_on() {
+        let (passes, handed) = ten_seconds_of_sweeping(0).await;
+        assert!((2..=20).contains(&passes), "{passes} passes");
+        assert_eq!(handed, 0);
     }
 }

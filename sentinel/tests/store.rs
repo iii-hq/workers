@@ -651,6 +651,78 @@ async fn the_sweeper_cannot_hand_the_same_parked_log_over_twice_a_second() {
     assert_eq!(later.len(), 1, "a stuck row is retried, not abandoned");
 }
 
+/// Writes what is logged while it lives into the buffer it returns.
+fn logged() -> (
+    Arc<std::sync::Mutex<Vec<u8>>>,
+    tracing::subscriber::DefaultGuard,
+) {
+    struct Buffer(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buffer = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || Buffer(writer.clone()))
+        .finish();
+    (buffer, tracing::subscriber::set_default(subscriber))
+}
+
+/// As a row missing from the primary key's index: a read through another index
+/// finds it, a write by id does not.
+#[tokio::test]
+async fn a_due_row_that_cannot_be_claimed_by_id_is_not_handed_over() {
+    let store = watched_sqlite_store().await;
+    parked_behind_the_sweeps_back(&store, "occ_lost").await;
+    store
+        .db()
+        .execute(
+            "CREATE TRIGGER lost BEFORE UPDATE ON sentinel_occurrences \
+             WHEN OLD.id = 'occ_lost' BEGIN SELECT RAISE(IGNORE); END",
+            vec![],
+        )
+        .await
+        .expect("hide the row from writes");
+
+    let (log, _guard) = logged();
+    let warnings = || {
+        let log = log.lock().unwrap();
+        String::from_utf8_lossy(&log).matches("WARN").count()
+    };
+    for pass in 0..10 {
+        let due = store
+            .due_pending_logs(NOW + pass * 500, 100)
+            .await
+            .expect("read");
+        assert!(due.is_empty(), "an unclaimed row was reported as claimed");
+    }
+    assert_eq!(warnings(), 1, "said once, not once per pass");
+    store
+        .due_pending_logs(NOW + 60_000, 100)
+        .await
+        .expect("read");
+    assert_eq!(warnings(), 2, "and again while it lasts");
+
+    // It does not hold back the rows that can be claimed.
+    parked_behind_the_sweeps_back(&store, "occ_fine").await;
+    let due = store
+        .due_pending_logs(NOW + 60_500, 100)
+        .await
+        .expect("read");
+    assert!(due.iter().any(|pending| pending.id == "occ_fine"));
+    let due = store
+        .due_pending_logs(NOW + 61_000, 100)
+        .await
+        .expect("read");
+    assert!(due.is_empty(), "the claimed one waits out its backoff");
+}
+
 /// What the parked-log sweep reads, and a way to hold its deadline read open so
 /// a log can park between the read and the wait.
 struct WatchedDb {
