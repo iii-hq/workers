@@ -309,6 +309,19 @@ describe('deleteSessionTree', () => {
   })
 })
 
+it('retries a timed out deletion status on return', async () => {
+  const { result } = await start()
+  accepted.resolve(snapshot())
+  await vi.advanceTimersByTimeAsync(0)
+  vi.mocked(client.call)
+    .mockRejectedValueOnce({ code: 'TIMEOUT' })
+    .mockResolvedValue(snapshot('completed'))
+  engineReturned()
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(offObserver).toHaveBeenCalledOnce()
+  await expect(result).resolves.toMatchObject({ status: 'completed' })
+})
+
 it('finds a deletion that ended while the connection was gone', async () => {
   const { result } = await start()
   accepted.resolve(snapshot())

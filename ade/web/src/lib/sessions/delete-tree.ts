@@ -2,7 +2,7 @@ import {
   askTwice,
   isConnectionLost,
   isNotConnected,
-  onEngineReturned,
+  readOnReturn,
 } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
@@ -157,20 +157,14 @@ export function deleteSessionTree(
       operationId = accepted.operation_id
       attempt = accepted.attempt
       // Its last event may have come while the connection was gone.
-      offReturned = onEngineReturned(() => {
-        void client
-          .call<SessionTreeDeletionSnapshot | null>(
-            'harness::delete-session-tree-status',
-            { operation_id: accepted.operation_id },
-          )
-          .then(accept, () => undefined)
-      })
-      // Always start the single recovery read after acceptance. Do not wait
-      // for it before accepting a terminal event (the read may be slow).
-      const recovery = client.call<SessionTreeDeletionSnapshot | null>(
-        'harness::delete-session-tree-status',
-        { operation_id: operationId },
-      )
+      const status = () =>
+        client.call<SessionTreeDeletionSnapshot | null>(
+          'harness::delete-session-tree-status',
+          { operation_id: accepted.operation_id },
+        )
+      offReturned = readOnReturn(status, accept)
+      // Don't wait for this read before accepting a terminal event.
+      const recovery = status()
       accept(earlyTerminals.get(eventKey(accepted)))
       earlyTerminals.clear()
       accept(accepted)

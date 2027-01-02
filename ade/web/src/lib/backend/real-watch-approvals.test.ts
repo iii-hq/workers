@@ -42,6 +42,28 @@ describe('approval cards after a break in the connection', () => {
     seen.length = 0
   })
 
+  it('retries a timed out list and stops with the watcher', async () => {
+    vi.useFakeTimers()
+    try {
+      call
+        .mockRejectedValueOnce({ code: 'TIMEOUT' })
+        .mockResolvedValue({ pending: [waits('c')] })
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(seen).toContain('fcall-start c')
+      call.mockRejectedValueOnce({ code: 'TIMEOUT' })
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      stop()
+      call.mockClear()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(call).not.toHaveBeenCalled()
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('clears what was answered elsewhere and shows what is new', async () => {
     call.mockResolvedValue({ pending: [waits('b'), waits('c')] })
     engineReturned()

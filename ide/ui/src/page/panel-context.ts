@@ -18,6 +18,12 @@ export type ShellPanelContext =
   /** Open the New worker dialog (the palette's "New worker"). */
   | { type: 'new-worker' }
 
+export function deliverContextFile(open: (delivered: () => void) => boolean, pending: (waiting: boolean) => void): boolean {
+  // Capturing an absolute path can precede folder validation by several retries.
+  pending(true)
+  return open(() => pending(false))
+}
+
 function asRecord(value: JsonValue): Record<string, JsonValue> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
 }

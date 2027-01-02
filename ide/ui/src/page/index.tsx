@@ -111,7 +111,7 @@ import {
   recentPaths,
 } from './nav-history'
 import { paneScopeToken, paneStateKey } from './pane-scope'
-import { parseShellPanelContext } from './panel-context'
+import { deliverContextFile, parseShellPanelContext } from './panel-context'
 import { isQuickOpenKey, QUICK_OPEN_SHORTCUT, quickOpenPlatform } from './quick-open'
 import { QuickOpen } from './QuickOpen'
 import { recordFileUse } from './file-use'
@@ -1809,7 +1809,7 @@ export function ShellExplorerPage({
   // below). The request is captured immediately, then applied once the root
   // has resolved — re-rooting to the file's own folder when it lives outside
   // the browsed one; the effect refires on the new root and opens it.
-  const pendingOpenRef = useRef<{ abs: string; line?: number; endLine?: number; column?: number } | null>(null)
+  const pendingOpenRef = useRef<{ delivered: () => void; abs: string; line?: number; endLine?: number; column?: number } | null>(null)
   const pendingOpenCaptureSeqRef = useRef(0)
   const pendingOpenRequestSeqRef = useRef(0)
   const pendingOpenRootRequestRef = useRef<{ target: string; token: ScopedRequestToken } | null>(null)
@@ -1818,10 +1818,11 @@ export function ShellExplorerPage({
   const pendingOpenRetryTimerRef = useRef<number | null>(null)
   const [pendingOpenError, setPendingOpenError] = useState<string | null>(null)
   const [openBump, setOpenBump] = useState(0)
-  const requestOpen = useCallback((abs: string, line?: number, endLine?: number, column?: number) => {
+  const requestOpen = useCallback((delivered: () => void, abs: string, line?: number, endLine?: number, column?: number) => {
     if (rootRef.current !== null) rootResolveSeqRef.current += 1
     pendingOpenCaptureSeqRef.current += 1
-    pendingOpenRef.current = { abs, line, endLine, column }
+    pendingOpenRef.current?.delivered()
+    pendingOpenRef.current = { delivered, abs, line, endLine, column }
     pendingOpenRootRequestRef.current = null
     pendingOpenWaitingForRetryRef.current = false
     pendingOpenRetryRef.current = 0
@@ -1845,6 +1846,7 @@ export function ShellExplorerPage({
       pendingOpenRetryRef.current = 0
       setPendingOpenError(null)
       openFileTab(pending.abs.slice(prefix.length), { pin: true, line: pending.line, endLine: pending.endLine, column: pending.column })
+      pending.delivered()
     } else if (pending.abs !== root) {
       const target = deepLinkRootTarget(pending.abs, workingDirRef.current)
       if (pendingOpenWaitingForRetryRef.current || pendingOpenRootRequestRef.current?.target === target) return
@@ -1888,6 +1890,7 @@ export function ShellExplorerPage({
             setPendingOpenError(`could not validate the folder for ${pending.abs}`)
           }
         } else if (outcome === 'declined') {
+          pending.delivered()
           pendingOpenWaitingForRetryRef.current = true
           setPendingOpenError(`open paused for ${pending.abs}`)
         }
@@ -1911,18 +1914,19 @@ export function ShellExplorerPage({
 
   // ── panel context from other surfaces ──
   const openContextFile = useCallback(
-    (path: string, line?: number, endLine?: number, column?: number): boolean => {
+    (delivered: () => void, path: string, line?: number, endLine?: number, column?: number): boolean => {
       if (root === null || frameEl === null) return false
       setSideTab('files')
       if (!uncoverEditor()) setCollapsed(false)
       if (!path.startsWith('/')) {
         openFileTab(path, { pin: true, line, endLine, column })
+        delivered()
         return true
       }
       // Reuse the validated deep-link pipeline for contextual panel
       // requests. It safely re-roots when the file lives outside the current
       // workspace and preserves the same retry/error behavior.
-      requestOpen(path, line, endLine, column)
+      requestOpen(delivered, path, line, endLine, column)
       return true
     },
     [root, frameEl, openFileTab, requestOpen, uncoverEditor],
@@ -1962,9 +1966,11 @@ export function ShellExplorerPage({
     // root necessarily resolves. Leave file events unapplied until the safe
     // open pipeline can accept them.
     if (context.type === 'file') {
-      const opened = openContextFile(context.path, context.line, context.endLine, context.column)
-      setPanelContextPending?.(panelContext, !opened)
-      if (opened) appliedContextRef.current = panelContext.id
+      const captured = deliverContextFile(
+        (delivered) => openContextFile(delivered, context.path, context.line, context.endLine, context.column),
+        (waiting) => setPanelContextPending?.(panelContext, waiting),
+      )
+      if (captured) appliedContextRef.current = panelContext.id
       return
     }
     if (context.type === 'agent-terminal') {

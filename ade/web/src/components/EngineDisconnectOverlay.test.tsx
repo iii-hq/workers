@@ -275,6 +275,15 @@ describe('engine disconnect overlay', () => {
       expect(reload).not.toHaveBeenCalled()
     })
 
+    it('blocks held calls while the first probe after sleep waits', async () => {
+      await mount()
+      await change('connected')
+      vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1_000)
+      call.mockReturnValueOnce(new Promise(() => {}))
+      await blink()
+      expect(isConnectionGone()).toBe(true)
+    })
+
     it('covers the page when the connection goes again before anyone answered on waking', async () => {
       await mount()
       await change('connected')

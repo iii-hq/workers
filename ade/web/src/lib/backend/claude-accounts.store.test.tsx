@@ -3,7 +3,11 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import { engineReturned, notConnectedError } from '@/lib/engine-return'
+import {
+  connectionLostError,
+  engineReturned,
+  notConnectedError,
+} from '@/lib/engine-return'
 import { clearTurnStartsForTests, turnStartedAt } from '@/lib/turn-starts'
 import {
   rawSplits,
@@ -161,6 +165,25 @@ describe('the accounts store', () => {
     held[0].answer()
     await act(() => manual)
     expect(getClaudeAccountsState().refreshing).toBe(false)
+  })
+
+  it('retries a split whose lost answer settles after return', async () => {
+    mount()
+    await settle()
+    let reject!: (error: Error) => void
+    engine.call.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail
+      }),
+    )
+    mount(true)
+    await settle()
+    await act(async () => {
+      reject(connectionLostError())
+      engineReturned()
+    })
+    expect(calls(ACCOUNT_SPLIT_FUNCTION_ID)).toHaveLength(2)
+    expect(getClaudeAccountsState().splits).not.toBeNull()
   })
 
   it('retries a failed split on return even within the minute', async () => {

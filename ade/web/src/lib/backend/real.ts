@@ -26,7 +26,6 @@ import {
   CONNECTION_LOST,
   isConnectionLost,
   isNotConnected,
-  onEngineReturned,
   readOnReturn,
 } from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
@@ -469,20 +468,21 @@ function realWatchApprovals(
               running: false,
             })
           }
-        } catch (err) {
-          if (import.meta.env.DEV) {
-            console.warn('[real-backend] approval::list-pending recovery', err)
-          }
         } finally {
           if (reading === told) reading = undefined
         }
       }
-      const offReturned = onEngineReturned(() => void recover())
+      const failed = (err: unknown) => {
+        if (import.meta.env.DEV) {
+          console.warn('[real-backend] approval::list-pending recovery', err)
+        }
+      }
+      const offReturned = readOnReturn(recover, () => {}, failed)
       stop = () => {
         offReturned()
         offEvents()
       }
-      void recover()
+      void recover().catch(failed)
     })
     .catch((err) => {
       if (import.meta.env.DEV) {

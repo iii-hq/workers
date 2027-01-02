@@ -44,11 +44,17 @@ export function useApprovalSettings(
   const [loaded, setLoaded] = useState(!enabled)
   const activeRef = useRef(sessionId)
   const [reads, setReads] = useState(0)
+  const retryDefaults = useRef(false)
   const loadedSession = useRef<string | null>(null)
   // A read that crosses a change made here can answer with what was before it.
   const changes = useRef({ begun: 0, open: 0, owesRead: false })
   const change = useCallback(async (write: () => Promise<ApprovalSettings>) => {
     const now = changes.current
+    retryDefaults.current = false
+    if (loadedSession.current !== activeRef.current) {
+      loadedSession.current = activeRef.current
+      now.owesRead = true
+    }
     now.begun++
     now.open++
     try {
@@ -74,9 +80,10 @@ export function useApprovalSettings(
       return
     }
     void reads
-    // A refresh must not seed the session again.
+    // Only an unfinished lookup can make a refresh eligible to seed.
     const refresh = loadedSession.current === sessionId
     if (!refresh) {
+      retryDefaults.current = false
       loadedSession.current = null
       setLoaded(false)
     }
@@ -87,37 +94,41 @@ export function useApprovalSettings(
       try {
         const fetched = await getApprovalSettings(sessionId)
         if (cancelled || activeRef.current !== sessionId) return
-        if (refresh && (open > 0 || now.begun !== begun)) {
+        if (open > 0 || now.begun !== begun) {
           if (now.open > 0) now.owesRead = true
           else setReads((n) => n + 1)
           return
         }
-        // First-touch initialization: when the backend has no persisted
-        // settings for this session (mode_set_at === 0), seed both the
-        // user-level default mode AND the user-level allowlist from
-        // localStorage. Applies to NEW conversations only — existing
-        // sessions return a non-zero mode_set_at and skip this branch
-        // entirely so the user's later edits don't retroactively touch
-        // conversations already in flight.
-        const isFirstTouch = !refresh && fetched.mode_set_at === 0
-        if (isFirstTouch) {
+        // A stored chat can have a zero timestamp after an allowlist edit.
+        const untouched = (value: ApprovalSettings) =>
+          value.source === 'defaults' && value.mode_set_at === 0
+        const first = !refresh || retryDefaults.current
+        retryDefaults.current = false
+        if (first && untouched(fetched)) {
           let next = fetched
+          retryDefaults.current = true
           try {
             const deployment = await loadApprovalGateDefaults()
-            if (cancelled) return
-            if (deployment.defaultMode !== 'manual') {
-              next = await setApprovalMode(sessionId, deployment.defaultMode)
-              if (cancelled || activeRef.current !== sessionId) return
-            }
-            for (const functionId of deployment.allowlist) {
-              next = await rpcAddAlwaysAllow(sessionId, functionId)
-              if (cancelled || activeRef.current !== sessionId) return
+            if (cancelled || now.begun !== begun) return
+            next = await getApprovalSettings(sessionId)
+            if (cancelled || now.begun !== begun) return
+            retryDefaults.current = false
+            if (untouched(next)) {
+              // Never replay a write whose answer may have been lost.
+              loadedSession.current = sessionId
+              if (deployment.defaultMode !== 'manual') {
+                next = await setApprovalMode(sessionId, deployment.defaultMode)
+                if (cancelled || now.begun !== begun) return
+              }
+              for (const functionId of deployment.allowlist) {
+                next = await rpcAddAlwaysAllow(sessionId, functionId)
+                if (cancelled || now.begun !== begun) return
+              }
             }
           } catch (err) {
-            console.error(
-              '[approval-settings] deployment defaults unavailable; seeding manual mode',
-              err,
-            )
+            if (cancelled || now.begun !== begun) return
+            if (retryDefaults.current) next = DEFAULT_APPROVAL_SETTINGS
+            console.error('[approval-settings] initialization failed', err)
           }
           setSettings(next)
         } else {

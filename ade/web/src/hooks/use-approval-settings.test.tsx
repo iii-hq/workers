@@ -136,3 +136,35 @@ it('claims no mode without a connection, and reads it once that is back', async 
   expect(get().loaded).toBe(true)
   expect(get().settings.mode).toBe('auto')
 })
+
+it('retries unavailable defaults for an untouched chat on return', async () => {
+  const empty = { ...base, mode_set_at: 0, source: 'defaults' as const }
+  vi.mocked(getApprovalSettings)
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce(empty)
+  vi.mocked(loadApprovalGateDefaults)
+    .mockRejectedValueOnce(notConnectedError())
+    .mockResolvedValueOnce({
+      defaultMode: 'auto',
+      allowlist: [],
+      functionPolicy: {},
+    })
+  vi.mocked(setApprovalMode).mockResolvedValueOnce({ ...base, mode: 'auto' })
+  const get = await mount()
+  expect(get().settings.mode).toBe('manual')
+  await act(async () => engineReturned())
+  expect(get().settings.mode).toBe('auto')
+})
+
+it('never seeds stored grants with a zero mode timestamp', async () => {
+  vi.mocked(getApprovalSettings).mockReset()
+  vi.mocked(loadApprovalGateDefaults).mockClear()
+  vi.mocked(getApprovalSettings).mockResolvedValueOnce({
+    ...base,
+    mode_set_at: 0,
+    source: 'stored',
+  })
+  await mount()
+  expect(loadApprovalGateDefaults).not.toHaveBeenCalled()
+})

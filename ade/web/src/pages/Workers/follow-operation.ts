@@ -134,11 +134,13 @@ export function followOperation({
       ending = true
       settle(snapshot)
     }
-    const offReturned = readOnReturn(
-      () => read(id),
-      check,
-      (error) => settle(null, error),
-    )
+    const watchReturn = (operation: string) =>
+      readOnReturn(
+        () => read(operation),
+        check,
+        (error) => settle(null, error),
+      )
+    let offReturned = watchReturn(id)
 
     if (signal?.aborted) {
       settle(null)
@@ -180,7 +182,9 @@ export function followOperation({
         // A daemon that ignores the caller's id runs the operation under its
         // own: follow that one instead.
         if (accepted.operation_id && accepted.operation_id !== id) {
+          offReturned()
           id = accepted.operation_id
+          offReturned = watchReturn(id)
           current = { ...current, operation_id: id }
           bind(id)
         }

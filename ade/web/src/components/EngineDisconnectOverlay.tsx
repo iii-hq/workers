@@ -151,6 +151,7 @@ export function EngineDisconnectOverlay({
     const readAgain = () => {
       const mine = ++asked
       if (justSlept()) {
+        setConnectionGone(true)
         lost = true
         recovered = false
         probe()

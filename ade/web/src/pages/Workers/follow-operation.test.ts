@@ -258,6 +258,32 @@ describe('followOperation', () => {
     await expect(done).resolves.toMatchObject({ status: 'cancelled' })
   })
 
+  it('ignores a late refusal for the requested id after rebinding', async () => {
+    const { iii, emit } = bus()
+    const read = vi.fn(async (id: string) => snapshot(id))
+    let reject!: (error: unknown) => void
+    read.mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = fail
+      }),
+    )
+    const done = followOperation({
+      iii,
+      start: async () => accepted('compose:daemon'),
+      read,
+      operationId: 'compose:mine',
+    }).catch(() => null)
+    engineReturned()
+    await flush()
+    reject({ code: 'NOT_FOUND' })
+    await flush()
+    read.mockResolvedValueOnce(
+      snapshot('compose:daemon', { status: 'succeeded' }),
+    )
+    emit({ operation_id: 'compose:daemon', sequence: 5, terminal: true })
+    await expect(done).resolves.toMatchObject({ status: 'succeeded' })
+  })
+
   it('follows the id the daemon ran it under when it differs', async () => {
     const { iii, log, emit } = bus()
     const read = vi.fn(async (id: string) => snapshot(id))
