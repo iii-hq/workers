@@ -4,6 +4,15 @@ from pathlib import Path
 
 # Nobody uses these any more, or they only hold types for others.
 LLAMA = {"judge-semif", "judge-decider", "judge-laya", "judge-clef"}
+# An engine with nothing on it, for tests that want one to be there. Not at 49134: some start their own at that port.
+ENGINE = "mkdir -p /tmp/engine && (cd /tmp/engine && printf 'workers:\\n  - name: iii-worker-manager\\n    config:\\n      port: 49555\\n' > c.yaml && exec $III_ENGINE_BIN -c c.yaml --no-update-check > engine.log 2>&1) & for i in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/49555) 2>/dev/null && break; sleep .1; done; export III_ENGINE_WS_URL=ws://127.0.0.1:49555; "
+
+
+def wants_engine(d):
+    """Whether tests of this crate ask for an engine by III_ENGINE_WS_URL."""
+    return any("III_ENGINE_WS_URL" in Path(f).read_text("utf-8", "replace") for k in ("src", "tests") for f in glob.glob(f"{d}/{k}/**/*.rs", recursive=True))
+
+
 # Engine suites: CI's job "Engine Coverage", in pieces.
 ENGINE_LIBS = "iii-engine iii-engine-base iii-engine-observability iii-cli iii-compose-base iii-sandbox-contract iii-fx-scan iii-fx-coverage"
 SDK_RUST = "iii-sdk iii-sdk-macros iii-helpers iii-observability iii-filter"
@@ -45,18 +54,18 @@ def of_iii(root, bins, work):
     others = "iii-registry iii-fx-policy scaffolder-core iii-clap-docs"
     add("other crates", cargo + p(others), build=[f"cargo test --locked --no-run {p(others)}"], limit=1800)
     add("proofs", "sh proofs/check.sh", env={"LEAN": str(work / "tools/lean/bin/lean")}, silent=True, network=True, limit=1800)
-    add("sdk: rust", start + cargo + p(SDK_RUST) + " --all-features", build=[f"cargo test --locked --no-run {p(SDK_RUST)} --all-features"], env=live, needs=[engine], limit=1800)
+    add("sdk: rust", start + cargo + p(SDK_RUST) + " --all-features", build=[f"cargo test --locked --no-run {p(SDK_RUST)} --all-features"], env=live, network=True, alone=True, needs=[engine], limit=1800)
     node = ["corepack pnpm --filter @iii-dev/observability build && corepack pnpm --filter @iii-dev/helpers build && corepack pnpm --filter iii-sdk build && corepack pnpm --filter iii-browser-sdk build"]
-    add("sdk: node", start + bridges + "corepack pnpm --filter iii-sdk test:coverage", build=node, env=live, needs=[engine])
+    add("sdk: node", start + bridges + "corepack pnpm --filter iii-sdk test:coverage", build=node, env=live, network=True, alone=True, needs=[engine])
     add("sdk: node helpers", "corepack pnpm --filter @iii-dev/helpers test")
     add("sdk: browser", "corepack pnpm --filter iii-browser-sdk test")
-    add("sdk: browser, on an engine", start + "corepack pnpm --filter iii-browser-sdk test:integration", env=live, needs=[engine])
+    add("sdk: browser, on an engine", start + "corepack pnpm --filter iii-browser-sdk test:integration", env=live, network=True, alone=True, needs=[engine])
     py = root / "sdk/packages/python/iii"
-    add("sdk: python", start + "cd " + str(py) + " && uv run --offline pytest -q", build=[f"cd {py} && uv sync --extra dev"], env=live, needs=[engine])
-    add("sdk: python helpers", f"uv run --offline --project {py} pytest -q", cwd=root / "sdk/packages/python/helpers", build=[f"cd {py} && uv sync --extra dev"])
+    add("sdk: python", start + "cd " + str(py) + " && uv run --offline pytest -q", build=[f"cd {py} && uv sync --extra dev"], env=live, network=True, alone=True, needs=[engine])
+    add("sdk: python helpers", "uv run --offline pytest -q", cwd=root / "sdk/packages/python/helpers", build=["uv sync --extra dev"])
     go = root / "sdk/packages/go/iii"
     add("sdk: go", "go test -race -v ./...", cwd=go, build=["go vet ./..."])
-    add("sdk: go, on an engine", start + f"cd {go} && go test -v -tags integration ./tests/...", env=live, needs=[engine], build=[f"cd {go} && go vet -tags integration ./tests/..."])
+    add("sdk: go, on an engine", start + f"cd {go} && go test -v -tags integration ./tests/...", env=live, network=True, alone=True, needs=[engine], build=[f"cd {go} && go vet -tags integration ./tests/..."])
     add("sdk: kova", "kova test", cwd=root / "sdk/packages/kova/iii", silent=True)
     add("sdk: blood", "blood test", cwd=root / "sdk/packages/blood/iii", build=["blood pkg fetch"], silent=True)
     add("node security patches", "node --test scripts/security-dependencies.test.mjs")
@@ -81,7 +90,7 @@ def of_iii(root, bins, work):
 def of_workers(root, bins, work):
     out = []
     env = {"III_ENGINE_BIN": str(bins / "iii"), "III_BIN": str(bins / "iii"), "CHROME": str(work / "bin/chromium"), "MESH_TEST_CHROMIUM_BIN": str(work / "bin/chromium"), "III_PLUGIN_SOURCE": str(work / "tools/claude-plugin")}
-    env |= {f"III_{w.upper().replace('-', '_')}_BIN": str(bins / w) for w in ("state", "secrets", "rbac-proxy")}
+    env |= {f"III_{w.upper().replace('-', '_')}_BIN": str(bins / w) for w in ("state", "secrets", "rbac-proxy", "queue", "session-manager", "ide", "http", "harness")}
 
     def add(name, run, worker, cwd=root, **more):
         more["env"] = env | more.get("env", {})
@@ -93,7 +102,7 @@ def of_workers(root, bins, work):
             f = "--workspace --features embed-init,embed-libkrunfw"
         else:
             f = "" if n == "browser" else "--all-features"
-        more = {"build": [f"cargo test --locked --no-run {f}"], "clean": [f"find target/debug -maxdepth 1 -type f -executable -exec cp -n {{}} {bins}/ \\;", "rm -rf target"], "limit": 2400, "cwd": d}
+        more = {"build": [f"cargo test --locked --no-run {f}"], "clean": [f"find target/debug -maxdepth 1 -type f -executable -exec cp --update=none {{}} {bins}/ \\;", "rm -rf target"], "limit": 2400, "cwd": d}
         if n == "sandbox-libkrun":
             more["build"].insert(0, "BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh")
         if n == "state":
@@ -101,6 +110,7 @@ def of_workers(root, bins, work):
         redis = "redis-server --daemonize yes --dir /tmp >/dev/null; " if n in ("state", "eval") else ""
         if n == "canvas":
             more["env"] = {"CANVAS_TEST_REQUIRE_CHROMIUM": "1"}
+        more["engine"] = wants_engine(d)
         add(n + ": rust", f"{redis}cargo test --locked --offline --no-fail-fast {f}", n, **more)
     for j in sorted(subjects(root, "package.json")):
         d = Path(j).parent; n = str(d.relative_to(root)); t = json.loads(Path(j).read_text())

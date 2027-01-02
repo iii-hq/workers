@@ -9,7 +9,7 @@
 Each suite is built with the network and run without it, as a plain user, in its own /tmp, home, ports and processes: two
 suites can not meet, and what one leaves behind ends with it. `setup.sh` makes the machine ready.
 """
-import argparse, json, os, re, resource, shlex, shutil, subprocess, sys, threading, time
+import argparse, contextlib, json, os, re, resource, shlex, shutil, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -18,11 +18,12 @@ WORK = Path(os.environ.get("SUITES_WORK", "/work"))
 sys.path.insert(0, str(HERE))
 import suites  # noqa: E402
 
-lock, building = threading.Lock(), threading.Semaphore(int(os.environ.get("SUITES_BUILDS", "2")))
+lock, host, building = threading.Lock(), threading.Lock(), threading.Semaphore(int(os.environ.get("SUITES_BUILDS", "2")))
 
 
 def shell(s, command, log, isolated, limit):
-    """Runs one command of a suite as the user `ci`; the answer is its exit code, or 124 when it took too long."""
+    """Runs one command of a suite as the user `ci`; the answer is its exit code, or 124 when it took too long.
+    `isolated`: "own" for a network, processes and /tmp of its own, "apart" for the last two alone."""
     place = WORK / "run" / s["name"].replace("/", "_").replace(" ", "_")
     for d in ("home", "tmp"):
         (place / d).mkdir(parents=True, exist_ok=True)
@@ -31,13 +32,13 @@ def shell(s, command, log, isolated, limit):
     inner += f"cd {shlex.quote(str(s['cwd']))} && {command}"
     user = ["setpriv", "--reuid", "ci", "--regid", "ci", "--init-groups", "env", "-i", "TERM=dumb", "LANG=C.UTF-8", "USER=ci"]
     proxy = {k: v for k, v in os.environ.items() if k.lower() in ("https_proxy", "http_proxy", "no_proxy")}
-    if not isolated:
+    if isolated != "own":
         user += [f"{k}={v}" for k, v in proxy.items()]
     run = user + ["bash", "-c", inner]
     if isolated:
-        up = "set -e; ip link set lo up; "
+        up = "set -e; " + ("ip link set lo up; " if isolated == "own" else "")
         up += f"mount --bind {place}/tmp /tmp; exec "
-        run = ["unshare", "--net", "--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "bash", "-c", up + shlex.join(run)]
+        run = ["unshare", *(["--net"] if isolated == "own" else []), "--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "bash", "-c", up + shlex.join(run)]
     shutil.chown(place, "ci", "ci"); [shutil.chown(place / d, "ci", "ci") for d in ("home", "tmp")]
     (place / "tmp").chmod(0o1777)
     with open(log, "ab") as out:
@@ -100,7 +101,8 @@ def one(s, out, keep):
             return r
     mark = log.stat().st_size if log.exists() else 0
     ran = time.time()
-    code = shell(s, s["run"], log, not s.get("network"), s.get("limit", 900))
+    with host if s.get("alone") else contextlib.nullcontext():  # fixed ports, on the machine's own network
+        code = shell(s, (suites.ENGINE if s.get("engine") else "") + s["run"], log, "own" if not s.get("network") else "apart", s.get("limit", 900))
     text = log.read_bytes()[mark:].decode("utf-8", "replace")
     ok, bad, skip, names = counts(text)
     r.update(code=code, passed=ok, failing=bad, skipped=skip, failed=names, seconds=round(time.time() - began), ran=round(time.time() - ran))
@@ -118,7 +120,7 @@ def report(out, state):
     for r in rows:  # counted again, for what run.py has learned to read since
         if r.get("code") is not None and (out / r["log"]).exists():
             text = (out / r["log"]).read_text("utf-8", "replace")
-            r["passed"], r["failing"], r["skipped"], r["failed"] = counts(text[max(text.rfind("\n$ " + r["command"]), 0):])
+            r["passed"], r["failing"], r["skipped"], r["failed"] = counts(text[max(text.rfind(r["command"] + "\n"), 0):])
     (out / "RESULTS.md").write_text(suites.markdown(rows, state))
 
 
