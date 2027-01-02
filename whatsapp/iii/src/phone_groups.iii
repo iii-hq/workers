@@ -39,7 +39,7 @@ fn group_view(g: Json): GroupView throws WaError {
     member_link_mode: None, member_share_history_mode: None, is_general_chat: null, no_frequently_forwarded: null, allow_admin_reports: null, group_history_enabled: null, limit_sharing_enabled: null,
   }
 }
-fn member_change(v: Json): MemberChange = { jid: text_at(v, "jid"), status: None, error: part(v, "error").int().filter(n => n != 0).map(n => "${n}"), phone_number: word_in(v, "phone_number"), username: None, invite_code: if is_object(part(v, "add_request")) { Some(text_at(part(v, "add_request"), "code")) } else { None }, invite_expiration: seconds_in(part(v, "add_request"), "expiration") }
+fn member_change(v: Json): MemberChange = { jid: text_at(v, "jid"), status: None, error: part(v, "error").int().filter(n => n != 0).map(n => "${n}"), phone_number: word_in(v, "phone_number"), username: None, invite_code: if part(v, "add_request").is_object() { Some(text_at(part(v, "add_request"), "code")) } else { None }, invite_expiration: seconds_in(part(v, "add_request"), "expiration") }
 /// Names count characters here, and not bytes.
 fn group_text(value: String, field: String, most: Int, may_be_empty: Bool = false) throws WaError {
   if !may_be_empty && value.trim() == "" { throw plain("${field} must not be blank") }

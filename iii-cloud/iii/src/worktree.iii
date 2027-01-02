@@ -116,7 +116,7 @@ fn refresh_merged(top: String, wt: String, branch: String, origin: String): Bool
   if !clean || ahead == 0 { return false }
   const head = git_word(wt, ["rev-parse", "HEAD"]) ?> { Some(h) => h, None => { return false } }
   const merged = gh(top, ["pr", "list", "--head", branch, "--state", "merged", "--json", "number,headRefOid", "--limit", "20"]) ?> { Ok(t) => t.json().or([]).items(), Err(_) => [] }
-  return merged.any(p => text_at(p, "headRefOid") == Some(head)) && git_ok(wt, ["reset", "--hard", origin])
+  return merged.any(p => p.text_at("headRefOid") == Some(head)) && git_ok(wt, ["reset", "--hard", origin])
 }
 fn catch_up(wt: String, branch: String, origin: String, env_branch: String) throws No {
   if is_ancestor(wt, "HEAD", origin) {

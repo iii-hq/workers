@@ -92,9 +92,8 @@ fn skill_front(p: Parts): SkillFront {
   const none = SkillFront { title: None, name: None, type_: None, function_id: None, description: None, hidden: false }
   const all = p.front ?> { Some(f) => yaml_in(f) ?> { Ok(v) => v, Err(_) => { return none } }, None => { return none } }
   if !type_fits(all) { return none }
-  return SkillFront { title: text_at(all, "title"), name: text_at(all, "name"), type_: text_at(all, "type"), function_id: text_at(all, "function_id"), description: text_at(all, "description"), hidden: all.get("disable-model-invocation") == Some(true) }
+  return SkillFront { title: all.text_at("title"), name: all.text_at("name"), type_: all.text_at("type"), function_id: all.text_at("function_id"), description: all.text_at("description"), hidden: all.get("disable-model-invocation") == Some(true) }
 }
-fn text_at(all: Json, key: String): String? = all.get(key).then(v => v.string())
 fn type_fits(all: Json): Bool {
   const texts = ["title", "name", "type", "function_id", "description"].all(k => all.get(k) ?> { None => true, Some(Null) => true, Some(Text(_)) => true, _ => false })
   const flag = all.get("disable-model-invocation") ?> { None => true, Some(Bool(_)) => true, _ => false }

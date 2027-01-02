@@ -23,7 +23,7 @@ fn refused_media(messages: Json): String? {
   let i = 0
   for m in messages.items() {
     const at = "messages[${i}]"
-    if !is_object(m) { return Some("${at}: expected a message or content block with named fields") }
+    if !m.is_object() { return Some("${at}: expected a message or content block with named fields") }
     const why = refused_in(m.get("content").or(null), at, 0)
     if why != None { return why }
     i += 1
@@ -52,7 +52,7 @@ fn misshapen(messages: Json): String? {
   let i = 0
   for m in messages.items() {
     const at = "messages[${i}]"
-    if !is_object(m) { return Some("${at} must be an object, got ${named(Some(m))}") }
+    if !m.is_object() { return Some("${at} must be an object, got ${named(Some(m))}") }
     if m.get("role").then(r => r.string()) == None { return Some("${at}.role must be a string, got ${named(m.get("role"))}") }
     const content = m.get("content")
     if !content.map(is_list).or(false) { return Some("${at}.content must be an array of content blocks such as [{\"type\": \"text\", \"text\": \"...\"}], got ${named(content)}") }

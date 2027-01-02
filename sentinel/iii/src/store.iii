@@ -91,7 +91,7 @@ fn need_group(id: String): GroupRow throws Refusal = group_by_id(id)? ?> { Some(
 /// Whether this very event is on record, and whether it has its group.
 type OnRecord = { group_id: String? }
 fn on_record_as(dedupe_key: String): OnRecord? throws Refusal =
-  query("SELECT group_id FROM sentinel_occurrences WHERE dedupe_key = ?", [dedupe_key]).first().map(r => OnRecord { group_id: word_of(r, "group_id") })
+  query("SELECT group_id FROM sentinel_occurrences WHERE dedupe_key = ?", [dedupe_key]).first().map(r => OnRecord { group_id: r.text_at("group_id") })
 
 /// Writes one occurrence, and its group when it is the first. The occurrence, its hour and its session go with the group's own change or
 /// not at all. One of a group at a time: twenty at once would each read the group, and nineteen would read it again.
@@ -236,11 +236,11 @@ type Explained = { id: String, span_id: String?, evidence: String? }
 /// The occurrence that a span of this trace made: a log that comes after it belongs there.
 fn occurrence_of_trace(trace_id: String): Explained? throws Refusal =
   query("SELECT id, group_id, evidence FROM sentinel_occurrences WHERE trace_id = ? AND source = 'trace' AND pending_join = 0 ORDER BY at_ms DESC LIMIT 1", [trace_id]).first()
-    .filter(r => text_in(r, "id").is_some() && text_in(r, "group_id").is_some()).map(r => Explained { id: text_in(r, "id").or(""), evidence: text_in(r, "evidence") })
+  .filter(r => text_in(r, "id").is_some() && text_in(r, "group_id").is_some()).map(r => Explained { id: text_in(r, "id").or(""), evidence: text_in(r, "evidence") })
 /// The last failure of a trace that still has its evidence.
 fn evidence_of_trace(trace_id: String): Explained? throws Refusal =
   query("SELECT id, span_id, evidence FROM sentinel_occurrences WHERE trace_id = ? AND source = 'trace' AND pending_join = 0 AND evidence IS NOT NULL ORDER BY at_ms DESC, id DESC LIMIT 1", [trace_id]).first()
-    .filter(r => text_in(r, "evidence").is_some()).map(r => Explained { id: text_in(r, "id").or(""), span_id: text_in(r, "span_id"), evidence: text_in(r, "evidence") })
+  .filter(r => text_in(r, "evidence").is_some()).map(r => Explained { id: text_in(r, "id").or(""), span_id: text_in(r, "span_id"), evidence: text_in(r, "evidence") })
 /// Never where there is none: it was pruned, or the day had no room for it.
 fn replace_evidence(id: String, evidence: String, settled: Bool): Bool throws Refusal =
   execute("UPDATE sentinel_occurrences SET evidence = ?, evidence_bytes = ?, settled = CASE WHEN ? = 1 THEN 1 ELSE settled END WHERE id = ? AND evidence IS NOT NULL", [evidence, evidence.len(), bit(settled), id]) > 0

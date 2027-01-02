@@ -50,7 +50,7 @@ fn autocompact_override(value: Json): Json throws HarnessError = value.text_at("
   _ => throw bad_setting(BAD_OVERRIDE, value)
 }
 fn checked_global(value: Json): AutocompactConfig throws HarnessError {
-  if !is_object(value) { throw bad_setting(BAD_GLOBAL, value) }
+  if !value.is_object() { throw bad_setting(BAD_GLOBAL, value) }
   const unknown = fields_of(value).keys().find(k => k != "mode" && k != "tokens" && k != "instructions")
   unknown ?> { Some(k) => throw rejected("bad_setting", "Unknown auto-compact setting `${k}`.", { field: "autocompact.${k}" }), None => {} }
   const mode = value.text_at("mode") ?> {

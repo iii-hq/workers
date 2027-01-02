@@ -119,7 +119,7 @@ fn shown_so_far(p: Partial): Message? = so_far(p).map(m => { ..m, content: m.con
   other => other
 }) })
 fn arguments_so_far(a: CallArguments, known: Json): Json {
-  const whole = if a.raw.trim_end().ends_with("}") { a.raw.json().filter(j => is_object(j)) } else { None }
+  const whole = if a.raw.trim_end().ends_with("}") { a.raw.json().filter(j => j.is_object()) } else { None }
   if whole != None { return whole.or(null) }
   const base: Json = fields_of(known)
   return base.also("function", a.preview.then(x => x.function)).also("description", a.preview.then(x => x.description)).and("_partial", true).and("_streaming", last_bytes(a.raw, 1500))
@@ -232,7 +232,7 @@ fn router_error(r: RouterSaid): ChatError? = r ?> {
     if code == "TIMEOUT" || code == "engine_lost" || code == "not_connected" {
       Some({ message: "The model request could not be completed.", detail: Some(raw) })
     } else {
-      const shape = message.json().filter(j => is_object(j)).or({})
+      const shape = message.json().filter(j => j.is_object()).or({})
       Some({
         code: Some(code), message: shape.text_at("message").or(message), detail: Some(raw), kind: shape.within("kind").then(k => k.read<ErrorKind>()), retryable: shape.bool_at("retryable"),
         error_details: shape.within("error_details").then(d => d.read<ErrorDetails>()),

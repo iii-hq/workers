@@ -65,14 +65,13 @@ fn against(root: Json, schema_: Json, v: Json, spot: Spot): Misfit[] throws Neve
 }
 fn misfit(s: Spot, value: Json, why: String, breach: Breach): Misfit = { at: s.at, value, why, breach }
 fn plain_misfits(s: Spot, value: Json, why: String[]): Misfit[] = why.map(w => misfit(s, value, w, Other))
-fn whole(s: Json, field: String): Int? = s.get(field).then(n => n.int())
 fn number(s: Json, field: String): Float? = s.get(field).then(n => n.float())
 fn text_misfits(s: Json, t: String): String[] {
   const n = t.char_count()
   const shown = quoted(t)
   return [
-    s.whole("minLength").filter(m => n < m).map(m => "${shown} is shorter than ${plural(m, "character")}"),
-    s.whole("maxLength").filter(m => n > m).map(m => "${shown} is longer than ${plural(m, "character")}"),
+    s.int_at("minLength").filter(m => n < m).map(m => "${shown} is shorter than ${plural(m, "character")}"),
+    s.int_at("maxLength").filter(m => n > m).map(m => "${shown} is longer than ${plural(m, "character")}"),
     s.get("pattern").then(p => p.string()).filter(p => p.pattern().map(x => !x.fits(t)).or(false)).map(p => "${shown} does not match ${quoted(p)}"),
   ].compact()
 }
@@ -85,8 +84,8 @@ fn number_misfits(s: Json, v: Json, x: Float): String[] = [
 ].compact()
 fn list_misfits(root: Json, s: Json, v: Json, all: Json[], spot: Spot): Misfit[] throws Never {
   const counts = [
-    s.whole("minItems").filter(m => all.len() < m).map(m => "${v.text()} has less than ${plural(m, "item")}"),
-    s.whole("maxItems").filter(m => all.len() > m).map(m => "${v.text()} has more than ${plural(m, "item")}"),
+    s.int_at("minItems").filter(m => all.len() < m).map(m => "${v.text()} has less than ${plural(m, "item")}"),
+    s.int_at("maxItems").filter(m => all.len() > m).map(m => "${v.text()} has more than ${plural(m, "item")}"),
   ].compact()
   let why = plain_misfits(spot, v, counts)
   if s.get("uniqueItems") == Some(true) && all.map(x => x.text()).unique().len() < all.len() { why.push(misfit(spot, v, "${v.text()} has non-unique elements", Other)) }
@@ -106,8 +105,8 @@ fn object_misfits(root: Json, s: Json, fields: Map<String, Json>, spot: Spot): M
   for name in s.get("required").map(r => r.texts()).or([]) {
     if all.get(name) == None { why.push(misfit(spot, all, "${quoted(name)} is a required property", Missing { name })) }
   }
-  s.whole("minProperties").filter(m => fields.len() < m) ?> { Some(m) => { why.push(misfit(spot, all, "${all.text()} has less than ${m} ${if m == 1 { "property" } else { "properties" }}", Other)) }, None => {} }
-  s.whole("maxProperties").filter(m => fields.len() > m) ?> { Some(m) => { why.push(misfit(spot, all, "${all.text()} has more than ${m} ${if m == 1 { "property" } else { "properties" }}", Other)) }, None => {} }
+  s.int_at("minProperties").filter(m => fields.len() < m) ?> { Some(m) => { why.push(misfit(spot, all, "${all.text()} has less than ${m} ${if m == 1 { "property" } else { "properties" }}", Other)) }, None => {} }
+  s.int_at("maxProperties").filter(m => fields.len() > m) ?> { Some(m) => { why.push(misfit(spot, all, "${all.text()} has more than ${m} ${if m == 1 { "property" } else { "properties" }}", Other)) }, None => {} }
   let unknown: String[] = []
   for e in fields.entries() {
     const own = [known.get(e.key)].compact().concat(patterns.entries().filter(p => p.key.pattern().map(x => x.fits(e.key)).or(false)).map(p => p.value))

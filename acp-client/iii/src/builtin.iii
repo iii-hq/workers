@@ -131,7 +131,7 @@ fn runs_nothing(f: Found): Bool = !f.path.starts_with("/")
 fn npx_args(f: Fallback, npx: String): String[] = ["--prefix=${if folder_of(folder_of(npx)) == "" { "/" } else { folder_of(folder_of(npx)) }}", "-y", f.package]
 
 fn raw_entries(raw: Json): Json[] = fields(raw.get("agents").or(null)).values()
-fn raw_commands(raw: Json): String[] = raw_entries(raw).map(e => words(e, "command")).compact()
+fn raw_commands(raw: Json): String[] = raw_entries(raw).map(e => e.text_at("command")).compact()
 
 /// The settings with the built-in agents. `old` are the ones of before, and `keep` the keys of those that stay though they
 /// were not found again, unless the settings leave them out now.

@@ -44,9 +44,9 @@ fn met(mut reader: Reader, key: String): Bridge throws CursorTrouble {
   const url = loopback_url(said_url) ?> { Some(u) => u, None => throw Failed { why: "Cursor SDK Bridge must use a loopback HTTP endpoint" } }
   const token = d.authToken.map(t => t.trim()).filter(t => t != "") ?> { Some(t) => t, None => token_of(d.authTokenFile.or(""))? }
   const b = Bridge { run: reader.run, url, token, most: min(config.max_frame_bytes, d.maxMessageBytes.or(config.max_frame_bytes)) }
-  if words(unary(b, CONTROL, "Ping", {})?, "message") != Some("pong") { throw Failed { why: "Cursor SDK Bridge Ping failed" } }
+  if (unary(b, CONTROL, "Ping", {})?).text_at("message") != Some("pong") { throw Failed { why: "Cursor SDK Bridge Ping failed" } }
   const v = unary(b, CONTROL, "GetVersion", {})?
-  if words(v, "protocolVersion") != Some("sdk.v1") { throw Failed { why: "Cursor SDK Bridge protocol ${v.get("protocolVersion").or(null).text()} is not sdk.v1" } }
+  if v.text_at("protocolVersion") != Some("sdk.v1") { throw Failed { why: "Cursor SDK Bridge protocol ${v.get("protocolVersion").or(null).text()} is not sdk.v1" } }
   const has_ = v.get("capabilities").or([]).items().map(c => c.string()).compact()
   const missing = NEEDED.filter(n => !has_.contains(n))
   if !missing.is_empty() { throw Failed { why: "Cursor SDK Bridge is missing required capabilities: ${missing.join(", ")}" } }
@@ -83,7 +83,7 @@ fn token_of(file: String): String throws CursorTrouble {
   if file == "" { throw Failed { why: "Cursor SDK Bridge discovery omitted authTokenFile" } }
   const a: Json = call("shell::program::run", { program: "cat", args: ["--", file] }) ?> { Ok(v) => v, Err(_) => throw Failed { why: "Could not read Cursor SDK Bridge auth token file" } }
   if a.get("exit_code") != Some(0) { throw Failed { why: "Could not read Cursor SDK Bridge auth token file" } }
-  const token = words(a, "stdout").or("").trim()
+  const token = a.text_at("stdout").or("").trim()
   if token == "" { throw Failed { why: "Cursor SDK Bridge auth token file is empty" } }
   return token
 }
@@ -111,7 +111,7 @@ fn call_bridge(b: Bridge, service: String, method: String, ask: Json, until: Int
 fn answer_of(b: Bridge, mut a: Answered_, until: Int): Json throws CursorTrouble {
   if is_good(a.head) { return object_of(body_of(b, mut a, until)?)? }
   // A redirect is no answer either: the token goes nowhere else.
-  const why = body_of(b, mut a, until) ?> { Ok(s) => s.json().filter(j => is_object(j)), Err(_) => None }
+  const why = body_of(b, mut a, until) ?> { Ok(s) => s.json().filter(j => j.is_object()), Err(_) => None }
   throw denied(why.or({ code: "http_${a.head.status}", message: a.head.reason }))
 }
 fn posted(b: Bridge, service: String, method: String, kind: String, ask: Json, in_frame: Bool): Connection throws CursorTrouble {
@@ -129,7 +129,7 @@ fn hex_byte(n: Int): String {
 fn length_in(b: Bytes): Int = b.at(1) * 16777216 + b.at(2) * 65536 + b.at(3) * 256 + b.at(4)
 fn object_of(s: String): Json throws CursorTrouble {
   const j = s.json() ?> { Some(j) => j, None => throw LineBroke { why: "Connect frame is not valid JSON" } }
-  if !is_object(j) { throw LineBroke { why: "Connect frame JSON must be an object" } }
+  if !j.is_object() { throw LineBroke { why: "Connect frame JSON must be an object" } }
   return j
 }
 fn body_of(b: Bridge, mut a: Answered_, until: Int): String throws CursorTrouble {
@@ -191,9 +191,9 @@ type SdkDetail = { request_id: String?, sdk_error_code: Json?, message: String?,
 const SDK_CODES = ["UNSPECIFIED", "UNAUTHORIZED", "API_KEY_NOT_FOUND", "PLAN_REQUIRED", "ROLE_FORBIDDEN", "FEATURE_UNAVAILABLE", "AGENT_NOT_FOUND", "RUN_NOT_FOUND", "VALIDATION_ERROR", "INVALID_MODEL", "INVALID_BRANCH_NAME", "REPOSITORY_REQUIRED", "REPOSITORY_ACCESS", "PR_RESOLUTION_FAILED", "USAGE_LIMIT_EXCEEDED", "AGENT_BUSY", "AGENT_ARCHIVED", "RUN_NOT_CANCELLABLE", "RATE_LIMIT_EXCEEDED", "UPSTREAM_ERROR", "INTERNAL_ERROR", "CLIENT_CANCELLED"]
 
 fn denied(j: Json): CursorTrouble {
-  const code = words(j, "code").or("unknown")
-  const detail = j.get("details").or([]).items().filter(d => words(d, "type").or("").ends_with("sdk.v1.SdkErrorDetails")).map(d => words(d, "value").then(v => v.from_base64()).then(b => detail_in(b))).compact().first()
-  const why = detail.then(d => d.message).filter(m => m != "").or(words(j, "message").or("Cursor SDK Bridge RPC failed"))
+  const code = j.text_at("code").or("unknown")
+  const detail = j.get("details").or([]).items().filter(d => d.text_at("type").or("").ends_with("sdk.v1.SdkErrorDetails")).map(d => d.text_at("value").then(v => v.from_base64()).then(b => detail_in(b))).compact().first()
+  const why = detail.then(d => d.message).filter(m => m != "").or(j.text_at("message").or("Cursor SDK Bridge RPC failed"))
   return Denied_ { code, why: "${code}: ${why}", detail }
 }
 /// One field of a protobuf message: a number, or bytes.
@@ -204,9 +204,9 @@ fn detail_in(b: Bytes): SdkDetail? {
   const retry = bytes_at(f, 6) ?> { Some(r) => Some(fields_in(r)?), None => None }
   const rate = bytes_at(f, 7) ?> { Some(r) => Some(fields_in(r)?), None => None }
   return Some({
-    request_id: text_at(f, 1),
+    request_id: words_at(f, 1),
     sdk_error_code: code,
-    message: text_at(f, 3),
+    message: words_at(f, 3),
     retry_after_seconds: retry.map(r => float(number_at(r, 1).or(0)) + float(number_at(r, 2).or(0)) / 1000000000.0),
     rate_limit: rate.map(r => Rate { limit: Some(number_at(r, 1).map(n => "${n}")), remaining: Some(number_at(r, 2).map(n => "${n}")), reset_epoch_seconds: Some(number_at(r, 3).map(n => "${n}")) }),
   })
@@ -214,7 +214,7 @@ fn detail_in(b: Bytes): SdkDetail? {
 fn coded(n: Int): Json = SDK_CODES.get(n) ?> { Some(s) => s, None => n }
 fn number_at(f: Field[], no: Int): Int? = f.find(x => x.no == no).then(x => x.number)
 fn bytes_at(f: Field[], no: Int): Bytes? = f.find(x => x.no == no).then(x => x.bytes)
-fn text_at(f: Field[], no: Int): String? = bytes_at(f, no).then(b => b.text())
+fn words_at(f: Field[], no: Int): String? = bytes_at(f, no).then(b => b.text())
 fn fields_in(b: Bytes): Field[]? {
   let all: Field[] = []
   let at = 0

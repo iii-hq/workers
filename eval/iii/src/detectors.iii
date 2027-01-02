@@ -49,22 +49,17 @@ fn unwrapped(id: String, function_id: String, arguments: Json): Made {
   const named = text_at(arguments, "function")
   const target = named.or(function_id)
   let payload: Json = arguments.get("payload") ?> {
-    Some(Text(t)) => t.json().filter(j => is_object(j)).or(t)
+    Some(Text(t)) => t.json().filter(j => j.is_object()).or(t)
     Some(p) => p
     // The arguments lie beside `function`.
     None => fields_of(arguments).filter((k, v) => k != "function" && (named == None || (k != "description" && k != "namespace")))
   }
   const space = named.then(_ => text_at(arguments, "namespace")).map(n => n.trim()).filter(n => n != "")
-  if target == CONTRACT_INFO && is_object(payload) && text_at(payload, "namespace").or("").trim() == "" && space != None { payload = with_field(payload, "namespace", space.or("")) }
+  if target == CONTRACT_INFO && payload.is_object() && text_at(payload, "namespace").or("").trim() == "" && space != None { payload = payload.and("namespace", space.or("")) }
   for marker in ["_partial", "_raw", "_invalid"] {
-    if is_object(payload) && payload.get(marker) == None { arguments.get(marker) ?> { Some(m) => { payload = with_field(payload, marker, m) }, None => {} } }
+    if payload.is_object() && payload.get(marker) == None { arguments.get(marker) ?> { Some(m) => { payload = payload.and(marker, m) }, None => {} } }
   }
   return { place: 0, id, target, payload }
-}
-fn with_field(j: Json, name: String, value: Json): Json {
-  let out = fields_of(j)
-  out.set(name, value)
-  return out
 }
 
 // ── contracts that were there already
@@ -102,12 +97,12 @@ fn source_of(item: Json, r: Came, earlier: Came[]): Source? {
   return earlier.filter(c => raw_contract(c.details, function_id).map(x => is_same(x, current)).or(false)).last().map(c => Source { function_id, came: c, resent: true })
 }
 /// Many contracts lie under `functions`; a single one is the answer itself.
-fn contracts(j: Json): Json[] = seek(j, "functions") ?> { List(all) => all, _ => if is_object(j) { [j] } else { [] } }
+fn contracts(j: Json): Json[] = seek(j, "functions") ?> { List(all) => all, _ => if j.is_object() { [j] } else { [] } }
 fn raw_contract(details: Json, function_id: String): Json? = contracts(details).find(i =>
     text_at(i, if i.get("function_id") == None { "id" } else { "function_id" }) == Some(function_id) && i.get("error") == None &&
     ["request_schema", "request_format", "parameters"].any(k => seek(i, k) != null))
 /// What the model saw: the first text that is a JSON object.
-fn shown_object(content: Json): Json? = content.items().map(b => text_at(b, "text").then(t => t.json()).filter(j => is_object(j))).compact().first()
+fn shown_object(content: Json): Json? = content.items().map(b => text_at(b, "text").then(t => t.json()).filter(j => j.is_object())).compact().first()
 
 // ── calls that failed twice
 
@@ -168,16 +163,16 @@ test "a contract that was there already" {
   expect all[0].correlation == HarnessNoticeCorrelated && all[0].turn_id == Some("t_aaa")
   expect all[0].evidence.map(e => e.entry_id) == ["e_t_aaa_0_assistant", "e_t_aaa_c1", "e_t_aaa_1_notice_0", "e_t_aaa_1_assistant", "e_t_aaa_c2"]
   expect detect("s", asks_again(false, second)).diagnostics[0].correlation == Correlation::Unknown
-  const resent = with_field(contract_of("crm::profile"), "note", "already there")
+  const resent = contract_of("crm::profile").and("note", "already there")
   expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, contract_of("crm::profile"), resent))).diagnostics[0].observation.contains("re-sent in full")
 }
 test "a contract that is new" {
   const c = contract_of("crm::profile")
   expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, c, c))).diagnostics == []
-  expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, c, with_field(again(), "source_function_call_id", "c9")))).diagnostics == []
+  expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, c, again().and("source_function_call_id", "c9")))).diagnostics == []
   expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, true, c, again()))).diagnostics == []
   const changed: Json = { function_id: "crm::profile", request_schema: { type: "object", required: ["id"] } }
-  expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, changed, with_field(c, "note", "x")))).diagnostics == []
+  expect detect("s", asks_again(true, answer_to("c2", CONTRACT_INFO, false, changed, c.and("note", "x")))).diagnostics == []
 }
 fn fails_twice(name: String, second: Json, code: String): Json[] = [
   made_by(0, [through("a", name, { day: 1, slot: "am" })]), answer_to("a", name, true, { error: { code: "NOT_FOUND" } }, {}),

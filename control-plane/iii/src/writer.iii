@@ -136,7 +136,7 @@ fn is_terminal(status: Json): Bool = ["completed", "cancelled", "failed"].contai
 /// Only what the harness itself says about the turn counts.
 fn reconciled(scope: String, w: Writer, status: Json): Writer {
   const p = w.pending ?> { Some(p) => p, None => { return w } }
-  const ours = maybe(status, "session_id") == Some(writer_chat(scope, w)) && maybe(status, "turn_id") == Some(p.turn_id)
+  const ours = status.text_at("session_id") == Some(writer_chat(scope, w)) && status.text_at("turn_id") == Some(p.turn_id)
   if ours && !is_terminal(status) { return w }
   const free = keep(scope, Writer { ..w, pending: None })
   const good = ours && p.order == w.order && word(status, "status") == "completed" && !filled(status, "result_error")
@@ -149,14 +149,14 @@ fn reconciled(scope: String, w: Writer, status: Json): Writer {
 /// Who tells of an end can neither make a scope known nor bring a result.
 fn writer_completed(event: Json) {
   const session = word(event, "session_id")
-  const turn_id = maybe(event, "turn_id") ?> { Some(t) if session.starts_with("control-plane-") => t, _ => { return } }
+  const turn_id = event.text_at("turn_id") ?> { Some(t) if session.starts_with("control-plane-") => t, _ => { return } }
   const scope = session.after("control-plane-").replace_match(r"~\d+$", "")
   if Writers.get(scope) == None { return }
   using t = turn("writer ${scope}") then t.give()
   const w = Writers.get(scope).or(new_writer())
   if w.pending.map(p => p.turn_id) != Some(turn_id) { return }
   const status = chat_status(scope, w)
-  if maybe(status, "turn_id") == Some(turn_id) { reconciled(scope, w, status) }
+  if status.text_at("turn_id") == Some(turn_id) { reconciled(scope, w, status) }
 }
 
 fn send_fresh(scope: String, p: Portrait, asked: Bool) {
@@ -182,9 +182,9 @@ fn send_update(scope: String, p: Portrait, asked: Bool) {
   if ran { ensured = call("session::ensure", { session_id: chat }) }
   const meta = part(ensured, "meta")
   const about = part(meta, "metadata")
-  const ours = word(meta, "kind") == "automation" && word(about, "origin") == "control-plane" && (!ran || maybe(part(about, "agent_profile"), "id") == Some(WRITER))
+  const ours = word(meta, "kind") == "automation" && word(about, "origin") == "control-plane" && (!ran || part(about, "agent_profile").text_at("id") == Some(WRITER))
   if !ours { return refused(scope, w, NOT_OURS) }
-  if status != null && (!is_terminal(status) || !items_of(status, "queued").is_empty()) { return }
+  if status != null && (!is_terminal(status) || !status.items_at("queued").is_empty()) { return }
 
   w = keep(scope, Writer { ..w, last_send: now(), order: w.order + 1 })
   store(scope, w)
@@ -243,7 +243,7 @@ fn writer_from(s: Json): Writer {
   const older = turns.concat([number(s, "last_refresh_at"), attempt]).max().or(0)
   const failures = number(s, "failures")
   return {
-    result: s.get("result").filter(r => r != null).then(r => accepted(r, None)), valid_hash: maybe(s, "valid_hash"), checked_at: maybe(s, "checked_at"),
+    result: s.get("result").filter(r => r != null).then(r => accepted(r, None)), valid_hash: s.text_at("valid_hash"), checked_at: s.text_at("checked_at"),
     error: if failures > 0 { Some(UPDATE_ERROR) } else { None }, unavailable: false,
     failures, last_attempt: attempt, last_send: s.get("last_send_at").then(t => t.int()).or(older), order: number(s, "send_order"),
     generation: number(s, "session_generation"), pending: part(s, "pending_turn").read<PendingTurn>(),

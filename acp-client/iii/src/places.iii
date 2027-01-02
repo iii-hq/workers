@@ -8,7 +8,7 @@ type Ran = { stdout: String, stderr: String, exit_code: Int? }
 fn run_program(program: String, args: String[], env: Map<String, String>, within: Int): Ran throws Trouble {
   const vars: Json = env.map_values(v => text_json(v))
   const r = ask("shell::program::run", { program, args, env: vars, timeout_ms: within }, within + 15000)
-  return { stdout: words(r, "stdout").or(""), stderr: words(r, "stderr").or(""), exit_code: r.get("exit_code").then(c => c.int()) }
+  return { stdout: r.text_at("stdout").or(""), stderr: r.text_at("stderr").or(""), exit_code: r.get("exit_code").then(c => c.int()) }
 }
 fn script(text: String, args: String[], env: Map<String, String>, within: Int): String throws Trouble {
   const r = run_program("/bin/sh", ["-c", text, "sh"].concat(args), env, within)

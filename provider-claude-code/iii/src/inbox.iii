@@ -40,7 +40,7 @@ fn inbox_files(): String[] throws InboxFailed {
 }
 /// The folders of every account, signed in or not. None without `tmux`.
 fn account_folders(): String[] throws AccountError = call(ACCOUNTS_FN, no_fields()) with { timeout: LIST_MS } ?> {
-  Ok(v) => list_at(v, "accounts").map(a => words(a, "dir")).compact().filter(d => d.starts_with("/"))
+  Ok(v) => list_at(v, "accounts").map(a => a.text_at("dir")).compact().filter(d => d.starts_with("/"))
   Err(e) => if e.code == "function_not_found" { [] } else { throw AccountsUnread { why: "${ACCOUNTS_FN}: ${in_words(e.code, e.message)}" } }
 }
 

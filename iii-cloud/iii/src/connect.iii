@@ -107,12 +107,12 @@ fn start_browser(): CloudConnection throws No {
     throw no(trouble("BROWSER_SIGN_IN_UNAVAILABLE", "This iii cloud does not accept worker sign-in yet; use an API key.", Some(422)))
   }
   if a.status != 200 { throw no(cloud_trouble(a.status, a.body)) }
-  const code = text_at(a.body, "device_code").or("")
-  const user_code = text_at(a.body, "user_code").or("")
+  const code = a.body.text_at("device_code").or("")
+  const user_code = a.body.text_at("user_code").or("")
   if code == "" || user_code == "" { throw cloud_fault("iii cloud sent no device code.") }
   const expires = a.body.get("expires_in").then(n => n.int()).or(600)
   const every = a.body.get("interval").then(n => n.int()).or(5)
-  const device: Device = { user_code, verification_uri: text_at(a.body, "verification_uri").or(""), expires_at: "${(now() + expires * 1000).iso().before(".")}Z" }
+  const device: Device = { user_code, verification_uri: a.body.text_at("verification_uri").or(""), expires_at: "${(now() + expires * 1000).iso().before(".")}Z" }
   const conn = { ...signed_out(config.cloud_url), status: Waiting, method: Some(Browser), device: Some(device) }
   set_connection(conn)
   keep(s => with_section(s, "pending_device", [code, every]))
@@ -161,8 +161,8 @@ fn finished(own: String, cloud_url: String, body: Json): CloudConnection throws 
   const teams = me.body.get("teams").or([]).items().map(t => team_of(t)).filter(t => t != None).flat_map(t => t ?> { Some(t) => [t], None => [] })
   return { ...signed_out(cloud_url), status: Connected, method: Some(Browser), user: me.body.get("user").then(u => user_of(u)), teams, expires_at: body.get("expires_at").then(e => e.string()) }
 }
-fn user_of(u: Json): User? = Some({ id: text_at(u, "id")?, email: text_at(u, "email")?, name: text_at(u, "name") })
-fn team_of(t: Json): TeamRole? = Some({ id: text_at(t, "id")?, name: text_at(t, "name")?, slug: text_at(t, "slug")?, role: text_at(t, "role").or("") })
+fn user_of(u: Json): User? = Some({ id: u.text_at("id")?, email: u.text_at("email")?, name: u.text_at("name") })
+fn team_of(t: Json): TeamRole? = Some({ id: t.text_at("id")?, name: t.text_at("name")?, slug: t.text_at("slug")?, role: t.text_at("role").or("") })
 
 const KEY_ALONE = "This iii cloud can't sign in with an API key alone yet. Sign in with the browser, or send team_id and environment_id with the key."
 const KEY_FIX = "call iii-cloud::connect with method browser, or send team_id and environment_id with the key"
@@ -176,8 +176,8 @@ fn connect_key(secret: String, team_id: String?, environment_id: String?): Cloud
   if self.status == 401 && !refused { throw no(key_rejected()) }
   if self.status != 200 && self.status != 404 && !refused { throw no(cloud_trouble(self.status, self.body)) }
   const unknown = "this iii cloud can't tell the key's environment; send team_id and environment_id"
-  const team = (if self.status == 200 { text_at(self.body, "team_id") } else { team_id }) ?> { Some(t) => t, None => throw invalid(unknown) }
-  const environment = (if self.status == 200 { text_at(self.body, "environment_id") } else { environment_id }) ?> { Some(e) => e, None => throw invalid(unknown) }
+  const team = (if self.status == 200 { self.body.text_at("team_id") } else { team_id }) ?> { Some(t) => t, None => throw invalid(unknown) }
+  const environment = (if self.status == 200 { self.body.text_at("environment_id") } else { environment_id }) ?> { Some(e) => e, None => throw invalid(unknown) }
   if !team.matches(UUID) { throw invalid("team_id must be a UUID") }
   if !environment.matches(UUID) { throw invalid("environment_id must be a UUID") }
   const a = ask(get("/teams/${team}/environments/${environment}"), Some(token))

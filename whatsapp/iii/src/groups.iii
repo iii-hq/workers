@@ -18,7 +18,7 @@ fn find_group(r: Running, id: String) throws WaError {
   for _ in 0..16 {
     const v = ask(r, read_at("${r.cloud.phone_number_id}/groups", [pair("limit", "1024")].concat(if after == "" { [] } else { [pair("after", after)] })))
     const data = v.get("data").or([])
-    const groups = if is_object(data) { data.get("groups").or([]).items() } else { data.items() }
+    const groups = if data.is_object() { data.get("groups").or([]).items() } else { data.items() }
     if groups.any(g => text_at(g, "id") == id) { return }
     after = after_of(v)
     if after == "" || groups.len() == 0 { break }
@@ -43,7 +43,7 @@ fn is_invite(v: Json): Bool = text_at(v, "invite_link").len() <= 2048 && text_at
 fn is_verdict(v: Json, key: String): Bool {
   const good = v.get(key) ?> { Some(List(all)) => Some(all), _ => None }
   const failed = v.get("failed_join_requests") ?> { Some(List(all)) => Some(all), _ => None }
-  return (good != None || failed != None) && good.or([]).len() + failed.or([]).len() <= 100 && good.or([]).all(i => i.string().map(s => is_group_id(s)).or(false)) && failed.or([]).all(f => is_object(f))
+  return (good != None || failed != None) && good.or([]).len() + failed.or([]).len() <= 100 && good.or([]).all(i => i.string().map(s => is_group_id(s)).or(false)) && failed.or([]).all(f => f.is_object())
 }
 
 /// List active groups owned by the configured Cloud phone. Requires Meta Groups API eligibility.

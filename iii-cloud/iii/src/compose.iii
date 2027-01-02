@@ -20,13 +20,13 @@ fn part(j: Json, path: String[]): Json? {
 fn text_in(j: Json, path: String[]): String? = part(j, path).then(v => v.string())
 const REGISTRY = ["", "api.workers.iii.dev"]
 fn is_package(c: Json, name: String): Bool {
-  const at = text_at(c, "worker").or("")
+  const at = c.text_at("worker").or("")
   if !at.starts_with("package://") { return false }
   const whole = at.slice(10, at.len()).before("@")
   return REGISTRY.any(host => whole == if host == "" { name } else { "${host}/${name}" })
 }
 fn path_folder(m: Manifest, c: Json): String? {
-  const at = text_at(c, "worker").filter(w => w.starts_with("path://"))?
+  const at = c.text_at("worker").filter(w => w.starts_with("path://"))?
   const p = at.slice(7, at.len()).replace_match("^[.]/", m => "")
   return Some(if p.starts_with("/") { p } else { if p == "" || p == "." { folder_of(m) } else { join_path(folder_of(m), p) } })
 }

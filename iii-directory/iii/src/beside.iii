@@ -85,12 +85,12 @@ fn names_in(v: Json): String = v ?> { Object(all) => all.keys().sorted().join(",
 /// None for what no agent could use again: what an open page of the console observes, what agents may not observe, and what
 /// only tells one session.
 fn observer_in(r: Json): ObserverCandidate? {
-  const id = words(r, "id")?
-  const function_id = words(r, "function_id")?
-  const target = words(r.get("target")?, "function_id")?
+  const id = r.text_at("id")?
+  const function_id = r.text_at("function_id")?
+  const target = (r.get("target")?).text_at("function_id")?
   const closed = function_id.starts_with("harness::") && !["harness::on-timer", "harness::hook::on-post-turn"].contains(function_id)
   if closed || ["harness::observer::deliver", "mcp-server::observed"].contains(target) || function_id.starts_with("ade::ui::") || target.starts_with("iii::") { return None }
-  return Some({ id, function_id, target, worker_name: r.get("worker").then(w => words(w, "worker_name")), args: object_at(r, "args"), filters: object_at(r, "filters"), namespace: words(r, "namespace"), target_namespace: r.get("target").then(t => words(t, "namespace")) })
+  return Some({ id, function_id, target, worker_name: r.get("worker").then(w => w.text_at("worker_name")), args: object_at(r, "args"), filters: object_at(r, "filters"), namespace: r.text_at("namespace"), target_namespace: r.get("target").then(t => t.text_at("namespace")) })
 }
 fn object_at(v: Json, key: String): Json {
   const none: Json = {}
@@ -111,17 +111,17 @@ fn with_touches(workers: SearchWorker[]): SearchWorker[] {
   if calls.is_empty() { return workers }
   const v = call("engine::fx::check", { calls, touches: true }) with { timeout: 500 } ?> { Ok(v) => v, Err(_) => { return workers } }
   let known: Map<String, String> = map()
-  for d in v.get("decisions").map(d => d.items()).or([]) { words(d, "function_id") ?> { Some(id) => { d.get("touches").then(t => in_one_line(t)) ?> { Some(t) => known.set(id, t), None => {} } }, None => {} } }
+  for d in v.get("decisions").map(d => d.items()).or([]) { d.text_at("function_id") ?> { Some(id) => { d.get("touches").then(t => in_one_line(t)) ?> { Some(t) => known.set(id, t), None => {} } }, None => {} } }
   return workers.map(w => SearchWorker { ..w, functions: w.functions.map(f => FunctionCandidate { ..f, touches: known.get(f.function_id) }) })
 }
 /// None when one of them is unknown: a list with a hole would look harmless.
 fn in_one_line(touches: Json): String? {
   const all = touches ?> { List(l) => l, _ => { return None } }
-  if all.any(t => words(t, "kind") == Some("unknown") || words(t, "text") == None) { return None }
+  if all.any(t => t.text_at("kind") == Some("unknown") || t.text_at("text") == None) { return None }
   if all.is_empty() { return Some("nothing outside itself") }
   let out = ""
   for i in 0..all.len() {
-    const next = words(all[i], "text").or("")
+    const next = all[i].text_at("text").or("")
     if out != "" && out.len() + next.len() + 2 > MOST_TOUCHES { return Some("${out}; and ${all.len() - i} more") }
     out = if out == "" { next } else { "${out}; ${next}" }
   }

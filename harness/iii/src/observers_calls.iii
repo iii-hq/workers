@@ -34,7 +34,7 @@ fn invoke_for_agent(by: AgentCaller, id: String, namespace: String?, arguments: 
 fn run_agent_call(by: AgentCaller, id: String, namespace: String?, arguments: Json): Invoked {
   if is_own_send(id, arguments, by.session_id, by.holds_lock) { return { result: send_called(by, arguments), outcome_unknown: false } }
   if id == UNOBSERVE_ID { return { result: unobserve_called(by.session_id, arguments), outcome_unknown: false } }
-  const payload = if FOR_CALLER.contains(id) && is_object(arguments) { arguments.and("session_id", by.session_id) } else { arguments }
+  const payload = if FOR_CALLER.contains(id) && arguments.is_object() { arguments.and("session_id", by.session_id) } else { arguments }
   return invoke_target(by.policy, Some(by.session_id), id, namespace, payload)
 }
 /// Whether the harness answers by itself, with writes of its own that must not be cut off halfway.

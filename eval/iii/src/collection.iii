@@ -122,7 +122,7 @@ fn check_still_same(r: AnalysisRecord, before: Tree) throws EvalError | Stopped 
   if after.sessions.map(n => n.session_id).set() != before.sessions.map(n => n.session_id).set() { throw Stopped { code: "inconsistent_evidence", why: "descendant sessions changed during collection" } }
 }
 /// The context of each session takes most of a large tree, and nobody here reads it.
-fn without_contexts(metrics: Json): Json = with_field(metrics, "by_session", items_at(metrics, "by_session").map(s => without(s, "context")))
+fn without_contexts(metrics: Json): Json = metrics.and("by_session", items_at(metrics, "by_session").map(s => without(s, "context")))
 
 /// Every entry as it is stored. A page that is not there, an entry that is none and a cursor that comes twice end it, as no
 /// evidence is passed over.
@@ -135,7 +135,7 @@ fn entries_of(r: AnalysisRecord, session_id: String): Json[] throws EvalError | 
     const input = { session_id, include_custom: true, include_image_data: false, limit: MESSAGES_PAGE, cursor }
     const page = ask("session::messages", input, time_left(r))
     const messages = seek(page, "messages") ?> { List(all) => all, _ => throw Stopped { code: "evidence_unreadable", why: "session::messages returned no messages array for ${session_id}" } }
-    if messages.any(e => id_of(e) == "" || !(is_object(seek(e, "message")) || is_object(seek(e, "custom")))) { throw Stopped { code: "evidence_unreadable", why: "session::messages returned a malformed entry for ${session_id}" } }
+    if messages.any(e => id_of(e) == "" || !(seek(e, "message").is_object() || seek(e, "custom").is_object())) { throw Stopped { code: "evidence_unreadable", why: "session::messages returned a malformed entry for ${session_id}" } }
     entries = entries.concat(messages)
     const next = text_at(page, "next_cursor").or("")
     if next == "" { return entries }
@@ -299,7 +299,7 @@ fn shown_to_model(x: SessionEvidence): Json = {
 }
 fn traces_of(metrics: Json): Json {
   const t = seek(metrics, "traces")
-  if !is_object(t) { return null }
+  if !t.is_object() { return null }
   return { trace_count: seek(t, "trace_count"), span_count: seek(t, "span_count"), error_span_count: seek(t, "error_span_count"), duration_ms: seek(t, "duration_ms") }
 }
 

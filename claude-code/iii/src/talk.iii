@@ -94,7 +94,7 @@ fn open_talk(program: String, args: String[], cwd: String, env: Map<String, Stri
     Err(e) => { drop_talk(talk); throw Trouble { why: "Failed to spawn Claude Code process: ${e.message}" } }
   }
   Talks.get(talk) ?> {
-    Some(t) => Talks.set(talk, { ..t, program_id: words(made, "program_id").or(""), access_key: words(made, "access_key").or("") })
+    Some(t) => Talks.set(talk, { ..t, program_id: made.text_at("program_id").or(""), access_key: made.text_at("access_key").or("") })
     None => {}
   }
   return talk

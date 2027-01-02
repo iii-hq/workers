@@ -103,13 +103,13 @@ fn talk_sessions(line: String, name: String, wanted: String?, folder: String, un
     for r in given {
       if rows.len() > MOST_ROWS { break }
       const id = words_of(r, "sessionId", "session_id").filter(i => is_session_id(i)) ?> { Some(i) => i, None => continue }
-      const at = words(r, "cwd").filter(c => c.starts_with("/")) ?> { Some(c) => c, None => continue }
+      const at = r.text_at("cwd").filter(c => c.starts_with("/")) ?> { Some(c) => c, None => continue }
       if !real.has(at) { real.set(at, real_folder(at) ?> { Ok(f) => f.map(f => f.path).or(""), Err(_) => "" }) }
       const where = real.get(at).or("")
       // Not one of this worker's own probes, which ran in a temporary folder.
       if where == "" || base_name(where).starts_with(TEMP_PREFIX) || (wanted != None && wanted != Some(where)) || ids.contains(id) { continue }
       ids.push(id)
-      const title = words(r, "title").map(t => cut_chars(t, MOST_TITLE))
+      const title = r.text_at("title").map(t => cut_chars(t, MOST_TITLE))
       const row: Json = { agent_session_id: id, cwd: at, title, updated_at: words_of(r, "updatedAt", "updated_at") }
       rows.push(row)
     }

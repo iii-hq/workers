@@ -18,7 +18,7 @@ fn notify(method: String, params: Json) {
   const n = Sequence.get("").or(0)
   Sequence.set("", n + 1)
   const number: Json = { "iii.dev/seq": n }
-  const meta = params.get("_meta").filter(m => is_object(m)).or({})
+  const meta = params.get("_meta").filter(m => m.is_object()).or({})
   const whole: Json = { _meta: number.over(meta) }
   write_frame_line({ jsonrpc: "2.0", method, params: whole.over(params) })
 }

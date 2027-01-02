@@ -33,7 +33,7 @@ fn revision_listed(f: AccountFamily): Int {
 /// Without what changes by itself.
 fn timeless(j: Json): Json {
   if j.is_list() { return given(j.items().map(x => timeless(x))) }
-  if !is_object(j) { return j }
+  if !j.is_object() { return j }
   const left: Json = fields_of(j).filter((k, v) => k != "as_of_ms" && k != "revision").map_values(v => timeless(v))
   return left
 }
@@ -178,7 +178,7 @@ fn nothing_seen(): FeedSeen = { accounts: map(), default: null, sign_ins: map(),
 
 /// Internal: tmux's feed (tmux::on-changed) while harness::accounts::on-changed is observed.
 export fn accounts_on_tmux_changed as "accounts::on-tmux-changed"(all call: Observed): { ok: Bool } metadata { internal: true } {
-  const overview = call.output.filter(o => is_object(o)) ?> { Some(o) => o, None => { return { ok: true } } }
+  const overview = call.output.filter(o => o.is_object()) ?> { Some(o) => o, None => { return { ok: true } } }
   using t = turn("the feed of tmux") then t.give()
   const at = ["sessions", "usage"].map(p => overview.int_at("${p}.generated_at_ms")).compact().max().or(0)
   const before = FeedNow.get("")

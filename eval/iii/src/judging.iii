@@ -36,7 +36,7 @@ enum JudgeReply by "status" {
 type Judgement = { answers: Map<String, Json>, usage: Json? }
 enum JudgeError { NoReply { code: String, why: String } }
 fn ask_judge(request: Json, within: Int): JudgeReply throws JudgeError {
-  const j = ask("judge::evaluate", with_field(request, "provider", JUDGE_PROVIDER), within) ?> { Ok(j) => j, Err(e) => throw NoReply { code: "bus", why: told(e) } }
+  const j = ask("judge::evaluate", request.and("provider", JUDGE_PROVIDER), within) ?> { Ok(j) => j, Err(e) => throw NoReply { code: "bus", why: told(e) } }
   return j.read<JudgeReply>() ?> { Some(r) => r, None => throw NoReply { code: "invalid_response", why: j.misread<JudgeReply>().or("it does not fit") } }
 }
 /// The option that was chosen, when the answer is one to a question with these options.
@@ -55,7 +55,7 @@ fn triage(r: AnalysisRecord, request_id: String, s: Snapshot): Triaged {
   if budget < 1000 { return no_triage(request_id, "deadline", "no budget left for Jev") }
   const reply = ask_judge({
     options: {}, request_id, timeout_ms: budget, expires_at_unix_ms: max(r.deadline - JUDGE_SLACK, 0),
-    evaluations: [{ id: TRIAGE_EVALUATION, state: triage_state(s), questions: with_field({}, TRIAGE_QUESTION, triage_question()) }],
+    evaluations: [{ id: TRIAGE_EVALUATION, state: triage_state(s), questions: { investigation: triage_question() } }],
   }, min(JUDGE_BUS_TIMEOUT, left)) ?> { Ok(a) => a, Err(NoReply { code, why }) => { return no_triage(request_id, code, why) } }
   return reply ?> {
     Judged { model, results, stats } => judged(request_id, model, results, stats)

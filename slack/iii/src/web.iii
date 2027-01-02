@@ -68,9 +68,8 @@ fn try_as_bot(method: String, params: Json) { as_bot(method, params) ?> { Ok(_) 
 /// Whom a token acts as, by Slack's `auth.test`.
 type Identity = { team: String?, team_id: String?, user_id: String?, bot_id: String?, url: String?, enterprise_id: String? }
 fn identity_of(j: Json): Identity {
-  return { team: text_in(j, "team"), team_id: text_in(j, "team_id"), user_id: text_in(j, "user_id"), bot_id: text_in(j, "bot_id"), url: text_in(j, "url"), enterprise_id: text_in(j, "enterprise_id") }
+  return { team: j.text_at("team"), team_id: j.text_at("team_id"), user_id: j.text_at("user_id"), bot_id: j.text_at("bot_id"), url: j.text_at("url"), enterprise_id: j.text_at("enterprise_id") }
 }
-fn text_in(j: Json, name: String): String? = j.get(name).then(v => v.string())
 /// With the tokens of these settings, and not of later ones.
 fn who_is(c: Config, name: String?, kind: TokenKind): Identity throws Failed = identity_of(slack_with(credentials_in(c, "auth.test", name, kind), "auth.test", {}))
 

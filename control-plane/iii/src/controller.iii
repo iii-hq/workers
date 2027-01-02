@@ -22,7 +22,7 @@ fn open_controller(scope: String): Controller {
 /// Only a session that is not there is replaced. When the engine fails, this fails too, and the chat of the person stays.
 fn existing_controller(scope: String): Controller? {
   const stored: Json = call("state::get", { scope: KEPT_IN, key: "controller:${scope}" })
-  const id = maybe(stored, "session_id").filter(i => i != "") ?> { Some(i) => i, None => { return None } }
+  const id = stored.text_at("session_id").filter(i => i != "") ?> { Some(i) => i, None => { return None } }
   const there: Json = call("session::get", { session_id: id })
   return if there == null { None } else { Some({ session_id: id, created: false }) }
 }

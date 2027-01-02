@@ -97,7 +97,7 @@ fn each_of(t: Telling, op: Json, back: Json): String[] {
   return field(op, "op") ?> {
     "add" => ["${called(t, id, at, op)} added to ${view}"]
     "remove" => ["${called(t, id, at, back)} removed from ${view}"]
-    "move" if string_at(op, "to_view") != None => ["${called(t, id, at, op)} moved to ${view_named(t, field(op, "to_view"))}"]
+    "move" if op.text_at("to_view") != None => ["${called(t, id, at, op)} moved to ${view_named(t, field(op, "to_view"))}"]
     "move" => ["the place of ${widget_named(t, id, at, back)}"]
     "resize" => ["the size of ${widget_named(t, id, at, back)}"]
     "params" => ["the settings of ${widget_named(t, id, at, back)}"]
@@ -111,7 +111,7 @@ fn each_of(t: Telling, op: Json, back: Json): String[] {
 /// What `later` did, so that `back`, which takes back something of an earlier change, is not done.
 fn why_left(t: Telling, later: Record, back: Json): Reason {
   const id = field(back, "id")
-  const view = string_at(back, "view").or(id)
+  const view = back.text_at("view").or(id)
   if later.back.any(b => field(b, "id") == view && ended_by(b, later.changed.at)) { return Ended(view_named(t, view)) }
   const op = blocking(t, later, back)
   const stays = if field(back, "op") == "remove_view" { view_of(t.board, view) } else { None }
@@ -134,8 +134,8 @@ fn blocking(t: Telling, later: Record, back: Json): Json? {
   const ops = later.changed.ops.reverse()
   const name = field(back, "op")
   const id = field(back, "id")
-  const view = string_at(back, "view").or(id)
-  const to_view = string_at(back, "to_view").or(view)
+  const view = back.text_at("view").or(id)
+  const to_view = back.text_at("to_view").or(view)
   const near = ops.filter(o => is_in_view(o, view) || is_in_view(o, to_view))
   const found = name ?> {
     "remove_view" => near.find(o => (field(o, "op") == "add" || field(o, "to_view") == view) && view_of(t.board, view).then(v => item_at(v, field(o, "id"))) != None)
@@ -146,7 +146,7 @@ fn blocking(t: Telling, later: Record, back: Json): Json? {
       const about = near.filter(o => field(o, "id") == id && field(o, "op") != "add_view")
       // Whether it is there is what the last to put or take it says.
       const puts = name == "add" || name == "remove"
-      const own = about.find(o => field(o, "op") == name || puts && (string_at(o, "to_view") != None || ["add", "remove"].contains(field(o, "op"))))
+      const own = about.find(o => field(o, "op") == name || puts && (o.text_at("to_view") != None || ["add", "remove"].contains(field(o, "op"))))
       // It may be in another view since.
       [own, about.first(), ops.find(o => field(o, "id") == id && field(o, "op") != "add_view")].compact().first()
     }
@@ -164,7 +164,7 @@ fn told_op(t: Telling, later: Record, op: Json, back: Json, placed: Bool): { ver
   return field(op, "op") ?> {
     "add" => { verb: "put", what: "${title} in ${view}" }
     "remove" => { verb: "removed", what: "${title} from ${view}" }
-    "move" if string_at(op, "to_view") != None => {
+    "move" if op.text_at("to_view") != None => {
       const to = view_named(t, field(op, "to_view"))
       if placed { { verb: "put", what: "${title} in ${to}" } } else { { verb: "moved", what: "${title} to ${to}" } }
     }
@@ -203,7 +203,7 @@ fn has_titled(t: Telling, v: View, id: String, title: String): Bool = item_at(v,
 /// The title of the widget `id` of `view`, that `op` may know the kind of. Another view can have another widget with that id, so
 /// it is looked for in its own first; it may be in none by now, or in another one.
 fn called(t: Telling, id: String, view: String, op: Json): String {
-  const kinds = [string_at(op, "kind"), kind_known(t, id, Some([view, field(op, "to_view")])), kind_known(t, id, None)]
+  const kinds = [op.text_at("kind"), kind_known(t, id, Some([view, field(op, "to_view")])), kind_known(t, id, None)]
   return kinds.compact().first() ?> { Some(kind) => titled(t, kind), None => "a widget" }
 }
 /// The kind of the widget `id` in `views`, or in any: on Home, else as the changes left it, else, of one that came and went in
@@ -213,7 +213,7 @@ fn kind_known(t: Telling, id: String, views: String[]?): String? {
     item_at(v, id) ?> { Some(at) => { return Some(v.items[at].kind) }, None => {} }
   }
   for op in t.changes.reverse().flat_map(c => c.changed.ops.concat(c.back)).filter(o => is_one_of(views, field(o, if is_list(o.get("items").or(null)) { "id" } else { "view" }))) {
-    op.get("items").or([]).items().concat([op]).find(w => field(w, "id") == id && string_at(w, "kind") != None) ?> { Some(w) => { return string_at(w, "kind") }, None => {} }
+    op.get("items").or([]).items().concat([op]).find(w => field(w, "id") == id && w.text_at("kind") != None) ?> { Some(w) => { return w.text_at("kind") }, None => {} }
   }
   return None
 }

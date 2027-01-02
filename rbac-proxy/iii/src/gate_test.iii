@@ -8,7 +8,7 @@ fn conn(rules: Json, grants: Json): Conn {
 fn exposing(ids: String[]): Json = { rbac: { expose_functions: ids.map(i => "match(\"${i}\")") } }
 fn down(x: Conn, v: Json): Out = from_worker(x, v.text())
 fn up(x: Conn, v: Json): Out = from_engine(x, v.text())
-fn code_of(o: Out): String = o.worker.first().then(v => text_at(v, "error", "code")).or("")
+fn code_of(o: Out): String = o.worker.first().then(v => v.text_at("error.code")).or("")
 const CALL_ID = "0b1f0e60-5d0c-4f0e-8f7c-0d5a1c9f2b11"
 
 test "only what is known goes on" {
@@ -22,8 +22,8 @@ test "a call needs a rule, and its id comes back" {
   const x = conn(exposing(["api::*"]), {})
   const no = down(x, { type: "invokefunction", invocation_id: CALL_ID, function_id: "secret::x", traceparent: "t" })
   expect no.engine.is_empty() && code_of(no) == "FORBIDDEN"
-  expect text_of(no.worker[0], "invocation_id") == Some(CALL_ID) && text_of(no.worker[0], "traceparent") == Some("t")
-  expect text_at(no.worker[0], "error", "message") == Some("function 'secret::x' not allowed (add to rbac.expose_functions)")
+  expect no.worker[0].text_at("invocation_id") == Some(CALL_ID) && no.worker[0].text_at("traceparent") == Some("t")
+  expect no.worker[0].text_at("error.message") == Some("function 'secret::x' not allowed (add to rbac.expose_functions)")
   expect down(x, { type: "invokefunction", function_id: "api::x", data: {} }).engine.len() == 1
   expect code_of(down(x, { type: "invokefunction", function_id: "api::x", namespace: "orders" })) == "FORBIDDEN"
   expect down(x, { type: "invokefunction", function_id: "api::x", namespace: 1 }) == nothing()
@@ -38,9 +38,9 @@ test "a worker has its prefix outside, and no name of another" {
   const x = conn(exposing([]), { function_registration_prefix: "p" })
   const r = down(x, { type: "invokefunction", function_id: "engine::workers::register", data: { name: "rbac-proxy:q::w", features: ["observe.v2", "large-messages.v1"] } }).engine[0]
   expect r.get("data") == Some({ name: "rbac-proxy:p::rbac-proxy:q::w", features: ["observe.v2"] })
-  expect text_of(down(x, { type: "registerfunction", id: "f" }).engine[0], "id") == Some("p::f")
-  expect text_of(down(x, { type: "invokefunction", function_id: "f" }).engine[0], "function_id") == Some("p::f")
-  expect text_of(up(x, { type: "invokefunction", invocation_id: "i", function_id: "p::f" }).worker[0], "function_id") == Some("f")
+  expect down(x, { type: "registerfunction", id: "f" }).engine[0].text_at("id") == Some("p::f")
+  expect down(x, { type: "invokefunction", function_id: "f" }).engine[0].text_at("function_id") == Some("p::f")
+  expect up(x, { type: "invokefunction", invocation_id: "i", function_id: "p::f" }).worker[0].text_at("function_id") == Some("f")
   up(x, { type: "registrationrejected", function_id: "p::f" })
   expect code_of(down(x, { type: "invokefunction", function_id: "f" })) == "FORBIDDEN"
 }
@@ -55,8 +55,8 @@ test "a worker names only a call that it was given" {
 test "another namespace ends the connection" {
   const x = conn(exposing([]), { namespaces: { orders: ["*"], shop: [] } })
   const no = down(x, { type: "invokefunction", invocation_id: CALL_ID, function_id: "engine::workers::register", data: { name: "w", namespace: "other" } })
-  expect no.ends && no.engine.is_empty() && no.worker.map(w => text_of(w, "type").or("")) == ["invocationresult", "registrationrejected"]
-  expect text_at(no.worker[0], "error", "message") == Some("namespace 'other' not allowed for this session (permitted: orders, shop)")
+  expect no.ends && no.engine.is_empty() && no.worker.map(w => w.text_at("type").or("")) == ["invocationresult", "registrationrejected"]
+  expect no.worker[0].text_at("error.message") == Some("namespace 'other' not allowed for this session (permitted: orders, shop)")
   const y = conn({ middleware_function_id: "m::w" }, { registration_namespace: "laptop" })
   expect down(y, { type: "invokefunction", function_id: "engine::workers::register", data: { name: "w" } }).engine[0].get("data") == Some({ name: "rbac-proxy:laptop::w", namespace: "laptop" })
   expect down(y, { type: "invokefunction", function_id: "engine::workers::register", data: { namespace: "default" } }).ends
@@ -70,7 +70,7 @@ test "an observer needs both of its functions" {
   expect down(x, observing("o", "api::a", "api::b")).engine.len() == 1
   for o in [observing("1", "secret::a", "api::b"), observing("2", "api::a", "secret::b"), observing("3", "api::a", "engine::log::info"), observing("4", "engine::on-workers-changed", "api::b"), observing("5", "engine::functions::list", "api::b")] {
     const out = down(x, o)
-    expect text_of(out.engine[0], "type") == Some("unobserve") && code_of(out) == "FORBIDDEN"
+    expect out.engine[0].text_at("type") == Some("unobserve") && code_of(out) == "FORBIDDEN"
   }
   expect code_of(down(x, { type: "observe", id: "6", source: {}, target: {} })) == "INVALID_ARGS"
 }
@@ -79,7 +79,7 @@ test "the answers to observes keep their order" {
   down(x, observing("o", "api::a", "api::b"))
   expect down(x, observing("o", "secret::a", "api::b")) == nothing()
   const out = up(x, { type: "observeresult", id: "o", state: "active" })
-  expect out.worker.map(w => text_of(w, "state").or("")) == ["active", "error"] && out.engine.is_empty()
+  expect out.worker.map(w => w.text_at("state").or("")) == ["active", "error"] && out.engine.is_empty()
   expect Created.get(x.id, "o") == Some(true) && Observes.get(x.id, "o") == None
   down(x, observing("p", "api::a", "api::b"))
   expect up(x, { type: "observeresult", id: "p", state: "error" }).engine == [unobserve("p")]
@@ -95,7 +95,7 @@ test "a list is filtered, whatever way the call is named" {
   expect seen.get("result").then(r => r.get("functions")).or([]).items().len() == 1
   // The second answer to one id is one too.
   expect !up(x, { type: "invocationresult", invocation_id: CALL_ID, function_id: "engine::functions::list", result: all }).worker[0].text().contains("secret")
-  expect text_at(up(x, { type: "invocationresult", function_id: "engine::functions::info", result: { function_id: "secret::x" } }).worker[0], "error", "code") == Some("FORBIDDEN")
+  expect up(x, { type: "invocationresult", function_id: "engine::functions::info", result: { function_id: "secret::x" } }).worker[0].text_at("error.code") == Some("FORBIDDEN")
 }
 test "the proxy says itself that it is there" {
   const x = conn(exposing(["api::*"]), { forbidden_functions: ["a::b"] })
@@ -108,7 +108,7 @@ test "the proxy says itself that it is there" {
 test "the frames of a host are for its own functions" {
   const x = conn(exposing([]), { function_registration_prefix: "p" })
   down(x, { type: "registerfunction", id: "f", private: true })
-  expect text_of(down(x, { type: "observerack", function_id: "f" }).engine[0], "function_id") == Some("p::f")
+  expect down(x, { type: "observerack", function_id: "f" }).engine[0].text_at("function_id") == Some("p::f")
   expect down(x, { type: "observerack", function_id: "g" }) == nothing()
   const through: Json = { type: "invokefunction", invocation_id: CALL_ID, function_id: "f", activation: { observer_id: "o" } }
   expect code_of(down(x, through)) == "NOT_FUNCTION_OWNER"

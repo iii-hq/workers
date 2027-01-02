@@ -24,7 +24,7 @@ fn grant_checkout(session_id: String, root: String) {
 fn send_turn(request: Json): String throws Refusal {
   const answer = ask_mesh("harness::send", request)?
   if answer.get("accepted").then(a => a.bool()) == Some(false) { throw HarnessUnavailable { why: "harness::send refused the investigation turn" } }
-  return word_of(answer, "turn_id") ?> { Some(t) => t, None => throw HarnessUnavailable { why: "harness::send answered without a turn id" } }
+  return answer.text_at("turn_id") ?> { Some(t) => t, None => throw HarnessUnavailable { why: "harness::send answered without a turn id" } }
 }
 /// What a turn looked like when the harness was asked. One that observes goes on by itself later, so it isn't over.
 type TurnState = { status: String, observing: Bool, error: String? }
@@ -33,7 +33,7 @@ fn in_flight(t: TurnState): Bool = t.observing || t.status == "running" || t.sta
 fn turn_state(session_id: String): TurnState? throws Refusal {
   const s = ask_mesh("harness::status", { session_id, verbose: true })?
   if s == null { return None }
-  return Some({ status: word_of(s, "status").or("unknown"), observing: ["observing", "expects_wake"].any(k => s.get(k).then(b => b.bool()).or(false)), error: word_of(s, "result_error") })
+  return Some({ status: s.text_at("status").or("unknown"), observing: ["observing", "expects_wake"].any(k => s.get(k).then(b => b.bool()).or(false)), error: s.text_at("result_error") })
 }
 fn stop_turn(session_id: String) throws Refusal { ask_mesh("harness::stop", { session_id, quiet_deadlines: true })? }
 /// What it cost, after the fact. Nothing depends on it.
@@ -44,7 +44,7 @@ fn turn_cost(session_id: String): TurnCost {
 }
 fn first_json(j: Json, a: String, b: String): Json? = j.get(a) ?> { Some(v) => Some(v), None => j.get(b) }
 /// The chats in which approval-gate holds a call until somebody answers. None without it.
-fn waiting_for_somebody(): String[] = ask_if_there("approval::list-pending", { limit: 500 }).map(a => items_of(a, "pending").map(p => word_of(p, "session_id")).compact()).or([])
+fn waiting_for_somebody(): String[] = ask_if_there("approval::list-pending", { limit: 500 }).map(a => a.items_at("pending").map(p => p.text_at("session_id")).compact()).or([])
 
 /// An investigation is never the person's own chat: their list leaves out what is `automation`.
 fn ensure_chat(session_id: String, title: String, metadata: Json) throws Refusal { ask_mesh("session::ensure", { session_id, title, kind: "automation", metadata })? }

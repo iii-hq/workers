@@ -60,7 +60,7 @@ fn numbered_line(line: String): { text: String, number: Int? } {
 }
 /// Without the replies that `side_chat_summaries` no longer names.
 fn stored_summaries(known: Json?, kept: String[], entry_id: String, one: SummaryRead): Json =
-  known.filter(k => is_object(k)).or({}).and(entry_id, one).only(kept)
+  known.filter(k => k.is_object()).or({}).and(entry_id, one).only(kept)
 fn only(j: Json, keys: String[]): Json {
   let out: Json = {}
   for e in fields_of(j).entries() { if keys.contains(e.key) { out = out.and(e.key, e.value) } }

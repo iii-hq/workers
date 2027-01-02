@@ -145,7 +145,7 @@ fn point_of(p: Page, m: Move, group: String): Point throws BrowserError {
 fn middle(all: Float[]): Float = all.sum() / float(max(all.len(), 1))
 /// The four corners of what an element holds.
 fn corners(model: Json): Point[] {
-  const all = list_in(model, "content").map(n => n.float().or(0.0))
+  const all = model.items_at("content").map(n => n.float().or(0.0))
   return (0..all.len() / 2).map(i => Point { x: all.get(2 * i).or(0.0), y: all.get(2 * i + 1).or(0.0) })
 }
 fn rounded(x: Float): String = fixed(x, 0)

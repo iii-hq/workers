@@ -23,7 +23,7 @@ fn flow_done(r: Running, a: Ask): Json throws WaError {
 type FlowPage = { data: Json[], next_cursor: String? }
 fn flow_page(r: Running, v: Json, as_item: (Json) => Json): FlowPage {
   const items = list_in(v.get("data")) ?> { Ok(all) => all, Err(_) => throw BadAnswer { why: "Cloud API returned an invalid Flow collection" } }
-  if items.any(i => !is_object(i)) { throw BadAnswer { why: "Invalid Flow collection item" } }
+  if items.any(i => !i.is_object()) { throw BadAnswer { why: "Invalid Flow collection item" } }
   const next = next_cursor(v) ?> { Ok(c) => c, Err(_) => throw BadAnswer { why: "Invalid Flow pagination cursor" } }
   return { data: clean(r.cloud, items.map(i => as_item(i))).items(), next_cursor: next.map(c => clean_text(c, spellings(r.cloud))) }
 }
@@ -42,7 +42,7 @@ fn usable(): Running throws WaError {
 export fn create_flow as "cloud::flows::create"(name: FlowName, categories: FlowCategory[], endpoint_uri: EndpointUri?, clone_flow_id: FlowId?, flow_json: Json?, publish: Bool = false): Json throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
   const r = usable()
   const first = flow_body(name, Some(categories), endpoint_uri)
-  misfit_flow(flow_json.map(j => is_object(j)).or(true))
+  misfit_flow(flow_json.map(j => j.is_object()).or(true))
   if clone_flow_id != None { owned_flow(r, said(clone_flow_id)) }
   const text = flow_json.map(j => "${j}")
   misfit_flow(text.map(t => t.len() <= min(r.max_media_bytes, MOST_FLOW)).or(true))
@@ -111,7 +111,7 @@ export fn upload_flow_asset as "cloud::flows::assets::upload"(flow_id: FlowId, d
   const form = form_of("flow.json", "application/json", b, [pair("name", "flow.json"), pair("asset_type", "FLOW_JSON")])
   return flow_done(r, { verb: Post, path: "${flow_id}/assets", query: [], body: None, form: Some(form) })
 }
-fn is_flow_json(b: Bytes): Bool = b.text().then(t => t.json()).map(v => is_object(v)).or(false)
+fn is_flow_json(b: Bytes): Bool = b.text().then(t => t.json()).map(v => v.is_object()).or(false)
 /// Download the configured-account Flow JSON through a checked Meta origin; no redirects or retries.
 export fn download_flow_asset as "cloud::flows::assets::download"(flow_id: FlowId): { name: String, asset_type: String, mimetype: String, file_length: Int, data_base64: String } throws WaError misread (why) => Bad { why: UNFIT_FLOW } {
   const r = usable()

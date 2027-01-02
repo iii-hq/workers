@@ -22,7 +22,7 @@ fn settings_now(): Settings = now_is().settings
 fn entry_id(): String = env("III_CONFIG_NAME").map(n => n.trim()).filter(n => n != "").or("acp-client")
 /// As it was written: with `${NAME}` replaced, the fingerprints would be others.
 fn read_raw(): Json throws Trouble = call("configuration::get", { id: entry_id(), raw: true }) with { timeout: 5000, namespace: "default" } ?> {
-  Ok(v) => v.get("value").filter(x => is_object(x)).or(no_fields())
+  Ok(v) => v.get("value").filter(x => x.is_object()).or(no_fields())
   Err(e) => if e.code == "NOT_FOUND" { no_fields() } else { throw Trouble { why: in_words(e.code, e.message) } }
 }
 fn read_settings_again() {

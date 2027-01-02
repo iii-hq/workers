@@ -37,7 +37,7 @@ fn namespace_of(c: IiiCall): String = c.namespace.or(COMMAND_LINE_NAMESPACE)
 fn payload_of(c: IiiCall): Json {
   const base: Json = c.json.map(text => text.json().or(null)).or({})
   if c.pairs.is_empty() { return base }
-  if !is_object(base) { return null }
+  if !base.is_object() { return null }
   let payload = base
   for p in c.pairs.map(p => p.split_once("=")).compact() {
     const plain: Json = p.after

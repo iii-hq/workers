@@ -309,7 +309,7 @@ fn painted(id: String, browser: Target, j: DrawJob, end: Int): DrawnPage throws 
 /// A `mailto:` and its like leave the browser for the programs of the person, and no policy of the page stops that.
 /// Chromium lets one through until somebody touches a page. So that one goes first, to an address no program has.
 fn spend_external(browser: Target, end: Int) throws BrowserError {
-  const all = list_in(step_on(browser, "Target.getTargets", {}, end), "targetInfos")
+  const all = step_on(browser, "Target.getTargets", {}, end).items_at("targetInfos")
   const page = all.find(t => words(t, "type") == "page") ?> { Some(t) => words(t, "targetId"), None => throw failed("failed: Chromium opened no page") }
   const session = words(step_on(browser, "Target.attachToTarget", { targetId: page, flatten: true }, end), "sessionId")
   const _spent = step_on({ line: browser.line, session }, "Page.navigate", { url: "iii-nowhere:" }, end)

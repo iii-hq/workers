@@ -31,7 +31,7 @@ const NAMED_SCHEMAS = ["properties", "$defs", "definitions", "patternProperties"
 fn closes_cleanly(schema: Json): Bool throws Never = schema ?> {
   Object(all) => {
     const is_open = (all.get("type") ?> { Some(t) => t.texts().contains("object"), None => all.has("properties") }) && fields_of(all.get("properties").or(null)).is_empty() && all.get("additionalProperties") != Some(false)
-    !is_open && all.entries().all(e => if NAMED_SCHEMAS.contains(e.key) && is_object(e.value) { fields_of(e.value).values().all(v => closes_cleanly(v)) } else { !ONE_SCHEMA.contains(e.key) || closes_cleanly(e.value) })
+    !is_open && all.entries().all(e => if NAMED_SCHEMAS.contains(e.key) && e.value.is_object() { fields_of(e.value).values().all(v => closes_cleanly(v)) } else { !ONE_SCHEMA.contains(e.key) || closes_cleanly(e.value) })
   }
   List(items) => items.all(i => closes_cleanly(i))
   _ => true

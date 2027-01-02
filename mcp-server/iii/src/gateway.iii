@@ -74,13 +74,12 @@ fn tool_call(args: Json): Json {
   const id = text_arg(args, "function_id") ?> { Some(id) => id, None => { return refused("function_id is required") } }
   if id.starts_with(INTERNAL) { return refused("`${id}`: `${INTERNAL}` functions are this bridge's internals and cannot be called through it") }
   const payload = some_json(args.get("payload")).or(nothing())
-  if !is_object(payload) { return refused("payload must be a JSON object") }
+  if !payload.is_object() { return refused("payload must be a JSON object") }
   const most = some_json(args.get("max_chars")) ?> { None => MAX_CHARS, Some(m) => m.int().or(0) }
   if most < MIN_CHARS { return refused("max_chars must be a whole number of at least ${MIN_CHARS}: a truncated reply needs that much") }
   if args.get("void") == Some(true) { return tell(id, payload) ?> { None => shown({ result: null, void: true }), Some(e) => refused(said_by(e)) } }
   return ask(id, payload, args.get("timeout_ms").then(t => t.int()).filter(t => t >= 0).or(ASK_WITHIN)) ?> { Said { value } => told(bounded(value, most)), Refused { why } => refused(said_by(why)) }
 }
-fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
 
 /// Where the secrets worker keeps the token of who manages it, unless the environment has it.
 resource Vault = folder(env "SECRETS_DATA_DIR", "data/secrets") read

@@ -28,9 +28,9 @@ fn refuse_agent_copy(path: String) throws No {
   throw no(trouble("AGENT_COPY", "This is the copy your agent works in. Pick your own folder: ${main}", fix: Some(main)))
 }
 
-fn env_info(v: Json): EnvironmentInfo? = Some({ id: text_at(v, "id")?, name: text_at(v, "name")?, production: v.get("production").then(p => p.bool()).or(true), branch: text_at(v, "branch")?, manifest: text_at(v, "manifest"), url: text_at(v, "url") })
+fn env_info(v: Json): EnvironmentInfo? = Some({ id: v.text_at("id")?, name: v.text_at("name")?, production: v.get("production").then(p => p.bool()).or(true), branch: v.text_at("branch")?, manifest: v.text_at("manifest"), url: v.text_at("url") })
 fn env_brief(e: EnvironmentInfo): EnvironmentBrief = { id: e.id, name: e.name, production: e.production, branch: e.branch }
-fn is_removed(v: Json): Bool = v.get("delete_after").filter(d => d != null) != None || ["deleting", "deleted"].contains(text_at(v, "status").or(""))
+fn is_removed(v: Json): Bool = v.get("delete_after").filter(d => d != null) != None || ["deleting", "deleted"].contains(v.text_at("status").or(""))
 fn read_environments(team: String, project: String): EnvironmentInfo[] throws No {
   const body = read_cloud(get("/teams/${team}/projects/${project}/environments"))
   return body.get("environments").or([]).items().filter(e => !is_removed(e)).flat_map(e => env_info(e) ?> { Some(i) => [i], None => [] })
@@ -51,16 +51,16 @@ fn read_cloud_projects(teams: TeamRef[], repository: String): CloudProjects thro
     for p in read_cloud(get("/teams/${t.id}/projects")).get("projects").or([]).items() {
       if is_removed(p) { continue }
       const repo = p.get("repository").or(null)
-      const id = text_at(p, "id").or("")
-      const name = text_at(p, "name").or("")
-      if text_at(repo, "full_name").map(n => n.lower()) != Some(repository) {
-        others.push({ id, name, team, repository: text_at(repo, "full_name").or("") })
+      const id = p.text_at("id").or("")
+      const name = p.text_at("name").or("")
+      if repo.text_at("full_name").map(n => n.lower()) != Some(repository) {
+        others.push({ id, name, team, repository: repo.text_at("full_name").or("") })
         continue
       }
       const envs = read_environments(t.id, id)
       const environments = envs.map(e => EnvironmentFull { id: e.id, name: e.name, branch: e.branch, manifest: e.manifest, production: e.production, head: None })
-      const info: CloudProjectInfo = { id, name, slug: text_at(p, "endpoint_slug").or(""), team, environments, created_at: text_at(p, "created_at"), last_deployment_at: None }
-      found.push({ team: t, info, default_branch: text_at(repo, "default_branch").or(""), envs })
+      const info: CloudProjectInfo = { id, name, slug: p.text_at("endpoint_slug").or(""), team, environments, created_at: p.text_at("created_at"), last_deployment_at: None }
+      found.push({ team: t, info, default_branch: repo.text_at("default_branch").or(""), envs })
     }
   }
   return { found, others }
@@ -70,7 +70,7 @@ fn last_deployment_at(team: String, project: String): String? {
   let newest = ""
   for e in envs {
     const list = read_cloud(get("/teams/${team}/environments/${e.id}/deployments")) ?> { Ok(b) => b, Err(_) => { return None } }
-    for d in list.get("deployments").or([]).items() { if text_at(d, "created_at").or("") > newest { newest = text_at(d, "created_at").or("") } }
+    for d in list.get("deployments").or([]).items() { if d.text_at("created_at").or("") > newest { newest = d.text_at("created_at").or("") } }
   }
   return Some(newest).filter(n => n != "")
 }
@@ -133,19 +133,19 @@ fn with_importable(p: Project, teams: TeamRef[]): Project throws No {
     const a = raw(get("/teams/${t.id}/github/repositories", query: [Param { name: "full_name", value: want }]))
     if a.status != 200 { continue }
     access = Some(access.or(false))
-    const repo = a.body.get("repositories").or([]).items().find(r => text_at(r, "full_name").map(n => n.lower()) == Some(want)) ?> { Some(r) => r, None => { continue } }
+    const repo = a.body.get("repositories").or([]).items().find(r => r.text_at("full_name").map(n => n.lower()) == Some(want)) ?> { Some(r) => r, None => { continue } }
     const repository_id = repository_id_of(repo)
-    const manifests = repo.get("manifests").or([]).items().filter(m => text_at(m, "path") != None).map(m => importable_manifest(p.path, m))
+    const manifests = repo.get("manifests").or([]).items().filter(m => m.text_at("path") != None).map(m => importable_manifest(p.path, m))
     return { ...p, github_access: Some(true), team: Some(t), importable: Some({ team_id: t.id, repository_id, manifests }) }
   }
   return { ...p, github_access: access, team: if teams.len() == 1 { teams.first() } else { None }, teams: if teams.len() == 1 { [] } else { teams } }
 }
 fn repository_id_of(repo: Json): Int throws No = repo.get("id").then(i => i.int()) ?> { Some(i) => i, None => throw cloud_fault("iii cloud sent the repository without an id.") }
 fn importable_manifest(top: String, m: Json): ImportableManifest {
-  const path = text_at(m, "path").or("")
+  const path = m.text_at("path").or("")
   const facts = compose_facts(top, path)
   const listed = m.get("workers") ?> { Some(List(all)) => Some(all.len()), _ => None }
-  return { path, choosable: m.get("choosable").then(c => c.bool()).or(false), suggested_environment: text_at(m, "suggested_environment"), issue: text_at(m, "issue"), workers: if facts.workers == None { listed } else { facts.workers }, has_cloud_block: facts.has_cloud_block }
+  return { path, choosable: m.get("choosable").then(c => c.bool()).or(false), suggested_environment: m.text_at("suggested_environment"), issue: m.text_at("issue"), workers: if facts.workers == None { listed } else { facts.workers }, has_cloud_block: facts.has_cloud_block }
 }
 /// While a project with a workspace is in use, a folder that was only read waits beside it.
 fn store_project(p: Project) {
@@ -233,7 +233,7 @@ fn take_in_use(p: Project, env: EnvironmentInfo, mode: WorkspaceMode, w: Workspa
     }
     s = with_compose_file(s, env.id, env.manifest)
     s = with_section(s, "project", p)
-    s = with_section(s, "check", items_of(s, "checks").find(c => text_at(c, "environment_id") == Some(env.id)).or(null))
+    s = with_section(s, "check", items_of(s, "checks").find(c => c.text_at("environment_id") == Some(env.id)).or(null))
     for name in ["candidate", "pr", "pr_error"] { s = with_section(s, name, null) }
     for name in ["project_deleted", "environment_deleted"] { s = with_section(s, name, false) }
     s = with_section(s, "variables", [])
@@ -243,7 +243,7 @@ fn take_in_use(p: Project, env: EnvironmentInfo, mode: WorkspaceMode, w: Workspa
 /// The commits of the checkout that the environment does not serve, as far as a deployment is known here.
 fn with_not_served(p: Project): Project {
   const env = p.environment.map(e => e.id).or("")
-  const served = items_of(records(), "deploys").find(d => text_at(d, "environment_id") == Some(env) && text_at(d, "outcome") == Some("ready")).then(d => d.get("commit")).then(c => text_at(c, "sha"))
+  const served = items_of(records(), "deploys").find(d => d.text_at("environment_id") == Some(env) && d.text_at("outcome") == Some("ready")).then(d => d.get("commit")).then(c => c.text_at("sha"))
   const tip = p.workspace.then(w => w.source).or("HEAD")
   return { ...p, checkout: { ...p.checkout, not_served: served.then(s => not_served(p.path, s, tip)) } }
 }

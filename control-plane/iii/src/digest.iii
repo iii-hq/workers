@@ -24,7 +24,7 @@ type Evidence = Map<String, Json>
 
 fn scope_digest(p: Portrait, scope: String): Json {
   const since = now() - DAY
-  const activity = call("kanban::activity::list", { since: since.iso(), limit: 200 }) ?> { Ok(a) => items_of(a, "activity"), Err(_) => [] }
+  const activity = call("kanban::activity::list", { since: since.iso(), limit: 200 }) ?> { Ok(a) => a.items_at("activity"), Err(_) => [] }
   const marked = p.items.filter(i => i.kind == Marked && i.card.is_some()).take(MOST_EVIDENCE)
   const found = marked.at_once(i => card_detail(i.card.map(c => word(c, "key")).or("")))
   let evidence: Evidence = map()
@@ -65,23 +65,23 @@ fn fields_of(j: Json, names: String[]): Json {
 }
 fn digest_card(t: Json): Json = {
   key: word(t, "key"), title: clip(word(t, "title"), 120), status: word(t, "status"), labels: words_of(t, "labels"),
-  pills: items_of(t, "pills").map(p => word(p, "text")), updated_at: word(t, "updated_at"),
+  pills: t.items_at("pills").map(p => word(p, "text")), updated_at: word(t, "updated_at"),
 }
 fn digest_activity(a: Json, tickets: Json[]): Json = {
   at: word(a, "at"), card: tickets.find(t => word(t, "id") == word(a, "ticket_id")).map(t => word(t, "key")), kind: word(a, "kind"), actor: word(a, "actor"),
-  changes: items_of(a, "changes").take(3).map(c => "${word(c, "field")}: ${short(part(c, "from"))} → ${short(part(c, "to"))}"),
+  changes: a.items_at("changes").take(3).map(c => "${word(c, "field")}: ${short(part(c, "from"))} → ${short(part(c, "to"))}"),
 }
 fn digest_run(r: Run): Json = {
   ref: run_ref(r), title: clip(r.session.title, 120), card: r.card.map(c => word(c, "key")), state: r.state, last_progress: r.lastProgress.iso(), last_message: clip(r.lastAssistant, 300),
 }
 fn digest_pull(x: Pull): Json = { ref: pull_ref(x), title: clip(x.title, 120), card: x.card.map(c => word(c, "key")), checks: x.checks, draft: x.isDraft, wait: x.waitReason.then(w => w) }
 fn digest_need(i: Item, detail: Json): DigestNeed {
-  const comments = items_of(detail, "comments").reverse().take(2).reverse().map(c => { author: maybe(c, "author"), at: maybe(c, "created_at"), text: excerpt(word(c, "body"), 300) })
-  const options = i.entry.then(e => part(e, "questions").at(0)).map(q => items_of(q, "options").map(option_text))
+  const comments = detail.items_at("comments").reverse().take(2).reverse().map(c => { author: c.text_at("author"), at: c.text_at("created_at"), text: excerpt(word(c, "body"), 300) })
+  const options = i.entry.then(e => part(e, "questions").at(0)).map(q => q.items_at("options").map(option_text))
   return {
     id: i.id, kind: i.kind, urgency: i.urgency, class: i.questionClass, question: i.question.map(q => clip(q, 300)), why: i.why.filter(w => w != "").map(w => clip(w, 300)),
     marks: i.marks, options,
-    description: maybe(detail, "description").filter(d => d != "").map(d => excerpt(d, 700)),
+    description: detail.text_at("description").filter(d => d != "").map(d => excerpt(d, 700)),
     recent_comments: Some(comments).filter(c => !c.is_empty()),
     // The end of the message, where the question is.
     last_message: i.lastMessage.map(m => last_chars(m, 400)),

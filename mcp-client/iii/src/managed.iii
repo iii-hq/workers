@@ -36,7 +36,7 @@ fn rules_in(raw: String, readers: String?): Rules throws CanNotStart {
     let own: Map<String, Json> = map()
     for prefix in services.keys() {
       const target = template_in(services.get(prefix).or(null)) ?> { Some(t) => t, None => throw CanNotStart { why: "invalid MCP OAuth template" } }
-      const url = text_at(target, "url").then(u => web_of(u)) ?> { Some(u) => u, None => throw CanNotStart { why: "invalid MCP manager URL" } }
+      const url = target.text_at("url").then(u => web_of(u)) ?> { Some(u) => u, None => throw CanNotStart { why: "invalid MCP manager URL" } }
       const apart = prefix.ends_with("-") && valid_name("${prefix}a") && !prefixes.any(p => p.starts_with(prefix) || prefix.starts_with(p))
       const fixed = !url.user && url.query == None && url.fragment == None && (url.scheme == "https" || url.scheme == "http" && url.host == "127.0.0.1")
       if !apart || !fixed || !check_entry("${prefix}a", target, false).errors.is_empty() { throw CanNotStart { why: "expected a distinct name prefix and fixed HTTP OAuth service" } }
@@ -55,7 +55,7 @@ fn readers_in(raw: String): String[] throws CanNotStart {
 /// The whole entry for what the environment says short: an address, or one with the scopes that a sign-in may ask for.
 fn template_in(target: Json): Json? {
   target.string() ?> { Some(url) => { return Some({ type: "http", url, auth: { type: "oauth" } }) }, None => {} }
-  const url = text_at(target, "url")?
+  const url = target.text_at("url")?
   const auth = target.get("auth")?
   const scopes = auth.get("scopes").then(s => strings(s))?
   if scopes.is_empty() || scopes.unique().len() != scopes.len() || scopes.any(s => !s.matches(r"^[!#-\[\]-~]+$")) { return None }
@@ -88,7 +88,7 @@ fn template_for(owner: String, name: String): Json throws Denied {
 /// The entry of a record, when it is still the one that is allowed.
 fn entry_now(name: String, r: Record): Json throws Denied {
   const t = template_for(r.owner, name)?
-  if text_at(t, "url") != Some(r.url) || fingerprint(t) != r.fingerprint { throw FingerprintMismatch }
+  if t.text_at("url") != Some(r.url) || fingerprint(t) != r.fingerprint { throw FingerprintMismatch }
   return t
 }
 fn is_current(name: String, r: Record): Bool = entry_now(name, r) ?> { Ok(_) => true, Err(_) => false }
@@ -99,7 +99,7 @@ fn record_for(owner: String, name: String, entry: Json, expected: String): Recor
   const c = check_entry(name, entry, false)
   if c.entry == None || !c.warnings.is_empty() { throw InvalidEntry }
   if expected != c.fingerprint { throw FingerprintMismatch }
-  return { owner, url: text_at(t, "url").or(""), fingerprint: c.fingerprint }
+  return { owner, url: t.text_at("url").or(""), fingerprint: c.fingerprint }
 }
 
 // ── what is saved

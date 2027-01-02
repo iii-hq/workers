@@ -20,9 +20,9 @@ resource Registry = memory<Snapshot>() aside
 
 fn snapshot_of(functions: Json, workers: Json): Snapshot {
   let owners: Map<String, Place[]> = map()
-  for f in items_of(functions, "functions") {
-    const place = Place { namespace: word_of(f, "namespace").or("default"), worker: word_of(f, "worker_name").or("") }
-    const id = word_of(f, "function_id").or("")
+  for f in functions.items_at("functions") {
+    const place = Place { namespace: f.text_at("namespace").or("default"), worker: f.text_at("worker_name").or("") }
+    const id = f.text_at("function_id").or("")
     if id == "" || place.worker == "" { continue }
     owners.set(id, (if owners.keys().is_empty() { [] } else { owners.get(id).or([]) }).filter(p => p.namespace != place.namespace).concat([place]))
   }
@@ -31,15 +31,15 @@ fn snapshot_of(functions: Json, workers: Json): Snapshot {
   for w in all { names.set(w.name, (if names.keys().is_empty() { [] } else { names.get(w.name).or([]) }).concat([w])) }
   return { functions: owners, workers: names, engine_version: all.find(w => w.runtime == Some("engine")).then(w => w.version), at: uptime() }
 }
-fn running_in(workers: Json): Running[] = items_of(workers, "workers").map(w => Running {
-  namespace: word_of(w, "namespace").or("default"), name: word_of(w, "name").or(""), version: word_of(w, "version"), runtime: word_of(w, "runtime"), os: word_of(w, "os"), connected_at_ms: w.get("connected_at_ms").then(n => n.int()),
+fn running_in(workers: Json): Running[] = workers.items_at("workers").map(w => Running {
+  namespace: w.text_at("namespace").or("default"), name: w.text_at("name").or(""), version: w.text_at("version"), runtime: w.text_at("runtime"), os: w.text_at("os"), connected_at_ms: w.get("connected_at_ms").then(n => n.int()),
 }).filter(w => w.name != "")
 fn places_of(s: Snapshot, function_id: String): Place[] = if function_id == "" { [] } else { s.functions.get(function_id).or([]) }
 fn runs_of(s: Snapshot, worker: String): Running[] = if worker == "" { [] } else { s.workers.get(worker).or([]) }
 
 fn list_functions(): Json throws Refusal =
-  // Internal functions have owners too, and a failure inside one is still its worker's.
-  call("engine::functions::list", { include_internal: true }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::functions::list", e.code, e.message) }
+// Internal functions have owners too, and a failure inside one is still its worker's.
+call("engine::functions::list", { include_internal: true }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::functions::list", e.code, e.message) }
 fn list_workers(): Json throws Refusal =
   call("engine::workers::list", {}) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::workers::list", e.code, e.message) }
 /// The registry as it is known, read again when it is old or doesn't know what is asked for.

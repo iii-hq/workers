@@ -54,7 +54,7 @@ fn holds(what: String, path: String): Bool = ran("test", [what, path], GIT_WITHI
 fn manifest_of(dir: String): WorkerManifest? = text_of("${dir}/iii.worker.yaml").then(t => manifest_in(dir, t))
 fn manifest_in(dir: String, text: String): WorkerManifest? {
   const v = yaml_in(text) ?> { Ok(v) => v, Err(_) => { return None } }
-  return Some({ path: dir, name: text_field(v, "name")?, language: text_field(v, "language"), description: text_field(v, "description"), dependencies: names_below(text, ["dependencies"], v.get("dependencies")), start: v.get("scripts").then(s => text_field(s, "start")), bin: text_field(v, "bin") })
+  return Some({ path: dir, name: v.text_at("name")?, language: v.text_at("language"), description: v.text_at("description"), dependencies: names_below(text, ["dependencies"], v.get("dependencies")), start: v.get("scripts").then(s => s.text_at("start")), bin: v.text_at("bin") })
 }
 fn workers_in(dir: String): WorkerManifest[] {
   // One look for all of them: a folder can have thousands of others.

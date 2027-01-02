@@ -151,7 +151,6 @@ fn url_of(p: Page): String = Pages.get(p.id).map(q => q.url).or("")
 /// An object with more in it.
 fn plus(base: Json, more: Json): Json = more.over(base)
 fn words(j: Json, name: String): String = j.get(name).then(v => v.string()).or("")
-fn list_in(j: Json, name: String): Json[] = j.get(name).map(l => l.items()).or([])
 fn number(j: Json, name: String): Float = j.get(name).then(v => v.float()).or(0.0)
 
 /// Runs one of this worker's own scripts. `what` says it in an error.

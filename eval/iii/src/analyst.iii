@@ -21,8 +21,8 @@ fn answer_schema(code: Bool): Json {
   if code { return all }
   const suggestions = seek(all, "properties/suggestions")
   const item = seek(suggestions, "items")
-  const less = with_field(suggestions, "items", with_field(item, "properties", without(seek(item, "properties"), "code_refs")))
-  return with_field(all, "properties", with_field(seek(all, "properties"), "suggestions", less))
+  const less = suggestions.and("items", item.and("properties", without(seek(item, "properties"), "code_refs")))
+  return all.and("properties", seek(all, "properties").and("suggestions", less))
 }
 
 test "what the analyst is told fits what it may do" {

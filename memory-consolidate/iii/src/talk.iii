@@ -113,9 +113,8 @@ fn hear(mut w: Work, system: String, prompt: String, most: Int): Heard {
 /// From the first `{` to the last `}`, since models put prose or fences around it.
 fn object_in(text: String): Json throws Refused {
   const m = text.find_match(r"\{[\s\S]*\}") ?> { Some(m) => m, None => throw Refused { why: "judge reply has no JSON object" } }
-  return m.text.json().filter(j => is_object(j)) ?> { Some(j) => j, None => throw Refused { why: "unparseable judge reply: it is no JSON" } }
+  return m.text.json().filter(j => j.is_object()) ?> { Some(j) => j, None => throw Refused { why: "unparseable judge reply: it is no JSON" } }
 }
-fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
 
 test "the automatic model" {
   const openai: Json = { id: "openai", available: false, configured: true, credential_env_var: "K", default_model: "gpt" }

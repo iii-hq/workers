@@ -119,7 +119,7 @@ fn shown_call(provider: String, entry_id: String, function_id: String, arguments
   let lines = ["[call ${provider}] ${entry_id}", "function: ${function_id}"]
   arguments.text_at("title").filter(t => t != "") ?> { Some(t) => lines.push("title: ${cut_input(t)}"), None => {} }
   const input = there(arguments.get("input")).or(arguments.without("title").without("kind").without("progress"))
-  if input != null && !(is_object(input) && fields_of(input).is_empty()) { lines.push("input: ${cut_input(input.text())}") }
+  if input != null && !(input.is_object() && fields_of(input).is_empty()) { lines.push("input: ${cut_input(input.text())}") }
   result ?> {
     None => lines.push("result: none recorded")
     Some(r) => {

@@ -5,9 +5,7 @@ const ACP_AUTO = "default"
 const LONG_TURN = 86400000
 const INPUT_FAILED = "Cursor Agent ACP input stream failed"
 
-fn words(j: Json, key: String): String? = j.get(key).then(v => v.string())
-fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
-fn object_in(j: Json, key: String): Json? = j.get(key).filter(v => is_object(v))
+fn object_in(j: Json, key: String): Json? = j.get(key).filter(v => v.is_object())
 
 // ── which program
 
@@ -27,7 +25,7 @@ fn ran(program: String, args: String[], cwd: String, within: Int): String throws
   const ask: Json = { program: "sh", args: with_login_only(program, args), timeout_ms: within }
   const a: Json = call("shell::program::run", if cwd == "" { ask } else { with_field(ask, "cwd", cwd) }) with { timeout: within + 5000 } ?> { Ok(v) => v, Err(_) => throw no }
   if a.get("exit_code") != Some(0) || a.get("timed_out") == Some(true) { throw no }
-  return words(a, "stdout").or("")
+  return a.text_at("stdout").or("")
 }
 
 /// Where it can be, in this order. `=` in a path would be read by `env` as a variable.
@@ -62,8 +60,8 @@ fn executable(within: Int): Executable throws CursorTrouble {
 
 enum LoginState { Authenticated "authenticated", Partial "partial", Unauthenticated "unauthenticated", Unavailable "unavailable" }
 fn login_state(raw: String): LoginState throws CursorTrouble {
-  const j = raw.json() ?> { Some(j) if is_object(j) => j, _ => throw Failed { why: "Cursor Agent returned an invalid authentication status" } }
-  if j.get("isAuthenticated") == Some(true) || words(j, "status").or("").trim().lower() == "authenticated" { return Authenticated }
+  const j = raw.json() ?> { Some(j) if j.is_object() => j, _ => throw Failed { why: "Cursor Agent returned an invalid authentication status" } }
+  if j.get("isAuthenticated") == Some(true) || j.text_at("status").or("").trim().lower() == "authenticated" { return Authenticated }
   return if j.get("hasAccessToken") == Some(true) || j.get("hasRefreshToken") == Some(true) { Partial } else { Unauthenticated }
 }
 fn login(workspace: String): { state: LoginState, version: String } throws CursorTrouble {
@@ -103,7 +101,7 @@ fn greet(mut a: Acp) throws CursorTrouble {
     clientInfo: { name: "iii-cursor-worker", version: "0.1.0" },
   }, config.startup_timeout_ms)
   if r.get("protocolVersion") != Some(1) { throw Failed { why: "Cursor Agent ACP speaks another protocol version" } }
-  if !r.get("authMethods").or([]).items().any(m => words(m, "id") == Some("cursor_login")) { throw Failed { why: "Cursor Agent ACP does not advertise cursor_login authentication" } }
+  if !r.get("authMethods").or([]).items().any(m => m.text_at("id") == Some("cursor_login")) { throw Failed { why: "Cursor Agent ACP does not advertise cursor_login authentication" } }
 }
 fn forget_acp(run: String) {
   Live.delete(run)
@@ -151,9 +149,9 @@ fn exit_text(e: Ending): String = e.signal.filter(s => s != null) ?> { Some(Text
 /// None when it is nothing for the one who waits. What the CLI itself asks is refused here: nobody is there to allow it anything.
 fn understand(run: String, line: String): Got? {
   const m = line.json()?
-  if words(m, "jsonrpc") != Some("2.0") { return None }
+  if m.text_at("jsonrpc") != Some("2.0") { return None }
   const id = m.get("id").filter(i => i ?> { Int(_) | Float(_) | Text(_) | Null => true, _ => false })
-  const method = words(m, "method")
+  const method = m.text_at("method")
   if method != None && id != None {
     const no: Json = if method == Some("session/request_permission") { { result: { outcome: { outcome: "cancelled" } } } } else { { error: { code: -32601, message: "Client capability is unavailable" } } }
     const _told = write_line(run, no.over({ jsonrpc: "2.0", id }))
@@ -161,12 +159,12 @@ fn understand(run: String, line: String): Got? {
   }
   if method == Some("session/update") {
     const p = object_in(m, "params")?
-    return Some(Update { session: words(p, "sessionId")?, update: object_in(p, "update")? })
+    return Some(Update { session: p.text_at("sessionId")?, update: object_in(p, "update")? })
   }
   if method != None { return None }
   return Some(Answer { id: id.then(i => i.int())?, result: m.get("result").or(null), error: object_in(m, "error") })
 }
-fn refusal_of(error: Json): CursorTrouble = Failed { why: "Cursor Agent ACP request failed (${error.get("code").filter(c => c ?> { Int(_) | Float(_) => true, _ => false }).map(c => c.text()).or("-32000")}): ${safe_words(words(error, "message").or("request failed"))}" }
+fn refusal_of(error: Json): CursorTrouble = Failed { why: "Cursor Agent ACP request failed (${error.get("code").filter(c => c ?> { Int(_) | Float(_) => true, _ => false }).map(c => c.text()).or("-32000")}): ${safe_words(error.text_at("message").or("request failed"))}" }
 
 fn request(mut a: Acp, method: String, params: Json, within: Int): Json throws CursorTrouble {
   const id = send(mut a, method, params)
@@ -183,13 +181,13 @@ fn request(mut a: Acp, method: String, params: Json, within: Int): Json throws C
 }
 fn session_of(id: String, r: Json): AcpSession throws CursorTrouble {
   const there = r.get("models").filter(m => m != null).then(m => m.get("availableModels")).or([]).items()
-  const models = there.map(m => words(m, "modelId").map(id => ModelThere { modelId: id, name: words(m, "name").or(id) }))
+  const models = there.map(m => m.text_at("modelId").map(id => ModelThere { modelId: id, name: m.text_at("name").or(id) }))
   if models.any(m => m == None) { throw Failed { why: "Cursor Agent ACP listed a model without an id" } }
   return { id, models: models.compact() }
 }
 fn new_session(mut a: Acp, cwd: String): AcpSession throws CursorTrouble {
   const r = request(mut a, "session/new", { cwd, mcpServers: [] }, config.rpc_timeout_ms)
-  const id = words(r, "sessionId").filter(i => i != "") ?> { Some(i) => i, None => throw Failed { why: "Cursor Agent ACP gave a session without an id" } }
+  const id = r.text_at("sessionId").filter(i => i != "") ?> { Some(i) => i, None => throw Failed { why: "Cursor Agent ACP gave a session without an id" } }
   return session_of(id, r)
 }
 fn load_session(mut a: Acp, session: String, cwd: String): AcpSession throws CursorTrouble =

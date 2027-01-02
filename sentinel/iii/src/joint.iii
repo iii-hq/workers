@@ -22,7 +22,7 @@ fn signature_of(w: JointWish): String { const said: Json = [w.group_ids, w.profi
 
 type Route = { model: String, provider: String? }
 fn route_of(profile: Json, c: Config): Route throws Refusal {
-  const named = not_blank(word_of(profile, "model"))
+  const named = not_blank(profile.text_at("model"))
   const route: Route = named ?> {
     Some(r) => r.split_once("::") ?> { Some(x) => { model: x.after, provider: Some(x.before) }, None => { model: r } }
     None => { model: c.investigation.model, provider: c.investigation.provider }
@@ -36,7 +36,7 @@ fn start_joint(wish: JointWish, agent: String?): JointStarted throws Refusal {
   const signature = signature_of(w)
   asked_before(w.request_id, signature)? ?> { Some(a) => { return { answer: a, news: [] } }, None => {} }
   const profile = ask_mesh("directory::agents::get", { id: w.profile_id })?
-  const prompt = word_of(profile, "system_prompt")
+  const prompt = profile.text_at("system_prompt")
   if prompt.is_none() || profile.get("inheritance_error").map(e => e != null).or(false) { throw InvalidRequest { why: "unsafe_profile: unresolved profile inheritance or missing prompt" } }
   const route = route_of(profile, settings())?
   let packets: String[] = []

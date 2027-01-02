@@ -20,7 +20,7 @@ export fn flow_endpoint as "cloud::flows::endpoint"(headers: Map<String, String>
   const body = read_up_to(request_body, MOST_ENVELOPE) ?> { Some(b) => b, None => { return web_answer(413, "Flow payload exceeds the size limit") } }
   if !is_signed(c.app_secret, body, signature) { return web_answer(403, "Invalid signature") }
   if !is_private_key(c.flow_private_key) { return web_answer(503, "Flow encryption is not configured") }
-  const envelope = body.text().then(t => t.json()).filter(v => is_object(v)) ?> { Some(v) => v, None => { return web_answer(400, "Invalid Flow envelope") } }
+  const envelope = body.text().then(t => t.json()).filter(v => v.is_object()) ?> { Some(v) => v, None => { return web_answer(400, "Invalid Flow envelope") } }
   const opened = unsealed(c, envelope) ?> { Some(o) => o, None => { return web_answer(421, NO_DECRYPTION) } }
   return flow_answer(c, opened.plain) ?> {
     Ok(answer) => web_answer(200, sealed_answer(opened, "${answer}"))
@@ -50,13 +50,13 @@ fn turned_over(iv: Bytes): Bytes = iv.list().map(b => (255 - int(b)).text(16).pa
 enum FlowRefusal { Turned { status: Int, why: String } }
 fn turned(status: Int, why: String): FlowRefusal = Turned { status, why }
 fn flow_answer(c: Cloud, plain_: Bytes): Json throws FlowRefusal {
-  const v = plain_.text().then(t => t.json()).filter(v => is_object(v) && text_at(v, "version") == "3.0") ?> { Some(v) => v, None => throw turned(400, "Unsupported Flow payload or data API version") }
+  const v = plain_.text().then(t => t.json()).filter(v => v.is_object() && text_at(v, "version") == "3.0") ?> { Some(v) => v, None => throw turned(400, "Unsupported Flow payload or data API version") }
   const action = text_at(v, "action")
   if action == "ping" { return { data: { status: "active" } } }
   if !["INIT", "BACK", "data_exchange"].contains(action) { throw turned(400, "Unsupported Flow action") }
   const token = text_at(v, "flow_token")
   if token == "" || token.len() > 4096 { throw turned(400, "Invalid Flow token") }
-  v.get("data").filter(d => is_object(d)).then(d => d.get("error")) ?> {
+  v.get("data").filter(d => d.is_object()).then(d => d.get("error")) ?> {
     Some(e) => {
       const code = e.string().or("")
       if code == "" || code.len() > 1024 || action == "BACK" { throw turned(400, "Invalid Flow error notification") }
@@ -71,10 +71,10 @@ fn handled(c: Cloud, v: Json): Json throws FlowRefusal {
   if c.flow_handler_function == "" { throw turned(503, "Flow business handler is not configured") }
   const namespace = if c.flow_handler_namespace == "" { own_namespace() } else { c.flow_handler_namespace }
   const answer = call(c.flow_handler_function, v) with { timeout: 8000, namespace } ?> { Ok(a) => a, Err(_) => throw turned(503, "Flow business handler failed") }
-  if !is_object(answer) || "${answer}".len() > MOST_PLAIN { throw turned(502, "Flow handler returned an invalid response") }
+  if !answer.is_object() || "${answer}".len() > MOST_PLAIN { throw turned(502, "Flow handler returned an invalid response") }
   const screen = text_at(answer, "screen")
   if screen == "" || screen.len() > 128 { throw turned(502, "Flow handler must return a screen") }
-  if !answer.get("data").map(d => is_object(d)).or(false) { throw turned(502, "Flow handler must return a data object") }
+  if !answer.get("data").map(d => d.is_object()).or(false) { throw turned(502, "Flow handler must return a data object") }
   return clean(c, answer)
 }
 

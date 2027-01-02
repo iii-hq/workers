@@ -79,7 +79,7 @@ fn pending_key(session_id: String, call_id: String): String = "${session_id}/${c
 /// None also for what is no record: it must not hold up the rest of the inbox.
 fn record_in(v: Json): PendingApprovalRecord? {
   if v == null { return None }
-  const r: PendingApprovalRecord? = if is_object(v) { v.over({ arguments_excerpt: null, depth: 0 }).read() } else { None }
+  const r: PendingApprovalRecord? = if v.is_object() { v.over({ arguments_excerpt: null, depth: 0 }).read() } else { None }
   if r == None { log.warn("unparseable approval_pending record; skipping") }
   return r
 }

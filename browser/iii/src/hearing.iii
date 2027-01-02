@@ -87,7 +87,7 @@ fn tell_change(id: String) {
 // ── what it writes
 
 fn heard_console(id: String, e: Json) {
-  const text = list_in(e, "args").map(a => shown_value(a)).join(" ")
+  const text = e.items_at("args").map(a => shown_value(a)).join(" ")
   const level = words(e, "type") ?> { "debug" => "debug", "info" => "info", "error" => "error", "warning" => "warning", _ => "log" }
   keep_entry(id, level, text, None)
 }

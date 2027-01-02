@@ -39,11 +39,11 @@ fn expose_in(text: String?): ExposeKind = text ?> { None | Some("agent_call") | 
 fn is_task_function(id: String): Bool = id != SEARCH && !HIDDEN_PREFIXES.any(p => id.starts_with(p))
 /// Where the present task starts: what came before it belongs to another one.
 fn task_start(messages: Json[]): Int? {
-  for back in 0..messages.len() { const i = messages.len() - 1 - back; if words(messages[i], "role") == Some("user") { return Some(i) } }
+  for back in 0..messages.len() { const i = messages.len() - 1 - back; if messages[i].text_at("role") == Some("user") { return Some(i) } }
   return None
 }
-fn results_in(messages: Json[]): String[] = messages.filter(m => words(m, "role") == Some("function_result")).map(m => words(m, "function_id")).compact()
-fn text_in(message: Json): String = message.get("content").map(c => c.items()).or([]).filter(b => words(b, "type") == Some("text")).map(b => words(b, "text")).compact().join("\n")
+fn results_in(messages: Json[]): String[] = messages.filter(m => m.text_at("role") == Some("function_result")).map(m => m.text_at("function_id")).compact()
+fn text_in(message: Json): String = message.get("content").map(c => c.items()).or([]).filter(b => b.text_at("type") == Some("text")).map(b => b.text_at("text")).compact().join("\n")
 /// The task names a function that can be called, so its author knows what is needed.
 fn names_a_function(messages: Json[], tools: Offered[]): Bool {
   const known = tools.map(t => t.name).filter(n => is_task_function(n))

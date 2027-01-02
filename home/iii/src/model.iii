@@ -85,7 +85,6 @@ fn item_at(v: View, id: String): Int? = v.items.find_index(i => i.id == id)
 
 fn object(j: Json): Map<String, Json> = j ?> { Object(o) => o, _ => map() }
 fn field(j: Json, key: String): String = j.get(key).then(v => v.string()).or("")
-fn string_at(j: Json, key: String): String? = j.get(key).then(v => v.string())
 /// What is there and not null.
 fn there(j: Json, key: String): Json? = j.get(key).filter(v => v != null)
 fn json_text(s: String): Json = s

@@ -10,8 +10,8 @@ fn hold_database() { if Drivers.get("name") == None { Drivers.set("name", settin
 fn is_postgres(): Bool throws Refusal {
   const known = Drivers.get("driver")
   if known.is_some() { return known == Some("postgres") }
-  const all = call("database::listDatabases", {}) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => items_of(v, "databases"), Err(e) => throw no_answer("database::listDatabases", e.code, e.message) }
-  const driver = all.find(d => word_of(d, "name") == Some(database())).then(d => word_of(d, "driver"))
+  const all = call("database::listDatabases", {}) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v.items_at("databases"), Err(e) => throw no_answer("database::listDatabases", e.code, e.message) }
+  const driver = all.find(d => d.text_at("name") == Some(database())).then(d => d.text_at("driver"))
   const kind = driver ?> { Some(d) => d, None => throw Down { why: "database ${database()} is not configured in the database worker" } }
   if kind != "sqlite" && kind != "postgres" { throw Down { why: "database ${database()} is ${kind}; sentinel runs on sqlite or postgres" } }
   Drivers.set("driver", kind)
@@ -33,7 +33,7 @@ fn in_dialect(sql: String): String throws Refusal {
 fn query(sql: String, params: Json[]): Json[] throws Refusal {
   const text = in_dialect(sql)
   const answer = call("database::query", { db: database(), sql: text, params }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("database::query", e.code, e.message) }
-  return items_of(answer, "rows").filter(r => is_object(r))
+  return answer.items_at("rows").filter(r => r.is_object())
 }
 fn execute(sql: String, params: Json[]): Int throws Refusal {
   const text = in_dialect(sql)
@@ -48,7 +48,7 @@ fn transact(all: Statement[]): Step[] throws Refusal {
     const at = answer.get("failed_index").then(i => i.int()).map(i => " at statement ${i}").or("")
     throw Down { why: "transaction rolled back${at}: ${answer.get("error").map(e => e.text()).or("no detail")}" }
   }
-  return items_of(answer, "results").map(s => Step { affected_rows: whole(s, "affected_rows"), rows: items_of(s, "rows") })
+  return answer.items_at("results").map(s => Step { affected_rows: whole(s, "affected_rows"), rows: s.items_at("rows") })
 }
 fn did_write(step: Step?): Bool = step.map(s => s.affected_rows > 0 || !s.rows.is_empty()).or(false)
 /// Whether somebody else wrote the same first. SQLite says so in words, and Postgres by its number.
@@ -61,7 +61,7 @@ fn int_or_null(n: Int?): Json = n ?> { Some(n) => n, None => null }
 fn bit(yes: Bool): Json = if yes { 1 } else { 0 }
 fn holes(n: Int): String = ["?"].map(h => "?, ".repeat(max(n - 1, 0)) + h).join("")
 
-fn text_in(row: Json, column: String): String? = filled(word_of(row, column))
+fn text_in(row: Json, column: String): String? = filled(row.text_at(column))
 /// Postgres hands a large number over as a text, so that nobody rounds it.
 fn int_in(row: Json, column: String): Int? = row.get(column).then(v => v.int().map(n => Some(n)).or(v.string().then(t => t.int())))
 fn count_in(row: Json?, column: String): Int = max(row.then(r => int_in(r, column)).or(0), 0)

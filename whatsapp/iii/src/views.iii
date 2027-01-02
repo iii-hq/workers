@@ -27,7 +27,7 @@ const CARRIERS = [
 type Content = { kind: String, text: String, file_name: String, context: Json }
 fn content_of(m: Json): Content {
   m.get("conversation").then(c => c.string()) ?> { Some(text) => { return { kind: "text", text, file_name: "", context: null } }, None => {} }
-  const c = CARRIERS.find(c => is_object(part(m, c.field))) ?> { Some(c) => c, None => { return { kind: "unknown", text: "", file_name: "", context: null } } }
+  const c = CARRIERS.find(c => part(m, c.field).is_object()) ?> { Some(c) => c, None => { return { kind: "unknown", text: "", file_name: "", context: null } } }
   const body = part(m, c.field)
   const file_name = if c.kind == "document" { text_at(body, "fileName") } else { "" }
   const text = if c.text == "" { "" } else { text_at(body, c.text) }
@@ -58,12 +58,12 @@ fn sight(e: PhoneMessage, source: String): Sight {
   let about = bare_
   let edited = e.is_edit
   if e.is_view_once || shows_once(m) { return only(about, edited, "view_once") }
-  if !is_object(m) { return only(about, edited, "unknown") }
+  if !m.is_object() { return only(about, edited, "unknown") }
   const p = part(m, "protocolMessage")
   const kind = text_at(p, "type")
   // The protocol leaves out a REVOKE, since it is the first of the list.
-  const revoked = is_object(p) && (kind == "REVOKE" || kind == "")
-  if revoked || kind == "MESSAGE_EDIT" && is_object(part(p, "editedMessage")) {
+  const revoked = p.is_object() && (kind == "REVOKE" || kind == "")
+  if revoked || kind == "MESSAGE_EDIT" && part(p, "editedMessage").is_object() {
     about = Message { ..bare_, message_id: part_text(p, "key.ID"), from_me: part(p, "key.fromMe") == true, sender_id: told(Some(part_text(p, "key.participant"))).or(bare_.sender_id) }
     if revoked { return only(about, edited, "deleted") }
     edited = true

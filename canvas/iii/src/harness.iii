@@ -38,7 +38,6 @@ fn first_letters(s: String, n: Int): String = s.chars().take(n).join("")
 fn without_start(s: String, start: String): String = if s.starts_with(start) { s.slice(start.len(), s.len()) } else { s }
 fn said_in(x: String?): String? = x.map(s => s.trim()).filter(s => s != "")
 fn text_in(j: Json?, field: String): String? = said_in(j.then(x => x.get(field)).then(v => v.string()))
-fn rows_in(j: Json, field: String): Json[] = j.get(field).map(v => v.items()).or([])
 
 fn meta_of(session_id: String): Meta? throws Refusal {
   const answer: Json = call("session::get", { session_id }) with { timeout: ASK_MS } ?> { Ok(v) => v, Err(e) => throw not_done("session-manager", e.code, e.message) }
@@ -56,7 +55,7 @@ fn known_harnesses(): HarnessRow[] throws Refusal {
   const kept = Names.get("all").filter(k => uptime() - k.at < MINUTE)
   if kept != None { return kept.map(k => k.rows).or([]) }
   const answer: Json = call("harness::harnesses::list", {}) with { timeout: ASK_MS } ?> { Ok(v) => v, Err(e) => throw not_done("harness", e.code, e.message) }
-  const rows = rows_in(answer, "harnesses").map(r => r.read<HarnessRow>()).compact()
+  const rows = answer.items_at("harnesses").map(r => r.read<HarnessRow>()).compact()
   Names.set("all", NamesKept { at: uptime(), rows })
   return rows
 }
@@ -118,13 +117,13 @@ fn all_harnesses(): Harness[] throws Refusal {
   const known = known_harnesses()?
   // Without them a harness still begins, on its own account.
   const answer: Json = call("harness::accounts::list", {}) with { timeout: ASK_MS } ?> { Ok(v) => v, Err(e) => null }
-  const families = rows_in(answer, "harnesses").map(f => f.over({ accounts: [] }).read<Family>()).compact()
+  const families = answer.items_at("harnesses").map(f => f.over({ accounts: [] }).read<Family>()).compact()
   return known.map(r => harness_from(r, families))
 }
 /// The open conversations, the last used first.
 fn conversations(): Conversation[] throws Refusal {
   const answer: Json = call("session::list", { roots: true, side_chats: false, archived: "exclude", kinds: ["user"], limit: MOST_TALKS }) with { timeout: ASK_MS } ?> { Ok(v) => v, Err(e) => throw not_done("session-manager", e.code, e.message) }
-  return rows_in(answer, "sessions").map(s => s.read<Meta>()).compact().map(m => said_in(m.session_id).map(id => Conversation { session_id: id, title: said_in(m.title).or("Untitled"), harness: harness_of(m), busy: m.status == Some("working"), updated_at: m.updated_at.or(0) })).compact()
+  return answer.items_at("sessions").map(s => s.read<Meta>()).compact().map(m => said_in(m.session_id).map(id => Conversation { session_id: id, title: said_in(m.title).or("Untitled"), harness: harness_of(m), busy: m.status == Some("working"), updated_at: m.updated_at.or(0) })).compact()
 }
 /// What a conversation is doing. An error when nobody can tell.
 fn look_at_talk(session_id: String): TalkSeen throws Refusal {
@@ -145,7 +144,7 @@ fn note_to(session_id: String, text: String, key: String): Unit throws Refusal {
 type Model = { id: String?, group: String? }
 /// The model that somebody named, or the one that the harness starts on, with its group.
 fn choose_model(answer: Json, name: String?): Model throws Refusal {
-  const models = rows_in(answer, "models")
+  const models = answer.items_at("models")
   if name != None {
     // As the iii app writes one: `provider::model`.
     const whole = name.or("")
@@ -155,7 +154,7 @@ fn choose_model(answer: Json, name: String?): Model throws Refusal {
     const found = models.find(m => text_in(Some(m), "id") == Some(id) && (group == None || text_in(Some(m), "provider") == group))
     return found ?> { Some(m) => model_of(m), None => throw NotFound { why: "this harness has no model ${quote(first_letters(whole, 80))}" } }
   }
-  const groups = rows_in(answer, "providers")
+  const groups = answer.items_at("providers")
   const ready = groups.filter(g => g.get("available") != Some(false) && g.get("configured") != Some(false))
   const begins = ready.find(g => text_in(Some(g), "default_model") != None)
   if begins != None { return Model { id: text_in(begins, "default_model"), group: text_in(begins, "id") } }

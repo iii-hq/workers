@@ -69,8 +69,8 @@ fn effect_lists(limits: Json?): Json[][]? {
   if !is_list(given_) { return None }
   const all = given_.items()
   if all.is_empty() { return Some([]) }
-  if all.all(x => is_object(x)) { return Some([all]) }
-  if !all.all(x => is_list(x) && !x.items().is_empty() && x.items().all(s => is_object(s))) { return None }
+  if all.all(x => x.is_object()) { return Some([all]) }
+  if !all.all(x => is_list(x) && !x.items().is_empty() && x.items().all(s => s.is_object())) { return None }
   return Some(all.map(x => x.items()))
 }
 const NO_EFFECT_SETS = "`allowed_effects` is a list of effect sets ({ name, grade, effects }), or a list of such lists"
@@ -526,13 +526,13 @@ fn slim(r: TurnRecord): TurnRecord = {
 const FS_SCOPE = "fs_scope"
 enum FilesystemBoundary { Workspace "workspace", ConfiguredRoots "configured_roots" }
 /// The folder that the turn works in: `metadata.fs_scope.root`.
-fn filesystem_root(o: TurnOptions): String? = o.metadata.then(m => m.get(FS_SCOPE)).filter(s => is_object(s)).then(s => s.text_at("root"))
+fn filesystem_root(o: TurnOptions): String? = o.metadata.then(m => m.get(FS_SCOPE)).filter(s => s.is_object()).then(s => s.text_at("root"))
 /// Whether the send asked for the narrow boundary: calls then reach the folder and the session's grants only, and the session keeps
 /// its functions. Any other value asks for nothing.
 fn keeps_to_folder(o: TurnOptions): Bool = o.metadata.then(m => m.text_at("fs_scope.boundary")) == Some("workspace")
 fn with_scope(o: TurnOptions, field: String, value: String): TurnOptions {
-  const about = o.metadata.filter(m => is_object(m)).or({})
-  const scope = about.get(FS_SCOPE).filter(s => is_object(s)).or({})
+  const about = o.metadata.filter(m => m.is_object()).or({})
+  const scope = about.get(FS_SCOPE).filter(s => s.is_object()).or({})
   return { ..o, metadata: Some(about.and(FS_SCOPE, scope.and(field, value))) }
 }
 fn with_root(o: TurnOptions, root: String): TurnOptions {

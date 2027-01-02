@@ -178,13 +178,13 @@ fn names_reasoning_level(level: ThinkingLevel?, options: Map<String, Json>?, pro
 fn with_reasoning(o: TurnOptions, provider: String, r: ResolvedReasoning): TurnOptions {
   let all: Map<String, Json> = map()
   for e in o.provider_options.or(map()).entries() {
-    all.set(e.key, if is_object(e.value) { e.value.without("reasoning_effort").without("thinking") } else { e.value })
+    all.set(e.key, if e.value.is_object() { e.value.without("reasoning_effort").without("thinking") } else { e.value })
   }
   r.reasoning_effort ?> {
-    Some(effort) => all.set(provider, all.get(provider).filter(v => is_object(v)).or({}).and("reasoning_effort", effort))
+    Some(effort) => all.set(provider, all.get(provider).filter(v => v.is_object()).or({}).and("reasoning_effort", effort))
     None => {}
   }
-  const left = all.filter((_, v) => !is_object(v) || !says_nothing(v))
+  const left = all.filter((_, v) => !v.is_object() || !says_nothing(v))
   return { ..o, thinking_level: r.thinking_level, provider_options: if left.is_empty() { None } else { Some(left) } }
 }
 fn omits_reasoning(o: SendOptions): Bool = o.thinking_level == None && o.provider_options == None

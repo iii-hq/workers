@@ -24,26 +24,26 @@ fn release_row(stages: DeployStage[], error: DeployError?): ReleaseRow {
   const status = if error.map(e => e.code) == Some("RELEASE_FAILED") { ReleaseRowStatus.Failed } else { if workers == Some("passed") { ReleaseRowStatus.Passed } else { if workers == Some("running") { ReleaseRowStatus.Running } else { ReleaseRowStatus.Pending } } }
   return { status, duration_ms: None }
 }
-fn stage_of(s: Json): DeployStage = { name: text_at(s, "name").or(""), status: text_at(s, "status").or(""), detail: text_at(s, "detail"), started_at: text_at(s, "started_at"), finished_at: text_at(s, "finished_at") }
+fn stage_of(s: Json): DeployStage = { name: s.text_at("name").or(""), status: s.text_at("status").or(""), detail: s.text_at("detail"), started_at: s.text_at("started_at"), finished_at: s.text_at("finished_at") }
 fn error_of(d: Json): DeployError? = d.get("error") ?> {
-  Some(Object(_)) => d.get("error").map(e => DeployError { stage: text_at(e, "stage").or(""), worker: text_at(e, "worker"), code: text_at(e, "code").or(""), hint: text_at(e, "hint").or(""), action: text_at(e, "action") })
+  Some(Object(_)) => d.get("error").map(e => DeployError { stage: e.text_at("stage").or(""), worker: e.text_at("worker"), code: e.text_at("code").or(""), hint: e.text_at("hint").or(""), action: e.text_at("action") })
   _ => None
 }
 /// iii cloud's deployment with what this worker knew of it before.
 fn to_deploy(d: Json, n: Named, before: Deploy?, releases_: Bool): Deploy? {
-  const status = text_at(d, "status")?
+  const status = d.text_at("status")?
   const number = d.get("number").then(x => x.int())?
-  const id = text_at(d, "id")?
+  const id = d.text_at("id")?
   const stages = d.get("stages").or([]).items().map(s => stage_of(s))
   const no_route = before.map(b => b.outcome) == Some(Outcome.NoRoute)
   const error = if no_route { before.then(b => b.error) } else { error_of(d) }
   const commit = d.get("commit").or(null)
   return Some({
-    id, number, environment_id: text_at(d, "environment_id").or(""), commit: { sha: text_at(commit, "sha").or(""), message: text_at(commit, "message") }, type: text_at(d, "type").or(""),
-    status, status_detail: text_at(d, "status_detail"), stages, release_row: if releases_ { Some(release_row(stages, error)) } else { None },
+    id, number, environment_id: d.text_at("environment_id").or(""), commit: { sha: commit.text_at("sha").or(""), message: commit.text_at("message") }, type: d.text_at("type").or(""),
+    status, status_detail: d.text_at("status_detail"), stages, release_row: if releases_ { Some(release_row(stages, error)) } else { None },
     outcome: if no_route { Outcome.NoRoute } else { outcome_of(status) }, error, log_tail: before.map(b => b.log_tail).or([]), unhidden: before.then(b => b.unhidden), failure: before.then(b => b.failure),
-    pr: before.then(b => b.pr), approved_by_worker: before.map(b => b.approved_by_worker).or(false), checked_ready: before.map(b => b.checked_ready).or(false), created_at: text_at(d, "created_at").or(stamp_now()),
-    finished_at: text_at(d, "finished_at"), replaced_by: text_at(d, "replaced_by"), console_url: console_url(n, number), check_id: before.then(b => b.check_id), by: before.then(b => b.by),
+    pr: before.then(b => b.pr), approved_by_worker: before.map(b => b.approved_by_worker).or(false), checked_ready: before.map(b => b.checked_ready).or(false), created_at: d.text_at("created_at").or(stamp_now()),
+    finished_at: d.text_at("finished_at"), replaced_by: d.text_at("replaced_by"), console_url: console_url(n, number), check_id: before.then(b => b.check_id), by: before.then(b => b.by),
   })
 }
 fn was_ready(env: String, sha: String): Bool = listed_checks().any(c => c.ready && c.environment_id == env && same_commit(c.commit, sha))
@@ -60,7 +60,7 @@ fn origin_now(env: String): DeployOrigin? {
 }
 fn origin_kept(id: String): DeployOrigin? = map_of(records(), "deploy_origins").get(id).then(o => o.read<DeployOrigin>())
 fn with_origin(all: Map<String, Json>, id: String, origin: DeployOrigin?): Map<String, Json> {
-  const old = map_of(all, "deploy_origins").get(id).then(o => text_at(o, "project_slug"))
+  const old = map_of(all, "deploy_origins").get(id).then(o => o.text_at("project_slug"))
   return origin ?> { Some(o) => if old == None { with_entry(all, "deploy_origins", id, Some(json_of(o))) } else { all }, None => all }
 }
 fn names_for(id: String, env: String): Named {
@@ -104,16 +104,16 @@ fn with_evidence(team: String, env: String, d: Deploy): Deploy {
   return { ...out, unhidden: h.unread.filter(_ => any) }
 }
 fn log_page(team: String, env: String, id: String, more: Param[]): Json = read_cloud(get("/teams/${team}/environments/${env}/logs", query: [Param { name: "deployment_id", value: id }].concat(more))) ?> { Ok(b) => b, Err(_) => null }
-fn newest_lines(team: String, env: String, id: String, h: Hidden): String[] = log_page(team, env, id, []).get("lines").or([]).items().take(20).flat_map(l => listed(text_at(l, "message"))).map(l => said_line(l, h)).reverse()
-fn no_route_line(team: String, env: String, id: String): String? = log_page(team, env, id, []).get("lines").or([]).items().flat_map(l => listed(text_at(l, "message"))).find(l => l.contains(NO_ROUTE_MARK))
+fn newest_lines(team: String, env: String, id: String, h: Hidden): String[] = log_page(team, env, id, []).get("lines").or([]).items().take(20).flat_map(l => listed(l.text_at("message"))).map(l => said_line(l, h)).reverse()
+fn no_route_line(team: String, env: String, id: String): String? = log_page(team, env, id, []).get("lines").or([]).items().flat_map(l => listed(l.text_at("message"))).find(l => l.contains(NO_ROUTE_MARK))
 fn health_lines(h: Json): String[] {
-  const first = "health: ${text_at(h, "status").or("unknown")} (engine ${text_at(h, "engine").or("unknown")})"
+  const first = "health: ${h.text_at("status").or("unknown")} (engine ${h.text_at("engine").or("unknown")})"
   return [first].concat(h.get("workers").or([]).items().flat_map(w => {
     const ready = w.get("ready").then(r => r.bool()).or(true)
     const restarts = w.get("restarts").then(r => r.int()).or(0)
     const loops = w.get("crashloop").then(r => r.bool()).or(false)
     if ready && restarts == 0 && !loops { return [] }
-    return ["health: ${text_at(w, "group").or("?")}/${text_at(w, "worker").or("?")} ${if ready { "ready" } else { "not ready" }}, ${restarts} restarts${if loops { ", crashloop" } else { "" }}"]
+    return ["health: ${w.text_at("group").or("?")}/${w.text_at("worker").or("?")} ${if ready { "ready" } else { "not ready" }}, ${restarts} restarts${if loops { ", crashloop" } else { "" }}"]
   }))
 }
 /// Which of iii cloud's logs tells why.
@@ -137,7 +137,7 @@ fn failure_of(team: String, env: String, id: String, e: DeployError, h: Hidden):
   const hint = silent.map(c => "the command exited ${c} without printing an error; the tool may hide it, so run it locally the same way").or(e.hint)
   return { code: e.code, stage: e.stage, worker: e.worker, title: failure_title(e.code, release), hint, log_tail, silent: silent != None, release_command: release, diagnosis: None }
 }
-fn release_command(team: String, env: String): String? = read_cloud(get("/teams/${team}/environments/${env}")) ?> { Ok(b) => b.get("settings").then(s => s.get("release")).then(r => text_at(r, "command")), Err(_) => None }
+fn release_command(team: String, env: String): String? = read_cloud(get("/teams/${team}/environments/${env}")) ?> { Ok(b) => b.get("settings").then(s => s.get("release")).then(r => r.text_at("command")), Err(_) => None }
 type LogLine = { of: String?, text: String }
 fn stage_log(team: String, env: String, id: String, source: String?, h: Hidden): String[] {
   let lines: LogLine[] = []
@@ -146,12 +146,12 @@ fn stage_log(team: String, env: String, id: String, source: String?, h: Hidden):
     const from = source.map(s => [Param { name: "source", value: s }]).or([])
     const page = log_page(team, env, id, from.concat(cursor.map(c => [Param { name: "cursor", value: c }]).or([])))
     lines = lines.concat(page.get("lines").or([]).items().flat_map(l => {
-      const message = text_at(l, "message") ?> { Some(m) => m, None => { return [] } }
-      const worker = text_at(l, "worker")
-      const label = if worker != None || source != None { worker } else { text_at(l, "source") }
-      return [LogLine { of: if worker != None { worker } else { text_at(l, "source") }, text: cut(said_line(label.map(n => "[${n}] ${message}").or(message), h), 300) }]
+      const message = l.text_at("message") ?> { Some(m) => m, None => { return [] } }
+      const worker = l.text_at("worker")
+      const label = if worker != None || source != None { worker } else { l.text_at("source") }
+      return [LogLine { of: if worker != None { worker } else { l.text_at("source") }, text: cut(said_line(label.map(n => "[${n}] ${message}").or(message), h), 300) }]
     }))
-    cursor = text_at(page, "next_cursor")
+    cursor = page.text_at("next_cursor")
     if cursor == None { break }
   }
   return telling_lines(lines, 40)
@@ -230,7 +230,7 @@ fn follow_what_moves() { for d in deploys().filter(d => is_moving(d)) { follow(d
 fn refresh_recent(team: String, env: String) {
   const list = read_cloud(get("/teams/${team}/environments/${env}/deployments")) ?> { Ok(l) => l, Err(_) => { return } }
   for row in list.get("deployments").or([]).items().take(5) {
-    const id = text_at(row, "id").or("")
+    const id = row.text_at("id").or("")
     const before = deploys().find(d => d.id == id)
     if before.map(b => b.outcome != Outcome.Running).or(false) { continue }
     const read = to_deploy(row, names_for(id, env), before, false) ?> { Some(d) => d, None => { continue } }
@@ -253,7 +253,7 @@ export fn watch(
   if deployment_id.map(d => !d.matches(UUID)).or(false) { throw invalid("deployment_id must be a UUID") }
   const id = deployment_id ?> {
     Some(d) => d
-    None => read_cloud(get(base)).get("deployments").or([]).items().first().then(d => text_at(d, "id")) ?> { Some(d) => d, None => throw no(trouble("NO_DEPLOYMENT", "This environment has no deployment yet.")) }
+    None => read_cloud(get(base)).get("deployments").or([]).items().first().then(d => d.text_at("id")) ?> { Some(d) => d, None => throw no(trouble("NO_DEPLOYMENT", "This environment has no deployment yet.")) }
   }
   const body = read_cloud(get("${base}/${id}"))
   const before = deploys().find(d => d.id == id)
@@ -267,11 +267,11 @@ export fn watch(
 /// What a hand-off is about, else what is selected.
 fn target_of(handoff: String?): Target throws No {
   const id = handoff ?> { Some(h) => h, None => { return selected() } }
-  const h = items_of(records(), "handoffs").find(h => text_at(h, "id") == Some(id)) ?> { Some(h) => h, None => throw invalid("no such hand-off") }
+  const h = items_of(records(), "handoffs").find(h => h.text_at("id") == Some(id)) ?> { Some(h) => h, None => throw invalid("no such hand-off") }
   const env = h.get("env").then(e => e.read<EnvironmentInfo>())
-  const at = text_at(h, "workspace_path").or("")
+  const at = h.text_at("workspace_path").or("")
   const e = env ?> { Some(e) => e, None => { return selected() } }
-  return if at == "" { selected() } else { { workspace: at, env: e, team_id: text_at(h, "team_id").or("") } }
+  return if at == "" { selected() } else { { workspace: at, env: e, team_id: h.text_at("team_id").or("") } }
 }
 
 test "a deployment that ended without a word says so" {

@@ -51,14 +51,14 @@ fn agent_rows(h: Harness, all: Bool, within: Int): Json[] throws Trouble {
 /// `claude agents` says `busy` also where only a command is left. The record of the process tells them apart, and a sub-agent at
 /// work, or a job that can not tell, counts as busy whatever the record says.
 fn true_status(h: Harness, row: Json): Json {
-  let status = words(row, "status")
+  let status = row.text_at("status")
   if status == Some("busy") && left_shell(h, row) { status = Some(SHELL_LEFT) }
-  if status == Some(SHELL_LEFT) && !is(row, "kind", "interactive") && sub_agent_runs(h, words(row, "id").or("")) != Some(false) { status = Some("busy") }
-  return if status == words(row, "status") { row } else { row.and("status", text_json(status.or(""))) }
+  if status == Some(SHELL_LEFT) && !is(row, "kind", "interactive") && sub_agent_runs(h, row.text_at("id").or("")) != Some(false) { status = Some("busy") }
+  return if status == row.text_at("status") { row } else { row.and("status", text_json(status.or(""))) }
 }
 fn left_shell(h: Harness, row: Json): Bool {
   const pid = row.get("pid").then(p => p.int()).filter(p => p >= 0) ?> { Some(p) => p, None => { return false } }
-  const session = words(row, "sessionId") ?> { Some(s) => s, None => { return false } }
+  const session = row.text_at("sessionId") ?> { Some(s) => s, None => { return false } }
   const text = read_text("${h.config_dir}/sessions/${pid}.json") ?> { Ok(t) => t, Err(_) => { return false } }
   const record = json_in(text).or(null)
   return is(record, "sessionId", session) && is(record, "status", SHELL_LEFT)
@@ -96,7 +96,7 @@ fn read_rows(rows: Json[], id: String): Reading {
       }
     }
     if why != "" {
-      const may_run = !is_object(row) || present(row, "pid") != None || present(row, "status") != None
+      const may_run = !row.is_object() || present(row, "pid") != None || present(row, "status") != None
       if may_run && out.unreadable_running == None { out.unreadable_running = Some(why) }
       if out.unreadable == None { out.unreadable = Some(why) }
     }

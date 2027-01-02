@@ -233,7 +233,7 @@ fn pinned(engine: Socket, pin: String): Message[] throws DoorError {
     m ?> {
       Words { text } => {
         const v = text.json().or(null)
-        if text_of(v, "type") == Some("invocationresult") && call_id(v) == Some(id) {
+        if v.text_at("type") == Some("invocationresult") && call_id(v) == Some(id) {
           if v.get("result").then(r => r.get("success")) != Some(true) { throw NoEngine { why: v.text() } }
           return early
         }

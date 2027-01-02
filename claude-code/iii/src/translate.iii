@@ -7,15 +7,14 @@ type Started = { function_id: String, at: Int }
 fn tool_function(name: String, prefix: String): String =
   if name.starts_with("mcp__") { name.slice(5, name.len()).replace("__", "::") } else { "${prefix}::${name}" }
 
-fn words(v: Json, key: String): String? = v.get(key).then(x => x.string())
-fn filled(v: Json, key: String): String? = words(v, key).filter(t => t != "")
-fn is(v: Json, key: String, wanted: String): Bool = words(v, key) == Some(wanted)
+fn filled(v: Json, key: String): String? = v.text_at(key).filter(t => t != "")
+fn is(v: Json, key: String, wanted: String): Bool = v.text_at(key) == Some(wanted)
 
 /// The blocks of an assistant message. Each call of a tool goes into `calls`.
 fn said_blocks(content: Json, mut calls: Map<String, Started>): Block[] {
   let out: Block[] = []
   for b in content.items() {
-    words(b, "type").or("") ?> {
+    b.text_at("type").or("") ?> {
       "text" => { filled(b, "text") ?> { Some(text) => out.push(Text { text }), None => {} } }
       "thinking" => { filled(b, "thinking") ?> { Some(text) => out.push(Thinking { text }), None => {} } }
       "tool_use" => {
@@ -36,13 +35,12 @@ fn answer_blocks(raw: Json?): Block[] {
   const v: Json = raw.or(null)
   v.string() ?> { Some(text) => { return [Text { text }] }, None => {} }
   if !is_list(v) { return [Text { text: v.text() }] }
-  return v.items().map(b => Text { text: if is(b, "type", "text") { words(b, "text").or("") } else { b.text() } })
+  return v.items().map(b => Text { text: if is(b, "type", "text") { b.text_at("text").or("") } else { b.text() } })
 }
 fn is_list(v: Json): Bool = v ?> { List(_) => true, _ => false }
-fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
 
 fn count_of(v: Json, key: String): Int = v.get(key).then(x => x.int()).or(0)
-fn usage_in(raw: Json?): Usage? = raw.filter(u => is_object(u)).map(u => Usage {
+fn usage_in(raw: Json?): Usage? = raw.filter(u => u.is_object()).map(u => Usage {
   input_tokens: count_of(u, "input_tokens"),
   output_tokens: count_of(u, "output_tokens"),
   cache_read_tokens: count_of(u, "cache_read_input_tokens"),

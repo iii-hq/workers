@@ -12,10 +12,4 @@ fn denied(code: String, hint: String): Refusal = GantryDenied { code, hint }
 /// A text with something in it.
 fn given(s: String?): String? = s.map(x => x.trim()).filter(x => x != "")
 fn first_of(a: String?, b: String?): String? = if a == None { b } else { a }
-fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
 fn fields_of(j: Json): { key: String, value: Json }[] = j ?> { Object(all) => all.entries(), _ => [] }
-fn and(j: Json, field: String, value: Json): Json {
-  let all: Map<String, Json> = j ?> { Object(all) => all, _ => map() }
-  all.set(field, value)
-  return all
-}

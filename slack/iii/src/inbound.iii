@@ -41,11 +41,11 @@ fn header_in(headers: Map<String, String>, name: String): String? = headers.entr
 export fn events(headers: Map<String, String>, request_body: Stream<String>, ..): WebAnswer {
   const body = verified(headers, request_body) ?> { Signed { body } => body, Turned { answer: a } => { return a } }
   const e = object_of(body.text().or("")) ?> { Some(e) => e, None => { log.warn("slack::events: invalid JSON body"); return web_answer(400, "bad request") } }
-  if text_in(e, "type") == Some("url_verification") {
-    return text_in(e, "challenge") ?> { Some(c) => web_answer(200, c), None => web_answer(400, "bad request") }
+  if e.text_at("type") == Some("url_verification") {
+    return e.text_at("challenge") ?> { Some(c) => web_answer(200, c), None => web_answer(400, "bad request") }
   }
   // Slack waits three seconds for its answer, so the work goes on after it.
-  if text_in(e, "type") == Some("event_callback") { hear(e) with { wait: false } }
+  if e.text_at("type") == Some("event_callback") { hear(e) with { wait: false } }
   return web_answer(200, "{\"ok\":true}", "application/json")
 }
 /// Slack interactivity ingress (block actions / view submissions).
@@ -106,19 +106,19 @@ type SlackMessage = { user: String?, text: String?, channel: String?, ts: String
 /// The thread that an event is of.
 fn thread_of(callback: Json): String {
   const e = callback.get("event").or(null)
-  return "${text_in(e, "channel").or("")} ${text_in(e, "thread_ts").or(text_in(e, "ts").or(""))}"
+  return "${e.text_at("channel").or("")} ${e.text_at("thread_ts").or(e.text_at("ts").or(""))}"
 }
 fn hear(callback: Json) {
-  if !is_first_time(text_in(callback, "event_id")) { return }
+  if !is_first_time(callback.text_at("event_id")) { return }
   const e = callback.get("event").or(null)
-  const kind = text_in(e, "type").or("")
-  if kind == "assistant_thread_started" { log.info("assistant thread started", { channel: e.get("assistant_thread").then(t => text_in(t, "channel_id")) }) }
+  const kind = e.text_at("type").or("")
+  if kind == "assistant_thread_started" { log.info("assistant thread started", { channel: e.get("assistant_thread").then(t => t.text_at("channel_id")) }) }
   if kind != "app_mention" && kind != "message" { return }
   const m = e.read<SlackMessage>() ?> { Some(m) => m, None => { log.warn("an event that can not be read", { why: e.misread<SlackMessage>() }); return } }
   if m.bot_id != None || m.user != None && m.user == bot_user_id() { return }
   const channel = m.channel ?> { Some(c) => c, None => { return } }
   const ts = m.ts.or("")
-  const s = Said { team: text_in(callback, "team_id"), channel, thread_ts: m.thread_ts.or(ts), user: m.user, text: m.text.or(""), files: m.files.or([]), ts }
+  const s = Said { team: callback.text_at("team_id"), channel, thread_ts: m.thread_ts.or(ts), user: m.user, text: m.text.or(""), files: m.files.or([]), ts }
   if kind == "app_mention" {
     if m.ts != None { answer(s) }
   } else if m.subtype == None || m.subtype == Some("file_share") {
@@ -138,11 +138,11 @@ fn heard_message(s: Said, direct: Bool) {
 
 type Click = { action_id: String, value: String?, .. }
 fn clicked(p: Json) {
-  if text_in(p, "type") != Some("block_actions") { return }
-  const user = p.get("user").then(u => text_in(u, "id"))
-  const message_ts = p.get("message").then(m => text_in(m, "ts"))
+  if p.text_at("type") != Some("block_actions") { return }
+  const user = p.get("user").then(u => u.text_at("id"))
+  const message_ts = p.get("message").then(m => m.text_at("ts"))
   if settings().internal_only {
-    const channel = p.get("channel").then(c => text_in(c, "id")) ?> { Some(c) => c, None => { return } }
+    const channel = p.get("channel").then(c => c.text_at("id")) ?> { Some(c) => c, None => { return } }
     not_allowed(user, channel) ?> {
       Some(n) => { log.info("approval refused (internal_only)", { channel, why: told(n) }); tell_refused(n, user, channel, message_ts.or("")); return }
       None => {}

@@ -6,7 +6,7 @@ type Project = { id: String, name: String, repos: String[], raw: Json }
 type Board = { projects: Project[], releases: Json[], catalog: Json[], columns: Json[], tickets: Json[], done: String, canceled: String??, prefix: String }
 
 fn in_scope(scope: String, project: String?): Bool = scope == ALL || project == Some(scope)
-fn project_of(card: Json?): String? = card.then(c => maybe(c, "project_id"))
+fn project_of(card: Json?): String? = card.then(c => c.text_at("project_id"))
 fn is_closed(card: Json, b: Board): Bool {
   const at = word(card, "status")
   return at == b.done || (at != "" && Some(at) == b.canceled.then(c => c))
@@ -17,14 +17,14 @@ fn read_board(scope: String): Board {
   const releases = spawn call("kanban::release::list", {})
   const asked: Json = if scope == ALL { {} } else { { project_id: scope } }
   const board: Json = call("kanban::board::get", asked)
-  const catalog = items_of(releases.join(), "releases").map(r => release_in(r, scope)).compact()
-  const columns = items_of(board, "columns")
+  const catalog = releases.join().items_at("releases").map(r => release_in(r, scope)).compact()
+  const columns = board.items_at("columns")
   return {
-    projects: items_of(projects.join(), "projects").map(p => { id: word(p, "id"), name: word(p, "name"), repos: words_of(p, "repos"), raw: p }),
+    projects: projects.join().items_at("projects").map(p => { id: word(p, "id"), name: word(p, "name"), repos: words_of(p, "repos"), raw: p }),
     releases: shown_releases(catalog),
     catalog,
     columns,
-    tickets: columns.flat_map(c => items_of(c, "tickets")),
+    tickets: columns.flat_map(c => c.items_at("tickets")),
     done: word(board, "done_status"),
     canceled: board.get("canceled_status").map(c => c.string()),
     prefix: word(board, "id_prefix"),
@@ -33,7 +33,7 @@ fn read_board(scope: String): Board {
 /// The release with the numbers of this project alone; None when the project has nothing in it.
 fn release_in(release: Json, scope: String): Json? {
   if scope == ALL { return Some(release) }
-  return items_of(release, "projects").find(p => maybe(p, "project_id") == Some(scope)).map(p => {
+  return release.items_at("projects").find(p => p.text_at("project_id") == Some(scope)).map(p => {
     const own: Json = { total: p.get("total"), done: p.get("done"), open_questions: p.get("open_questions") }
     return own.over(release)
   })
@@ -41,7 +41,7 @@ fn release_in(release: Json, scope: String): Json? {
 /// The newest two that are out, then those that are on, then the planned ones by their day.
 fn shown_releases(all: Json[]): Json[] {
   const out = with_status(all, "released").sorted_by(r => word(r, "released_at")).reverse().take(2)
-  return out.concat(with_status(all, "active")).concat(with_status(all, "planned").sorted_by(r => maybe(r, "target_at").or("9999")))
+  return out.concat(with_status(all, "active")).concat(with_status(all, "planned").sorted_by(r => r.text_at("target_at").or("9999")))
 }
 fn with_status(all: Json[], status: String): Json[] = all.filter(x => word(x, "status") == status)
 
@@ -65,8 +65,8 @@ fn linked_card(title: String, branch: String, cards: Json[]): Json? = cards.find
 type Progress = { releaseId: String??, releaseName: String, done: Int, inProgress: Int, total: Int }
 fn progress_of(subtasks: Json[], b: Board): Progress[] {
   const real = subtasks.filter(t => b.canceled.then(c => c) != Some(word(t, "status")))
-  return real.map(t => maybe(t, "release_id").or("")).unique().map(id => {
-    const tasks = real.filter(t => maybe(t, "release_id").or("") == id)
+  return real.map(t => t.text_at("release_id").or("")).unique().map(id => {
+    const tasks = real.filter(t => t.text_at("release_id").or("") == id)
     return {
       releaseId: or_null(Some(id).filter(i => i != "")),
       releaseName: b.catalog.find(r => word(r, "id") == id).map(r => word(r, "name")).or("No release"),
@@ -86,8 +86,8 @@ fn all_pages(id: String, list: String, next: String, asked: Json): Json[] {
   while true {
     const more: Json = Further { cursor }
     const page: Json = call(id, more.over(asked))
-    all = all.concat(items_of(page, list))
-    cursor = maybe(page, next).filter(c => c != "")
+    all = all.concat(page.items_at(list))
+    cursor = page.text_at(next).filter(c => c != "")
     if cursor == None { return all }
   }
 }
@@ -100,7 +100,7 @@ test "releases in their order, and with the numbers of one project" {
   expect shown_releases(all).map(x => word(x, "id")) == ["r3", "r2", "on", "p1", "p2"]
   expect release_in(all[0], "a").map(x => number(x, "total")) == Some(2) && release_in(all[0], "b") == None
 }
-fn key_of(card: Json?): String? = card.then(c => maybe(c, "key"))
+fn key_of(card: Json?): String? = card.then(c => c.text_at("key"))
 test "a card is named by its whole key" {
   const cards: Json[] = [{ id: "1", key: "KAN-12" }, { id: "2", key: "KAN-123" }]
   expect key_of(linked_card("Ship KAN-12 safely", "feature", cards)) == Some("KAN-12")

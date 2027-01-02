@@ -75,7 +75,7 @@ fn filled(item: Item, idea: String, kinds: Kinds): String? {
   // What it has by itself names nothing: "any".
   const param = kinds.get(item.kind).then(s => s.params.find(p => field(p, "key") == rest.before))?
   const value = line(set_, MAX_VALUE)
-  return if value != "" && string_at(param, "default") != Some(set_) { Some("${open.before}${value}${rest.after}") } else { None }
+  return if value != "" && param.text_at("default") != Some(set_) { Some("${open.before}${value}${rest.after}") } else { None }
 }
 
 test "three to ask" {

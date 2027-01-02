@@ -211,17 +211,16 @@ fn netcheck_of(r: Json): NetcheckOutput = {
   udp: flag_at(r, "UDP"),
   ipv4: flag_at(r, "IPv4"),
   ipv6: flag_at(r, "IPv6"),
-  mapping_varies_by_dest_ip: Some(maybe_at(r, "MappingVariesByDestIP")),
-  upnp: Some(maybe_at(r, "UPnP")),
-  pmp: Some(maybe_at(r, "PMP")),
-  pcp: Some(maybe_at(r, "PCP")),
+  mapping_varies_by_dest_ip: Some(r.bool_at("MappingVariesByDestIP")),
+  upnp: Some(r.bool_at("UPnP")),
+  pmp: Some(r.bool_at("PMP")),
+  pcp: Some(r.bool_at("PCP")),
   preferred_derp: Some(count_at(r, "PreferredDERP")),
   region_latency_ms: fields_at(r, "RegionLatency").entries().map(e => latency(e.key, e.value)).compact().sorted_by(l => l.latency_ms),
   global_v4: Some(said_at(r, "GlobalV4")),
   global_v6: Some(said_at(r, "GlobalV6")),
-  captive_portal: Some(maybe_at(r, "CaptivePortal")),
+  captive_portal: Some(r.bool_at("CaptivePortal")),
 }
-fn maybe_at(r: Json, name: String): Bool? = r.get(name).then(v => v.bool())
 fn latency(region: String, nanos: Json): RegionLatency? = Some({ region: region.int()?, latency_ms: nanos.float()? / 1000000.0 })
 
 type PingReply = {

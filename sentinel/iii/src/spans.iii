@@ -22,13 +22,13 @@ fn flat(roots: Json[]): SpanNode[] {
   return out
 }
 fn take_node(n: Json, depth: Int, mut out: SpanNode[]) throws Never {
-  const id = word_of(n, "span_id") ?> { Some(id) => id, None => { return } }
+  const id = n.text_at("span_id") ?> { Some(id) => id, None => { return } }
   out.push({
-    span_id: id, parent_span_id: word_of(n, "parent_span_id"), name: word_of(n, "name").or(""), service_name: word_of(n, "service_name").or(""), status: word_of(n, "status").or("unset"),
-    status_description: word_of(n, "status_description"), start_time_unix_nano: whole(n, "start_time_unix_nano"), end_time_unix_nano: whole(n, "end_time_unix_nano"), attributes: pairs_of(n.get("attributes")),
-    events: items_of(n, "events").map(e => SpanEvent { name: word_of(e, "name").or(""), timestamp_unix_nano: whole(e, "timestamp_unix_nano"), attributes: pairs_of(e.get("attributes")) }), depth,
+    span_id: id, parent_span_id: n.text_at("parent_span_id"), name: n.text_at("name").or(""), service_name: n.text_at("service_name").or(""), status: n.text_at("status").or("unset"),
+    status_description: n.text_at("status_description"), start_time_unix_nano: whole(n, "start_time_unix_nano"), end_time_unix_nano: whole(n, "end_time_unix_nano"), attributes: pairs_of(n.get("attributes")),
+    events: n.items_at("events").map(e => SpanEvent { name: e.text_at("name").or(""), timestamp_unix_nano: whole(e, "timestamp_unix_nano"), attributes: pairs_of(e.get("attributes")) }), depth,
   })
-  for c in items_of(n, "children") { take_node(c, depth + 1, mut out) }
+  for c in n.items_at("children") { take_node(c, depth + 1, mut out) }
 }
 
 fn is_error(s: SpanNode): Bool = same_word(s.status, "error")
@@ -139,8 +139,8 @@ fn frozen_span(mut t: Taking, s: SpanNode): EvidenceSpan {
   return { span_id: s.span_id, parent_span_id: s.parent_span_id, name: s.name, service_name: s.service_name, function_id: function_of(s), start_time_unix_nano: s.start_time_unix_nano, end_time_unix_nano: s.end_time_unix_nano, status: s.status, status_description: described, attributes, events, depth: s.depth }
 }
 fn frozen_log(mut t: Taking, l: Json): EvidenceLog {
-  const body = clean_text(mut t, word_of(l, "body").or(""))
-  return { timestamp_unix_nano: whole(l, "timestamp_unix_nano"), severity_text: word_of(l, "severity_text").or(""), body, span_id: word_of(l, "span_id"), attributes: clean_attributes(mut t, fields_as_attributes(l.get("attributes"))) }
+  const body = clean_text(mut t, l.text_at("body").or(""))
+  return { timestamp_unix_nano: whole(l, "timestamp_unix_nano"), severity_text: l.text_at("severity_text").or(""), body, span_id: l.text_at("span_id"), attributes: clean_attributes(mut t, fields_as_attributes(l.get("attributes"))) }
 }
 /// The trace around one failure.
 fn freeze(mut t: Taking, leaf: SpanNode, spans: SpanNode[], logs: Json[], trace_id: String, tags: Map<String, String>, c: Config): EvidenceBundle {

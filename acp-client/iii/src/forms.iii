@@ -48,7 +48,7 @@ fn value_of(t: Typed, text: String): Json? {
 }
 fn typed_kind(p: Json, takes: Takes, least: String, most: String): Kind = TypedIn { typed: { takes, least: p.get(least).then(v => v.float()), most: p.get(most).then(v => v.float()) } }
 fn kind_of(p: Json): Kind? {
-  const type_ = words(p, "type")?
+  const type_ = p.text_at("type")?
   if type_ == "boolean" { return Some(Choices { multi: false, options: [{ label: "Yes", value: true, description: "" }, { label: "No", value: false, description: "" }] }) }
   if type_ == "number" { return Some(typed_kind(p, Number, "minimum", "maximum")) }
   if type_ == "integer" { return Some(typed_kind(p, WholeNumber, "minimum", "maximum")) }
@@ -59,7 +59,7 @@ fn kind_of(p: Json): Kind? {
   const titled = present(list, if multi { "anyOf" } else { "oneOf" })
   const plain = present(list, "enum")
   if titled != None {
-    for o in titled.or(null).items() { const v = words(o, "const")?; options.push({ label: filled(o, "title").or(v), value: v, description: words(o, "description").or("") }) }
+    for o in titled.or(null).items() { const v = o.text_at("const")?; options.push({ label: filled(o, "title").or(v), value: v, description: o.text_at("description").or("") }) }
   } else if plain != None {
     for o in plain.or(null).items() { const v = o.string()?; options.push({ label: v, value: v, description: "" }) }
   } else {
@@ -76,7 +76,7 @@ fn extends_(f: AskedField, all: AskedField[]): String? = all.filter(c => (c.kind
 fn form_of(params: Json): Form? {
   if !is(params, "mode", "form") { return None }
   const schema = params.get("requestedSchema")?
-  const properties = schema.get("properties").filter(p => is_object(p)).map(p => fields(p))?
+  const properties = schema.get("properties").filter(p => p.is_object()).map(p => fields(p))?
   const needed = present(schema, "required")
   if needed.map(n => !is_list(n)).or(false) { return None }
   const required = needed.map(n => n.items()).or([]).map(k => k.string()).compact()
@@ -90,7 +90,7 @@ fn form_of(params: Json): Form? {
   const texts = custom.values()
   const asked_ = all.filter(f => !texts.contains(f.key))
   if asked_.is_empty() || asked_.len() > MOST_QUESTIONS { return None }
-  const given = words(params, "message").or("")
+  const given = params.text_at("message").or("")
   // omp says this for a form with no text of its own.
   const message = if given.trim() == "Fill in the form" { "" } else { given }
   let message_asked = false
@@ -100,8 +100,8 @@ fn form_of(params: Json): Form? {
     const f = x.value
     const one = asked_.len() == 1
     const own = custom.get(f.key)
-    const title = words(f.property, "title").or("")
-    const description = words(f.property, "description").or("").trim()
+    const title = f.property.text_at("title").or("")
+    const description = f.property.text_at("description").or("").trim()
     const typed = f.kind ?> { TypedIn { typed } => Some(typed), _ => None }
     const options = f.kind ?> { Choices { options } => options, _ => [] }
     const multi = f.kind ?> { Choices { multi } => multi, _ => false }

@@ -115,7 +115,7 @@ fn chat_config_id(): String = "${config_id()}-chat"
 
 /// What is stored for the chat, field by field: one that can't be read keeps its default, and a later harness's are no matter.
 fn chat_in(stored: Json): ChatSettings {
-  if stored != null && !is_object(stored) { log.warn("the harness chat entry is not an object; using its defaults") }
+  if stored != null && !stored.is_object() { log.warn("the harness chat entry is not an object; using its defaults") }
   return {
     default_model: there(stored.get("default_model")).then(v => readable(v.read<DefaultModel>(), "default_model")),
     folder_preload: there(stored.get("folder_preload")).then(v => readable(v.read<String[]>(), "folder_preload")).or(FOLDER_PRELOAD),

@@ -60,7 +60,7 @@ fn device_of(d: Json): Device {
     tags: texts_at(d, "tags"),
     authorized: flag_at(d, "authorized"),
     is_external: flag_at(d, "isExternal"),
-    connected: Some(maybe_at(d, "connectedToControl")),
+    connected: Some(d.bool_at("connectedToControl")),
     last_seen: Some(day_at(d, "lastSeen")),
     created: Some(day_at(d, "created")),
     expires: Some(day_at(d, "expires").filter(_ => !forever)),

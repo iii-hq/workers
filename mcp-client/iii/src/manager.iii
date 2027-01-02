@@ -148,7 +148,7 @@ type ServerView = {
 type Shown = { transport: String, target: String, auth: String }
 fn shown(s: Server): Shown = s.checked.entry ?> {
   Some(e) => { transport: if is_program(e) { "stdio" } else { "http" }, target: target_of(e), auth: if s.challenge != None { "oauth" } else { auth_kind(e) } }
-  None => { transport: if s.raw.get("command") != None { "stdio" } else { "http" }, target: text_at(s.raw, "url").map(u => bare_target(u)).or(text_at(s.raw, "command").or("")), auth: "none" }
+  None => { transport: if s.raw.get("command") != None { "stdio" } else { "http" }, target: s.raw.text_at("url").map(u => bare_target(u)).or(s.raw.text_at("command").or("")), auth: "none" }
 }
 /// An address that was refused is shown without what may be secret in it.
 fn bare_target(url: String): String = web_of(url) ?> {
@@ -176,7 +176,7 @@ fn process_of(f: Facts): ProcessView = {
 fn functions_there(): Map<String, Bool> {
   const list = call("engine::functions::list", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => { log.warn("engine::functions::list failed; no function shows as registered", { error: call_words(e.code, e.message) }); return map() } }
   let out: Map<String, Bool> = map()
-  for f in list.get("functions").or([]).items() { text_at(f, "function_id").filter(id => id.starts_with("mcp::")) ?> { Some(id) => out.set(id, true), None => {} } }
+  for f in list.get("functions").or([]).items() { f.text_at("function_id").filter(id => id.starts_with("mcp::")) ?> { Some(id) => out.set(id, true), None => {} } }
   return out
 }
 

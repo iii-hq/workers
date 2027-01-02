@@ -108,7 +108,7 @@ fn claude_can(f: ClaudeFrame): Can = {
   add: f.sign_in, set_default: true, update: true, remove: true, sign_out: false, rules: true, usage: true,
   pin: if f.windows { [PinsConversation, PinsProject, PinsWindow] } else { [PinsConversation, PinsProject] },
 }
-fn map_in(j: Json?): Map<String, Json>? = j.filter(x => is_object(x)).map(x => fields_of(x))
+fn map_in(j: Json?): Map<String, Json>? = j.filter(x => x.is_object()).map(x => fields_of(x))
 fn claude_family(s: ClaudeSnapshot, f: ClaudeFrame, counts: AccountCounts, at: Int): AccountFamily {
   const state = if !s.available { FamilyInstall } else if s.accounts.any(a => a.signed_in) { FamilyReady } else { FamilySignIn }
   return {

@@ -208,7 +208,7 @@ fn function_arg(args: Json): String throws NoRead = args.get("function_id").then
 fn fits_field(field: Json?, v: Json): Bool = word_of(field.or(null), "type") ?> {
   "string" => v.string().map(s => s.trim() != "" && s.len() <= 512).or(false)
   "integer" => v.int().map(n => n >= 0).or(false)
-  "object" => is_object(v)
+  "object" => v.is_object()
   _ => false
 }
 

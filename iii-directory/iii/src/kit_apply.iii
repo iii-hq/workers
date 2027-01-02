@@ -272,7 +272,7 @@ fn of_compose(args: Map<String, Json>): Map<String, Json> {
   of_env(env("III_COMPOSE_NAMESPACE")) ?> { Some(n) => all.set("namespace", n), None => {} }
   return all
 }
-fn job_id(v: Json, own: String): String = words(v, "operation_id").or(own)
+fn job_id(v: Json, own: String): String = v.text_at("operation_id").or(own)
 fn add_workers(workers: Json, own: String): String throws DirectoryError {
   const args = of_compose(with_field("workers", workers).merge(with_field("operation_id", own)))
   const said = of_env(env("III_COMPOSE_NAMESPACE")) ?> {
@@ -305,8 +305,8 @@ fn job_end(id: String): JobEnd throws DirectoryError {
     job_now(id) ?> {
       Ok(v) => {
         missed = 0
-        const detail = v.get("last_event").then(e => words(e, "detail")) ?> { Some(d) => d, None => words(v, "phase").or("") }
-        const status = words(v, "status").or("running")
+        const detail = v.get("last_event").then(e => e.text_at("detail")) ?> { Some(d) => d, None => v.text_at("phase").or("") }
+        const status = v.text_at("status").or("running")
         if ["succeeded", "failed", "cancelled"].contains(status) { return { done: status == "succeeded", detail } }
       }
       Err(e) => { missed += 1; if missed > 10 { throw e } }

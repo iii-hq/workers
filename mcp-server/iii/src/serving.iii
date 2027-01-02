@@ -103,7 +103,7 @@ fn own_function(id: String, data: Json): Json throws NoFunction = id ?> {
 
 /// Answers a request into the channel that the http worker reads.
 fn take_request(data: Json) {
-  const end = data.get("response").filter(r => is_object(r)) ?> { Some(r) => r, None => { log.warn("mcp-server: invalid http::on-request payload", { error: "missing field `response`" }); return } }
+  const end = data.get("response").filter(r => r.is_object()) ?> { Some(r) => r, None => { log.warn("mcp-server: invalid http::on-request payload", { error: "missing field `response`" }); return } }
   const method_ = data.get("method").or("POST").string() ?> { Some(m) => m, None => { log.warn("mcp-server: invalid http::on-request payload", { error: "method is no text" }); return } }
   const r = handle_http(method_, data.get("headers").or(null), data.get("body").or(null))
   const id = word_of(end, "channel_id")

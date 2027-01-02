@@ -25,7 +25,7 @@ type Proposal = {
   /// A rollback's preview; null for cancel and retry.
   preview: ProposalPreview?,
 }
-fn proposal_deployment(d: Json): ProposalDeployment? = Some({ id: text_at(d, "id")?, number: d.get("number").then(n => n.int())?, sha: text_in(d, ["commit", "sha"])?, message: text_in(d, ["commit", "message"]), status: text_at(d, "status")?, finished_at: text_at(d, "finished_at") })
+fn proposal_deployment(d: Json): ProposalDeployment? = Some({ id: d.text_at("id")?, number: d.get("number").then(n => n.int())?, sha: text_in(d, ["commit", "sha"])?, message: text_in(d, ["commit", "message"]), status: d.text_at("status")?, finished_at: d.text_at("finished_at") })
 fn must_read(d: Json): ProposalDeployment throws No = proposal_deployment(d) ?> { Some(d) => d, None => throw cloud_fault("iii cloud answered a deployment this worker can't read.") }
 /// Why the deployment can't take the action.
 fn why_not(action: ProposeAction, d: ProposalDeployment, env: String, serving: String?): WorkerError? = action ?> {
@@ -50,7 +50,7 @@ export fn propose(
   const base = "/teams/${team}/environments/${env.id}/deployments"
   const found = read_cloud(get("${base}/${deployment_id}"))
   const d = must_read(found)
-  if text_at(found, "environment_id").map(e => e != env.id).or(false) { throw invalid("that deployment belongs to another environment") }
+  if found.text_at("environment_id").map(e => e != env.id).or(false) { throw invalid("that deployment belongs to another environment") }
   const live = read_cloud(get(base)).get("deployments").or([]).items().find(x => x.get("current").then(c => c.bool()) == Some(true))
   const serving: ProposalDeployment? = live ?> { Some(l) => Some(must_read(l)), None => None }
   why_not(action, d, env.name, serving.map(s => s.id)) ?> { Some(t) => throw no(t), None => {} }

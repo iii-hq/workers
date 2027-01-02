@@ -45,7 +45,7 @@ fn delivered(input: Json, sidecar: String?): DeliveredCall = input.read<DeliverE
     origin: Some({ function_id: e.function_id, worker_name: e.caller.then(c => c.worker_name), session: e.metadata.then(m => m.text_at("__harness_session")) }),
   }
   // The engine puts the host's connection into a bare event.
-  None => { binding: sidecar, event: if is_object(input) { input.without("_caller_worker_id") } else { input } }
+  None => { binding: sidecar, event: if input.is_object() { input.without("_caller_worker_id") } else { input } }
 }
 /// The report of a child must arrive, and its event comes only once.
 fn report_again(id: String) { if is_report_id(id) { report_retry(id) with { wait: false } } }

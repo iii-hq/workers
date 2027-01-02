@@ -11,13 +11,13 @@ resource Context = memory<Kept>() aside
 
 fn runtime_prompt(): Told = ask("directory::system-prompts::get", { name: RUNTIME_PROMPT }, DIRECTORY_MS) ?> {
   Ok(v) => {
-    const text = words(v, "body").or("").trim()
+    const text = v.text_at("body").or("").trim()
     { text, detail: if text == "" { "the `${RUNTIME_PROMPT}` system prompt is empty in iii-directory" } else { "" } }
   }
   Err(e) => { text: "", detail: "the `${RUNTIME_PROMPT}` system prompt could not be read from iii-directory (${e.message}); install it with directory::system-prompts::create or directory::skills::download" }
 }
 fn skills_index(): Told = ask("directory::skills::index", {}, DIRECTORY_MS) ?> {
-  Ok(v) => { text: words(v, "body").or("").trim(), detail: "" }
+  Ok(v) => { text: v.text_at("body").or("").trim(), detail: "" }
   Err(e) => { text: "", detail: "the skills index could not be read from iii-directory (${e.message})" }
 }
 /// The runtime prompt and the index of the skills that are installed. Empty when the directory has neither.

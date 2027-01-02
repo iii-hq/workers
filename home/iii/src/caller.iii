@@ -53,7 +53,7 @@ fn name_of_connection(id: String): String? {
   for look in 0..3 {
     if look > 0 { sleep(50) }
     const all: Json = call("engine::workers::list", {}) with { timeout: ASK_CALLER } ?> { Ok(a) => a, Err(_) => { return None } }
-    const name = all.get("workers").or([]).items().find(w => field(w, "id") == id).then(w => string_at(w, "name"))
+    const name = all.get("workers").or([]).items().find(w => field(w, "id") == id).then(w => w.text_at("name"))
     if name != None { return name }
   }
   return None
@@ -75,7 +75,7 @@ fn harness_of_chat(session: String): String? {
 /// The harness of a chat, as `session-manager` reads it. None: there is no such chat.
 fn harness_in(meta: Json): String? {
   meta ?> { Object(_) => {}, _ => { return None } }
-  return Some([string_at(meta, "harness"), meta.get("metadata").then(m => string_at(m, "agent"))].compact().filter(h => h != "").first().or("iii"))
+  return Some([meta.text_at("harness"), meta.get("metadata").then(m => m.text_at("agent"))].compact().filter(h => h != "").first().or("iii"))
 }
 
 test "who a connection is" {

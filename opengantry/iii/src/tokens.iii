@@ -61,7 +61,7 @@ fn pepper_in(row: Json, index: Int): Pepper throws Refusal {
 /// What is signed.
 fn message(p: Payload): String = ["v${p.schema_version}", p.msn_id, p.mission_sha256, p.findings_digest, p.gate_command, p.org_id, "${p.exp}", p.nonce].join("\u{1f}")
 fn sign(p: Payload, pepper: String): Bytes = message(p).hmac(pepper.bytes())
-fn token_in(token: String): Signed throws Refusal = token.from_base64().then(b => b.text()).then(t => t.json()).then(j => j.read<Signed>()).filter(s => is_object(s.payload)) ?> { Some(s) => s, None => throw Failed { why: "verdict token is not valid base64url JSON" } }
+fn token_in(token: String): Signed throws Refusal = token.from_base64().then(b => b.text()).then(t => t.json()).then(j => j.read<Signed>()).filter(s => s.payload.is_object()) ?> { Some(s) => s, None => throw Failed { why: "verdict token is not valid base64url JSON" } }
 fn says(p: Payload, c: Claims): Bool = p.schema_version == TOKEN_VERSION && p.msn_id == c.msn_id && p.mission_sha256 == c.mission_sha256 && p.findings_digest == c.findings_digest && p.gate_command == c.gate_command && p.org_id == c.org_id
 fn is_valid(token: String, c: Claims, keyring: String): Bool throws Refusal {
   const signed = token_in(token)?

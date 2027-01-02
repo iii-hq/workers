@@ -29,7 +29,6 @@ fn home_of(id: String, own: String): String {
   return if id.starts_with("compose::") { of_env(env("III_COMPOSE_NAMESPACE")).or(own) } else { own }
 }
 fn present(v: Json, key: String): Json? = v.get(key).filter(x => x != null)
-fn words(v: Json, key: String): String? = v.get(key).then(x => x.string())
 
 /// Read full detail for one engine function: schemas, owning worker, the args its observers pass (args_format), its observer count, and whether it is private or observable. Proxies to the engine's native engine::functions::info. Pass namespace to read it in another engine namespace.
 export fn function_info as "engine::functions::info"(
@@ -49,9 +48,9 @@ export fn function_info as "engine::functions::info"(
   const owner = id.before("::")
   return {
     function_id: id,
-    namespace: words(v, "namespace"),
-    worker_name: words(v, "worker_name") ?> { Some(w) => Some(w), None => if id.contains("::") && owner != "" { Some(owner) } else { None } },
-    description: words(v, "description"),
+    namespace: v.text_at("namespace"),
+    worker_name: v.text_at("worker_name") ?> { Some(w) => Some(w), None => if id.contains("::") && owner != "" { Some(owner) } else { None } },
+    description: v.text_at("description"),
     request_schema: if v.get("request_format") != None { present(v, "request_format") } else { present(v, "request_schema") },
     response_schema: if v.get("response_format") != None { present(v, "response_format") } else { present(v, "response_schema") },
     metadata: present(v, "metadata"),
@@ -60,6 +59,6 @@ export fn function_info as "engine::functions::info"(
     private: v.get("private").then(b => b.bool()).or(false),
     observable: v.get("observable").then(b => b.bool()).or(true),
     effects: present(v, "effects"),
-    grade: words(v, "grade").filter(g => g != "unknown"),
+    grade: v.text_at("grade").filter(g => g != "unknown"),
   }
 }

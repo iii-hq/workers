@@ -21,7 +21,7 @@ fn who_decides(function_id: String, arguments: Json): Actor throws Refusal {
   const there = is_there(gate) ?> { Ok(yes) => yes, Err(e) => { log.warn("could not ask approval-gate about an agent's decision", { error: e.message }); throw not_an_agents("approval-gate did not answer") } }
   if !there { throw not_an_agents("no approval-gate runs on this engine, so nobody could be asked") }
   const answer = ask_mesh(gate, { session_id, function_id, arguments }) ?> { Ok(a) => a, Err(e) => { log.warn("could not ask approval-gate about an agent's decision", { error: e.message }); throw not_an_agents("approval-gate did not answer") } }
-  return word_of(answer, "verdict") ?> {
+  return answer.text_at("verdict") ?> {
     Some("allow") => Asked { session_id, by_person: false }
     Some("needs_approval") => Asked { session_id, by_person: true }
     Some(_) => throw not_an_agents("this engine's rules keep it from agents")

@@ -163,17 +163,17 @@ fn of_team(team: TeamRole, teams: TeamRole[]): Found[]? {
   return body.get("projects").map(all => all.items().flat_map(p => active_of(p, named_)))
 }
 fn active_of(project: Json, team: String): Found[] {
-  const all = project.get("environments").or([]).items().filter(e => text_at(e, "status") == Some("active") && text_at(e, "id") != None && text_at(e, "name") != None)
-  return text_at(project, "name") ?> {
-    Some(p) => all.map(e => Found { id: text_at(e, "id").or(""), name: text_at(e, "name").or(""), production: e.get("production") == Some(true), project: p, team })
+  const all = project.get("environments").or([]).items().filter(e => e.text_at("status") == Some("active") && e.text_at("id") != None && e.text_at("name") != None)
+  return project.text_at("name") ?> {
+    Some(p) => all.map(e => Found { id: e.text_at("id").or(""), name: e.text_at("name").or(""), production: e.get("production") == Some(true), project: p, team })
     None => []
   }
 }
 fn of_key(id: String): EnvironmentOption[] {
   const p = record("project").or(null)
-  const env = p.get("environments").or([]).items().find(e => text_at(e, "id") == Some(id))
-  const project = p.get("cloud_project").then(c => text_at(c, "name")).or(text_at(p, "repository").or(""))
-  return env ?> { Some(e) => [EnvironmentOption { value: id, label: "${project} ${text_at(e, "name").or("")}", detail: p.get("team").then(t => text_at(t, "name")) }], None => [] }
+  const env = p.get("environments").or([]).items().find(e => e.text_at("id") == Some(id))
+  const project = p.get("cloud_project").then(c => c.text_at("name")).or(p.text_at("repository").or(""))
+  return env ?> { Some(e) => [EnvironmentOption { value: id, label: "${project} ${e.text_at("name").or("")}", detail: p.get("team").then(t => t.text_at("name")) }], None => [] }
 }
 
 /// The page's own: dismiss the notice that some of this worker's local records were set aside when it started (status.reset). Agents never call it.

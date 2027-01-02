@@ -170,7 +170,7 @@ export fn attach as "conversations::attach"(
   const session = new_chat(named.chars().take(300).join(""), harness, agent_session_id, cwd, on, own_title)
   const answer_ = adopted(on, session, agent_session_id, true)
   if !own_title {
-    short_title(text_field(answer_, "first_message").or("")) ?> {
+    short_title(answer_.text_at("first_message").or("")) ?> {
       Some(t) => chat_call("session::patch-meta", { session_id: session, title: t }) ?> { Ok(_) => {}, Err(e) => log.warn("could not name the continued chat from its first message", { session_id: session, error: e.message }) }
       None => {}
     }
@@ -198,7 +198,7 @@ fn new_chat(title: String, source: String, source_id: String, cwd: String?, on: 
   const plain_: Json = { title, metadata: metadata_ }
   const payload: Json = on ?> { Some(o) => { const h: Json = { harness: o.harness }; h.over(plain_) }, None => plain_ }
   const made = chat_call("session::create", payload)?
-  return text_field(made, "session_id") ?> { Some(s) => s, None => throw broken("Created session ID is missing") }
+  return made.text_at("session_id") ?> { Some(s) => s, None => throw broken("Created session ID is missing") }
 }
 fn or_null(s: String?): Json = s ?> { Some(t) => t, None => null }
 /// Takes away a chat that could not be finished. The error says why.
@@ -208,7 +208,7 @@ fn adopted(on: Continued, session: String, agent_session: String, history: Bool)
   const base: Json = { session_id: session, agent_session_id: agent_session, cwd: on.folder }
   const more: Json = if history { { history: true } } else { {} }
   const v = call("${on.harness}::harness::adopt", more.over(base)) with { timeout: if history { ADOPT_WITHIN } else { CHAT_WITHIN } } ?> { Ok(v) => v, Err(e) => throw discard(session, "Could not ask ${on.harness} to continue the session: ${told(e.code, e.message)}") }
-  if text_field(v, "status") != Some("adopted") { throw discard(session, text_field(v, "message").or("The agent did not take over the session.")) }
+  if v.text_at("status") != Some("adopted") { throw discard(session, v.text_at("message").or("The agent did not take over the session.")) }
   return v
 }
 fn chat_message(m: PastMessage, s: HistorySource): Json {

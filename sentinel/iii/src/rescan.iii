@@ -80,7 +80,7 @@ fn go_through(tables: Table[], mut place: Reached) throws Refusal {
     place = { table: place.table + 1, after: "" }
   }
 }
-fn meta(key: String): String? throws Refusal = query("SELECT value FROM sentinel_meta WHERE key = ?", [key]).first().then(r => word_of(r, "value"))
+fn meta(key: String): String? throws Refusal = query("SELECT value FROM sentinel_meta WHERE key = ?", [key]).first().then(r => r.text_at("value"))
 
 fn go_over(pass: Pass, t: Table, mut place: Reached) throws Refusal {
   let through = meta(THROUGH_KEY + t.name)?.or("")
@@ -88,11 +88,11 @@ fn go_over(pass: Pass, t: Table, mut place: Reached) throws Refusal {
     const rows = query("${select_of(t)} WHERE ${t.key} > ? ORDER BY ${t.key} LIMIT ${t.page}", [place.after])
     let batch: Rewrite[] = []
     for r in rows {
-      rewrite(pass, t, word_of(r, "row_key").or(""), r, mut through) ?> { Some(w) => batch.push(w), None => {} }
+      rewrite(pass, t, r.text_at("row_key").or(""), r, mut through) ?> { Some(w) => batch.push(w), None => {} }
       if batch.map(w => bytes_of(w)).sum() > PASS_BYTES { write_batch(pass, t, batch)?; batch = [] }
     }
     write_batch(pass, t, batch)?
-    rows.last().then(r => word_of(r, "row_key")) ?> { Some(k) => { place.after = k }, None => {} }
+    rows.last().then(r => r.text_at("row_key")) ?> { Some(k) => { place.after = k }, None => {} }
     note_pass({ ..stored_pass(), rows_read: stored_pass().rows_read + rows.len() })
     if rows.len() < t.page { return }
   }
@@ -157,12 +157,12 @@ fn rewrite(pass: Pass, t: Table, key: String, row: Json, mut through: String): R
   return Some({ key, steps })
 }
 fn changed_in(row: Json, column: String, r: Redactor): Changed? {
-  const was = word_of(row, column)?
+  const was = row.text_at(column)?
   return Some({ column, was, is: without_secrets(r, column, was)? })
 }
 /// None when it holds no secret. In a document a value also goes by the name that it is kept under.
 fn without_secrets(r: Redactor, column: String, was: String): String? {
-  const document = if WORDS.contains(column) { None } else { was.json().filter(j => is_object(j) || was.trim_start().starts_with("[")) }
+  const document = if WORDS.contains(column) { None } else { was.json().filter(j => j.is_object() || was.trim_start().starts_with("[")) }
   if document.is_some() {
     const done = redact_json(r, document.or(null))
     return if done.hits > 0 { Some(done.value.text()) } else { None }
@@ -196,10 +196,10 @@ fn keep_place(numbers: String[], id: String, row: Json, c: Changed): Statement[]
 }
 fn identity_from(row: Json, message: String, numbers: String[]): String {
   const normalized = normal(message, numbers)
-  const namespace = word_of(row, "namespace").or("")
-  const service = word_of(row, "service_name").or("")
-  const place = word_of(row, "function_id").or("")
-  return if word_of(row, "source") == Some("log") { log_fingerprint(namespace, service, place, normalized) } else { trace_fingerprint(namespace, service, place, word_of(row, "exception_type"), normalized) }
+  const namespace = row.text_at("namespace").or("")
+  const service = row.text_at("service_name").or("")
+  const place = row.text_at("function_id").or("")
+  return if row.text_at("source") == Some("log") { log_fingerprint(namespace, service, place, normalized) } else { trace_fingerprint(namespace, service, place, row.text_at("exception_type"), normalized) }
 }
 /// How soon somebody hears of the next failure of a group, the least first: an open one; a solved one, which it opens again; one that waits;
 /// and one that is silenced for ever. Of two alike one that is not archived, and then the older.

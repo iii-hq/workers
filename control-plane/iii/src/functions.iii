@@ -8,7 +8,7 @@ type Moment = String where it.matches(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.
 
 fn project_ids(): String[] {
   const all: Json = call("kanban::project::list", { include_archived: true })
-  return items_of(all, "projects").map(p => word(p, "id"))
+  return all.items_at("projects").map(p => word(p, "id"))
 }
 fn known_scope(scope: String) {
   if scope != ALL && !project_ids().contains(scope) { throw UnknownScope }

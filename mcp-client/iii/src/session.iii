@@ -285,7 +285,7 @@ fn answer_again(old: Conn, key: String, message: Json, until: Int): Json throws 
   return answer_from(c, key, message, until)? ?> { Some(v) => v, None => throw OtherError { why: "Session expired (HTTP 404)" } }
 }
 fn result_in(v: Json): Json throws McpError {
-  v.get("error") ?> { Some(e) if is_object(e) => throw Answered { code: e.get("code").then(x => x.int()).or(0), message: text_at(e, "message").or("") }, _ => {} }
+  v.get("error") ?> { Some(e) if is_object(e) => throw Answered { code: e.get("code").then(x => x.int()).or(0), message: e.text_at("message").or("") }, _ => {} }
   return v.get("result").filter(r => is_object(r)) ?> { Some(r) => r, None => throw OtherError { why: "Unexpected response type" } }
 }
 /// None: the server forgot the session.
@@ -343,9 +343,9 @@ fn greet_server(c: Conn, until: Int): Greeting throws McpError {
   }
   const result = first.v.get("error") ?> {
     Some(_) => result_in(first.v)
-    None => first.v.get("result").filter(r => is_object(r) && text_at(r, "protocolVersion") != None) ?> { Some(r) => r, None => throw BadAnswer { why: "expect initialized result" } }
+    None => first.v.get("result").filter(r => is_object(r) && r.text_at("protocolVersion") != None) ?> { Some(r) => r, None => throw BadAnswer { why: "expect initialized result" } }
   }
-  const now_ = Conn { ..c, session: first.session, protocol: text_at(result, "protocolVersion").or("") }
+  const now_ = Conn { ..c, session: first.session, protocol: result.text_at("protocolVersion").or("") }
   const ready: Json = { jsonrpc: "2.0", method: "notifications/initialized" }
   post(now_, ready, until)? ?> {
     Flow { r, session: _ } => { r.c.close(); throw BadAnswer { why: "expect accepted or json" } }
@@ -413,7 +413,7 @@ fn all_pages(id: String, method: String, key: String, within: Int): Json[] throw
     const page = rpc(id, method, params, max(until - uptime(), 0))
     const rows = page.get(key).filter(r => r ?> { List(_) => true, _ => false }) ?> { Some(r) => r.items(), None => throw OtherError { why: "Unexpected response type" } }
     out = out.concat(rows)
-    cursor = text_at(page, "nextCursor")
+    cursor = page.text_at("nextCursor")
     if cursor == None { return out }
   }
 }

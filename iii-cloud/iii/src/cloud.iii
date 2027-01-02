@@ -103,9 +103,9 @@ fn joined(pieces: Bytes[]): Bytes {
 }
 
 fn cloud_trouble(status: Int, body: Json): WorkerError {
-  const message = text_at(body, "message").or("iii cloud answered ${status}")
-  const code = if text_at(body, "code") == Some("IDEMPOTENCY_KEY_REUSED") { "IDEMPOTENCY_KEY_REUSED" } else { "CLOUD_ERROR" }
-  return trouble(code, text_at(body, "code").map(c => "${message} (${c})").or(message), Some(status), text_at(body, "fix"))
+  const message = body.text_at("message").or("iii cloud answered ${status}")
+  const code = if body.text_at("code") == Some("IDEMPOTENCY_KEY_REUSED") { "IDEMPOTENCY_KEY_REUSED" } else { "CLOUD_ERROR" }
+  return trouble(code, body.text_at("code").map(c => "${message} (${c})").or(message), Some(status), body.text_at("fix"))
 }
 fn is_route_refusal(body: Json): Bool = body.get("message").then(m => m.string()).map(m => m.contains("can't call this route")).or(false)
 fn is_good(status: Int): Bool = status >= 200 && status < 300

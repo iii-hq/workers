@@ -49,7 +49,7 @@ fn page_of(r: Running, a: Ask, fields: String[], is_blocklist: Bool): Page throw
   const v = ask(r, a)
   const items = v.get("data") ?> { Some(List(all)) => all, _ => throw BadAnswer { why: "Cloud API returned an invalid management collection" } }
   if items.len() > 1000 { throw BadAnswer { why: "Cloud API management collection exceeds the item limit" } }
-  if items.any(i => !is_object(i)) { throw BadAnswer { why: "Cloud API returned an invalid management record" } }
+  if items.any(i => !i.is_object()) { throw BadAnswer { why: "Cloud API returned an invalid management record" } }
   const next = next_cursor(v) ?> { Ok(c) => c, Err(_) => throw BadAnswer { why: "Cloud API returned an invalid management cursor" } }
   // The list of who is blocked has cursors and no `next`.
   const after = if next == None && is_blocklist && items.len() > 0 { told(v.get("paging").then(p => p.get("cursors")).map(c => text_at(c, "after"))) } else { next }
@@ -60,12 +60,12 @@ fn page_of(r: Running, a: Ask, fields: String[], is_blocklist: Bool): Page throw
 fn only_record(r: Running, path: String, query: Pair[], fields: String[]): Json throws WaError {
   const all = ask(r, read_at(path, query)).get("data").or([]).items()
   if all.len() != 1 { throw BadAnswer { why: "Cloud API returned no unique business settings record" } }
-  if !is_object(all[0]) { throw BadAnswer { why: "Cloud API returned invalid business settings" } }
+  if !all[0].is_object() { throw BadAnswer { why: "Cloud API returned invalid business settings" } }
   return clean(r.cloud, picked(all[0], fields))
 }
 fn settings_in(r: Running, path: String, query: Pair[], key: String, what: String, fields: String[]): { settings: Json? } throws WaError {
   const v = ask(r, read_at(path, query)).get(key).filter(s => s != null)
-  if v.map(s => !is_object(s)).or(false) { throw BadAnswer { why: "Cloud API returned invalid ${what} settings" } }
+  if v.map(s => !s.is_object()).or(false) { throw BadAnswer { why: "Cloud API returned invalid ${what} settings" } }
   return { settings: v.map(s => clean(r.cloud, picked(s, fields))) }
 }
 
@@ -244,7 +244,7 @@ export fn get_analytics as "cloud::analytics::get"(field: Figures, start: UnixSe
     return { field: name, data: clean(a.r.cloud, all) }
   }
   const metrics = list_pair("m", w.metric_types).first().map(p => ".metric_types(${p.value})").or("")
-  const got = ask(a.r, read_at(a.path, [pair("fields", "${name}.start(${start}).end(${end}).granularity(${granularity})${metrics}")])).get(name).filter(d => is_object(d)) ?> { Some(d) => d, None => throw BadAnswer { why: "Cloud API returned no analytics data" } }
+  const got = ask(a.r, read_at(a.path, [pair("fields", "${name}.start(${start}).end(${end}).granularity(${granularity})${metrics}")])).get(name).filter(d => d.is_object()) ?> { Some(d) => d, None => throw BadAnswer { why: "Cloud API returned no analytics data" } }
   return { field: name, data: clean(a.r.cloud, got) }
 }
 
@@ -306,7 +306,7 @@ type BlockUser = String where it.matches("^\\+?[1-9][0-9]{5,14}$")
 fn change_blocked(verb: Verb, users: BlockUser[]): { block_users: Json } throws WaError {
   fit(users.len() >= 1 && users.len() <= 1000 && users.map(u => "${u}").unique().len() == users.len())
   const p = with_phone("/block_users")
-  const got = ask(p.r, { verb, path: p.path, query: [], body: Some({ messaging_product: "whatsapp", block_users: users.map(u => ({ user: u })) }), form: None }).get("block_users").filter(b => is_object(b))
+  const got = ask(p.r, { verb, path: p.path, query: [], body: Some({ messaging_product: "whatsapp", block_users: users.map(u => ({ user: u })) }), form: None }).get("block_users").filter(b => b.is_object())
   return got ?> { Some(b) => { block_users: clean(p.r.cloud, b) }, None => throw answer_lost(verb, "Cloud API returned no blocklist acknowledgement") }
 }
 /// Block up to 1000 phone-number users who contacted the business in the last 24h. Business accounts cannot be blocked. A bulk error may include partial success; reconcile with blocking::list before retrying. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.

@@ -52,7 +52,7 @@ fn cut_start(s: String): String {
   const c = s.chars()
   return if c.len() > PREVIEW_FIELD { "…${c.skip(c.len() - PREVIEW_FIELD).join("")}" } else { s }
 }
-fn joined_text(row: Json): String = list_at(row, "content").filter(b => is(b, "type", "text")).map(b => words(b, "text")).compact().join("\n\n")
+fn joined_text(row: Json): String = list_at(row, "content").filter(b => is(b, "type", "text")).map(b => b.text_at("text")).compact().join("\n\n")
 /// An id only joins a call to its result: two long ones that are cut at one place would share an outcome.
 fn short_id(mut ids: Map<String, String>, full: String): String {
   if !ids.has(full) { ids.set(full, "c${ids.len()}") }
@@ -66,16 +66,16 @@ fn preview_messages(rows: Json[]): Shown_ {
   for r in rows.indexed() {
     const row = r.value
     const id = "h${r.index}"
-    words(row, "role").or("") ?> {
+    row.text_at("role").or("") ?> {
       "user" => all.push({ id, role: "user", text: cut_end(joined_text(row), PREVIEW_TEXT) })
       "assistant" => {
         let calls: PreviewCall[] = []
-        for b in list_at(row, "content") { if is(b, "type", "function_call") { calls.push(preview_call(b, short_id(mut ids, words(b, "id").or("")))) } }
+        for b in list_at(row, "content") { if is(b, "type", "function_call") { calls.push(preview_call(b, short_id(mut ids, b.text_at("id").or("")))) } }
         if calls.len() > PREVIEW_CALLS { calls = calls.take(PREVIEW_CALLS); dropped = true }
         const text = joined_text(row)
         if text != "" || !calls.is_empty() { all.push({ id, role: "assistant", text: cut_end(text, PREVIEW_TEXT), calls: if calls.is_empty() { None } else { Some(calls) } }) }
       }
-      "function_result" => all.push({ id, role: "function_result", text: "", call_id: short_id(mut ids, words(row, "function_call_id").or("")), function_id: cut_end(words(row, "function_id").or(""), PREVIEW_FIELD), is_error: row.get("is_error") == Some(true) })
+      "function_result" => all.push({ id, role: "function_result", text: "", call_id: short_id(mut ids, row.text_at("function_call_id").or("")), function_id: cut_end(row.text_at("function_id").or(""), PREVIEW_FIELD), is_error: row.get("is_error") == Some(true) })
       _ => {}
     }
   }
@@ -94,9 +94,9 @@ fn message_size(m: PreviewMessage): Int {
 fn preview_field(v: String?): String? = v.filter(s => s != "").map(s => cut_end(s, PREVIEW_FIELD))
 fn preview_call(b: Json, id: String): PreviewCall {
   const a = b.get("arguments").or(null)
-  return { id, function_id: cut_end(words(b, "function_id").or(""), PREVIEW_FIELD), arguments: {
-    title: preview_field(words(a, "title")), kind: preview_field(words(a, "kind")),
-    path: list_at(a, "locations").first().then(l => words(l, "path")).filter(s => s != "").map(s => cut_start(s)),
-    command: preview_field(words(a.get("input").or(null), "command")),
+  return { id, function_id: cut_end(b.text_at("function_id").or(""), PREVIEW_FIELD), arguments: {
+    title: preview_field(a.text_at("title")), kind: preview_field(a.text_at("kind")),
+    path: list_at(a, "locations").first().then(l => l.text_at("path")).filter(s => s != "").map(s => cut_start(s)),
+    command: preview_field(a.get("input").or(null).text_at("command")),
   } }
 }

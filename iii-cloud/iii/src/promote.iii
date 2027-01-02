@@ -37,9 +37,9 @@ fn end_of(id: String): End throws No {
     if a.status == 403 || a.status == 404 { continue }
     if !is_good(a.status) { throw no(asked_owner(cloud_trouble(a.status, a.body))) }
     if is_removed(a.body) { throw invalid(unknown) }
-    const name = text_at(a.body, "name") ?> { Some(n) => n, None => throw invalid(unknown) }
-    const branch = text_at(a.body, "branch").filter(b => b != "") ?> { Some(b) => b, None => throw invalid("${name} deploys no branch.") }
-    const project = text_at(a.body, "project_id") ?> { Some(p) => p, None => throw invalid(unknown) }
+    const name = a.body.text_at("name") ?> { Some(n) => n, None => throw invalid(unknown) }
+    const branch = a.body.text_at("branch").filter(b => b != "") ?> { Some(b) => b, None => throw invalid("${name} deploys no branch.") }
+    const project = a.body.text_at("project_id") ?> { Some(p) => p, None => throw invalid(unknown) }
     return { env: { id, name, production: a.body.get("production").then(x => x.bool()).or(false), branch }, project }
   }
   credential()
@@ -118,7 +118,7 @@ fn publish_branch(dir: String, sha: String, branch: String) throws No {
 }
 fn must_end_at(e: Ends, pull: Promoted, sha: String) throws No {
   const at = gh(e.dir, ["pr", "view", pull.number.text(), "--repo", e.repo, "--json", "headRefOid"]) ?> {
-    Ok(t) => t.json().then(j => text_at(j, "headRefOid")) ?> { Some(s) => s, None => throw unsure(pull, sha, "gh printed no commit.") }
+    Ok(t) => t.json().then(j => j.text_at("headRefOid")) ?> { Some(s) => s, None => throw unsure(pull, sha, "gh printed no commit.") }
     Err(t) => throw unsure(pull, sha, trouble_in(t).message)
   }
   if at != sha { throw no(trouble("BRANCH_MOVED", "Pull request #${pull.number} is open, but it doesn't end at ${short(sha)}: somebody moved its branch.", fix: Some("See what is in ${pull.url} before you merge or close it."))) }
@@ -158,7 +158,7 @@ fn taken(e: Ends, commit: String): String throws No {
 fn open_pull(e: Ends, head: String): Promoted? throws No {
   const said = gh(e.dir, ["pr", "list", "--repo", e.repo, "--head", head, "--base", e.to.branch, "--state", "open", "--json", "number,url,title", "--limit", "1"])
   const found = said.json() ?> { Some(List(all)) => all, _ => throw no(trouble("GH_FAILED", "gh printed no JSON.")) }
-  return found.first().map(p => Promoted { number: p.get("number").then(n => n.int()).or(0), url: text_at(p, "url").or(""), title: text_at(p, "title").or(""), head, base: e.to.branch, created: false })
+  return found.first().map(p => Promoted { number: p.get("number").then(n => n.int()).or(0), url: p.text_at("url").or(""), title: p.text_at("title").or(""), head, base: e.to.branch, created: false })
 }
 fn new_pull(e: Ends, head: String, sha: String?): Promoted throws No {
   const base = e.to.branch

@@ -39,8 +39,8 @@ export fn clone(
   const dest = new_folder(path)
   const id = cloud_project_id ?> { Some(id) => id, None => { return cloned(repo, dest) } }
   const found = cloud_project_of(id)
-  const name = text_at(found.body, "name").or(repo)
-  const built_from = found.body.get("repository").then(r => text_at(r, "full_name"))
+  const name = found.body.text_at("name").or(repo)
+  const built_from = found.body.get("repository").then(r => r.text_at("full_name"))
   if built_from.map(b => b.lower()) != Some(repo.lower()) { throw no(trouble("REPOSITORY_MISMATCH", "${name} ${built_from.map(b => "is built from ${b}").or("has no repository in iii cloud")}, not from ${repo}.")) }
   const here = is_code_of(dest, repo)
   const c: Cloned = if here { { path: real_path(dest).or(dest), already_there: true } } else { cloned(repo, dest) }
@@ -124,7 +124,7 @@ export fn forget_project as "project::forget"(
   const others = recent_projects().any(r => same_path(r.path, path) && r.cloud_project_id != cloud_project_id)
   const shared = others || in_use().map(p => same_path(p.path, path) && p.cloud_project.map(c => c.id) != Some(cloud_project_id)).or(false)
   const own: Copies = if shared || !is_dir(path) { { made: [], branches: [] } } else { copies_of(path) }
-  const working = items_of(records(), "handoffs").filter(h => envs.contains(text_at(h, "environment_id").or("")) && is_agent_working(h))
+  const working = items_of(records(), "handoffs").filter(h => envs.contains(h.text_at("environment_id").or("")) && is_agent_working(h))
   const out: ProjectForgotten = { removed: false, worktrees: own.made.map(w => w.path), branches: own.branches, unsaved: unsaved_in(path, own), agent_working: !working.is_empty() }
   if confirm != Some(true) { return out }
   // This version can't stop an agent, and its copy is not taken away under it.
@@ -137,7 +137,7 @@ export fn forget_project as "project::forget"(
 }
 fn is_agent_working(h: Json): Bool {
   const a = h.get("agent").or(null)
-  return text_at(a, "session_id") != None && !["waiting_for_you", "done", "stopped"].contains(text_at(a, "state").or(""))
+  return a.text_at("session_id") != None && !["waiting_for_you", "done", "stopped"].contains(a.text_at("state").or(""))
 }
 type Copies = { made: WorktreeEntry[], branches: String[] }
 fn is_copy_name(top: String, path: String): Bool {
@@ -171,15 +171,15 @@ fn include_run_files(top: String) {
 }
 fn forget_records(path: String, project: String, envs: String[], made: String[], shared: Bool) {
   const in_use_ = in_use().map(p => same_path(p.path, path) && p.cloud_project.map(c => c.id) == Some(project)).or(false)
-  const gone = items_of(records(), "checks").filter(c => envs.contains(text_at(c, "environment_id").or("")))
-  const checks = gone.flat_map(c => listed(text_at(c, "id")))
-  const runs = gone.flat_map(c => listed(c.get("run").then(r => text_at(r, "id")))).filter(r => is_plain_id(r))
-  const origins = map_of(records(), "deploy_origins").entries().filter(e => text_at(e.value, "cloud_project_id") == Some(project) && same_path(text_at(e.value, "path").or(""), path)).map(e => e.key)
+  const gone = items_of(records(), "checks").filter(c => envs.contains(c.text_at("environment_id").or("")))
+  const checks = gone.flat_map(c => listed(c.text_at("id")))
+  const runs = gone.flat_map(c => listed(c.get("run").then(r => r.text_at("id")))).filter(r => is_plain_id(r))
+  const origins = map_of(records(), "deploy_origins").entries().filter(e => e.value.text_at("cloud_project_id") == Some(project) && same_path(e.value.text_at("path").or(""), path)).map(e => e.key)
   keep(all => {
     let s = with_section(all, "recent_projects", recent_in(all).filter(r => !(same_path(r.path, path) && r.cloud_project_id == project)).map(r => record_of(r)))
-    for name in ["checks", "secrets"] { s = with_section(s, name, items_of(s, name).filter(c => !envs.contains(text_at(c, "environment_id").or("")))) }
-    s = with_section(s, "handoffs", items_of(s, "handoffs").filter(h => !envs.contains(text_at(h, "environment_id").or("")) && !is_ours(text_at(h, "workspace_path").or(""), path, made, shared)))
-    s = with_section(s, "merges", items_of(s, "merges").filter(m => !checks.contains(text_at(m, "check_id").or(""))))
+    for name in ["checks", "secrets"] { s = with_section(s, name, items_of(s, name).filter(c => !envs.contains(c.text_at("environment_id").or("")))) }
+    s = with_section(s, "handoffs", items_of(s, "handoffs").filter(h => !envs.contains(h.text_at("environment_id").or("")) && !is_ours(h.text_at("workspace_path").or(""), path, made, shared)))
+    s = with_section(s, "merges", items_of(s, "merges").filter(m => !checks.contains(m.text_at("check_id").or(""))))
     s = with_section(s, "dismissed_alerts", items_of(s, "dismissed_alerts").filter(a => !envs.any(e => a.string().or("").contains(e))))
     s = with_section(s, "worker_deploys", items_of(s, "worker_deploys").filter(d => !origins.contains(d.string().or(""))))
     for name in ["skipped_values", "auto_filled", "skipped_problems", "override_choices", "env_switched"] { s = with_section(s, name, map_of(s, name).filter((k, _) => !envs.contains(k))) }
@@ -192,7 +192,7 @@ fn forget_records(path: String, project: String, envs: String[], made: String[],
       for name in ["project", "check", "pr", "pr_error"] { s = with_section(s, name, null) }
       for name in ["project_deleted", "environment_deleted"] { s = with_section(s, name, false) }
       s = with_section(s, "variables", [])
-      s = with_section(s, "deploys", items_of(s, "deploys").filter(d => !envs.contains(text_at(d, "environment_id").or(""))))
+      s = with_section(s, "deploys", items_of(s, "deploys").filter(d => !envs.contains(d.text_at("environment_id").or(""))))
     }
     return s
   })

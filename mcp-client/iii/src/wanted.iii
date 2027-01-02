@@ -55,14 +55,14 @@ fn with_some(base: Json, key: String, v: Json?): Json {
   const j: Json = one
   return j.over(base)
 }
-fn text_or_none(v: Json, key: String): Json? = text_at(v, key).map(t => json_of_text(t))
+fn text_or_none(v: Json, key: String): Json? = v.text_at(key).map(t => json_of_text(t))
 
 fn tools_wanted(server: String, tools: Json[], instructions: Bool): Offer {
   let out: Wanted[] = []
   let skipped: Skipped[] = []
   let views = false
   for t in tools {
-    const name = text_at(t, "name").or("")
+    const name = t.text_at("name").or("")
     const id = "mcp::${server}::${name}"
     const wrong = wrong_name("mcp__${server}__", name) ?> { Some(w) => Some(w), None => if out.any(w => w.def.id == id) { Some("duplicate name") } else { None } }
     wrong ?> { Some(reason) => { skipped.push({ kind: SkippedTool, name, reason }); continue }, None => {} }
@@ -73,7 +73,7 @@ fn tools_wanted(server: String, tools: Json[], instructions: Bool): Offer {
     out.push({
       server, target: ToolOf { name, app: ui != None, typed: output.map(o => is_object(o)).or(false) },
       def: {
-        id, description: text_at(t, "description").or(""), request_format: without(t.get("inputSchema").or({}), "$" + "schema"),
+        id, description: t.text_at("description").or(""), request_format: without(t.get("inputSchema").or({}), "$" + "schema"),
         response_format: answer_format(output), metadata: tool_metadata(server, t, name, ui, view),
       },
     })
@@ -115,15 +115,15 @@ fn prompts_wanted(server: String, prompts: Json[]): PromptOffer {
   let skipped: Skipped[] = []
   let views: PromptView[] = []
   for p in prompts {
-    const name = text_at(p, "name").or("")
+    const name = p.text_at("name").or("")
     const id = "mcp::${server}::prompts::${name}"
     const wrong = wrong_name("mcp__${server}__prompts__", name) ?> { Some(w) => Some(w), None => if out.any(w => w.def.id == id) { Some("duplicate name") } else { None } }
     wrong ?> { Some(reason) => { skipped.push({ kind: SkippedPrompt, name, reason }); continue }, None => {} }
     const all = rows_at(p, "arguments")
-    const title = text_at(p, "title")
+    const title = p.text_at("title")
     out.push({ server, target: PromptOf { name }, def: {
-      id, description: first_said(text_at(p, "description"), title).or("Prompt `${name}` from the `${server}` MCP server."), request_format: prompt_format(all), response_format: message_format(),
-      metadata: { mcp: with_some({ server, prompt: name, arguments: all.map(a => text_at(a, "name").or("")) }, "title", title.map(t => json_of_text(t))) },
+      id, description: first_said(p.text_at("description"), title).or("Prompt `${name}` from the `${server}` MCP server."), request_format: prompt_format(all), response_format: message_format(),
+      metadata: { mcp: with_some({ server, prompt: name, arguments: all.map(a => a.text_at("name").or("")) }, "title", title.map(t => json_of_text(t))) },
     } })
     views.push({ name, function_id: id, registered: false, title: Some(title), arguments: all.len(), required: all.filter(a => a.get("required") == Some(true)).len() })
   }
@@ -132,8 +132,8 @@ fn prompts_wanted(server: String, prompts: Json[]): PromptOffer {
 fn first_said(a: String?, b: String?): String? = a ?> { Some(x) => Some(x), None => b }
 fn prompt_format(all: Json[]): Json {
   let props: Map<String, Json> = map()
-  for a in all { props.set(text_at(a, "name").or(""), with_some(with_some({ type: "string" }, "title", text_or_none(a, "title")), "description", text_or_none(a, "description"))) }
-  const required = all.filter(a => a.get("required") == Some(true)).map(a => text_at(a, "name").or(""))
+  for a in all { props.set(a.text_at("name").or(""), with_some(with_some({ type: "string" }, "title", text_or_none(a, "title")), "description", text_or_none(a, "description"))) }
+  const required = all.filter(a => a.get("required") == Some(true)).map(a => a.text_at("name").or(""))
   const base: Json = { type: "object", properties: props, additionalProperties: false }
   return if required.is_empty() { base } else { base.over({ required }) }
 }
@@ -190,7 +190,7 @@ fn resources_wanted(server: String, templates: Bool): Wanted[] {
 /// A page as callers read it. The names of the fields are those of iii.
 fn page_in(result: Json, from: String, key: String): Json {
   const rows = rows_at(result, from).map(r => renamed(r, key == "templates"))
-  return cap_page(rows, key, text_at(result, "nextCursor"))
+  return cap_page(rows, key, result.text_at("nextCursor"))
 }
 fn renamed(row: Json, template: Bool): Json {
   let out: Map<String, Json> = map()

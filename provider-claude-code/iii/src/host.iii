@@ -6,7 +6,7 @@ fn run_program(program: String, args: String[], env: Map<String, String>, cwd: S
   const vars: Json = env.map_values(v => text_json(v))
   const input: Json = { program, args, env: vars, timeout_ms: within }
   const r = ask("shell::program::run", input.and_some("cwd", cwd.map(d => text_json(d))), within + 15000)
-  return { stdout: words(r, "stdout").or(""), stderr: words(r, "stderr").or(""), exit_code: r.get("exit_code").then(c => c.int()) }
+  return { stdout: r.text_at("stdout").or(""), stderr: r.text_at("stderr").or(""), exit_code: r.get("exit_code").then(c => c.int()) }
 }
 type Host = { home: String, mac: Bool, uid: String, login: String, claude_dir: String }
 resource Hosts = memory<Host>() aside

@@ -53,10 +53,9 @@ fn settings_of(value: Json): Settings {
 fn entry_of(value: Json): Entry = { revision: 0, value, settings: settings_of(value), old_urls: [] }
 fn current(): Entry = Current.get("").or(entry_of(null))
 
-fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
 fn fields(v: Json): Map<String, Json> = v ?> { Object(o) => o, _ => map() }
 /// What the entry has for each provider.
-fn slices(value: Json): Map<String, Json> = fields(value.get("providers").or(null)).filter((_, s) => is_object(s))
+fn slices(value: Json): Map<String, Json> = fields(value.get("providers").or(null)).filter((_, s) => s.is_object())
 fn slice_of(e: Entry, provider: String): Json? = slices(e.value).get(provider)
 fn stored_url(e: Entry, provider: String): String? = slice_of(e, provider).then(s => s.get("api_url")).then(u => u.string())
 

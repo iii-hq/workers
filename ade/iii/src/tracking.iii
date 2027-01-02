@@ -55,11 +55,11 @@ fn viewer(session: String): Viewer throws AgentError {
   check_text(session, "session_id", 200)?
   const v = call("session::get", { session_id: session }) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw refused(e.message) }
   const meta = v.get("meta") ?> { Some(Object(m)) => m, _ => throw refused("conversation not found") }
-  const root = meta.get("metadata").then(m => m.get("fs_scope")).then(s => text_field(s, "root"))
+  const root = meta.get("metadata").then(m => m.get("fs_scope")).then(s => s.text_at("root"))
   return { session, project: root.then(r => real_folder(r)) }
 }
 /// The folder itself, when there is one.
-fn real_folder(path: String): String? = call("shell::workspace::validate", { path }) with { timeout: 10000 } ?> { Ok(v) => text_field(v, "path"), Err(_) => None }
+fn real_folder(path: String): String? = call("shell::workspace::validate", { path }) with { timeout: 10000 } ?> { Ok(v) => v.text_at("path"), Err(_) => None }
 fn seen_by(v: Viewer): Tracking[] throws AgentError {
   using t = store_turn() then t.give()
   return tracked()?.filter(i => sees(v, i))

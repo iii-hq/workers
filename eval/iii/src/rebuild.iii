@@ -29,11 +29,11 @@ type Rebuilt = {
 fn capture_of(session_id: String, turn_id: String): TurnCapture? = captured_turn(session_id, turn_id) ?> { Ok(c) => c, Err(_) => None }
 fn captured_turn(session_id: String, turn_id: String): TurnCapture? throws EvalError {
   const stored = kept("harness_turn", session_id)
-  if text_at(stored, "turn_id") != Some(turn_id) || !is_object(seek(stored, "options")) { return None }
+  if text_at(stored, "turn_id") != Some(turn_id) || !seek(stored, "options").is_object() { return None }
   const options = with_bodies(seek(stored, "options"))
   const snapshot = seek(stored, "context_snapshot")
   return Some({
-    turn_id, options, record: Some(with_field(stored, "options", options)), prompt_surface_digest: text_at(snapshot, "prompt_surface_digest"),
+    turn_id, options, record: Some(stored.and("options", options)), prompt_surface_digest: text_at(snapshot, "prompt_surface_digest"),
     hook_guidance_tokens: Some(whole_at(snapshot, "categories/hook_guidance").or(0)),
   })
 }
@@ -42,8 +42,8 @@ fn with_bodies(options: Json): Json throws EvalError {
   const prompt = seek(options, "system_prompt")
   const skills = seek(options, "skill_context")
   const baseline = seek(skills, "baseline")
-  const first = if is_object(prompt) { with_field(options, "system_prompt", body_of(prompt)) } else { options }
-  return if is_object(baseline) { with_field(first, "skill_context", with_field(skills, "baseline", body_of(baseline))) } else { first }
+  const first = if prompt.is_object() { options.and("system_prompt", body_of(prompt)) } else { options }
+  return if baseline.is_object() { first.and("skill_context", skills.and("baseline", body_of(baseline))) } else { first }
 }
 fn body_of(ref: Json): Json throws EvalError {
   const digest = text_at(ref, "$ref").or("")
@@ -144,7 +144,7 @@ fn edited_messages(all: Seen[], e: ChangeEdit): Seen[] throws EvalError {
 /// In every text block, those of a result inside it too.
 fn replaced(j: Json, find: String, replace: String): Json throws Never = j ?> {
   List(all) => all.map(x => replaced(x, find, replace))
-  Object(all) => if text_at(j, "type") == Some("text") { text_at(j, "text").map(t => with_field(j, "text", t.replace(find, replace))).or(j) } else if all.has("content") { with_field(j, "content", replaced(seek(j, "content"), find, replace)) } else { j }
+  Object(all) => if text_at(j, "type") == Some("text") { text_at(j, "text").map(t => j.and("text", t.replace(find, replace))).or(j) } else if all.has("content") { j.and("content", replaced(seek(j, "content"), find, replace)) } else { j }
   _ => j
 }
 fn has_text(j: Json, find: String): Bool throws Never = j ?> {

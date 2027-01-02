@@ -42,10 +42,10 @@ fn work_file(env: String, current: String?): String? {
 fn put_check(c: Check, made_for: CheckedFor?, latest: Bool) {
   keep(all => {
     const before = items_of(all, "checks")
-    const new = !before.any(o => text_at(o, "id") == Some(c.id))
-    const rows: Json[] = [json_of(c)].concat(before.filter(o => text_at(o, "id") != Some(c.id)))
+    const new = !before.any(o => o.text_at("id") == Some(c.id))
+    const rows: Json[] = [json_of(c)].concat(before.filter(o => o.text_at("id") != Some(c.id)))
     const kept = rows.take(MOST_CHECKS).concat(rows.skip(MOST_CHECKS).filter(r => is_referred_to(all, r)))
-    const ids = kept.map(k => text_at(k, "id").or(""))
+    const ids = kept.map(k => k.text_at("id").or(""))
     let s = with_section(all, "checks", kept)
     if new { s = with_entry(s, "env_switched", c.environment_id, None) }
     made_for ?> { Some(f) => { if map_of(s, "check_sources").get(c.id) == None { s = with_entry(s, "check_sources", c.id, Some(json_of(f))) } }, None => {} }
@@ -55,11 +55,11 @@ fn put_check(c: Check, made_for: CheckedFor?, latest: Bool) {
   remove_old_plans()
 }
 fn is_referred_to(all: Map<String, Json>, c: Json): Bool {
-  const id = text_at(c, "id")
-  const commit = text_at(c, "commit")
-  const handoff = text_at(c, "handoff_id")
-  return items_of(all, "merges").any(m => text_at(m, "check_id") == id) || items_of(all, "handoffs").any(h => text_at(h, "check_id") == id || (handoff != None && text_at(h, "id") == handoff)) ||
-    all.get("pr").then(p => text_at(p, "head_sha")) == commit || items_of(all, "deploys").any(d => d.get("commit").then(x => text_at(x, "sha")) == commit)
+  const id = c.text_at("id")
+  const commit = c.text_at("commit")
+  const handoff = c.text_at("handoff_id")
+  return items_of(all, "merges").any(m => m.text_at("check_id") == id) || items_of(all, "handoffs").any(h => h.text_at("check_id") == id || (handoff != None && h.text_at("id") == handoff)) ||
+    all.get("pr").then(p => p.text_at("head_sha")) == commit || items_of(all, "deploys").any(d => d.get("commit").then(x => x.text_at("sha")) == commit)
 }
 fn remove_old_plans() {
   const kept = checks().map(c => "${c.id}.json")

@@ -49,19 +49,19 @@ fn resolved(x: Conn, namespace: String, id: String): String {
 /// The engine's id of a function that it has to have registered itself.
 fn own_id(x: Conn, v: Json): String? {
   const namespace = some_json(v.get("namespace")) ?> { Some(n) => n.string()?, None => home(x) }
-  const id = prefixed(x, text_of(v, "function_id")?)
+  const id = prefixed(x, v.text_at("function_id")?)
   return if is_own(x, namespace, id) { Some(id) } else { None }
 }
 /// Hooks answer with an object, and everything else is a no.
 fn ask_hook(id: String, input: Json): Json? = call(id, input) ?> {
-  Ok(v) if is_object(v) => Some(v)
+  Ok(v) if v.is_object() => Some(v)
   Ok(_) => { log.warn("registration hook denied (threw or returned non-object)", { hook: id }); None }
   Err(e) => { log.warn("registration hook denied (threw or returned non-object)", { hook: id, code: e.code, error: e.message }); None }
 }
 /// Who called, as far as this proxy knows it: a worker can only name a call that the engine gave it, and the rest is
 /// written from that call.
 fn vouched(x: Conn, v: Json): Json {
-  const id = text_at(v, "caller", "invocation_id").or("")
+  const id = v.text_at("caller.invocation_id").or("")
   const c = Inbound.get(x.id, id) ?> { Some(c) => c, None => { return without(v, "caller") } }
   const caller: Json = { function_id: c.function_id, invocation_id: id }
   return put(v, "caller", put_or_drop(caller, "parent", c.caller.then(p => parent_of(p))))
@@ -71,7 +71,7 @@ fn vouched(x: Conn, v: Json): Json {
 
 fn from_worker(x: Conn, text: String): Out {
   const v = text.json() ?> { Some(v) => v, None => { log.debug("dropping a downstream frame that is not JSON"); return nothing() } }
-  const kind = text_of(v, "type") ?> { Some(k) => k, None => { log.debug("dropping a downstream frame with no type"); return nothing() } }
+  const kind = v.text_at("type") ?> { Some(k) => k, None => { log.debug("dropping a downstream frame with no type"); return nothing() } }
   REMOVED_FRAMES.find(f => f.kind == kind) ?> {
     Some(f) => {
       if Told.get(x.id, kind) == None { Told.set(x.id, kind, true); log.warn("dropping `${kind}` frames from this worker: the iii protocol has no such message; ${f.instead}", { message_type: kind }) }
@@ -84,7 +84,7 @@ fn from_worker(x: Conn, text: String): Out {
     "registerfunction" => on_register(x, v)
     "unregisterfunction" => on_unregister(x, v)
     "invokefunction" => on_call(x, v)
-    "invocationresult" => { Inbound.delete(x.id, text_of(v, "invocation_id").or("")); to_engine(v) }
+    "invocationresult" => { Inbound.delete(x.id, v.text_at("invocation_id").or("")); to_engine(v) }
     "observe" => on_observe(x, v)
     "unobserve" => on_unobserve(x, v)
     "observerack" => own_id(x, v) ?> { Some(id) => to_engine(put(v, "function_id", id)), None => nothing() }
@@ -96,7 +96,7 @@ fn from_worker(x: Conn, text: String): Out {
 
 fn on_register(x: Conn, frame: Json): Out {
   if !x.session.allow_function_registration { log.warn("function registration not allowed for this session — dropping"); return nothing() }
-  const named = text_of(frame, "id").or("")
+  const named = frame.text_at("id").or("")
   if named == PROBE { return fake_probe() }
   const v = x.policy.on_function ?> {
     Some(hook) => {
@@ -106,7 +106,7 @@ fn on_register(x: Conn, frame: Json): Out {
     }
     None => frame
   }
-  const id = prefixed(x, text_of(v, "id").or(named))
+  const id = prefixed(x, v.text_at("id").or(named))
   if id == PROBE { return fake_probe() }
   // In its own namespace nothing else has these ids, so a call of the proxy could end there.
   if x.session.pin != None && called_ids(x.policy).contains(id) { log.warn("refusing to register ${id} in a pinned namespace: the proxy calls it"); return nothing() }
@@ -120,7 +120,7 @@ fn fake_probe(): Out {
 /// A registration as the hook wants it.
 fn mapped(frame: Json, m: Json): Json {
   let v = frame
-  text_of(m, "function_id") ?> { Some(id) => { v = put(v, "id", id) }, None => {} }
+  m.text_at("function_id") ?> { Some(id) => { v = put(v, "id", id) }, None => {} }
   for k in ["description", "metadata"] { m.get(k) ?> { Some(d) => { v = put(v, k, d) }, None => {} } }
   m.get("private").then(p => p.bool()) ?> { Some(p) => { v = if p { put(v, "private", true) } else { without(v, "private") } }, None => {} }
   m.get("observable").then(o => o.bool()) ?> {
@@ -133,7 +133,7 @@ fn mapped(frame: Json, m: Json): Json {
   return m.get("args_format") ?> { Some(f) => put_or_drop(v, "args_format", Some(f)), None => v }
 }
 fn on_unregister(x: Conn, v: Json): Out {
-  const id = prefixed(x, text_of(v, "id") ?> { Some(id) => id, None => { return to_engine(v) } })
+  const id = prefixed(x, v.text_at("id") ?> { Some(id) => id, None => { return to_engine(v) } })
   Own.delete(x.id, id)
   forget_hosted(x, "${home(x)}\n${id}")
   return to_engine(put(v, "id", id))
@@ -141,10 +141,10 @@ fn on_unregister(x: Conn, v: Json): Out {
 fn forget_hosted(x: Conn, function: String) { for o in Hosted.keys(x.id) { if Hosted.get(x.id, o) == Some(function) { Hosted.delete(x.id, o) } } }
 
 fn on_call(x: Conn, frame: Json): Out {
-  const id = text_of(frame, "function_id").or("")
+  const id = frame.text_at("function_id").or("")
   if id == PROBE { return probed(x, frame) }
   some_json(frame.get("activation")) ?> {
-    Some(a) => text_of(a, "observer_id") ?> { Some(observer) => { return through_observer(x, frame, observer, id) }, None => {} }
+    Some(a) => a.text_at("observer_id") ?> { Some(observer) => { return through_observer(x, frame, observer, id) }, None => {} }
     None => {}
   }
   const v = vouched(x, if some_json(frame.get("activation")) != None { without(frame, "activation") } else { frame })
@@ -157,7 +157,7 @@ fn on_call(x: Conn, frame: Json): Out {
     if !is_direct(v) { return call_error(v, id, "FORBIDDEN", "function '${id}' may only be called directly through rbac-proxy") }
     if target == "engine::workers::register" { return on_worker(x, v) }
     if target == "engine::observers::dispose" {
-      const observer = text_at(v, "data", "id").or("")
+      const observer = v.text_at("data.id").or("")
       return if Created.get(x.id, observer) != None { to_engine(v) } else { call_error(v, id, "FORBIDDEN", "observer `${observer}` can only be disposed by the worker that created it") }
     }
     if DISCOVERY.contains(target) { call_id(v) ?> { Some(i) => Listing.set(x.id, i, target), None => log.warn("discovery call with no invocation_id — result cannot be filtered (worker discards a void result anyway)", { function_id: target }) } }
@@ -198,12 +198,12 @@ fn probed(x: Conn, v: Json): Out {
 }
 /// It says its name and its namespace. Another namespace than it may have ends the connection.
 fn on_worker(x: Conn, frame: Json): Out {
-  const declared = text_at(frame, "data", "namespace")
+  const declared = frame.text_at("data.namespace")
   let v = frame
   x.session.pin ?> {
     Some(pin) => {
       if declared != None && declared != Some(pin) { return wrong_namespace(frame, declared.or(""), pin) }
-      if !is_object(frame.get("data").or(null)) { return nothing() }
+      if !frame.get("data").or(null).is_object() { return nothing() }
       v = put_in(v, "data", "namespace", pin)
     }
     None => {
@@ -213,9 +213,9 @@ fn on_worker(x: Conn, frame: Json): Out {
   }
   declared ?> { Some(n) => Declared.set(x.id, n), None => {} }
   v.get("data") ?> {
-    Some(d) if is_object(d) => {
+    Some(d) if d.is_object() => {
       const data = keep_features(d)
-      v = put(v, "data", text_of(data, "name") ?> { Some(n) => put(data, "name", worker_name(x.session, n)), None => data })
+      v = put(v, "data", data.text_at("name") ?> { Some(n) => put(data, "name", worker_name(x.session, n)), None => data })
     }
     _ => {}
   }
@@ -224,16 +224,16 @@ fn on_worker(x: Conn, frame: Json): Out {
 fn wrong_namespace(v: Json, declared: String, permitted: String): Out {
   const answer: Json = { type: "invocationresult", invocation_id: call_id(v).or(""), function_id: "engine::workers::register", error: { code: "FORBIDDEN", message: "namespace '${declared}' not allowed for this session (permitted: ${permitted})" } }
   const no: Json = { type: "registrationrejected", code: "NAMESPACE_FORBIDDEN", namespace: declared, owner_worker_id: "" }
-  const rejected = text_at(v, "data", "name") ?> { Some(n) => put(no, "worker_name", n), None => no }
+  const rejected = v.text_at("data.name") ?> { Some(n) => put(no, "worker_name", n), None => no }
   log.warn("namespace not allowed for this session — closing the connection", { namespace: declared })
   return { engine: [], worker: if call_id(v) == None { [rejected] } else { [answer, rejected] }, ends: true }
 }
 
 /// An observer's target runs with no session behind it, so it is checked here, and so is what it observes.
 fn on_observe(x: Conn, frame: Json): Out {
-  const id = text_of(frame, "id") ?> { Some(id) => id, None => { log.debug("dropping an observe with no string id"); return nothing() } }
-  let source_id = text_at(frame, "source", "function_id") ?> { Some(s) => s, None => { return refuse_observe(x, id, "INVALID_ARGS", "`source.function_id` and `target.function_id` must be strings") } }
-  let target_id = text_at(frame, "target", "function_id") ?> { Some(t) => t, None => { return refuse_observe(x, id, "INVALID_ARGS", "`source.function_id` and `target.function_id` must be strings") } }
+  const id = frame.text_at("id") ?> { Some(id) => id, None => { log.debug("dropping an observe with no string id"); return nothing() } }
+  let source_id = frame.text_at("source.function_id") ?> { Some(s) => s, None => { return refuse_observe(x, id, "INVALID_ARGS", "`source.function_id` and `target.function_id` must be strings") } }
+  let target_id = frame.text_at("target.function_id") ?> { Some(t) => t, None => { return refuse_observe(x, id, "INVALID_ARGS", "`source.function_id` and `target.function_id` must be strings") } }
   const source_in = asked_namespace(frame.get("source").or(null)) ?> { Some(n) => n, None => { return refuse_observe(x, id, "INVALID_ARGS", "`source.namespace` and `target.namespace` must be strings") } }
   const target_in = asked_namespace(frame.get("target").or(null)) ?> { Some(n) => n, None => { return refuse_observe(x, id, "INVALID_ARGS", "`source.namespace` and `target.namespace` must be strings") } }
   let v = frame
@@ -246,8 +246,8 @@ fn on_observe(x: Conn, frame: Json): Out {
         target_function_id: target_id, resolved_target_function_id: resolved(x, target_in, target_id), target_namespace: target_in,
         metadata: frame.get("metadata").or(null), context: x.session.context,
       }) ?> { Some(a) => a, None => { return refuse_observe(x, id, "FORBIDDEN", "observer registration denied by the registration hook") } }
-      source_id = text_of(answer, "function_id").or(source_id)
-      target_id = text_of(answer, "target_function_id").or(target_id)
+      source_id = answer.text_at("function_id").or(source_id)
+      target_id = answer.text_at("target_function_id").or(target_id)
       answer.get("args") ?> { Some(a) => { v = put_in(v, "source", "args", some_json(Some(a)).or({})) }, None => {} }
       answer.get("filters") ?> { Some(f) => { v = put(v, "source", put_or_drop(v.get("source").or({}), "filters", Some(f))) }, None => {} }
       answer.get("metadata") ?> { Some(m) => { v = put_or_drop(v, "metadata", Some(m)) }, None => {} }
@@ -277,7 +277,7 @@ fn refuse_observe(x: Conn, id: String, code: String, message: String): Out {
   return { engine: [unobserve(id)], worker: [answer], ends: false }
 }
 fn on_unobserve(x: Conn, v: Json): Out {
-  text_of(v, "id") ?> {
+  v.text_at("id") ?> {
     Some(id) => {
       Created.delete(x.id, id)
       Observes.get(x.id, id) ?> { Some(all) => Observes.set(x.id, id, all.map(o => o ?> { Sent { envelope, undone: _ } => Sent { envelope, undone: true }, Denied { answer } => Denied { answer } })), None => {} }
@@ -307,23 +307,23 @@ fn on_stats(x: Conn, frame: Json): Out {
 
 fn from_engine(x: Conn, text: String): Out {
   const v = text.json() ?> { Some(v) => v, None => { log.debug("dropping an upstream frame that is not JSON"); return nothing() } }
-  const kind = text_of(v, "type").or("")
+  const kind = v.text_at("type").or("")
   if !FROM_ENGINE.contains(kind) { log.debug("dropping an upstream frame type rbac-proxy does not forward", { frame_type: kind }); return nothing() }
   return kind ?> {
     "workerregistered" => to_worker(keep_features(v))
-    "registrationrejected" => { Own.delete(x.id, text_of(v, "function_id").or("")); to_worker(bare_field(x.session, v, "function_id")) }
+    "registrationrejected" => { Own.delete(x.id, v.text_at("function_id").or("")); to_worker(bare_field(x.session, v, "function_id")) }
     "invokefunction" => on_given(x, v)
     "invocationresult" => on_result(x, v)
     "functionregistered" => on_registered(x, v)
     "observeradded" => {
-      const observer = text_at(v, "observer", "id")
-      if observer != None && text_of(v, "function_id") != None { Hosted.set(x.id, observer.or(""), "${namespace_of(v)}\n${text_of(v, "function_id").or("")}") }
+      const observer = v.text_at("observer.id")
+      if observer != None && v.text_at("function_id") != None { Hosted.set(x.id, observer.or(""), "${namespace_of(v)}\n${v.text_at("function_id").or("")}") }
       to_worker(bare_target(x, bare_field(x.session, v, "function_id")))
     }
-    "observerremoved" => { Hosted.delete(x.id, text_of(v, "id").or("")); to_worker(bare_field(x.session, v, "function_id")) }
+    "observerremoved" => { Hosted.delete(x.id, v.text_at("id").or("")); to_worker(bare_field(x.session, v, "function_id")) }
     "observeresult" => on_observed(x, v)
     "observerstatechanged" => {
-      if text_of(v, "state") == Some("disposed") { Created.delete(x.id, text_of(v, "id").or("")) }
+      if v.text_at("state") == Some("disposed") { Created.delete(x.id, v.text_at("id").or("")) }
       to_worker(v)
     }
     _ => to_worker(v)
@@ -333,23 +333,23 @@ fn bare_target(x: Conn, v: Json): Json = v.get("observer") ?> { Some(o) => put(v
 /// A call for one of its functions.
 fn on_given(x: Conn, frame: Json): Out {
   let v = frame
-  const id = text_of(v, "function_id")
-  const call = text_of(v, "invocation_id")
-  if id != None && call != None { Inbound.set(x.id, call.or(""), { function_id: id.or(""), caller: v.get("caller").filter(c => is_object(c)) }) }
-  const observer = text_at(v, "activation", "observer_id").or("")
+  const id = v.text_at("function_id")
+  const call = v.text_at("invocation_id")
+  if id != None && call != None { Inbound.set(x.id, call.or(""), { function_id: id.or(""), caller: v.get("caller").filter(c => c.is_object()) }) }
+  const observer = v.text_at("activation.observer_id").or("")
   if Created.get(x.id, observer) == Some(true) && has_envelope(v) { v = put(v, "data", bare_field(x.session, v.get("data").or(null), "function_id")) }
   return to_worker(bare_field(x.session, v, "function_id"))
 }
 fn on_registered(x: Conn, frame: Json): Out {
   let v = frame
   let local = false
-  text_of(v, "id") ?> {
+  v.text_at("id") ?> {
     Some(id) => {
       // What runs inside the worker never reaches the middleware.
       local = x.policy.middleware == None || is_own(x, namespace_of(v), id) && Own.get(x.id, id) == Some(true)
       const function = "${namespace_of(v)}\n${id}"
       forget_hosted(x, function)
-      for o in v.get("observers").or([]).items() { text_of(o, "id") ?> { Some(o) => Hosted.set(x.id, o, function), None => {} } }
+      for o in v.get("observers").or([]).items() { o.text_at("id") ?> { Some(o) => Hosted.set(x.id, o, function), None => {} } }
     }
     None => {}
   }
@@ -359,8 +359,8 @@ fn on_registered(x: Conn, frame: Json): Out {
 }
 /// The engine's answer to the oldest observe under its id, and the refusals that waited behind it.
 fn on_observed(x: Conn, v: Json): Out {
-  const id = text_of(v, "id") ?> { Some(id) => id, None => { return to_worker(v) } }
-  const state = text_of(v, "state").or("")
+  const id = v.text_at("id") ?> { Some(id) => id, None => { return to_worker(v) } }
+  const state = v.text_at("state").or("")
   let waiting = Observes.get(x.id, id).or([])
   const answered: Observe? = if waiting.is_empty() { None } else { Some(waiting.remove(0)) }
   let out = to_worker(v)
@@ -382,7 +382,7 @@ fn on_result(x: Conn, v: Json): Out {
   const asked = Listing.get(x.id, call)
   Listing.delete(x.id, call)
   // Two calls with one id have two answers, and only one of them is in `Listing`. What the answer itself says counts first.
-  const id = text_of(v, "function_id").filter(f => DISCOVERY.contains(f)) ?> { Some(f) => f, None => asked ?> { Some(f) => f, None => { return to_worker(v) } } }
+  const id = v.text_at("function_id").filter(f => DISCOVERY.contains(f)) ?> { Some(f) => f, None => asked ?> { Some(f) => f, None => { return to_worker(v) } } }
   const result = some_json(v.get("result")) ?> { Some(r) => r, None => { return to_worker(v) } }
   return to_worker(filtered(x, id, result) ?> {
     Shows { result } => without(put(v, "result", result), "error")

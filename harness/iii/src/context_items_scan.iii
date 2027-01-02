@@ -85,7 +85,7 @@ fn fetched_page(asked: PageAsked, details: Json): LinkHit? {
 }
 /// In the input of the call, else in its title ("Fetch https://.."). A search names none.
 fn agent_page(arguments: Json): String? {
-  const input = arguments.get("input").filter(i => is_object(i)).or({})
+  const input = arguments.get("input").filter(i => i.is_object()).or({})
   const named = fields_of(input).entries().filter(f => f.key.lower() == "url").map(f => f.value.string()).compact().first()
   const url = named ?> { Some(u) => Some(u), None => urls_in(arguments.text_at("title").or("")).first() }
   return url.filter(u => host_of(u) != None)

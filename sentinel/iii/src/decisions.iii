@@ -80,7 +80,7 @@ fn undo(group_id: String, by: Actor): GroupStateResponse throws Refusal {
   for _ in 0..ATTEMPTS {
     const row = need_row(group_id)?
     const saved = undoable(row, group_id)? ?> { Some(s) => s, None => throw InvalidRequest { why: "nothing to undo: something else happened to this group since" } }
-    const to = status_named(word_of(saved, "status")).or(New)
+    const to = status_named(saved.text_at("status")).or(New)
     const columns = Statement { sql: RESTORED.map(c => "${c} = ?").join(", "), params: RESTORED.map(c => saved.get(c).or(null)) }
     if write_decision(row, group_row(row)?, { status: to, reason: Some(Undone), clear_ignore: false }, columns, by)? { return { group_id, status: to, reason: Some(Undone) } }
   }
@@ -91,7 +91,7 @@ fn undo(group_id: String, by: Actor): GroupStateResponse throws Refusal {
 fn undoable(row: Json, group_id: String): Json? throws Refusal {
   const u = query("SELECT u.transition_id, u.diagnosis_id, u.restores, (SELECT t.id FROM sentinel_transitions t WHERE t.group_id = u.group_id ORDER BY t.id DESC LIMIT 1) AS newest FROM sentinel_undo u WHERE u.group_id = ?", [group_id]).first() ?> { Some(u) => u, None => { return None } }
   const untouched = text_in(u, "transition_id") == text_in(u, "newest") && text_in(u, "diagnosis_id") == text_in(row, "diagnosis_id") && !flag_in(row, "archived")
-  return if untouched { text_in(u, "restores").then(t => t.json()).filter(j => is_object(j)) } else { None }
+  return if untouched { text_in(u, "restores").then(t => t.json()).filter(j => j.is_object()) } else { None }
 }
 
 /// An address that a reader can open: a scheme, a host, and nothing that could hide where it goes.
@@ -111,5 +111,5 @@ test "an address can't hide where it goes" {
 }
 test "what a decision replaces is kept as it was" {
   const kept = restores_text({ status: "new", resolved_version: "12", resolved_at_ms: "1700000000000" }).json().or(null)
-  expect word_of(kept, "resolved_version") == Some("12") && kept.get("resolved_at_ms") == Some(1700000000000) && kept.get("ignore_rule") == Some(null)
+  expect kept.text_at("resolved_version") == Some("12") && kept.get("resolved_at_ms") == Some(1700000000000) && kept.get("ignore_rule") == Some(null)
 }

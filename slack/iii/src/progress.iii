@@ -12,13 +12,13 @@ resource Steps = memory<Step>() aside
 
 enum Doing { Calls { words: String }, Speaks }
 fn doing(block: Json): Doing? {
-  const kind = text_in(block, "type").or("")
-  if kind == "text" && text_in(block, "text").or("").trim() != "" { return Some(Speaks) }
-  if kind != "function_call" || text_in(block, "function_id") != Some("agent_call") { return None }
+  const kind = block.text_at("type").or("")
+  if kind == "text" && block.text_at("text").or("").trim() != "" { return Some(Speaks) }
+  if kind != "function_call" || block.text_at("function_id") != Some("agent_call") { return None }
   const a = block.get("arguments").or(null)
   // Arguments that are still being written have no last word yet.
   if a.get("_partial") != None { return None }
-  const words = text_in(a, "description").or("").trim()
+  const words = a.text_at("description").or("").trim()
   return if words == "" { None } else { Some(Calls { words: words.chars().take(MOST_WORDS).join("") }) }
 }
 /// Whether what was written then is of the turn that runs.

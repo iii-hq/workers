@@ -207,18 +207,18 @@ const ARGUMENTS_PREVIEW = 200
 const SALVAGE_MARKS = ["_partial", "_raw", "_streaming", "_invalid"]
 fn without_marks(arguments: Json): Json {
   let out = arguments
-  if is_object(arguments) { for m in SALVAGE_MARKS { out = out.without(m) } }
+  if arguments.is_object() { for m in SALVAGE_MARKS { out = out.without(m) } }
   return out
 }
 fn arguments_preview(arguments: Json): String = truncate_chars(without_marks(arguments).text(), ARGUMENTS_PREVIEW)
 fn salvage_preview(arguments: Json): String = arguments.text_at("_raw").map(r => truncate_chars(r, ARGUMENTS_PREVIEW)).or(arguments_preview(arguments))
-fn arguments_degraded(arguments: Json): Bool = !is_object(arguments) || arguments.get("_partial") != None || arguments.get("_raw") != None
+fn arguments_degraded(arguments: Json): Bool = !arguments.is_object() || arguments.get("_partial") != None || arguments.get("_raw") != None
 fn no_target_result(arguments: Json): ResultData {
   const message = "agent_call was called without a usable target (arguments were ${arguments_preview(arguments)}); expected {\"function\": \"<function id>\", \"payload\": {...}}. Re-issue the call with the target function id."
   return failed_result(message, { error: "agent_call_no_target", message })
 }
 fn truncated_result(id: String, arguments: Json, stop_reason: StopReason): ResultData {
-  const invalid = arguments.get("_invalid").filter(i => is_object(i))
+  const invalid = arguments.get("_invalid").filter(i => i.is_object())
   const about = invalid ?> {
     Some(i) => {
       const error = i.text_at("error").or("syntax error")

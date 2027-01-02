@@ -62,7 +62,7 @@ fn read_lines() throws NoPipe {
       write_frame_line({ jsonrpc: "2.0", error: { code: -32700, message: "parse error: the line is no JSON" } })
       continue
     } }
-    if text_at(body, "method") == Some("session/prompt") { reply_to(body) with { wait: false } } else { reply_to(body) }
+    if body.text_at("method") == Some("session/prompt") { reply_to(body) with { wait: false } } else { reply_to(body) }
   }
   for s in Owned.keys() { release_session(s) }
   end_program()

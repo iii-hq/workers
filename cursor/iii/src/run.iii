@@ -53,7 +53,7 @@ fn prompt_in(prompt: String?, messages: Message[]?): String throws CursorTrouble
     Some(p) => p
     None => messages.or([]).filter(m => m.role == "user").last() ?> {
       None => throw Refused { why: "cursor::run requires prompt or a user message" }
-      Some(m) => m.content ?> { Text(s) => s, List(all) => all.map(b => words(b, "text").or("")).filter(t => t != "").join("\n"), _ => throw Refused { why: "the content of a message is a text or a list of blocks" } }
+      Some(m) => m.content ?> { Text(s) => s, List(all) => all.map(b => b.text_at("text").or("")).filter(t => t != "").join("\n"), _ => throw Refused { why: "the content of a message is a text or a list of blocks" } }
     }
   }
   if text.trim() == "" { throw Refused { why: "cursor::run requires a non-empty prompt or user message" } }
@@ -365,22 +365,22 @@ fn take_acp(r: SessionRecord, mut g: Gathered, mut text: String, mut seen: Map<S
   const key = stable_id(r.agent_id, said(r.active_run_id).or("pending"), "acp:", params, mut seen)
   tell_raw(r.session_id, { method: "session/update", params }, Some("${key}-raw"))
   const u = as_update(update) ?> { Some(u) => u, None => { return } }
-  if u.kind == "text-delta" { text = text + words(u.update, "delta").or("") }
+  if u.kind == "text-delta" { text = text + u.update.text_at("delta").or("") }
   take(mut g, { interactionUpdate: { type: u.kind, update: u.update } }, true, Some(key))
 }
 /// What the CLI tells, in the words of the SDK.
 fn as_update(u: Json): { kind: String, update: Json }? {
-  const text = object_in(u, "content").then(c => words(c, "text")).or("")
-  const id = words(u, "toolCallId").or("")
-  return words(u, "sessionUpdate").or("") ?> {
+  const text = object_in(u, "content").then(c => c.text_at("text")).or("")
+  const id = u.text_at("toolCallId").or("")
+  return u.text_at("sessionUpdate").or("") ?> {
     "agent_message_chunk" if text != "" => Some({ kind: "text-delta", update: { delta: text } })
     "agent_thought_chunk" if text != "" => Some({ kind: "thinking-delta", update: { delta: text } })
-    "tool_call" if id != "" => Some({ kind: "tool-call-started", update: { callId: id, toolCall: { type: words(u, "kind").or(words(u, "title").or("tool")), args: u.get("rawInput").filter(x => x != null).or({}) } } })
+    "tool_call" if id != "" => Some({ kind: "tool-call-started", update: { callId: id, toolCall: { type: u.text_at("kind").or(u.text_at("title").or("tool")), args: u.get("rawInput").filter(x => x != null).or({}) } } })
     "tool_call_update" if id != "" => {
-      const status = words(u, "status").or("")
+      const status = u.text_at("status").or("")
       if !["completed", "failed", "cancelled"].contains(status) { return None }
       const content = [u.get("content"), u.get("rawOutput")].compact().find(x => x != null).or(null)
-      Some({ kind: "tool-call-completed", update: { callId: id, toolCall: { type: words(u, "kind").or("tool"), args: {}, result: { status: if status == "completed" { "success" } else { "error" }, content } } } })
+      Some({ kind: "tool-call-completed", update: { callId: id, toolCall: { type: u.text_at("kind").or("tool"), args: {}, result: { status: if status == "completed" { "success" } else { "error" }, content } } } })
     }
     _ => None
   }

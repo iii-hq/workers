@@ -98,7 +98,7 @@ fn aid_changed(first: String, current: String, latest: String?): String? {
   return if latest.map(l => l != text).or(first != current) { Some(text) } else { None }
 }
 fn with_parallel_request(o: TurnOptions): TurnOptions {
-  const marks = o.metadata.filter(m => is_object(m)).or({})
+  const marks = o.metadata.filter(m => m.is_object()).or({})
   return { ..o, metadata: Some(marks.and(PARALLEL_REQUEST_KEY, true)) }
 }
 /// Once, at the first step, and when the session may start a sub-agent.

@@ -43,8 +43,8 @@ fn update_of(session: String, update: Json): Inbound = Notification { method: "s
 /// One message of the agent, as v1 says it.
 fn as_first(mut s: Second, m: Inbound, at: Int): Inbound[] = m ?> {
   Notification { method, params } => {
-    const session = words(params, "sessionId")
-    const update = params.get("update").filter(u => is_object(u))
+    const session = params.text_at("sessionId")
+    const update = params.get("update").filter(u => u.is_object())
     if method == "session/update" && session != None && update != None { update_first(mut s, session.or(""), update.or(null), at) } else { [m] }
   }
   Request { id, method, params } => if method == "session/request_permission" { [Request { id, method, params: permission_first(params) }] } else { [m] }
@@ -52,7 +52,7 @@ fn as_first(mut s: Second, m: Inbound, at: Int): Inbound[] = m ?> {
 }
 /// Keeps what a request that leaves here starts.
 fn note_sent(mut s: Second, method: String, params: Json) {
-  if method == "session/resume" && present(params, "replayFrom") != None { s.replay = words(params, "sessionId") }
+  if method == "session/resume" && present(params, "replayFrom") != None { s.replay = params.text_at("sessionId") }
 }
 type Answered = { before: Inbound[], result: Json? }
 /// The agent answered a request of ours, and what goes before the answer.
@@ -66,7 +66,7 @@ fn note_answer(mut s: Second, method: String, session: String?, result: Json?): 
   }
   if method == "session/new" || method == "session/resume" {
     const commands = r.get("availableCommands").filter(c => is_list(c))
-    const own = words(r, "sessionId") ?> { Some(i) => Some(i), None => session }
+    const own = r.text_at("sessionId") ?> { Some(i) => Some(i), None => session }
     if commands != None && own != None { before.push(update_of(own.or(""), { sessionUpdate: "available_commands_update", availableCommands: commands.or(null) })) }
   }
   return { before, result: Some(r) }
@@ -77,7 +77,7 @@ fn options_first(options: Json): Json throws Never = options ?> {
   _ => options
 }
 fn option_first(o: Json): Json throws Never {
-  if !is_object(o) { return o }
+  if !o.is_object() { return o }
   const named = o.get("configId") ?> { Some(i) => without(o, ["configId"]).and("id", i), None => o }
   const grouped = named.get("groupId") ?> { Some(g) => without(named, ["groupId"]).and("group", g), None => named }
   return grouped.get("options") ?> { Some(inner) => grouped.and("options", options_first(inner)), None => grouped }
@@ -86,7 +86,7 @@ fn option_first(o: Json): Json throws Never {
 const V2_TITLE = "_v2Title"
 const V2_DESCRIPTION = "_v2Description"
 fn permission_first(params: Json): Json {
-  if !is_object(params) { return params }
+  if !params.is_object() { return params }
   let p = without(params, ["title", "description", "subject", V2_TITLE, V2_DESCRIPTION])
   p = p.and_some(V2_TITLE, params.get("title")).and_some(V2_DESCRIPTION, params.get("description"))
   const subject = params.get("subject").or(null)
@@ -94,7 +94,7 @@ fn permission_first(params: Json): Json {
 }
 
 fn update_first(mut s: Second, session: String, u: Json, at: Int): Inbound[] {
-  const kind = words(u, "sessionUpdate").or("")
+  const kind = u.text_at("sessionUpdate").or("")
   return kind ?> {
     "agent_message" | "agent_thought" | "user_message" => list_at(u, "content").map(b => update_of(session, { sessionUpdate: "${kind}_chunk", messageId: u.get("messageId").or(null), content: b }))
     "tool_call_update" => call_first(mut s, session, u)
@@ -115,7 +115,7 @@ fn plan_first(u: Json): Json {
   const plan = u.get("plan").or(null)
   if is(plan, "type", "items") { return { sessionUpdate: "plan", entries: plan.get("entries").or(null) } }
   if !is(plan, "type", "markdown") { return u }
-  const lines = words(plan, "content").or("").lines().map(l => l.trim()).filter(l => l != "")
+  const lines = plan.text_at("content").or("").lines().map(l => l.trim()).filter(l => l != "")
   const entries: Json[] = lines.take(MOST_PLAN_ENTRIES).map(l => plan_entry(l))
   return { sessionUpdate: "plan", entries, total: lines.len() }
 }
@@ -123,10 +123,10 @@ fn plan_entry(line: String): Json {
   const e: Json = { content: line, status: "pending" }
   return e
 }
-fn terminal_ids(content: Json[]): String[] = content.filter(c => is(c, "type", "terminal")).map(c => words(c, "terminalId")).compact()
+fn terminal_ids(content: Json[]): String[] = content.filter(c => is(c, "type", "terminal")).map(c => c.text_at("terminalId")).compact()
 /// A call of v2 as `tool_call` the first time, with its terminals and diffs as text and paths.
 fn call_first(mut s: Second, session: String, given: Json): Inbound[] {
-  const id = words(given, "toolCallId") ?> { Some(i) => i, None => { return [update_of(session, given)] } }
+  const id = given.text_at("toolCallId") ?> { Some(i) => i, None => { return [update_of(session, given)] } }
   // v2 clears with null, where v1 takes a key that is not there as unchanged.
   let u = no_nulls(given)
   if given.get("content") == Some(null) { u = u.and("content", []) }
@@ -174,14 +174,14 @@ fn last_output(all: Bytes): Bytes {
   return all.slice(from, all.len())
 }
 fn terminal_first(mut s: Second, session: String, u: Json, at: Int): Inbound[] {
-  const id = words(u, "terminalId") ?> { Some(i) => i, None => { return [] } }
+  const id = u.text_at("terminalId") ?> { Some(i) => i, None => { return [] } }
   const key = key_of(session, id)
   let t = s.terminals.get(key) ?> { Some(t) => t, None => new_terminal(mut s) }
   // An empty one is no output: a replay starts each terminal so.
-  const data = words(u.get("output").or(null), "data").then(d => d.from_base64()).filter(d => d.len() > 0)
+  const data = u.get("output").or(null).text_at("data").then(d => d.from_base64()).filter(d => d.len() > 0)
   data ?> { Some(d) => { t.output = last_output(d) }, None => {} }
-  const exit = u.get("exitStatus").filter(e => is_object(e))
-  exit ?> { Some(e) => { t.exited = true; t.code = e.get("exitCode").then(c => c.int()); t.signal = words(e, "signal") }, None => {} }
+  const exit = u.get("exitStatus").filter(e => e.is_object())
+  exit ?> { Some(e) => { t.exited = true; t.code = e.get("exitCode").then(c => c.int()); t.signal = e.text_at("signal") }, None => {} }
   const says = data != None || exit != None
   if says { t.emitted_at = at; t.unsent = false }
   keep_terminal(mut s, key, t)
@@ -191,8 +191,8 @@ fn terminal_first(mut s: Second, session: String, u: Json, at: Int): Inbound[] {
   return out
 }
 fn output_first(mut s: Second, session: String, u: Json, at: Int): Inbound[] {
-  const id = words(u, "terminalId") ?> { Some(i) => i, None => { return [] } }
-  const data = words(u, "data").then(d => d.from_base64()) ?> { Some(d) => d, None => { return [] } }
+  const id = u.text_at("terminalId") ?> { Some(i) => i, None => { return [] } }
+  const data = u.text_at("data").then(d => d.from_base64()) ?> { Some(d) => d, None => { return [] } }
   const key = key_of(session, id)
   let t = s.terminals.get(key) ?> { Some(t) => t, None => new_terminal(mut s) }
   t.output = last_output(t.output.concat(data))
@@ -248,7 +248,7 @@ fn terminal_item(id: String): Json {
 fn content_first(s: Second, session: String, content: Json[]): Json[] = content.flat_map(c => item_first(s, session, c))
 fn item_first(s: Second, session: String, c: Json): Json[] {
   if is(c, "type", "terminal") {
-    const text = s.terminals.get(key_of(session, words(c, "terminalId").or(""))).map(t => terminal_text(t)).or("")
+    const text = s.terminals.get(key_of(session, c.text_at("terminalId").or(""))).map(t => terminal_text(t)).or("")
     return if text == "" { [] } else { [{ type: "content", content: { type: "text", text } }] }
   }
   const changes = list_at(c, "changes")
@@ -310,7 +310,7 @@ fn prompt_answered(mut t: Tracker, own: Bool, ok: Bool): TurnOver? {
 fn prompt_cancelled(mut t: Tracker): TurnOver? { t.cancelled = true; return is_over(mut t) }
 fn state_told(mut t: Tracker, session: String, state: Json): TurnOver? {
   if session != t.session || !t.sent { return None }
-  words(state, "state").or("") ?> {
+  state.text_at("state").or("") ?> {
     "running" | "requires_action" => { t.busy = true; t.candidate = None }
     // An idle without a reason says how things are, and is no end.
     "idle" => { if present(state, "stopReason") != None { t.candidate = Some({ state, after_ok: true }) } }

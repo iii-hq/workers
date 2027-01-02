@@ -14,7 +14,7 @@ fn prune(c: Config, at: Int): Pruned throws Refusal {
   let evidence_pruned = execute("UPDATE sentinel_occurrences SET evidence = NULL, evidence_bytes = 0 WHERE evidence IS NOT NULL AND group_id IN (SELECT id FROM sentinel_groups WHERE archived = 1) AND group_id NOT IN (SELECT group_id FROM sentinel_investigation_members WHERE active = 1)", [])
   // The first one and one for each version come on top of the last ones, so this is the least and not the exact budget.
   const over = query("SELECT group_id, COUNT(*) AS kept FROM sentinel_occurrences WHERE evidence IS NOT NULL AND group_id IS NOT NULL GROUP BY group_id HAVING COUNT(*) > ?", [c.retention.evidence_per_group + 1])
-  for id in over.map(r => word_of(r, "group_id")).compact() { evidence_pruned = evidence_pruned + prune_group(c, id)? }
+  for id in over.map(r => r.text_at("group_id")).compact() { evidence_pruned = evidence_pruned + prune_group(c, id)? }
   // One that goes back and forth between resolved and regressed writes a row each time.
   execute("DELETE FROM sentinel_transitions WHERE id NOT IN ( SELECT id FROM sentinel_transitions t2 WHERE t2.group_id = sentinel_transitions.group_id ORDER BY t2.at_ms DESC LIMIT ? ) AND from_status IS NOT NULL", [MOVES_KEPT])
   return { buckets_removed, groups_archived, evidence_pruned }
@@ -37,7 +37,7 @@ fn prune_group(c: Config, id: String): Int throws Refusal {
 /// The occurrences that investigations of this group read. One of several groups names none of its own: it is in what the agent got.
 fn evidence_in_use(id: String): String[] throws Refusal =
   query("SELECT i.occurrence_id, m.evidence FROM sentinel_investigations i LEFT JOIN sentinel_investigation_members m ON m.investigation_id = i.id AND m.group_id = ? WHERE i.group_id = ? OR m.group_id IS NOT NULL ORDER BY CASE WHEN i.status = 'running' THEN 0 ELSE 1 END, i.created_ms DESC, i.id DESC LIMIT 2", [id, id])
-    .map(r => first_of(text_in(r, "occurrence_id"), text_in(r, "evidence").then(e => e.json()).then(e => word_of(e, "occurrence_id")))).compact()
+  .map(r => first_of(text_in(r, "occurrence_id"), text_in(r, "evidence").then(e => e.json()).then(e => e.text_at("occurrence_id")))).compact()
 
 // The same while errors come in: a worker that fails a hundred times a second writes gigabytes until the next daily pass.
 

@@ -69,7 +69,7 @@ fn chosen_screens(id: String, names: String[]): Chosen throws Refusal {
 }
 /// How the iii app fetches one.
 fn refer(id: String, b: Board, as: ExportAs): Exported {
-  const largest = pictures(id, shown(b)).last().map(p => FileRef { fn: p.fn, payload: p.payload, key: p.key })
+  const largest = pictures(id, shown(b)).last().map(p => FileRef { fn :p.fn ,payload: p.payload, key: p.key })
   if is_picture(b) {
     const ext = [named_as(b.file.or("")).ext.lower()].filter(e => e != "").first().or("png")
     return Exported { name: "${b.id}.${ext}", board: b.id, file: largest, mime: if ext == "jpg" { "image/jpeg" } else { "image/${ext}" } }
@@ -116,7 +116,7 @@ fn in_one_archive(id: String, chosen: Chosen, written: Bool): Made throws Refusa
   const kept = if written { None } else { Some(keep_export(c, bytes)?) }
   keep(mut c)?
   const name = "${slug(chosen.title, "canvas", 48)}.zip"
-  const file = kept.map(k => FileRef { fn: FILE_FUNCTION, payload: FileOf { canvas_id: id, export: k }, key: k.before(".zip") })
+  const file = kept.map(k => FileRef { fn :FILE_FUNCTION, payload: FileOf { canvas_id: id, export: k }, key: k.before(".zip") })
   return Made { files: [Exported { name, file, mime: "application/zip" }], items: if written { [Item { name, bytes }] } else { [] } }
 }
 /// Keeps an archive for the iii app to fetch. Its name is its content.

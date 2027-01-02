@@ -57,7 +57,7 @@ fn assemble_input(a: AssembleAsk): Json {
   const options = also({ lease_key: a.lease_key, request_overhead_tokens: a.request_overhead_tokens }, "previous_summary", a.previous_summary)
     .also("thinking_level", a.thinking_level).also("response_format", a.response_format).also("allow_prune", a.allow_prune).also("provenance", flag(a.provenance))
     .also("compaction_budget", a.compaction_budget).also("compaction_instructions", a.compaction_instructions)
-    .also("provider_options", a.provider_options.filter(o => is_object(o))).also("notice_indices", some_indices(a.notice_indices))
+    .also("provider_options", a.provider_options.filter(o => o.is_object())).also("notice_indices", some_indices(a.notice_indices))
   return also({ messages: a.messages, model: model_ref(a.model, a.provider), options, tools: a.tools }, "system_prompt", a.system_prompt).also("parts", a.parts)
 }
 
@@ -73,7 +73,7 @@ enum SummaryAnswer by "status" {
 }
 fn summarised(a: SummaryAsk): SummaryAnswer throws ContextError {
   const options = also({ lease_key: a.lease_key }, "previous_summary", a.previous_summary).also("instructions", a.instructions)
-    .also("provider_options", a.provider_options.filter(o => is_object(o))).also("preserve_recent_tokens", a.preserve_recent_tokens).also("tail_turns", a.tail_turns)
+    .also("provider_options", a.provider_options.filter(o => o.is_object())).also("preserve_recent_tokens", a.preserve_recent_tokens).also("tail_turns", a.tail_turns)
     .also("notice_indices", some_indices(a.notice_indices))
   const v = ask_context("context::compact", { messages: a.messages, model: model_ref(a.model, a.provider), options })
   return v.read<SummaryAnswer>() ?> { Some(x) => x, None => throw NoContext { why: "context::compact parse: ${v.misread<SummaryAnswer>().or("")}" } }

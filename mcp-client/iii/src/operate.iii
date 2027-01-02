@@ -103,8 +103,8 @@ enum MeshError {
 fn actor(frame: Json): String? {
   if present(frame, "activation") != None { return None }
   const c = present(frame, "caller")?
-  text_at(c, "worker_id").filter(id => id != "")?
-  return text_at(c, "worker_name")
+  c.text_at("worker_id").filter(id => id != "")?
+  return c.text_at("worker_name")
 }
 type Of = { server: String, .. }
 type Approve = { server: String, fingerprint: String?, .. }
@@ -156,7 +156,7 @@ fn own_function(id: String, frame: Json): Json throws MeshError | Unable {
     _ => throw NoFunction { id }
   }
 }
-fn is_our_route(frame: Json): Bool = present(frame, "activation").then(a => text_at(a, "observer_id")).filter(o => Route.get("") == Some(o)) != None
+fn is_our_route(frame: Json): Bool = present(frame, "activation").then(a => a.text_at("observer_id")).filter(o => Route.get("") == Some(o)) != None
 enum Replied { Right { value: Json }, Wrong { code: String } }
 fn replied(r: Replied): Json = r ?> { Right { value } => value, Wrong { code } => { error: { code } } }
 

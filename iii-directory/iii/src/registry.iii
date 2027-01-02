@@ -156,10 +156,10 @@ fn worker_card(name: String, detail_body: Json, skills_body: Json): WorkerCard {
   const none: Json = []
   const reference: Json = { functions: detail.get("functions").or(none) }
   const api: ApiReference? = reference.read()
-  const paths = skills_body.get("skills").map(s => s.items()).or([]).map(s => words(s, "path")).compact()
+  const paths = skills_body.get("skills").map(s => s.items()).or([]).map(s => s.text_at("path")).compact()
   return {
     worker: worker_in(detail).or({ name, description: None, type: None, version: None, repo: None, config: {}, supported_targets: [], image: None, total_downloads: 0, dependencies: [], author: None }),
-    readme: words(detail, "readme"),
+    readme: detail.text_at("readme"),
     api_reference: api.or({ functions: [] }),
     skills_tree: { skills: paths.map(path => SkillPath { path }) },
   }

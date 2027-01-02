@@ -144,5 +144,5 @@ export fn notify(
   if blocks == None && text == None { throw Failed { why: "notify: text or blocks required" } }
   const what: Json = if blocks != None { { blocks, text } } else { { markdown_text: text } }
   const said = as_bot("chat.postMessage", what.over({ channel: t.channel, thread_ts: t.thread_ts }))
-  return { delivered: true, channel: t.channel, ts: text_in(said, "ts") }
+  return { delivered: true, channel: t.channel, ts: said.text_at("ts") }
 }

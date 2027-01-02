@@ -24,7 +24,7 @@ export fn send_text as "cloud::messages::send_text"(
 
 fn template_body(to: To, name: String, language: String, components: Json[]): Json throws WaError {
   const all: Json = components
-  if components.any(c => !is_object(c)) { throw plain("template components must be objects") }
+  if components.any(c => !c.is_object()) { throw plain("template components must be objects") }
   if "${all}".len() > 65536 { throw plain("template components exceed 65536 bytes") }
   return addressed(to, { type: "template", template: { name, language: { code: language }, components } })
 }
@@ -244,7 +244,7 @@ export fn send_flow as "cloud::messages::send_flow"(
   field_text("flow_token", said(flow_token), 4096, false)
   if flow_action == Navigate {
     field_text("screen", said(screen), 256, true)
-    if data.map(d => !is_object(d) || "${d}".len() > 16384).or(false) { throw bad("data must be a JSON object of at most 16384 bytes (worker limit)") }
+    if data.map(d => !d.is_object() || "${d}".len() > 16384).or(false) { throw bad("data must be a JSON object of at most 16384 bytes (worker limit)") }
   } else if said(screen) != "" || data != None { throw bad("screen and data are supported only for navigate flows; data_exchange uses the configured Flow endpoint") }
   const first: Json = if flow_action == Navigate { { flow_action_payload: { screen: told(screen), data } } } else { {} }
   const parameters: Json = { flow_message_version: "3", flow_cta, mode, flow_action, flow_id: told(flow_id), flow_name: told(flow_name), flow_token: told(flow_token) }

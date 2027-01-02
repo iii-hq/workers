@@ -193,11 +193,6 @@ fn new_round(kind: Kind, status: Status, now: Int): Round = Round { n: 0, kind, 
 
 // What an older file leaves out.
 
-fn and(j: Json, field: String, v: Json): Json {
-  let all = fields_of(j)
-  all.set(field, v)
-  return all
-}
 fn each_of(j: Json, field: String, f: (Json) => Json): Json = j.get(field) ?> { Some(List(all)) => j.and(field, all.map(x => f(x))), _ => j }
 fn within_(j: Json, field: String, f: (Json) => Json): Json = j.get(field) ?> { Some(Object(o)) => j.and(field, f(o)), _ => j }
 fn nothing_in(): Json { const none: Map<String, Json> = map(); return none }

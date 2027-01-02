@@ -26,7 +26,7 @@ fn authenticate(p: Policy, a: Asked, peer: String): Session throws Refused {
 }
 fn own_namespace(): String = env("III_NAMESPACE").filter(n => n != "").or(DEFAULT)
 fn session_in(answer: Json, own: String): Session throws Refused {
-  if !is_object(answer) { throw Refused { why: "the auth function's result is no object" } }
+  if !answer.is_object() { throw Refused { why: "the auth function's result is no object" } }
   // Each of these says what it grants or forbids. A null says neither.
   for k in ["namespaces", "allowed_functions", "forbidden_functions", "allow_function_registration", "worker_names"] { if answer.get(k) == Some(null) { throw Refused { why: "the auth function's result has a null for ${k}" } } }
   const r = answer.read<AuthAnswer>() ?> { Some(r) => r, None => throw Refused { why: "the auth function's result does not fit: ${answer.misread<AuthAnswer>().or("a field has a wrong value")}" } }

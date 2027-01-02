@@ -3,8 +3,8 @@
 
 type LogRecord = { timestamp_unix_nano: Int, severity_text: String, body: String, service_name: String, trace_id: String?, span_id: String?, attributes: Attribute[], scope: String? }
 fn log_record(j: Json): LogRecord = {
-  timestamp_unix_nano: whole(j, "timestamp_unix_nano"), severity_text: word_of(j, "severity_text").or(""), body: word_of(j, "body").or(""), service_name: word_of(j, "service_name").or(""),
-  trace_id: filled(word_of(j, "trace_id")), span_id: filled(word_of(j, "span_id")), attributes: fields_as_attributes(j.get("attributes")), scope: filled(word_of(j, "instrumentation_scope_name")),
+  timestamp_unix_nano: whole(j, "timestamp_unix_nano"), severity_text: j.text_at("severity_text").or(""), body: j.text_at("body").or(""), service_name: j.text_at("service_name").or(""),
+  trace_id: filled(j.text_at("trace_id")), span_id: filled(j.text_at("span_id")), attributes: fields_as_attributes(j.get("attributes")), scope: filled(j.text_at("instrumentation_scope_name")),
 }
 /// Where the log was written, in place of a function. `function_id` comes before the scope: the engine's own logs name there the function
 /// that they are about, and all share one scope.

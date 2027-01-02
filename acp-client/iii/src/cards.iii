@@ -26,7 +26,7 @@ type Answer = { question_id: String, answers: AnswerItem[], dismissed: Bool }
 
 fn options_in(params: Json): Json[] = list_at(params, "options")
 fn title_in(params: Json): String? = filled(params.get("toolCall").or(null), "title")
-fn option_of(params: Json, kind: String): String? = options_in(params).find(o => is(o, "kind", kind)).then(o => words(o, "optionId"))
+fn option_of(params: Json, kind: String): String? = options_in(params).find(o => is(o, "kind", kind)).then(o => o.text_at("optionId"))
 fn allow_option(params: Json): String? = option_of(params, "allow_once") ?> { Some(o) => Some(o), None => option_of(params, "allow_always") }
 fn selected(id: String): Json {
   const j: Json = { outcome: { outcome: "selected", optionId: id } }
@@ -44,14 +44,14 @@ fn card_of(params: Json, name: String): Card? {
     all = kept.take(MAX_OPTIONS)
   }
   if all.len() < MIN_OPTIONS { return None }
-  const names = all.map(o => filled(o, "name").or(words(o, "optionId").or("")))
-  const labels = unique_labels(names).indexed().map(l => Label { label: l.value, id: words(all[l.index], "optionId").or("") })
+  const names = all.map(o => filled(o, "name").or(o.text_at("optionId").or("")))
+  const labels = unique_labels(names).indexed().map(l => Label { label: l.value, id: all[l.index].text_at("optionId").or("") })
   const options: Json[] = labels.indexed().map(l => labelled(l.value.label, names[l.index], ""))
   // Only v2 has a title of the request itself, under a key that only this worker sets.
   const question = [filled(params, V2_TITLE) ?> { Some(t) => t, None => "" }, title_in(params).or("")].filter(t => t != "").join(" ")
   const own = filled(params, V2_TITLE) != None
   let about: Json = { class: "security" }
-  words(params, V2_DESCRIPTION).map(d => single_line(d, MAX_WHY)).filter(d => d != "") ?> { Some(d) => { about = about.and("why", d) }, None => {} }
+  params.text_at(V2_DESCRIPTION).map(d => single_line(d, MAX_WHY)).filter(d => d != "") ?> { Some(d) => { about = about.and("why", d) }, None => {} }
   // The agent knows only its options: a text beside them would reject.
   const q: Json = { header: "Permission", question: if question == "" { "${name} asks for permission" } else if own { single_line(question, 300) } else { question }, options, free_text: false }
   return Some({ request: { questions: [q], about }, labels, here: None })

@@ -52,7 +52,7 @@ fn limits_of(a: Ask): Limits {
   const within = min(a.until - uptime(), 2000)
   if within <= 0 { return none }
   const v = to_hub(a.route, "judge::models::list", with_field("timeout_ms", within), within) ?> { Ok(v) => v, Err(_) => { return none } }
-  if words(v, "status") != Some("ok") { return none }
+  if v.text_at("status") != Some("ok") { return none }
   const limits = Limits { window: smallest(v, "context_window"), options: smallest(v, "max_options"), at: uptime() }
   JudgeLimits.set(key, limits)
   return limits
@@ -189,9 +189,9 @@ fn which_one(corpus: Corpus, brief: Bool): String {
 
 const INVALID = "Judge response is invalid"
 fn judgement(reply: Json, blocks: Block[], lanes: Int, a: Ask): Hit[][] throws JudgeError {
-  if words(reply, "status") == Some("error") { throw provider_failure(words(reply, "code").or("unknown")) }
+  if reply.text_at("status") == Some("error") { throw provider_failure(reply.text_at("code").or("unknown")) }
   const results = reply.get("results") ?> { Some(Object(r)) if r.len() == blocks.len() => r, _ => throw no_judgement(INVALID) }
-  if words(reply, "status") != Some("ok") || trimmed(words(reply, "model")) == None { throw no_judgement(INVALID) }
+  if reply.text_at("status") != Some("ok") || trimmed(reply.text_at("model")) == None { throw no_judgement(INVALID) }
   let out: Hit[][] = no_hits(lanes)
   for i in 0..blocks.len() {
     const answers = results.get("e${i}").then(r => r.get("answers")) ?> { Some(Object(x)) => x, _ => throw no_judgement(INVALID) }
@@ -210,11 +210,11 @@ fn probability(v: Json?): Float throws JudgeError = v.then(x => x.float()).filte
 fn told_apart(answers: Map<String, Json>, b: Block, least: Float): Hit[] throws JudgeError {
   if answers.len() != b.ids.len() { throw no_judgement(INVALID) }
   let out: Hit[] = []
-  for i in 0..b.ids.len() { out.push({ id: b.ids[i], score: probability(answers.get("c0_f${i}").filter(x => words(x, "type") == Some("noul")).then(x => x.get("noul"))) }) }
+  for i in 0..b.ids.len() { out.push({ id: b.ids[i], score: probability(answers.get("c0_f${i}").filter(x => x.text_at("type") == Some("noul")).then(x => x.get("noul"))) }) }
   return above(out, least)
 }
 fn weighed(answers: Map<String, Json>, b: Block): Hit[] throws JudgeError {
-  const one = answers.get("c0").filter(x => answers.len() == 1 && words(x, "type") == Some("choice")).then(x => x.get("probabilities"))
+  const one = answers.get("c0").filter(x => answers.len() == 1 && x.text_at("type") == Some("choice")).then(x => x.get("probabilities"))
   const all = one ?> { Some(Object(p)) if p.len() == b.ids.len() => p, _ => throw no_judgement(INVALID) }
   let out: Hit[] = []
   for i in 0..b.ids.len() { out.push({ id: b.ids[i], score: probability(all.get(b.keys[i])) }) }

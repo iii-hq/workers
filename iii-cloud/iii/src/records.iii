@@ -66,7 +66,6 @@ fn with_section(all: Map<String, Json>, section: String, value: Json): Map<Strin
   return next
 }
 
-fn text_at(j: Json, key: String): String? = j.get(key).then(v => v.string())
 /// The sections of a file that this worker reads and can't.
 fn unread(all: Map<String, Json>): String[] = ["connection", "pending_device", "reset"].filter(s => all.get(s).filter(r => r != null).map(r => !is_readable(s, r)).or(false))
 fn is_readable(section: String, r: Json): Bool = section ?> {

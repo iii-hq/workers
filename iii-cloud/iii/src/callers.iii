@@ -92,9 +92,9 @@ fn who_made(id: String): String? {
   const unknown = Some("an observer nobody can read now")
   const info: Json = call("engine::observers::get", { id }) with { timeout: 10000 } ?> { Ok(i) => i, Err(_) => { return unknown } }
   const worker = info.get("worker").or(null)
-  const name = text_at(worker, "worker_name").filter(n => n != "") ?> { Some(n) => n, None => { return unknown } }
+  const name = worker.text_at("worker_name").filter(n => n != "") ?> { Some(n) => n, None => { return unknown } }
   if is_relay(name) { return Some("an observer that ${name} made") }
-  const own = text_at(worker, "worker_id").filter(n => n != "") ?> { Some(n) => n, None => { return unknown } }
+  const own = worker.text_at("worker_id").filter(n => n != "") ?> { Some(n) => n, None => { return unknown } }
   const functions = hosts(name, own, 4, false) ?> { All { functions } => functions, Part { functions } => functions, _ => { return unknown } }
   return odd_one(name, functions).map(f => "an observer that ${shown(name)}, which hosts ${shown(f)} made")
 }

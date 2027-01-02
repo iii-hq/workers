@@ -39,7 +39,7 @@ fn is_member(person: Json, home: String): Bool {
   if person.get("is_restricted") != Some(false) || person.get("is_bot") != Some(false) { return false }
   if ["is_ultra_restricted", "is_stranger", "deleted"].any(n => person.get(n) == Some(true)) { return false }
   const teams = person.get("enterprise_user").then(e => e.get("teams")).or(null).items()
-  return text_in(person, "team_id") == Some(home) || teams.any(t => t.string() == Some(home))
+  return person.text_at("team_id") == Some(home) || teams.any(t => t.string() == Some(home))
 }
 fn is_shared(channel: Json): Bool = ["is_ext_shared", "is_pending_ext_shared"].any(n => channel.get(n) == Some(true))
 /// Tells the person, and only them: in a direct message as an answer, elsewhere as a message that nobody else sees. That one

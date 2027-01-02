@@ -112,7 +112,7 @@ fn agent_reasoning(a: ResolvedAgent, provider: String?, sent: Reasoned): Reasone
   const level = given(effort.lower()).read<ThinkingLevel>()
   const p = provider ?> { Some(p) => p, None => { return { ..sent, thinking_level: level } } }
   let options = sent.provider_options.or(map())
-  const own = options.get(p).filter(o => is_object(o)).or({})
+  const own = options.get(p).filter(o => o.is_object()).or({})
   options.set(p, own.and("reasoning_effort", effort))
   return { thinking_level: level, provider_options: Some(options) }
 }

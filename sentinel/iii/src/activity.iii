@@ -33,7 +33,7 @@ fn lane(group_id: String, hours: HourRow[], times: HourRow[], with_times: Bool):
   times_cut: when_true(with_times && times.len() < hours.map(h => h.count).sum()),
 }
 fn hour_rows(rows: Json[], at: String): HourRow[] =
-  rows.filter(r => word_of(r, "group_id").is_some() && int_in(r, at).is_some()).map(r => HourRow { group_id: word_of(r, "group_id").or(""), at_ms: int_in(r, at).or(0), count: count_in(Some(r), "count") })
+  rows.filter(r => r.text_at("group_id").is_some() && int_in(r, at).is_some()).map(r => HourRow { group_id: r.text_at("group_id").or(""), at_ms: int_in(r, at).or(0), count: count_in(Some(r), "count") })
 fn hours_between(ids: String[]?, from: Int, to: Int): HourRow[] throws Refusal {
   if ids.map(i => i.is_empty()).or(false) { return [] }
   const range: Json[] = [from, to]

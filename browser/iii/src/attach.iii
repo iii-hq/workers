@@ -101,7 +101,7 @@ type TabInfo = {
 fn tabs_there(browser: Target): { target: String, url: String }[] throws BrowserError {
   for attempt in 1..21 {
     const a = cdp(browser, "Target.getTargets") ?> { Ok(a) => a, Err(e) => throw failed("failed to list tabs: ${e.message}") }
-    const all = list_in(a, "targetInfos").filter(t => words(t, "type") == "page").map(t => { target: words(t, "targetId"), url: words(t, "url") })
+    const all = a.items_at("targetInfos").filter(t => words(t, "type") == "page").map(t => { target: words(t, "targetId"), url: words(t, "url") })
     if all.len() > 0 || attempt == 20 { return all }
     sleep(50)
   }

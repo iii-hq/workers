@@ -115,10 +115,10 @@ fn stored_of(team: String, env: String): Stored[]? = read_cloud(get("/teams/${te
   Err(_) => None
 }
 fn listed_stored(v: Json): Stored[] {
-  const name = text_at(v, "name") ?> { Some(n) => n, None => { return [] } }
-  const kind = text_at(v, "type").or("variable")
-  const status = text_at(v, "status")
-  return [Stored { name, kind, set: status == Some("set"), value: if kind == "variable" { text_at(v, "value") } else { None }, updated_at: text_at(v, "updated_at"), required_by: v.get("required_by").or([]).items().flat_map(c => listed(c.string())), empty_default: status == Some("empty_default") }]
+  const name = v.text_at("name") ?> { Some(n) => n, None => { return [] } }
+  const kind = v.text_at("type").or("variable")
+  const status = v.text_at("status")
+  return [Stored { name, kind, set: status == Some("set"), value: if kind == "variable" { v.text_at("value") } else { None }, updated_at: v.text_at("updated_at"), required_by: v.get("required_by").or([]).items().flat_map(c => listed(c.string())), empty_default: status == Some("empty_default") }]
 }
 fn new_item(name: String, need: Need, containers_: String[]): ValueItem = { name, need, default: None, type: ValueKind.Secret, database: false, containers: containers_, line: None, in_cloud: Unknown_, value: None, updated_at: None, asked: None, suggestions: [], invalid_name: None, here: NotNeededHere, here_file: None, skipped: false, filled_by_agent: None, vault: None }
 fn need_of(default: String?): Need = default ?> { None => Required, Some("") => Optional, Some(_) => HasDefault }
@@ -171,7 +171,7 @@ type Seen = { at: Chosen_, file: String, m: Manifest?, uses: VarUse[], cloud: St
 type OtherEnvironment = { id: String, name: String, set: String[] }
 fn others_of(at: Chosen_, marks: Json): OtherEnvironment[] {
   const t = at.t
-  const project = (read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")) ?> { Ok(b) => text_at(b, "project_id"), Err(_) => None }) ?> { Some(p) => p, None => { return [] } }
+  const project = (read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")) ?> { Ok(b) => b.text_at("project_id"), Err(_) => None }) ?> { Some(p) => p, None => { return [] } }
   const all = read_environments(t.team_id, project) ?> { Ok(l) => l, Err(_) => [] }
   return all.filter(e => e.id != t.env.id).map(e => {
     const made_up = marks.get(e.id).or({})

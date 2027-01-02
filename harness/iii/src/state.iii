@@ -74,7 +74,7 @@ fn state_list(scope: String): Json[] throws HarnessError = values_in(listing_of(
 fn strict_list(scope: String): Json[] throws HarnessError {
   const j = listing_of(scope)
   const held = j.get("values").or(j.get("items").or([]))
-  if !is_list(j) && !is_object(j) || !is_list(held) { throw State { why: "malformed list ${scope}" } }
+  if !is_list(j) && !j.is_object() || !is_list(held) { throw State { why: "malformed list ${scope}" } }
   return values_in(j).filter(v => v != null)
 }
 fn names_in(j: Json, field: String): String[] = j.get(field).or(j).items().map(k => k.string()).compact()

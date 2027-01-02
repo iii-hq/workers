@@ -227,7 +227,7 @@ fn prepared_consult(record: ConsultRecord, r: SendRequest): SendRequest throws H
   // Looking something up is short work, and in a talk somebody waits: the model's lowest effort, unless the send names one.
   if !same && o.thinking_level == None && o.provider_options == None && o.reasoning == None { o = { ..o, reasoning: Some(Lowest) } }
   if prev == None { o = { ..o, system_prompt: Some(consult_prompt(c.name)), system_prompt_strategy: Some(SystemPromptStrategy::Override), functions: Some(consult_policy(c.harness)) } }
-  const marked = o.metadata.filter(m => is_object(m)).or({}).and(SIDE_CHAT_CONSULTS, true)
+  const marked = o.metadata.filter(m => m.is_object()).or({}).and(SIDE_CHAT_CONSULTS, true)
   const metadata = folder ?> { Some(root) => marked.and(FS_SCOPE, { root }), None => marked }
   return { ..r, model: Some(chosen.model), provider: Some(chosen.provider), options: Some({ ..o, metadata: Some(metadata) }) }
 }

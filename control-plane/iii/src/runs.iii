@@ -28,7 +28,7 @@ fn observers_of(s: HarnessStatus): WatchedUntil[]? = s.observers ?> { Some(o) =>
 fn turn_of(s: HarnessStatus): String? = s.turn_id.then(t => t)
 fn is_running(s: HarnessStatus): Bool = ["running", "awaiting_functions"].contains(s.status)
 fn is_over(s: HarnessStatus): Bool = ["completed", "failed", "cancelled"].contains(s.status)
-fn ticket_of(s: Session): String? = maybe(s.metadata, "kanban_ticket").filter(t => t != "")
+fn ticket_of(s: Session): String? = s.metadata.text_at("kanban_ticket").filter(t => t != "")
 fn card_of(s: Session, cards: Json[]): Json? = find_card(cards, ticket_of(s))
 
 fn session_of(j: Json): Session = {
@@ -36,7 +36,7 @@ fn session_of(j: Json): Session = {
   created_at: number(j, "created_at"), updated_at: number(j, "updated_at"), metadata: j.get("metadata").or(null),
 }
 /// Side chats and the chats of this worker are not the work of anybody.
-fn is_aside(s: Session): Bool = filled(s.metadata, "side_chat_of") || maybe(s.metadata, "origin") == Some("control-plane")
+fn is_aside(s: Session): Bool = filled(s.metadata, "side_chat_of") || s.metadata.text_at("origin") == Some("control-plane")
 fn is_root(s: Session): Bool = !is_aside(s) && !filled(s.metadata, "spawned_by") && !filled(s.metadata, "parent_session_id") && s.kind != "e2e"
 
 enum RunError { NoStatus "invocation_failed" { session: String, why: String } says "harness::status of ${session}: ${why}" }
@@ -56,12 +56,12 @@ fn read_root(s: Session, all: Session[], aside: Set<String>): Root {
   const asked = spawn status_of(s.id)
   const tail: Json = call("session::messages-tail", { session_id: s.id, limit: 8, include_custom: false, include_image_data: false })
   const said = asked.join()
-  const messages = items_of(tail, "messages")
+  const messages = tail.items_at("messages")
   const status = said.or({ session_id: s.id, status: s.status, children: Some([]), observing: Some(false), open_asks: Some(0) })
   const first = below(status.children.or([]).map(c => c.session_id), aside.union([s.id].set()))
   // The nodes of a workflow say their parent in their metadata, and are no children for the harness. Those that are over
   // are only named, since a run leaves dozens of them.
-  const nodes = all.filter(n => maybe(n.metadata, "parent_session_id").map(p => p == s.id || first.seen.has(p) && !aside.has(p)).or(false))
+  const nodes = all.filter(n => n.metadata.text_at("parent_session_id").map(p => p == s.id || first.seen.has(p) && !aside.has(p)).or(false))
   const second = below(nodes.filter(n => n.status != "done" && n.status != "error").map(n => n.id), first.seen)
   const found = first.found.concat(second.found)
   return {
@@ -98,7 +98,7 @@ fn below(first: String[], known: Set<String>): Below {
 }
 fn subtasks_of(s: Session): Json[]? {
   const ticket = ticket_of(s) ?> { Some(t) => t, None => { return Some([]) } }
-  return call("kanban::ticket::list", { parent_id: ticket }) ?> { Ok(v) => Some(items_of(v, "tickets")), Err(_) => None }
+  return call("kanban::ticket::list", { parent_id: ticket }) ?> { Ok(v) => Some(v.items_at("tickets")), Err(_) => None }
 }
 /// The size that the harness says for this turn and step. Without one it is guessed from the last messages, and the guess stays
 /// for as long as the turn is at this step.
@@ -112,10 +112,10 @@ fn context_of(session: String, status: HarnessStatus?, messages: Json[]): Int {
   return total
 }
 fn guessed_size(messages: Json[]): Int = messages.map(m => {
-  const chars = content_of(m).map(b => maybe(b, "text").or_else(() => b.text()).char_count()).sum()
+  const chars = content_of(m).map(b => b.text_at("text").or_else(() => b.text()).char_count()).sum()
   return (chars + 3) / 4
 }).sum()
-fn content_of(m: Json): Json[] = m.get("message").map(m => items_of(m, "content")).or([])
+fn content_of(m: Json): Json[] = m.get("message").map(m => m.items_at("content")).or([])
 fn role_of(m: Json): String = m.get("message").map(m => word(m, "role")).or("")
 
 fn text_in(m: Json): String = content_of(m).filter(b => word(b, "type") == "text").map(b => word(b, "text")).join(" ").replace_match(r"\s+", " ").trim()

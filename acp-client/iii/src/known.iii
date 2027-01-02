@@ -66,7 +66,7 @@ fn took_initialize(k: Known, result: Json): Known {
   // A v1 answer may carry stray keys of v2: only a 2 without the capabilities of v1 is v2.
   const v2 = version == Some(2) && agent == None
   const info = field(result, "agentInfo", "agent_info") ?> { Some(i) => Some(i), None => if v2 { present(result, "info") } else { None } }
-  const agent_info = info.then(i => words(i, "name").map(name => AgentInfo { name, title: words(i, "title"), version: words(i, "version") }))
+  const agent_info = info.then(i => i.text_at("name").map(name => AgentInfo { name, title: i.text_at("title"), version: i.text_at("version") }))
   const caps = if v2 { v2_caps(result.get("capabilities").or(null)) } else { v1_caps(agent.or(null)) }
   return { ..k, protocol_version: version, agent_info, auth_methods: field(result, "authMethods", "auth_methods").or(null).items(), caps }
 }
@@ -121,11 +121,11 @@ fn took_update(k: Known, update: Json): Known = words_of(update, "sessionUpdate"
 }
 /// A slash command as the menu can show and send it: a name that is one token, and the rest on one line.
 fn command_row(c: Json): Json? {
-  const name = words(c, "name")?.replace_match("^/+", m => "")
+  const name = c.text_at("name")?.replace_match("^/+", m => "")
   if name == "" || name.char_count() > 64 || name.matches("[\\s\\x00-\\x1f\\x7f]") { return None }
-  const hint = single_line(words(c.get("input").or(null), "hint").or(""), 200)
+  const hint = single_line(c.get("input").or(null).text_at("hint").or(""), 200)
   const input: Json = if hint == "" { null } else { { hint } }
-  return Some({ name, description: single_line(words(c, "description").or(""), 200), input })
+  return Some({ name, description: single_line(c.text_at("description").or(""), 200), input })
 }
 
 // ── options
@@ -139,8 +139,8 @@ fn choices(options: Json[]): Choice[] throws Never = options.flat_map(o => o.get
   Some(inner) => if is_list(inner) { choices(inner.items()) } else { choice_of(o) }
   None => choice_of(o)
 })
-fn choice_of(o: Json): Choice[] = words(o, "value") ?> { Some(value) => [named_choice(o, value)], None => [] }
-fn named_choice(o: Json, value: String): Choice = { value, name: words(o, "name").or(value), description: words(o, "description") }
+fn choice_of(o: Json): Choice[] = o.text_at("value") ?> { Some(value) => [named_choice(o, value)], None => [] }
+fn named_choice(o: Json, value: String): Choice = { value, name: o.text_at("name").or(value), description: o.text_at("description") }
 fn option_choices(o: Json): Choice[] = choices(list_at(o, "options"))
 fn legacy_choices(raw: Json, camel: String, snake: String, id_camel: String, id_snake: String): Choice[] =
   field(raw, camel, snake).or(null).items().map(i => words_of(i, id_camel, id_snake).map(id => named_choice(i, id))).compact()
@@ -157,7 +157,7 @@ fn effort_at(k: Known): Int? = option_at(k, "thought_level") ?> {
 }
 fn select_at(k: Known, at: Int?, usual: String): Select? {
   const o = k.config_options.get(at?)?
-  return Some({ id: words(o, "id").or(usual), current: words_of(o, "currentValue", "current_value"), values: option_choices(o) })
+  return Some({ id: o.text_at("id").or(usual), current: words_of(o, "currentValue", "current_value"), values: option_choices(o) })
 }
 fn model_of(k: Known): Select? = select_at(k, option_at(k, "model"), "model") ?> {
   Some(s) => Some(s)
@@ -188,12 +188,12 @@ type ChatOption = { id: String, name: String, description: String?, choices: Cho
 /// A text or true or false, and nothing else.
 fn option_value(v: Json?): Json? = v.filter(x => x.string() != None || x.bool() != None)
 fn chat_option(o: Json): ChatOption? {
-  const id = words(o, "id")?
-  const kind = words(o, "type")?
+  const id = o.text_at("id")?
+  const kind = o.text_at("type")?
   const values = option_choices(o)
   if kind != "boolean" && (kind != "select" || values.len() < 2) { return None }
-  const permission = PERMISSION_OPTIONS.contains(id) || words(o, "category").map(c => PERMISSION_OPTIONS.contains(c)).or(false)
-  return Some({ id, name: words(o, "name").or(id), description: words(o, "description"), choices: if kind == "select" { Some(values) } else { None }, permission, current: option_value(field(o, "currentValue", "current_value")) })
+  const permission = PERMISSION_OPTIONS.contains(id) || o.text_at("category").map(c => PERMISSION_OPTIONS.contains(c)).or(false)
+  return Some({ id, name: o.text_at("name").or(id), description: o.text_at("description"), choices: if kind == "select" { Some(values) } else { None }, permission, current: option_value(field(o, "currentValue", "current_value")) })
 }
 fn offers(o: ChatOption, v: Json): Bool = o.choices ?> { Some(all) => all.any(c => Some(c.value) == v.string()), None => v.bool() != None }
 fn offered(o: ChatOption): String[] = o.choices.map(all => all.map(c => c.value)).or(["true", "false"])
@@ -246,10 +246,10 @@ fn with_option_of(k: Known, from: Known, id: String): Known {
   return forgot_option(out, id)
 }
 /// The id of the option that the `mode` of an entry sets.
-fn mode_id(k: Known): String? = option_at(k, "mode") ?> { Some(i) => words(k.config_options[i], "id"), None => k.legacy_modes.map(_ => "mode") }
+fn mode_id(k: Known): String? = option_at(k, "mode") ?> { Some(i) => k.config_options[i].text_at("id"), None => k.legacy_modes.map(_ => "mode") }
 /// The name of an option and the value that the agent reports for it.
 type Reported = { name: String, now: Json? }
-fn listed(k: Known, id: String): Reported? = find_option(k, id).map(i => Reported { name: words(k.config_options[i], "name").or(id), now: option_value(field(k.config_options[i], "currentValue", "current_value")) })
+fn listed(k: Known, id: String): Reported? = find_option(k, id).map(i => Reported { name: k.config_options[i].text_at("name").or(id), now: option_value(field(k.config_options[i], "currentValue", "current_value")) })
 fn reported(k: Known, id: String): Reported? = listed(k, id) ?> {
   Some(r) => Some(r)
   None => k.legacy_modes.filter(_ => id == "mode").map(m => Reported { name: "Mode", now: words_of(m, "currentModeId", "current_mode_id").map(t => text_json(t)) })
@@ -275,7 +275,7 @@ fn keeping_values(before: Known, now: Known): Known {
 // ── signing in
 
 /// The methods that this worker's sign-in could run. Here only the agent's own command in a terminal is known.
-fn runs_in_terminal(m: Json): Bool = is(m, "type", "terminal") && words(m, "id").map(i => i != "").or(false)
+fn runs_in_terminal(m: Json): Bool = is(m, "type", "terminal") && m.text_at("id").map(i => i != "").or(false)
 fn terminal_sign_in(m: Json, command: String, args: String[]): String? {
   if !is(m, "type", "terminal") { return None }
   const extra = m.get("args") ?> { None => [], Some(a) => all_texts(a)? }
@@ -283,7 +283,7 @@ fn terminal_sign_in(m: Json, command: String, args: String[]): String? {
   if all.any(w => w.matches("[\\x00-\\x1f\\x7f]")) { return None }
   const line = all.map(w => shell_word(w)).join(" ")
   if line.char_count() > 300 { return None }
-  const note = single_line(words(m, "description").or(""), 200)
+  const note = single_line(m.text_at("description").or(""), 200)
   return Some("Run `${line}` in a terminal${if note == "" { "" } else { " (${note})" }}")
 }
 /// What to tell a person who must sign in.

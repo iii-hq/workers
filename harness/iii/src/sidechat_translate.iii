@@ -19,7 +19,7 @@ const FILE_MODES = ["644", "600"]
 const LEFT_OUT = 2000
 
 fn plan_in_their_words(function_id: String, args: Json, root: String?): Translated {
-  if !is_object(args) { return NoWords }
+  if !args.is_object() { return NoWords }
   // A path elsewhere (a sandbox, another machine) is not the folder's.
   const host: Json = { kind: "host" }
   if there_in(args, "target").map(t => t != host && t.string() != Some("host")).or(false) { return NoWords }
@@ -54,7 +54,7 @@ fn path_or_here(c: Reading): String? = there_in(c.object, "path") ?> { Some(p) =
 fn on_path(c: Reading, tools: String[]): Reading? = on(c, tools, path_or_here(c)?)
 fn on_own(c: Reading, tools: String[], key: String): Reading? = on(c, tools, own_text(c, key)?)
 /// The items of the list `key`: None when it is no list of records.
-fn records_in(c: Reading, key: String): Json[]? = there_in(c.object, key).filter(l => is_list(l)).map(l => l.items()).filter(l => l.all(i => is_object(i)))
+fn records_in(c: Reading, key: String): Json[]? = there_in(c.object, key).filter(l => is_list(l)).map(l => l.items()).filter(l => l.all(i => i.is_object()))
 /// A mode that lets nobody else in and makes nothing run.
 fn plain_mode(c: Reading, mode: Json?, plain_: String[]): Reading = sure_if(c, mode.filter(m => m != null) ?> {
   None => true
@@ -151,7 +151,7 @@ fn many_read(c: Reading): Reading? {
   if there_in(c.object, "path") != None { now_ = on_own(now_, ["Read"], "path")? }
   for item in list_or_none(c, "paths")? {
     if item.string() == None {
-      if !is_object(item) { return None }
+      if !item.is_object() { return None }
       now_ = sure_if(now_, has_only(item, ["path", "line_from", "line_to", "stat", "numbered"]))
     }
     const named_ = item.string() ?> { Some(p) => Some(p), None => item.get("path").then(p => p.string()) }

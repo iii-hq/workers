@@ -37,7 +37,7 @@ fn declaration(): Json = { id: PROVIDER, display_name: "Cursor", defaults: { max
 fn declare() throws CursorTrouble {
   const before = token()?
   const a: Json = call("router::provider::register", with_token(declaration())?) with { timeout: ROUTER_PATIENCE } ?> { Ok(v) => v, Err(e) => throw Failed { why: e.message } }
-  const fresh = words(a, "registration_token").filter(t => t != "") ?> { Some(t) => t, None => throw Failed { why: "the router gave no registration token" } }
+  const fresh = a.text_at("registration_token").filter(t => t != "") ?> { Some(t) => t, None => throw Failed { why: "the router gave no registration token" } }
   Token.set("token", fresh)
   if before != Some(fresh) { keep_token(fresh)? }
 }
@@ -101,7 +101,7 @@ fn prompt_for(system_prompt: String?, messages: Json[]): String {
   let parts = ["You are producing one text response for an external chat application.", "Use only the transcript below. Do not inspect or modify files, run commands, or invoke Cursor workspace tools."]
   const system = system_prompt.or("").trim()
   if system != "" { parts.push("System instructions:\n${system}") }
-  parts.push("Conversation transcript:\n${messages.map(m => "${words(m, "role").or("unknown")}: ${shown(m)}").join("\n\n")}")
+  parts.push("Conversation transcript:\n${messages.map(m => "${m.text_at("role").or("unknown")}: ${shown(m)}").join("\n\n")}")
   parts.push("assistant:")
   return parts.join("\n\n")
 }
@@ -109,17 +109,17 @@ fn plain(j: Json?): String = j ?> { None | Some(Null) => "", Some(Text(s)) => s,
 fn shown(m: Json): String {
   let parts: String[] = []
   for b in m.get("content").or([]).items() {
-    words(b, "type").or("") ?> {
-      "text" => { words(b, "text") ?> { Some(t) => { parts.push(t) }, None => {} } }
-      "image" => { parts.push("[image omitted${words(b, "mime").map(t => ": ${t}").or("")}]") }
+    b.text_at("type").or("") ?> {
+      "text" => { b.text_at("text") ?> { Some(t) => { parts.push(t) }, None => {} } }
+      "image" => { parts.push("[image omitted${b.text_at("mime").map(t => ": ${t}").or("")}]") }
       "function_call" => { parts.push("[function call ${plain(b.get("function_id"))}: ${b.get("arguments").or(null).text()}]") }
       "function_result" => { parts.push("[function result ${plain(b.get("function_call_id"))}: ${b.get("content").or(null).text()}]") }
       _ => {}
     }
   }
-  const role = words(m, "role").or("")
+  const role = m.text_at("role").or("")
   if role == "function_result" { return "[function result ${plain(m.get("function_call_id"))}] ${parts.join("\n")}" }
-  if role == "custom" { words(m, "display") ?> { Some(d) => { parts.insert(0, d) }, None => {} } }
+  if role == "custom" { m.text_at("display") ?> { Some(d) => { parts.insert(0, d) }, None => {} } }
   return parts.join("\n")
 }
 
@@ -252,9 +252,9 @@ fn write_answer(mut w: Writer, prompt: String) throws CursorTrouble {
   }
 }
 fn take_piece(mut w: Writer, update: Json) {
-  const text = object_in(update, "content").then(c => words(c, "text")).or("")
+  const text = object_in(update, "content").then(c => c.text_at("text")).or("")
   if text == "" { return }
-  words(update, "sessionUpdate").or("") ?> {
+  update.text_at("sessionUpdate").or("") ?> {
     "agent_message_chunk" => add(mut w, "text", text)
     "agent_thought_chunk" => add(mut w, "thinking", text)
     _ => {}
@@ -280,6 +280,6 @@ test "the prompt of an answer, and what the router hears of the models" {
   expect p.ends_with("System instructions:\nbe kind\n\nConversation transcript:\nuser: hi\n[image omitted: image/png]\n\nfunction_result: [function result c] ok\n\nassistant:")
   const none: CursorModel[] = []
   const m = CursorModel { id: " a ", display_name: "", description: "", parameters: [], variants: [] }
-  expect catalog(none).is_empty() && catalog([m, m]).map(c => words(c, "id")) == [Some("cursor/a")]
+  expect catalog(none).is_empty() && catalog([m, m]).map(c => c.text_at("id")) == [Some("cursor/a")]
   expect kind_of("Cursor is not logged in; run cursor-agent login") == AuthExpired && kind_of("context is too long") == ContextOverflow && kind_of("boom") == Transient
 }

@@ -20,10 +20,10 @@ fn random_bytes(n: Int): Bytes = "${uuid()}${uuid()}${uuid()}".sha256().slice(0,
 fn envelope(resource: String, credentials: Json): Json = { version: 1, resource, credentials }
 fn credentials_in(text: String, resource: String): Json? {
   const v = text.json()?
-  if v.get("version") != Some(1) || text_at(v, "resource") != Some(resource) { return None }
+  if v.get("version") != Some(1) || v.text_at("resource") != Some(resource) { return None }
   return v.get("credentials").filter(c => c != null)
 }
-fn generation_in(text: String): String? = text.json().then(v => text_at(v, "generation")).filter(g => g.matches("^[0-9a-f]{32}$"))
+fn generation_in(text: String): String? = text.json().then(v => v.text_at("generation")).filter(g => g.matches("^[0-9a-f]{32}$"))
 
 /// Every token in it is hidden from then on in what this server makes us say.
 fn hide_tokens(server: String, v: Json) throws Never {
@@ -50,7 +50,7 @@ fn permits(c: Ceiling, credentials: Json): Bool {
   const token = present(credentials, "token_response") ?> { Some(t) => t, None => { return true } }
   const granted = credentials.get("granted_scopes").then(g => strings(g)).or([])
   const said_ = token.get("scope").map(s => s.string().map(t => t.split(" ").all(w => c.scopes.contains(w))).or(false)).or(true)
-  return c.document.map(d => text_at(credentials, "client_id") == Some(d)).or(true) && !granted.is_empty() && granted.all(s => c.scopes.contains(s)) && said_
+  return c.document.map(d => credentials.text_at("client_id") == Some(d)).or(true) && !granted.is_empty() && granted.all(s => c.scopes.contains(s)) && said_
 }
 
 /// The sign-in as it is kept, or None.
@@ -60,7 +60,7 @@ fn load_kept(k: Keeper): Json? throws OauthError {
   const c = credentials_in(text, k.resource) ?> { Some(c) => c, None => { return None } }
   hide_tokens(k.server, c)
   check_scope(k, c)
-  return if text_at(c, "client_id") == None { None } else { Some(c) }
+  return if c.text_at("client_id") == None { None } else { Some(c) }
 }
 fn save_kept(k: Keeper, credentials: Json) throws OauthError {
   hide_tokens(k.server, credentials)
@@ -88,7 +88,7 @@ fn drop_rejected(k: Keeper, rejected: Json): Bool throws OauthError {
   if there == None || there != refresh_in(rejected) { return false }
   return swap_kept(k, Some(text), envelope(k.resource, null).text())
 }
-fn refresh_in(credentials: Json): String? = credentials.get("token_response").then(t => text_at(t, "refresh_token"))
+fn refresh_in(credentials: Json): String? = credentials.get("token_response").then(t => t.text_at("refresh_token"))
 enum SignOutFailed { SignOutFailed { why: String } says "${why}" }
 fn sign_out_of(k: Keeper) throws SignOutFailed {
   using t = turn("oauth ${k.slot}") then t.give()

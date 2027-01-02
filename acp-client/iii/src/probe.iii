@@ -65,7 +65,7 @@ fn learn(mut k: Known, line: String, folder: String, v: Int): Unit throws Failed
     }
   }
   k = took_session(k, session)
-  const id = words(session, "sessionId") ?> { Some(i) => i, None => throw Failed_ { why: "session/new answered without a sessionId" } }
+  const id = session.text_at("sessionId") ?> { Some(i) => i, None => throw Failed_ { why: "session/new answered without a sessionId" } }
   // The window and the slash commands come as updates. v2 tells no window before a turn.
   const until = uptime() + 2000
   while uptime() < until && !is_closed(line) && ((speaks(line) == 1 && k.context_size == None) || k.available_commands == None) {
@@ -92,7 +92,7 @@ fn drain_sign_in(line: String, asked_: Bool, before: Bool): Bool {
 }
 /// Whether a message says that the agent is signed out, or in again. Anything else is refused.
 fn signed_out(line: String, m: Inbound, asked_: Bool): Bool? {
-  const state = m ?> { Notification { method, params } => if method == "auth/status_update" && asked_ { words(params, "state").or("") } else { "" }, _ => "" }
+  const state = m ?> { Notification { method, params } => if method == "auth/status_update" && asked_ { params.text_at("state").or("") } else { "" }, _ => "" }
   if state == "unauthenticated" { return Some(true) }
   if state == "authenticated" || state == "not_required" { return Some(false) }
   refuse(line, m)

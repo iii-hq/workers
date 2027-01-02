@@ -54,14 +54,14 @@ fn listed_model(id: String, name: String, thinks: Bool): Model = {
 fn can(row: Json, path: String): Bool? = path.split(".").fold(row.get("capabilities"), (at, p) => at.then(x => x.get(p))).then(x => x.get("supported")).then(s => s.bool())
 /// One that only thinks in the old way is left out, as it refuses what this worker asks. A Haiku stays, and does not think.
 fn model_of(row: Json): Model? {
-  const id = words(row, "id").filter(i => i != "")?
+  const id = row.text_at("id").filter(i => i != "")?
   const thinking = can(row, "thinking")
   const adapts = can(row, "thinking.types.adaptive")
   if thinking == Some(true) && adapts == Some(false) && !base_of(id).starts_with("claude-haiku-") { return None }
   return Some({
     id: "claude-code/${id}",
     provider: PROVIDER,
-    display_name: words(row, "display_name").map(n => "${n} (Claude Code)"),
+    display_name: row.text_at("display_name").map(n => "${n} (Claude Code)"),
     context_window: row.get("max_input_tokens").then(n => n.int()).filter(n => n >= 0).or(200000),
     max_output_tokens: row.get("max_tokens").then(n => n.int()).filter(n => n >= 0).or(8192),
     supports_thinking: if thinking == Some(false) || adapts == None { thinking } else { adapts },

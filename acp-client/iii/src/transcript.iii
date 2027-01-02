@@ -74,19 +74,19 @@ fn text_block(t: String): Json {
   const j: Json = { type: "text", text: t }
   return j
 }
-fn has_call(m: Mapper, u: Json): Bool = words(u, "toolCallId") ?> { Some(id) => m.calls.any(c => c.id == id), None => false }
+fn has_call(m: Mapper, u: Json): Bool = u.text_at("toolCallId") ?> { Some(id) => m.calls.any(c => c.id == id), None => false }
 fn has_running(m: Mapper): Bool = m.calls.any(c => !c.done)
 /// How many notices the agent itself caused: only when that grows did it say something.
 fn said(m: Mapper): Int = m.notices + m.compactions.values().filter(c => c.written).len()
 
 /// One update, as the agent sent it. Kinds that are no transcript write nothing.
-fn mapped(mut m: Mapper, u: Json): Write[] = words(u, "sessionUpdate").or("") ?> {
+fn mapped(mut m: Mapper, u: Json): Write[] = u.text_at("sessionUpdate").or("") ?> {
   "agent_message_chunk" => {
     const c = u.get("content").or(null)
-    const line = if is(c, "type", "text") { words(c, "text") } else { unresolved(c) }
+    const line = if is(c, "type", "text") { c.text_at("text") } else { unresolved(c) }
     line ?> { Some(t) => chunk(mut m, t, "text"), None => [] }
   }
-  "agent_thought_chunk" => words(u.get("content").or(null), "text") ?> { Some(t) => chunk(mut m, t, "thinking"), None => [] }
+  "agent_thought_chunk" => u.get("content").or(null).text_at("text") ?> { Some(t) => chunk(mut m, t, "thinking"), None => [] }
   "tool_call" | "tool_call_update" => tool_call(mut m, u)
   "plan" => plan(mut m, u)
   "notice" => agent_notice(mut m, u)
@@ -94,19 +94,19 @@ fn mapped(mut m: Mapper, u: Json): Write[] = words(u, "sessionUpdate").or("") ?>
   _ => []
 }
 /// The line in place of something that is no text.
-fn unresolved(c: Json): String? = words(c, "type").or("") ?> {
+fn unresolved(c: Json): String? = c.text_at("type").or("") ?> {
   "image" => {
-    const uri = words(c, "uri").or("")
+    const uri = c.text_at("uri").or("")
     Some(not_shown(if base_name(uri) != "" { base_name(uri) } else { filled(c, "mimeType").or("image") }))
   }
   "resource" => {
     const r = c.get("resource").or(null)
-    const mime = words(r, "mimeType").or("")
-    const uri = words(r, "uri").or("")
+    const mime = r.text_at("mimeType").or("")
+    const uri = r.text_at("uri").or("")
     const picture = mime.starts_with("image/") || mime == "" && uri.lower().matches("\\.(png|jpe?g|gif|webp)$")
-    if words(r, "blob") != None && picture { Some(not_shown(if base_name(uri) != "" { base_name(uri) } else { mime })) } else { None }
+    if r.text_at("blob") != None && picture { Some(not_shown(if base_name(uri) != "" { base_name(uri) } else { mime })) } else { None }
   }
-  "resource_link" => Some(markdown_link(words(c, "name").or(""), words(c, "uri").or("")))
+  "resource_link" => Some(markdown_link(c.text_at("name").or(""), c.text_at("uri").or("")))
   _ => None
 }
 fn not_shown(what: String): String = "[image: ${what}, not shown]"
@@ -121,7 +121,7 @@ fn chunk(mut m: Mapper, t: String, kind: String): Write[] {
   if open_calls(m) { out = close_reply(mut m, STOP_CALLS) }
   let all = m.open.map(o => o.blocks).or([])
   const last = all.last().filter(b => is(b, "type", kind))
-  const text = "${last.then(b => words(b, "text")).or("")}${t}"
+  const text = "${last.then(b => b.text_at("text")).or("")}${t}"
   if last != None { all = all.take(all.len() - 1) }
   const block: Json = { type: kind, text }
   out.push(edit(mut m, all.concat([block]), None))
@@ -193,12 +193,12 @@ fn rewrite_call(mut m: Mapper, id: String, function_id: String?, arguments: Map<
 /// `tool_call` and `tool_call_update` alike: an id that is new is a new call, a known one is merged, and a last status adds the
 /// result. What comes while it runs goes in its `progress` argument, so that the card shows it.
 fn tool_call(mut m: Mapper, u: Json): Write[] {
-  const id = words(u, "toolCallId") ?> { Some(i) => i, None => { return [] } }
+  const id = u.text_at("toolCallId") ?> { Some(i) => i, None => { return [] } }
   const known = m.calls.find(c => c.id == id)
   let out: Write[] = []
   if known == None {
-    const kind = words(u, "kind").or("other")
-    const arguments: Json = { title: words(u, "title").or(""), kind }
+    const kind = u.text_at("kind").or("other")
+    const arguments: Json = { title: u.text_at("title").or(""), kind }
     out.push(add_call(mut m, id, "agent::${kind}", arguments.and_some("locations", present(u, "locations")).and_some("input", present(u, "rawInput"))))
   } else {
     // Its result names its kind, so a call that ended keeps the kind that it has.
@@ -216,7 +216,7 @@ fn tool_call(mut m: Mapper, u: Json): Write[] {
   const given = present(u, "content").map(v => no_pictures(v))
   if !c.done { given ?> { Some(v) => { c.content = Some(v) }, None => {} }; present(u, "rawOutput") ?> { Some(v) => { c.raw_output = Some(v) }, None => {} } }
   const meta = u.get("_meta").or(null)
-  const data = words(meta.get("terminal_output").or(null), "data")
+  const data = meta.get("terminal_output").or(null).text_at("data")
   if !c.done && c.terminal == None && (data != None || meta.get("terminal_info") != None) { c.terminal = Some("") }
   if data != None && c.terminal != None { c.terminal = Some(last_output("${c.terminal.or("")}${data.or("")}".bytes()).lossy()) }
   if meta.get("terminal_exit") != None { c.exited = true }
@@ -226,7 +226,7 @@ fn tool_call(mut m: Mapper, u: Json): Write[] {
     late ?> { Some(t) => { c.fallback = false; out.push(NewResult { entry_id: result_id(m.turn_id, id), content: [text_block(capped_text(t))] }) }, None => {} }
   }
   if c.done && c.exited { c.terminal = None }
-  const status = words(u, "status").or("")
+  const status = u.text_at("status").or("")
   const ends = !c.done && ["completed", "failed"].contains(status)
   if ends { c.fallback = !has_text(c.content) && c.terminal.map(t => shown(t)).or("") == "" }
   const now_ = c
@@ -264,13 +264,13 @@ fn content_lines(content: Json): String[] {
   let out: String[] = []
   for i in content.items() {
     if is(i, "type", "content") {
-      const text = words(i.get("content").or(null), "text")
+      const text = i.get("content").or(null).text_at("text")
       const now_ = text.or("").trim()
       if !(now_ != "" && now_ == before) { text ?> { Some(t) => out.push(t), None => {} } }
       before = now_
     } else {
       before = ""
-      if is(i, "type", "diff") { words(i, "path") ?> { Some(p) => out.push("Edited ${p}"), None => {} } }
+      if is(i, "type", "diff") { i.text_at("path") ?> { Some(p) => out.push("Edited ${p}"), None => {} } }
     }
   }
   return out
@@ -287,13 +287,13 @@ fn warning(reason: String, message: String): Json {
 }
 /// A notice cannot change once it is written, so a compaction has one when it ends, and no more.
 fn compaction(mut m: Mapper, u: Json): Write[] {
-  const id = words(u, "compactionId") ?> { Some(i) => i, None => { return [] } }
+  const id = u.text_at("compactionId") ?> { Some(i) => i, None => { return [] } }
   let c = m.compactions.get(id).or({ error: None, written: false })
   u.get("error") ?> {
     Some(e) => { if e == null { c.error = None } else { e.string().map(t => t.trim()).filter(t => t != "") ?> { Some(t) => { c.error = Some(t.replace_match("\\.+$", m => "")) }, None => {} } } }
     None => {}
   }
-  const status = words(u, "status").or("")
+  const status = u.text_at("status").or("")
   const ends = !c.written && ["completed", "failed"].contains(status)
   if ends { c.written = true }
   let all = m.compactions
@@ -304,10 +304,10 @@ fn compaction(mut m: Mapper, u: Json): Write[] {
   return [notice_write(m, "compaction_${sanitize(id)}", { reason: "compaction", message: single_line(message, MOST_NOTICE_CHARS), tone: if status == "completed" { "info" } else { "warn" } })]
 }
 fn agent_notice(mut m: Mapper, u: Json): Write[] {
-  const message = single_line(["title", "description"].map(k => words(u, k).or("")).filter(t => t != "").join(": "), MOST_NOTICE_CHARS)
+  const message = single_line(["title", "description"].map(k => u.text_at(k).or("")).filter(t => t != "").join(": "), MOST_NOTICE_CHARS)
   if message == "" { return [] }
   m.notices += 1
-  const severity = words(u, "severity").or("")
+  const severity = u.text_at("severity").or("")
   return [notice_write(m, "agent_notice_${m.notices}", { reason: "agent_notice", message, tone: if ["info", "error"].contains(severity) { severity } else { "warn" } })]
 }
 
@@ -334,7 +334,7 @@ fn plan(mut m: Mapper, u: Json): Write[] {
 fn plan_text(entries: Json[], given: Int): String {
   if entries.is_empty() { return "The plan is empty." }
   const total = max(given, entries.len())
-  const lines = entries.take(MOST_PLAN_ENTRIES).map(e => "${plan_mark(words(e, "status").or(""))} ${single_line(words(e, "content").or(""), MOST_PLAN_CHARS)}")
+  const lines = entries.take(MOST_PLAN_ENTRIES).map(e => "${plan_mark(e.text_at("status").or(""))} ${single_line(e.text_at("content").or(""), MOST_PLAN_CHARS)}")
   const more = if total > MOST_PLAN_ENTRIES { ["… and ${total - MOST_PLAN_ENTRIES} more"] } else { [] }
   return ["Plan: ${entries.filter(e => is(e, "status", "completed")).len()} of ${total} done"].concat(lines).concat(more).join("\n")
 }

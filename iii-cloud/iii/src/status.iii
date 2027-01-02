@@ -4,7 +4,7 @@ fn variable_from(j: Json): VariableRow? = j.read<VariableRow>()
 fn variable_rows(): VariableRow[] = read_all(items_of(records(), "variables"), variable_from)
 fn secret_from(j: Json): SecretRequest? = j.read<SecretRequest>()
 fn secret_requests(): SecretRequest[] = read_all(items_of(records(), "secrets"), secret_from)
-fn row_of(v: Json, type_: String, status: String): VariableRow? = Some({ name: text_at(v, "name")?, type: text_at(v, "type").or(type_), status: text_at(v, "status").or(status), required_by: v.get("required_by").or([]).items().flat_map(r => listed(r.string())) })
+fn row_of(v: Json, type_: String, status: String): VariableRow? = Some({ name: v.text_at("name")?, type: v.text_at("type").or(type_), status: v.text_at("status").or(status), required_by: v.get("required_by").or([]).items().flat_map(r => listed(r.string())) })
 
 /// What iii cloud has, then what the plan and the compose file ask for besides.
 fn merged_variables(t: Target, rows: VariableRow[]): VariableRow[] {
@@ -33,8 +33,8 @@ fn put_variables(t: Target, rows: VariableRow[]) {
 /// A request in its place among the others, or first when it is new.
 fn with_request(all: Map<String, Json>, r: SecretRequest): Map<String, Json> {
   const rows = items_of(all, "secrets")
-  const old = rows.any(o => text_at(o, "id") == Some(r.id))
-  return with_section(all, "secrets", if old { rows.map(o => if text_at(o, "id") == Some(r.id) { json_of(r) } else { o }) } else { [json_of(r)].concat(rows) })
+  const old = rows.any(o => o.text_at("id") == Some(r.id))
+  return with_section(all, "secrets", if old { rows.map(o => if o.text_at("id") == Some(r.id) { json_of(r) } else { o }) } else { [json_of(r)].concat(rows) })
 }
 fn tell_secret(r: SecretRequest) {
   const said = r.state ?> { Waiting => "is waiting for a value", Set => "is set", LeftEmpty => "was left empty", Noted => "noted as ${if r.mode == SecretMode.NotNeeded { "NotNeeded" } else { "Ask" }}", Failed => "could not be saved" }
@@ -51,7 +51,7 @@ fn settle_database_requests() {
 
 fn refresh_variables(t: Target) {
   const rows = read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}/variables")) ?> {
-    Ok(b) => b.get("variables").or([]).items().filter(v => text_at(v, "type") != None && text_at(v, "status") != None).flat_map(v => row_of(v, "", "") ?> { Some(r) => [r], None => [] })
+    Ok(b) => b.get("variables").or([]).items().filter(v => v.text_at("type") != None && v.text_at("status") != None).flat_map(v => row_of(v, "", "") ?> { Some(r) => [r], None => [] })
     Err(_) => variable_rows()
   }
   put_variables(t, merged_variables(t, rows))
@@ -112,7 +112,7 @@ fn refresh() {
   t ?> { Some(t) => { refresh_checkout(t); refresh_pr(t) }, None => {} }
   const version = iii_here()
   const matrix: Answer? = ask(get("/support-matrix"), None, within: 10000) ?> { Ok(a) => Some(a), Err(_) => None }
-  const engine = matrix.filter(a => is_good(a.status)).then(a => text_at(a.body, "engine"))
+  const engine = matrix.filter(a => is_good(a.status)).then(a => a.body.text_at("engine"))
   keep(s => with_section(with_section(s, "iii_version", version ?> { Some(v) => json_of(v), None => null }), "cloud_engine", engine ?> { Some(e) => json_of(e), None => null }))
   if matrix == None { stamp(Some(trouble("CLOUD_UNREACHABLE", "iii cloud is unreachable: it did not answer."))); return }
   const at = t ?> { Some(t) => t, None => { stamp(None); return } }
@@ -237,7 +237,7 @@ fn running(d: Deploy): RunningDeploy {
 }
 /// The hand-offs that an earlier version wrote down and that are not stopped.
 fn open_agents(): AgentState[] = items_of(records(), "handoffs").flat_map(h => h.get("agent").then(a => a.read<AgentState>()) ?> {
-  Some(a) => if a.state == AgentPhase.Stopped || a.state == AgentPhase.Done { [] } else { [AgentState { ...a, environment_id: text_at(h, "environment_id") }] }
+  Some(a) => if a.state == AgentPhase.Stopped || a.state == AgentPhase.Done { [] } else { [AgentState { ...a, environment_id: h.text_at("environment_id") }] }
   None => []
 })
 

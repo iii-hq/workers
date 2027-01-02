@@ -1,11 +1,9 @@
 // Cards, releases, projects and asks stay the JSON that their workers gave, since the page gets them as they are.
 
-fn word(j: Json, key: String): String = maybe(j, key).or("")
-fn maybe(j: Json, key: String): String? = j.get(key).then(v => v.string())
+fn word(j: Json, key: String): String = j.text_at(key).or("")
 fn number(j: Json, key: String): Int = j.get(key).then(v => v.float()).map(n => int(n)).or(0)
-fn items_of(j: Json, key: String): Json[] = j.get(key).map(v => v.items()).or([])
-fn words_of(j: Json, key: String): String[] = items_of(j, key).map(v => v.string()).compact()
-fn time_of(j: Json, key: String): Int = maybe(j, key).then(t => t.time()).or(0)
+fn words_of(j: Json, key: String): String[] = j.items_at(key).map(v => v.string()).compact()
+fn time_of(j: Json, key: String): Int = j.text_at(key).then(t => t.time()).or(0)
 /// Whether there is something in this field: no null, no `false`, no 0 and no empty text.
 fn filled(j: Json, key: String): Bool = j.get(key) ?> {
   None | Some(Null) | Some(Bool(false)) => false

@@ -28,7 +28,6 @@ fn kind(v: Json): String = v ?> {
   List(_) => "array"
   Object(_) => "object"
 }
-fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
 fn is_text(v: Json): Bool = v ?> { Text(_) => true, _ => false }
 fn fields(v: Json): Map<String, Json> = v ?> { Object(o) => o, _ => map() }
 
@@ -147,7 +146,7 @@ fn applied(now: State, op: Op): Json throws Refused {
     Merge { path, value } => {
       const at = checked("merge", steps(path))
       const add = mergeable(value)
-      if at.len() == 0 && !is_object(now.value) { return now.value }
+      if at.len() == 0 && !now.value.is_object() { return now.value }
       return merged(now.value, at, 0, add)
     }
     Increment { path, by } => return count("increment", now, path, by)
@@ -155,7 +154,7 @@ fn applied(now: State, op: Op): Json throws Refused {
     Append { path, value } => {
       const at = checked("append", steps(path))
       if at.len() == 0 { return appended(if now.missing { null } else { now.value }, value, "root") }
-      if !is_object(now.value) { throw Because { code: "append.target_not_object", message: "Cannot append at path '[${at.join(", ")}]': target is ${kind(now.value)}, expected object." } }
+      if !now.value.is_object() { throw Because { code: "append.target_not_object", message: "Cannot append at path '[${at.join(", ")}]': target is ${kind(now.value)}, expected object." } }
       return append_at(now.value, at, 0, value)
     }
     Remove { path } => {

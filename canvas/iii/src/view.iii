@@ -17,7 +17,7 @@ fn only_true(b: Bool): Bool? = if b { Some(true) } else { None }
 /// Bytes the iii app asks for in parts (`media.file`).
 type FileRef = {
   /// Always `canvas::file`.
-  fn: String,
+  fn :String,
   payload: FileOf,
   /// Names the content: the same key is always the same bytes.
   key: String,
@@ -26,7 +26,7 @@ type FileRef = {
 type PictureRef = {
   /// How many pixels wide it is.
   w: Int,
-  fn: String,
+  fn :String,
   payload: FileOf,
   key: String,
 }
@@ -53,9 +53,9 @@ fn widths(w: Int, h: Int): Int[] {
 }
 fn file_ref(canvas_id: String, version: String, width: Int?): FileRef {
   const v = short(version)
-  return FileRef { fn: FILE_FUNCTION, payload: FileOf { canvas_id, version: v, width }, key: width.map(w => "${v}-${w}").or(v) }
+  return FileRef { fn :FILE_FUNCTION, payload: FileOf { canvas_id, version: v, width }, key: width.map(w => "${v}-${w}").or(v) }
 }
-fn as_picture(f: FileRef, w: Int): PictureRef = PictureRef { w, fn: f.fn, payload: f.payload, key: f.key }
+fn as_picture(f: FileRef, w: Int): PictureRef = PictureRef { w, fn :f.fn ,payload: f.payload, key: f.key }
 fn pictures(canvas_id: String, s: Shown): PictureRef[] {
   const version = s.version ?> { Some(v) => v, None => { return [] } }
   if s.picture { return [file_ref(canvas_id, version, None).as_picture(s.w * 2)] }

@@ -29,9 +29,9 @@ fn record_json(r: ChatRecord): Json {
   return j
 }
 fn record_of(v: Json): ChatRecord? {
-  const values = v.get("values").filter(x => is_object(x))?
+  const values = v.get("values").filter(x => x.is_object())?
   if fields(values).values().any(x => option_value(Some(x)) == None) { return None }
-  return Some({ session_id: words(v, "session_id")?, agent: words(v, "agent")?, rev: v.get("rev").then(r => r.int())?, values: fields(values), waiting: list_at(v, "waiting").map(x => x.string()).compact(), picks: list_at(v, "picks").map(x => x.string()).compact() })
+  return Some({ session_id: v.text_at("session_id")?, agent: v.text_at("agent")?, rev: v.get("rev").then(r => r.int())?, values: fields(values), waiting: list_at(v, "waiting").map(x => x.string()).compact(), picks: list_at(v, "picks").map(x => x.string()).compact() })
 }
 fn with_id(ids: String[], id: String): String[] = if ids.contains(id) { ids } else { ids.concat([id]) }
 
@@ -104,7 +104,7 @@ fn next_rev(session: String, rev: Int): Int {
 /// A draft runs in no harness yet.
 fn runs_elsewhere(key: String, session: String): Bool throws Trouble {
   const chat = ask("session::get", { session_id: session }, 10000) ?> { Ok(c) => c, Err(e) => throw Trouble { why: "Could not read which harness this chat runs in: ${e.message}" } }
-  const harness = words(chat.get("meta").or(null), "harness").or("")
+  const harness = chat.get("meta").or(null).text_at("harness").or("")
   return harness != "" && harness != "${HARNESS_PREFIX}${key}"
 }
 fn write_options(key: String, session: String, change: (ChatRecord) => ChatRecord): ChatRecord {

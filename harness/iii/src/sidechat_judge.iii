@@ -33,7 +33,7 @@ fn checked_there(c: ConsultRecord, t: ToolCall): Checked throws HarnessError {
   }
   const read = answer.read<Checked>() ?> { Some(r) => r, None => throw Dependency { why: "${id}: ${answer.misread<Checked>().or("unreadable")}" } }
   if !["allow", "deny", "ask"].contains(read.decision) { throw Dependency { why: "${id}: unknown decision ${quoted(read.decision)}" } }
-  if read.card.map(k => k != null && !is_object(k)).or(false) { throw Dependency { why: "${id}: its card is no record" } }
+  if read.card.map(k => k != null && !k.is_object()).or(false) { throw Dependency { why: "${id}: its card is no record" } }
   return read
 }
 fn refused_as(why: String, arguments: Json): ConsultJudged = { verdict: Refuses_ { why }, arguments }

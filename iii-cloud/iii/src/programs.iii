@@ -14,7 +14,7 @@ fn run_program(program: String, args: String[], cwd: String?, missing: String, w
     Err(e) => throw no(trouble(missing, "could not start `${program}`: ${cut(e.message, 300)}"))
   }
   if said.get("stdout_truncated").then(t => t.bool()).or(false) { throw no(trouble("GIT_FAILED", "${program} said more than can be read here.")) }
-  return { code: said.get("exit_code").then(c => c.int()), out: text_at(said, "stdout").or(""), err: text_at(said, "stderr").or(""), timed_out: said.get("timed_out").then(t => t.bool()).or(false) }
+  return { code: said.get("exit_code").then(c => c.int()), out: said.text_at("stdout").or(""), err: said.text_at("stderr").or(""), timed_out: said.get("timed_out").then(t => t.bool()).or(false) }
 }
 fn must_run(program: String, args: String[], cwd: String, code: String, missing: String): String throws No {
   const r = run_program(program, args, Some(cwd), missing)

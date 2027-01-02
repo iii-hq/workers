@@ -39,7 +39,7 @@ fn ready_to_send(t: Target, check_id: String): Sending throws No {
     fetch_branch(t.workspace, t.env.branch, c.commit)
     if !is_ancestor(t.workspace, c.base, c.commit) { throw not_ready("The checked commit does not contain the base it was checked against. Check again.") }
   }
-  const file = text_at(read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")), "manifest")
+  const file = read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")).text_at("manifest")
   if c.manifest != None && c.manifest != file {
     if checked_for(c.id).then(f => f.compose) == c.manifest { throw source_changed(name) }
     throw no(trouble("NOT_IN_THIS_VERSION", "This check is of ${c.manifest.or("another file")}, and ${name} runs ${file.or("no compose file")}. This version can't switch the file: change it in the environment's settings in iii cloud, check again, then deploy. Nothing changed."))
@@ -64,12 +64,12 @@ fn by_pull_request(s: Sending, number: Int): Landing throws No {
   const env = s.t.env
   if !env.production { throw no(trouble("NO_PULL_REQUEST", "${env.name} is not production: it gets an assisted deploy, with no pull request to merge. Deploy it without one.")) }
   const v = pr_view(s, number, "state,headRefOid,baseRefName,mergeable,mergeCommit,mergedAt")
-  const head = text_at(v, "headRefOid").or("")
-  const state = text_at(v, "state").or("")
+  const head = v.text_at("headRefOid").or("")
+  const state = v.text_at("state").or("")
   if state == "MERGED" { return merged_before(s, number, v, head) }
   if state != "OPEN" { throw no(trouble("PR_NOT_MERGEABLE", "The pull request is closed.")) }
   if !same_commit(head, s.check.commit) { throw no(trouble("PR_HEAD_CHANGED", "GitHub has another commit in pull request #${number} than the one that was checked: nothing was merged. Check that commit, or push the checked one.")) }
-  if text_at(v, "baseRefName") != Some(env.branch) { throw no(trouble("PR_NOT_MERGEABLE", "The pull request does not target ${env.branch}.")) }
+  if v.text_at("baseRefName") != Some(env.branch) { throw no(trouble("PR_NOT_MERGEABLE", "The pull request does not target ${env.branch}.")) }
   if remote_ref(s.t.workspace, env.branch) != Some(s.check.base) { throw moved_since(env.branch) }
   const how = config.merge_method ?> { Merge => "--merge", Squash => "--squash", Rebase => "--rebase" }
   const r = run_program(config.gh_bin, ["pr", "merge", "${number}", "--repo", s.repository, how, "--match-head-commit", head], Some(s.t.workspace), "GH_FAILED")
@@ -80,7 +80,7 @@ fn by_pull_request(s: Sending, number: Int): Landing throws No {
   const merge = merge_of(s, number)
   const target = merge.target
   keep(all => {
-    const others = items_of(all, "merges").filter(m => !(text_at(m, "check_id") == Some(s.check.id) && m.get("pr").then(n => n.int()) == Some(number)))
+    const others = items_of(all, "merges").filter(m => !(m.text_at("check_id") == Some(s.check.id) && m.get("pr").then(n => n.int()) == Some(number)))
     return with_section(all, "merges", others.concat([json_of({ check_id: s.check.id, pr: number, target, merged_at: merge.at })]))
   })
   const l = { ...landing(target), landed: true, since: merge.at }
@@ -93,18 +93,18 @@ fn merge_of(s: Sending, number: Int): MergedAs throws No {
   const until = uptime() + 30000
   while uptime() < until {
     const v = pr_view(s, number, "mergeCommit,mergedAt")
-    text_in(v, ["mergeCommit", "oid"]) ?> { Some(oid) => { return { target: oid, at: text_at(v, "mergedAt") } }, None => {} }
+    text_in(v, ["mergeCommit", "oid"]) ?> { Some(oid) => { return { target: oid, at: v.text_at("mergedAt") } }, None => {} }
     sleep(1000)
   }
   throw no(trouble("GH_FAILED", "GitHub did not report the merge commit in 30 s."))
 }
 /// Merged in an earlier try, or on GitHub itself: it goes on from there.
 fn merged_before(s: Sending, number: Int, v: Json, head: String): Landing throws No {
-  const saved = items_of(records(), "merges").find(m => text_at(m, "check_id") == Some(s.check.id) && m.get("pr").then(n => n.int()) == Some(number))
+  const saved = items_of(records(), "merges").find(m => m.text_at("check_id") == Some(s.check.id) && m.get("pr").then(n => n.int()) == Some(number))
   if saved == None && !same_commit(head, s.check.commit) { throw no(trouble("PR_HEAD_CHANGED", "The pull request was merged with a head that is not the commit that was checked.")) }
-  const target = saved.then(m => text_at(m, "target")) ?> { Some(t) => t, None => text_in(v, ["mergeCommit", "oid"]) ?> { Some(o) => o, None => throw no(trouble("PR_NOT_MERGEABLE", "The pull request is merged but GitHub reports no merge commit.")) } }
+  const target = saved.then(m => m.text_at("target")) ?> { Some(t) => t, None => text_in(v, ["mergeCommit", "oid"]) ?> { Some(o) => o, None => throw no(trouble("PR_NOT_MERGEABLE", "The pull request is merged but GitHub reports no merge commit.")) } }
   verify_merge(s, target)
-  const at = saved.then(m => text_at(m, "merged_at")) ?> { Some(a) => Some(a), None => text_at(v, "mergedAt") }
+  const at = saved.then(m => m.text_at("merged_at")) ?> { Some(a) => Some(a), None => v.text_at("mergedAt") }
   return { ...landing(target), landed: true, since: at }
 }
 /// What was merged is what was checked: on the same base, with the same files.
@@ -120,7 +120,7 @@ fn verify_merge(s: Sending, target: String) throws No {
 fn by_waiting(s: Sending, id: String): Landing throws No {
   if !id.matches(UUID) { throw invalid("deployment_id must be a UUID") }
   const d = read_cloud(get("${s.base}/${id}"))
-  if text_at(d, "status") != Some("needs_action") { throw not_ready("The deployment is not waiting for action.") }
+  if d.text_at("status") != Some("needs_action") { throw not_ready("The deployment is not waiting for action.") }
   const target = text_in(d, ["commit", "sha"]) ?> { Some(t) => t, None => throw cloud_fault("iii cloud sent a deployment without a commit.") }
   if !same_commit(target, s.check.commit) { verify_merge(s, target) }
   return { ...landing(target), waiting: true }
@@ -156,7 +156,7 @@ fn branch_to_push(s: Sending): PushTo throws No {
   const body = read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}"))
   const env = env_info(body) ?> { Some(e) => e, None => throw cloud_fault("Could not read ${t.env.name} from iii cloud. Try again.") }
   if env.production { throw no(trouble("NOW_PRODUCTION", "${env.name} is production now: it deploys by pull request. Check again.")) }
-  const project = text_at(body, "project_id") ?> { Some(p) => p, None => throw cloud_fault("iii cloud sent an environment without its project, so nothing was pushed. Try again.") }
+  const project = body.text_at("project_id") ?> { Some(p) => p, None => throw cloud_fault("iii cloud sent an environment without its project, so nothing was pushed. Try again.") }
   const others = read_environments(t.team_id, project) ?> { Ok(l) => l.filter(e => e.id != env.id), Err(e) => throw no(unread_environments(trouble_in(e))) }
   const default = git(t.workspace, ["ls-remote", "--symref", "origin", "HEAD"]).lines().find(l => l.starts_with("ref: refs/heads/")).then(l => l.slice(16, l.len()).split_match(r"\s+").first()) ?> { Some(d) => d, None => throw no(trouble("GIT_FAILED", "Could not read the default branch from GitHub, so nothing was pushed. Try again.")) }
   const moves = needs_own(env, default, others.map(e => e.branch))
@@ -222,17 +222,17 @@ fn deployment_pages(base: String): Json[] throws No {
   for _ in 0..5 {
     const page = read_cloud(get(base, query: cursor.map(c => [Param { name: "cursor", value: c }]).or([])))
     all = all.concat(page.get("deployments").or([]).items())
-    cursor = text_at(page, "next_cursor")
+    cursor = page.text_at("next_cursor")
     if cursor == None { break }
   }
   return all
 }
-fn deployments_of(s: Sending): String[] throws No = deployment_pages(s.base).filter(d => same_commit(text_in(d, ["commit", "sha"]).or(""), s.check.commit)).flat_map(d => listed(text_at(d, "id")))
+fn deployments_of(s: Sending): String[] throws No = deployment_pages(s.base).filter(d => same_commit(text_in(d, ["commit", "sha"]).or(""), s.check.commit)).flat_map(d => listed(d.text_at("id")))
 /// The deployment that iii cloud made of a push: of the commit, after the merge, and none that was there before.
 fn is_of_push(d: Json, l: Landing): Bool {
-  if text_at(d, "status") == Some("replaced") || !same_commit(text_in(d, ["commit", "sha"]).or(""), l.target) { return false }
-  if l.old.map(o => o.contains(text_at(d, "id").or("")) || text_at(d, "type").or("push") != "push").or(false) { return false }
-  const made = text_at(d, "created_at").then(a => a.time())
+  if d.text_at("status") == Some("replaced") || !same_commit(text_in(d, ["commit", "sha"]).or(""), l.target) { return false }
+  if l.old.map(o => o.contains(d.text_at("id").or("")) || d.text_at("type").or("push") != "push").or(false) { return false }
+  const made = d.text_at("created_at").then(a => a.time())
   const since = l.since.then(a => a.time())
   return since == None || made == None || made.or(now()) >= since.or(now())
 }
@@ -240,7 +240,7 @@ fn find_push(s: Sending, l: Landing): Json? throws No = deployment_pages(s.base)
 fn wait_for_push(s: Sending, l: Landing, within: Int, settled: Bool): Json? throws No {
   const until = uptime() + within
   while true {
-    const d = find_push(s, l).filter(d => !settled || ["failed", "canceled", "gone", "needs_action", "ready"].contains(text_at(d, "status").or("")))
+    const d = find_push(s, l).filter(d => !settled || ["failed", "canceled", "gone", "needs_action", "ready"].contains(d.text_at("status").or("")))
     if d != None || uptime() >= until { return d }
     sleep(PUSH_EVERY)
   }
@@ -255,12 +255,12 @@ fn deployed(s: Sending, l: Landing, pr: Int?): Deploy throws No {
   const c = confirmations(plan)
   const asks = !c.resources.is_empty() || !c.overrides.is_empty()
   const adopted = if l.waiting || (l.maybe && wait_for_push(s, l, GRACE, false) == None) { None } else { pushed_deployment(s, l, asks) }
-  const made = adopted ?> { Some(d) => d, None => create_deployment(s, l.target, c, text_at(a.body, "fingerprint").or("")) }
-  const names = { ...names_for(text_at(made, "id").or(""), s.t.env.id), env: s.t.env.name }
+  const made = adopted ?> { Some(d) => d, None => create_deployment(s, l.target, c, a.body.text_at("fingerprint").or("")) }
+  const names = { ...names_for(made.text_at("id").or(""), s.t.env.id), env: s.t.env.name }
   const d = to_deploy(made, names, None, releases(plan)) ?> { Some(d) => d, None => throw cloud_fault("iii cloud sent a deployment this worker can't read.") }
   const own: Deploy = { ...d, pr, approved_by_worker: adopted == None, checked_ready: s.check.ready, check_id: Some(s.check.id), environment_id: if d.environment_id == "" { s.t.env.id } else { d.environment_id } }
   const now_ = if is_terminal(own.status) { with_evidence(s.t.team_id, s.t.env.id, own) } else { own }
-  keep(all => with_section(with_worker_deploy(all, now_.id), "merges", items_of(all, "merges").filter(m => text_at(m, "check_id") != Some(s.check.id))))
+  keep(all => with_section(with_worker_deploy(all, now_.id), "merges", items_of(all, "merges").filter(m => m.text_at("check_id") != Some(s.check.id))))
   record_deploy(now_)
   if !is_terminal(now_.status) { follow(now_.id) }
   return now_
@@ -270,14 +270,14 @@ fn with_worker_deploy(all: Map<String, Json>, id: String): Map<String, Json> = w
 fn pushed_deployment(s: Sending, l: Landing, asks: Bool): Json? throws No {
   const d = wait_for_push(s, l, COMES_WITHIN, asks)
   if d == None { throw cloud_fault("iii cloud has no deployment of ${short(l.target)} waiting for you after 120 s. Deploy it again, or redeploy it on iii cloud's website.") }
-  return d.filter(d => !["failed", "canceled", "gone", "needs_action"].contains(text_at(d, "status").or("")))
+  return d.filter(d => !["failed", "canceled", "gone", "needs_action"].contains(d.text_at("status").or("")))
 }
 fn create_deployment(s: Sending, target: String, c: Confirmations, fingerprint: String): Json throws No {
   const attempt = deploys().filter(d => same_commit(d.commit.sha, target) && ["failed", "canceled"].contains(d.status)).len()
   const body: Json = { commit: target, confirm_resources: !c.resources.is_empty(), confirm_overrides: !c.overrides.is_empty() }
   const a = raw({ verb: Post, path: s.base, query: [], body: Some(body), if_match: Some(fingerprint), idempotency_key: Some("iii-cloud:${s.check.id}:${target}:${attempt}") })
   if is_good(a.status) { return a.body }
-  if a.status == 409 && text_at(a.body, "message").map(m => m.contains("plan changed since it was reviewed")).or(false) { throw no(trouble("PLAN_CHANGED", "The plan changed between the read and the deploy. Check again.", status: Some(409))) }
+  if a.status == 409 && a.body.text_at("message").map(m => m.contains("plan changed since it was reviewed")).or(false) { throw no(trouble("PLAN_CHANGED", "The plan changed between the read and the deploy. Check again.", status: Some(409))) }
   const t = cloud_trouble(a.status, a.body)
   throw no(if a.status == 403 { { ...t, code: "FORBIDDEN" } } else { t })
 }
@@ -287,9 +287,9 @@ fn plan_changed(s: Sending, l: Landing, plan: Json): No throws No {
   const still = if pushed { cancel_push(s, l) } else { None }
   still ?> {
     Some(d) => {
-      text_at(d, "id") ?> { Some(id) => keep(all => with_worker_deploy(all, id)), None => {} }
+      d.text_at("id") ?> { Some(id) => keep(all => with_worker_deploy(all, id)), None => {} }
       refresh_recent(s.t.team_id, s.t.env.id)
-      return no(trouble("PUSH_STILL_RUNNING", "The plan changed since the check, and the deployment of ${short(l.target)} was not cancelled (it is ${text_at(d, "status").or("running").replace("_", " ")}). Follow it in Deployments."))
+      return no(trouble("PUSH_STILL_RUNNING", "The plan changed since the check, and the deployment of ${short(l.target)} was not cancelled (it is ${d.text_at("status").or("running").replace("_", " ")}). Follow it in Deployments."))
     }
     None => {}
   }
@@ -302,10 +302,10 @@ fn cancel_push(s: Sending, l: Landing): Json? {
   let running_: Json? = None
   while uptime() < until {
     const d = find_push(s, l) ?> { Ok(d) => d, Err(_) => None }
-    const status = d.then(d => text_at(d, "status")).or("")
+    const status = d.then(d => d.text_at("status")).or("")
     if ["failed", "canceled"].contains(status) { return None }
     if d != None && !["queued", "in_progress", "needs_action"].contains(status) { return d }
-    d.then(d => text_at(d, "id")) ?> {
+    d.then(d => d.text_at("id")) ?> {
       Some(id) => {
         const answered = raw({ verb: Post, path: "${s.base}/${id}/cancel", query: [], body: Some({}), if_match: None, idempotency_key: None }) ?> { Ok(a) => a.status, Err(_) => 0 }
         if is_good(answered) { return None }

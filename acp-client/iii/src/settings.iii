@@ -86,7 +86,7 @@ fn parse(raw: Json): Settings {
   let agents: Map<String, Entry> = map()
   present(raw, "agents") ?> {
     Some(all) => {
-      if is_object(all) {
+      if all.is_object() {
         for e in fields(all).entries() {
           const c = check_agent(e.key, e.value)
           c.entry ?> { Some(entry) => agents.set(e.key, entry), None => { issues = issues.concat(c.issues) } }
@@ -140,7 +140,7 @@ fn check_agent(key: String, raw: Json): Checked {
   if key == "client" {
     return refused(path, "The agent id `${key}` is reserved: its harness would be `${HARNESS_PREFIX}${key}`, the name of this worker. Choose another id.")
   }
-  if !is_object(raw) { return refused(path, "An agent must be an object with at least a `command`.") }
+  if !raw.is_object() { return refused(path, "An agent must be an object with at least a `command`.") }
   claude_adapter(raw) ?> {
     Some(how) => { return refused(path, "The agent `${key}` runs Claude Code's ACP adapter (${how}), which acp-client does not start. Claude Code runs as the `claude-code` Chat harness, from the provider-claude-code worker.") }
     None => {}
@@ -169,7 +169,7 @@ fn check_agent(key: String, raw: Json): Checked {
   let env: Map<String, String> = map()
   present(raw, "env") ?> {
     None => {}
-    Some(v) => if is_object(v) {
+    Some(v) => if v.is_object() {
       for e in fields(v).entries() {
         e.value.string() ?> { Some(t) => env.set(e.key, t), None => issues.push({ path: "${path}.env.${e.key}", message: "The value of `${e.key}` must be text." }) }
       }
@@ -202,7 +202,7 @@ fn blank_or(o: Json, key: String): Blank = present(o, key) ?> {
 fn is_command(c: String): Bool = c.trim() != "" && (c.starts_with("/") || !c.contains("/") && !c.contains("\\"))
 /// How an entry, enabled or not, runs Claude Code's ACP adapter, if it does.
 fn claude_adapter(o: Json): String? {
-  const all = [words(o, "command")].concat(list_at(o, "args").map(a => a.string())).compact()
+  const all = [o.text_at("command")].concat(list_at(o, "args").map(a => a.string())).compact()
   CLAUDE_ADAPTER.find(n => all.any(w => names_package(w, n))) ?> { Some(n) => { return Some("`${n}`") }, None => {} }
   return if fields(o.get("env").or(null)).has(CLAUDE_ADAPTER_ENV) { Some("`${CLAUDE_ADAPTER_ENV}` in its `env`") } else { None }
 }

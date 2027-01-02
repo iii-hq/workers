@@ -79,12 +79,12 @@ fn merged_settings(stored: StoredSettings, patch: Map<String, Json>): StoredSett
 fn null_if_nothing(before: Json, next: Json): Json = if before == null && fields_of(next).is_empty() { null } else { next }
 fn stored_object(j: Json, which: String): Json throws HarnessError {
   if j == null { return {} }
-  if !is_object(j) { throw HarnessError::Internal { why: "the stored ${which} configuration is not an object" } }
+  if !j.is_object() { throw HarnessError::Internal { why: "the stored ${which} configuration is not an object" } }
   return j
 }
-fn object_or_empty(j: Json?): Json = j.filter(x => is_object(x)).or({})
+fn object_or_empty(j: Json?): Json = j.filter(x => x.is_object()).or({})
 fn merged_descriptions(before: Json?, v: Json): Json throws HarnessError {
-  if !is_object(v) { throw InvalidRequest { why: "descriptions must be an object" } }
+  if !v.is_object() { throw InvalidRequest { why: "descriptions must be an object" } }
   for f in fields_of(v).entries() {
     if f.key != "agent_writes" { throw InvalidRequest { why: "unknown chat setting descriptions.${f.key}" } }
     if f.value.bool() == None { throw InvalidRequest { why: "descriptions.agent_writes must be true or false" } }
@@ -93,7 +93,7 @@ fn merged_descriptions(before: Json?, v: Json): Json throws HarnessError {
 }
 /// None when nothing is left that differs from the default.
 fn merged_autocompact(before: Json?, v: Json): Json? throws HarnessError {
-  if !is_object(v) { throw bad_setting("Choose a size in tokens, or off.", v) }
+  if !v.is_object() { throw bad_setting("Choose a size in tokens, or off.", v) }
   let next = object_or_empty(before)
   for f in fields_of(v).entries() { next = if f.value == null { next.without(f.key) } else { next.and(f.key, f.value) } }
   const a = checked_global(next)
@@ -101,7 +101,7 @@ fn merged_autocompact(before: Json?, v: Json): Json? throws HarnessError {
 }
 /// Off is the default and is not stored.
 fn merged_claude_code(before: Json?, v: Json): Json throws HarnessError {
-  if !is_object(v) { throw bad_claude_code("claude_code", "The Claude Code settings are an object, { skip_permissions }.", v) }
+  if !v.is_object() { throw bad_claude_code("claude_code", "The Claude Code settings are an object, { skip_permissions }.", v) }
   let next = object_or_empty(before)
   for f in fields_of(v).entries() {
     if f.key != "skip_permissions" { throw bad_claude_code("claude_code.${f.key}", "Unknown Claude Code setting `${f.key}`.", f.value) }

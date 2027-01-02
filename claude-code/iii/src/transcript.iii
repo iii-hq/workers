@@ -78,9 +78,9 @@ fn shown_blocks(d: Draft): Block[] {
   }
   return d.whole.concat(streamed.filter(e => is_shown(e.value) && !is_call(e.value) && !d.supplied.contains(e.key)).map(e => e.value))
 }
-fn block_start(b: Json): Block? = words(b, "type").or("") ?> {
-  "text" => Some(Text { text: words(b, "text").or("") })
-  "thinking" => Some(Thinking { text: words(b, "thinking").or("") })
+fn block_start(b: Json): Block? = b.text_at("type").or("") ?> {
+  "text" => Some(Text { text: b.text_at("text").or("") })
+  "thinking" => Some(Thinking { text: b.text_at("thinking").or("") })
   "tool_use" => filled(b, "id").then(id => filled(b, "name").map(name => FunctionCall { id, function_id: tool_function(name, "claude-code"), arguments: {} }))
   _ => None
 }
@@ -93,11 +93,11 @@ fn take_event(mut d: Draft, kind: String, event: Json): Bool {
       const delta: Json = event.get("delta").or(null)
       const old = d.streamed.get(at) ?> { Some(b) => b, None => { return false } }
       old ?> {
-        Text { text } => { if !is(delta, "type", "text_delta") { return false }; d.streamed.set(at, Text { text: text + words(delta, "text").or("") }) }
-        Thinking { text } => { if !is(delta, "type", "thinking_delta") { return false }; d.streamed.set(at, Thinking { text: text + words(delta, "thinking").or("") }) }
+        Text { text } => { if !is(delta, "type", "text_delta") { return false }; d.streamed.set(at, Text { text: text + delta.text_at("text").or("") }) }
+        Thinking { text } => { if !is(delta, "type", "thinking_delta") { return false }; d.streamed.set(at, Thinking { text: text + delta.text_at("thinking").or("") }) }
         FunctionCall { id } => {
           // Arguments are shown when they are whole.
-          if is(delta, "type", "input_json_delta") { d.partial.set(at, d.partial.get(at).or("") + words(delta, "partial_json").or("")) }
+          if is(delta, "type", "input_json_delta") { d.partial.set(at, d.partial.get(at).or("") + delta.text_at("partial_json").or("")) }
           return false
         }
       }
@@ -124,11 +124,11 @@ fn take_whole(mut d: Draft, content: Block[], model: String, usage: Usage?) {
 
 fn stream_event(run: String, event: Json) {
   let t = Transcripts.get(run) ?> { Some(t) => t, None => { return } }
-  const kind = words(event, "type").or("")
+  const kind = event.text_at("type").or("")
   if kind == "message_start" {
     const m: Json = event.get("message").or(null)
-    const key = draft_key(mut t, words(m, "id"))
-    t.drafts.set(key, { ..t.drafts.get(key).or(new_draft(words(m, "model").or(""))), streaming: true })
+    const key = draft_key(mut t, m.text_at("id"))
+    t.drafts.set(key, { ..t.drafts.get(key).or(new_draft(m.text_at("model").or(""))), streaming: true })
     t.current = key
     Transcripts.set(run, t)
     return
@@ -199,7 +199,7 @@ fn for_session(message: Json): Json {
     Some(u) => { const own: Json = { input: count_of(u, "input_tokens"), output: count_of(u, "output_tokens"), cache_read: count_of(u, "cache_read_tokens"), cache_write: count_of(u, "cache_write_tokens") }; own }
     None => null
   }
-  const changes: Json = { stop_reason: stop_for_session(words(message, "stop_reason").or("end")), usage }
+  const changes: Json = { stop_reason: stop_for_session(message.text_at("stop_reason").or("end")), usage }
   return changes.over(message)
 }
 

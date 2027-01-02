@@ -313,7 +313,7 @@ fn open_session(mut t: Turn, line: String, cwd: String, path: String, v: Int): O
   if in_system { params = params.and("systemPrompt", system_note(t.idle_ms, t.req.instructions)) }
   params = and_uploads(values, params)
   const session = call_agent(mut t, line, "session/new", params)
-  const id = words(session, "sessionId") ?> { Some(i) => i, None => throw Fell { f: other("The agent opened a session without an id.") } }
+  const id = session.text_at("sessionId") ?> { Some(i) => i, None => throw Fell { f: other("The agent opened a session without an id.") } }
   values = took_session(values, session)
   outcome(t, k => works_now(took_session(k, session), own))
   t.row = { ..t.row, acp_session_id: Some(id), fingerprint: print_, cwd, context_owed: true, context_before: if t.req.user_entry_id == "" { None } else { Some(t.req.user_entry_id) }, adopted: false, note_in_system: in_system, home: t.placed.home }
@@ -389,7 +389,7 @@ fn replay(mut t: Turn, line: String, mut values: Known, method: String, id: Stri
 }
 fn replayed(mut t: Turn, line: String, mut values: Known, u: Json) {
   const two = speaks(line) == 2
-  words(u, "sessionUpdate").or("") ?> {
+  u.text_at("sessionUpdate").or("") ?> {
     "config_option_update" | "current_mode_update" | "usage_update" => { values = took_update(values, u) }
     // v2 gives the list of the answer here. A v1 agent may replay an old one.
     "available_commands_update" => { if two { values = took_update(values, u) } }
@@ -401,7 +401,7 @@ fn replayed(mut t: Turn, line: String, mut values: Known, u: Json) {
 
 // ── the model, the effort and the options of the chat
 
-fn option_request(l: Live, id: String, value: String): Json? = l.values.config_options.find(o => is(o, "id", id)).map(raw => option_params(speaks(l.line), l.acp, id, words(raw, "type"), value))
+fn option_request(l: Live, id: String, value: String): Json? = l.values.config_options.find(o => is(o, "id", id)).map(raw => option_params(speaks(l.line), l.acp, id, raw.text_at("type"), value))
 fn offers_line(values: Choice[]): String = values.map(c => c.value).join(", ")
 fn apply_wanted(mut t: Turn, mut l: Live): Unit throws TurnFailure {
   read_waiting(mut l, false, None)

@@ -8,7 +8,7 @@ fn object_of(text: String?): Json? throws EditFailed {
   const t = text.filter(t => t.trim() != "") ?> { Some(t) => t, None => { return None } }
   if t.contains("\u{fffd}") { throw EditFailed { why: "is not UTF-8" } }
   const v = json_in(t) ?> { Some(v) => v, None => throw EditFailed { why: "is not JSON" } }
-  if !is_object(v) { throw EditFailed { why: "is not a JSON object" } }
+  if !v.is_object() { throw EditFailed { why: "is not a JSON object" } }
   return Some(v)
 }
 fn value_in(text: String?, key: String): Json throws EditFailed = object_of(text) ?> { Ok(Some(o)) => o.get(key).or(null), Ok(None) => null, Err(e) => throw EditFailed { why: e.message } }

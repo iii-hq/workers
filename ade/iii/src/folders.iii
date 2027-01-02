@@ -24,7 +24,7 @@ export fn propose as "working-directory::propose"(
   const asked = path.trim()
   if asked == "" { throw refused("working-directory path must not be empty") }
   const v = call("shell::workspace::validate", { path: asked }) with { timeout: 10000 } ?> { Ok(v) => v, Err(e) => throw refused("could not validate proposed working directory '${asked}': ${told(e.code, e.message)}") }
-  const root = text_field(v, "path") ?> { Some(r) => r, None => throw refused("shell returned an invalid working-directory validation response: missing field `path`") }
+  const root = v.text_at("path") ?> { Some(r) => r, None => throw refused("shell returned an invalid working-directory validation response: missing field `path`") }
   if session_id != None && turn_id != None {
     call("shell::turns::adopt-root", { session_id, turn_id, root }) with { timeout: 10000 } ?> { Ok(_) => {}, Err(e) => log.debug("new project could not be added to Shell turn history", { error: e.message }) }
   }

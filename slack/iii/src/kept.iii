@@ -41,7 +41,7 @@ fn root_target(session_id: String): Root? {
   for i in 0..64 {
     session_target(id) ?> { Some(target) => { return Some(Root { session_id: id, target }) }, None => {} }
     const s: Json = call("session::get", { session_id: id }) with { timeout: state_within() } ?> { Ok(v) => v, Err(_) => { return None } }
-    id = s.get("meta").then(m => m.get("metadata")).then(m => text_in(m, "parent_session_id"))?
+    id = s.get("meta").then(m => m.get("metadata")).then(m => m.text_at("parent_session_id"))?
   }
   return None
 }

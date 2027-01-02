@@ -98,14 +98,14 @@ type AskShown = { session_id: String, question_id: String, turn_id: String, ques
 fn asks_you(q: Question, rows: Root[], cards: Json[]): Item {
   const root = root_of(rows, q.sessionId)
   const entry: Json = q.harness.or(AskShown { session_id: q.sessionId, question_id: q.questionId, turn_id: "", questions: q.questions, about: q.about, asked_at: q.askedAt, on_expiry: "block", state: q.state })
-  const named = [maybe(q.about, "ticket"), q.ticketId, root.then(r => ticket_of(r.session))].compact().first()
+  const named = [q.about.text_at("ticket"), q.ticketId, root.then(r => ticket_of(r.session))].compact().first()
   const card = find_card(cards, named)
-  const question = q.questions.at(0).then(x => maybe(x, "question"))
-  const class = maybe(q.about, "class").or("scope")
+  const question = q.questions.at(0).then(x => x.text_at("question"))
+  const class = q.about.text_at("class").or("scope")
   const blocks = words_of(q.about, "blocks")
   return Item {
     ..bare_item("question:${q.sessionId}:${q.questionId}", Asks, q.sessionId, question.or("Question")),
-    questionId: Some(q.questionId), question: Some(question.or("")), questionClass: Some(class), why: maybe(q.about, "why"),
+    questionId: Some(q.questionId), question: Some(question.or("")), questionClass: Some(class), why: q.about.text_at("why"),
     blocks: Some(blocks), blockedCards: blocks.len(), createdAt: q.askedAt, state: Some(q.state), entry: Some(entry),
     sessionTitle: root.map(r => r.session.title), currentTurnId: root.then(r => r.status.turn_id), card,
     urgency: if escalates(project_of(card), class) { Now } else { NoRush },
@@ -113,7 +113,7 @@ fn asks_you(q: Question, rows: Root[], cards: Json[]): Item {
 }
 /// A card that somebody marked: with the pill, or with one of the labels of the settings.
 fn marked_for_you(card: Json, runs: Run[], at: Int): Item? {
-  const pill = items_of(card, "pills").any(p => same_word(word(p, "text"), "needs you"))
+  const pill = card.items_at("pills").any(p => same_word(word(p, "text"), "needs you"))
   const labels = words_of(card, "labels")
   const ours = labels.filter(l => config.needs_you.card_labels.any(c => same_word(c, l)))
   const marks = if pill { ["needs you"].concat(ours) } else { ours }

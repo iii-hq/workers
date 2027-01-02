@@ -12,7 +12,7 @@ const NO_COMPOSER_ARGS = "none"
 /// The picks for a profile, as `k=v` in the order of their keys. None without an agent or an entry for it.
 fn composer_args_in(metadata: Map<String, Json>, profile_id: String?): String? {
   const id = profile_id?
-  const entry = metadata.get("profile_args").then(a => a.get(id)).filter(e => is_object(e))?
+  const entry = metadata.get("profile_args").then(a => a.get(id)).filter(e => e.is_object())?
   const pairs = fields_of(entry).entries().filter(e => e.key.matches("^[a-z][a-z0-9_]{0,31}$") && e.value.string().map(v => v.matches(r"^[A-Za-z0-9_.,:/@+-]{0,64}$")).or(false))
   const line = pairs.sorted_by(e => e.key).take(MOST_COMPOSER_PAIRS).map(e => "${e.key}=${e.value.string().or("")}").join(" ")
   return Some(if line == "" { NO_COMPOSER_ARGS } else { line })

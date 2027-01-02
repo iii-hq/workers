@@ -20,7 +20,7 @@ fn contract_of(t: Target, budget: Int): Contract {
     Ok(v) => v
     Err(e) => { log.warn("could not read the called function's contract; the policy gets none of its argument values", { kind: failure_kind(e.code), function_id: t.id }); return Unknown }
   }
-  if !is_object(info) { return Unknown }
+  if !info.is_object() { return Unknown }
   return Known { schema: [info.get("request_schema"), info.get("request_format")].compact().find(s => s != null) }
 }
 type PolicyQuestion = { function_id: String, namespace: String?, session_id: String, args: Json, args_withheld: Bool? }
@@ -45,7 +45,7 @@ fn verdict_in(reply: Json, policy: String, withheld: Withheld): PolicyVerdict {
     "deny" => Forbids {
       rule_id: text_in(reply, "rule_id").or(model_text(policy).or("policy")),
       reason: text_in(reply, "reason"),
-      matched: reply.get("matched_constraint").filter(m => is_object(m)).then(m => m.read<MatchedConstraint>()).map(m => for_model(m, withheld)),
+      matched: reply.get("matched_constraint").filter(m => m.is_object()).then(m => m.read<MatchedConstraint>()).map(m => for_model(m, withheld)),
     }
     "needs_approval" => Asks { reason: text_in(reply, "reason") }
     _ => Unreadable { why: "no `decision` that is one of the strings allow, deny, needs_approval" }

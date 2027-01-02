@@ -69,8 +69,8 @@ fn ready_there(r: SendRequest, t: ForeignTarget, stored: SessionSummary?, by_per
 /// A scope that the client sent keeps what it has, and only gains a root that is missing.
 fn metadata_with_folder(metadata: Json?, cwd: String?): Json? {
   const root = cwd ?> { Some(c) => c, None => { return metadata } }
-  const all = metadata.filter(m => is_object(m)).or({})
-  const scope = all.get(FS_SCOPE).filter(s => is_object(s)) ?> { Some(s) => s, None => { return Some(all.and(FS_SCOPE, { root })) } }
+  const all = metadata.filter(m => m.is_object()).or({})
+  const scope = all.get(FS_SCOPE).filter(s => s.is_object()) ?> { Some(s) => s, None => { return Some(all.and(FS_SCOPE, { root })) } }
   return Some(if scope.get("root") == None { all.and(FS_SCOPE, scope.and("root", root)) } else { all })
 }
 /// They are an argument of the agent's command line.
@@ -85,7 +85,7 @@ fn instructions_for(t: ForeignTarget, prompt: String?): String? throws HarnessEr
 type PlacedThere = { session_id: String, metadata: Map<String, Json>? }
 fn placed_there(r: SendRequest, t: ForeignTarget, init: SessionInit): PlacedThere throws HarnessError execution { in_order } {
   using lock = turn(TOPOLOGY) then lock.give()
-  const id = r.session_id ?> { Some(id) => id, None => { return { session_id: create_session(t.harness, init.title, init.metadata, init.kind), metadata: init.metadata.filter(m => is_object(m)).map(m => fields_of(m)) } } }
+  const id = r.session_id ?> { Some(id) => id, None => { return { session_id: create_session(t.harness, init.title, init.metadata, init.kind), metadata: init.metadata.filter(m => m.is_object()).map(m => fields_of(m)) } } }
   ensure_live(id)
   if is_set(opts(r).require_existing_session) {
     // Never ensured: that would bring a deleted one back. And a switch may have moved it since its harness was read.

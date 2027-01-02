@@ -13,7 +13,7 @@ type Spoken = {
   timestamp: Int,
   ..
 }
-fn text_of(m: Spoken): String = m.content.or([]).filter(b => text_in(b, "type") == Some("text")).flat_map(b => [text_in(b, "text")].compact()).join("")
+fn text_of(m: Spoken): String = m.content.or([]).filter(b => b.text_at("type") == Some("text")).flat_map(b => [b.text_at("text")].compact()).join("")
 
 /// The turn that a session runs, as the harness told it.
 type Running = { turn_id: String, started_at: Int }
@@ -130,7 +130,7 @@ fn deliver(session_id: String, mut r: Reply, text: String) throws Failed {
   }
 }
 fn start_stream(r: Reply): String throws Failed = ts_of(as_bot("chat.startStream", { channel: r.channel, thread_ts: r.thread_ts, recipient_user_id: r.user, recipient_team_id: r.team }), "chat.startStream")
-fn ts_of(answer: Json, method: String): String throws Failed = text_in(answer, "ts") ?> { Some(t) => t, None => throw Failed { why: "${method}: missing ts" } }
+fn ts_of(answer: Json, method: String): String throws Failed = answer.text_at("ts") ?> { Some(t) => t, None => throw Failed { why: "${method}: missing ts" } }
 fn end_stream(r: Reply) { if r.ts != None && !r.edited { try_as_bot("chat.stopStream", { channel: r.channel, ts: r.ts }) } }
 
 /// Slack refuses a message, or a stream as a whole, above 12,000 characters. Past the first number a message ends with its

@@ -35,7 +35,7 @@ fn cookies_of(p: Page, urls: String[]?): Json[] throws BrowserError {
   const nothing: Json = {}
   const which = urls ?> { Some(u) => plus(nothing, { urls: u }), None => nothing }
   const a = cdp(p.to, "Network.getCookies", which) ?> { Ok(a) => a, Err(e) => throw failed("get cookies failed: ${e.message}") }
-  const all = list_in(a, "cookies")
+  const all = a.items_at("cookies")
   // A browser that overlooks the addresses answers with everything it has, and a clear would delete it all.
   if !urls.map(u => all.all(c => is_covered(u, words(c, "domain"), words(c, "path")))).or(true) {
     throw failed("this browser answered with cookies the urls would not send, so it does not support urls; nothing was listed or deleted")
@@ -255,7 +255,7 @@ fn check_files(files: UploadFile[]) throws BrowserError {
 fn file_input(p: Page, selector: String): Int throws BrowserError {
   const _on = cdp(p.to, "DOM.enable") ?> { Ok(a) => a, Err(e) => throw failed("enable DOM failed: ${e.message}") }
   const document = cdp(p.to, "DOM.getDocument") ?> { Ok(a) => a.get("root").or({}).get("nodeId").or(0), Err(e) => throw failed("document read failed: ${e.message}") }
-  const found = cdp(p.to, "DOM.querySelectorAll", { nodeId: document, selector }) ?> { Ok(a) => list_in(a, "nodeIds"), Err(e) => throw failed("selector failed: ${e.message}") }
+  const found = cdp(p.to, "DOM.querySelectorAll", { nodeId: document, selector }) ?> { Ok(a) => a.items_at("nodeIds"), Err(e) => throw failed("selector failed: ${e.message}") }
   if found.len() != 1 { throw failed("selector '${selector}' matched ${found.len()} elements; expected exactly one input[type=file]") }
   const id = found.get(0).then(n => n.int()).or(0)
   const node = cdp(p.to, "DOM.describeNode", { nodeId: id }) ?> { Ok(a) => a.get("node").or({}), Err(e) => throw failed("describe file input failed: ${e.message}") }

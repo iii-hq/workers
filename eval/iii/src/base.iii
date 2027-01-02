@@ -77,7 +77,6 @@ fn float_at(j: Json, path: String): Float? = seek(j, path) ?> { Int(_) | Float(_
 fn whole_at(j: Json, path: String): Int? = seek(j, path).int().filter(n => n >= 0)
 /// Null where there is none: a field that is none is left out of an object.
 fn nullable(text: String?): Json = text ?> { Some(t) => t, None => null }
-fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
 fn size_of(j: Json): Int = written(j).len()
 /// Without this at its end.
 fn less(text: String, end: String): String = if end != "" && text.ends_with(end) { less(text.slice(0, text.len() - end.len()), end) } else { text }

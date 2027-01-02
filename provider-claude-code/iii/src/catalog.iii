@@ -57,8 +57,8 @@ fn settings_of(folder: String): Json = read_text("${folder}/settings.json") ?> {
 
 fn harness_models(): Json throws HarnessOff = model_list(settings_of(the_harness().config_dir))
 fn model_list(settings: Json): Json {
-  const model = harness_model(words(settings, "model").or("")).or(model_names()[0].id)
-  const effort = fields(settings.get("modelSettings").or(null)).get(model).then(m => words(m, "effortLevel")).filter(e => HARNESS_EFFORTS.contains(e))
+  const model = harness_model(settings.text_at("model").or("")).or(model_names()[0].id)
+  const effort = fields(settings.get("modelSettings").or(null)).get(model).then(m => m.text_at("effortLevel")).filter(e => HARNESS_EFFORTS.contains(e))
   const row: Json = { id: PROVIDER, display_name: "Claude Code", default_model: model, icon_svg: embed("icon.svg") }
   const efforts: Json = HARNESS_EFFORTS.map(effort => ({ effort }))
   const models: Json[] = model_names().map(m => ({ id: m.id, provider: PROVIDER, display_name: m.name, context_window: window_in(settings, m.id), supports_thinking: true, supports_thinking_off: false, reasoning_efforts: efforts, supports_vision: true }))
@@ -114,8 +114,8 @@ fn names_in(line: String): Names? {
   if !is(v, "type", "system") || !is(v, "subtype", "init") { return None }
   let plugins: Map<String, String> = map()
   for p in list_at(v, "plugins") {
-    const name = words(p, "name").or("")
-    const path = words(p, "path").or("")
+    const name = p.text_at("name").or("")
+    const path = p.text_at("path").or("")
     if path.starts_with("/") && !plugins.has(name) { plugins.set(name, path) }
   }
   return Some({ commands: list_at(v, "slash_commands").map(s => s.string()).compact(), skills: list_at(v, "skills").map(s => s.string()).compact(), plugins })

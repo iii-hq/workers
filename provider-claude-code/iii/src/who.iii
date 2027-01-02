@@ -20,7 +20,7 @@ fn status_in(root: Json): SignedIn {
   const email = cut(a, "emailAddress")
   return { signed_in: email != None || cut(a, "accountUuid") != None, email, organization: cut(a, "organizationName"), plan: plan_of(a) }
 }
-fn cut(v: Json, key: String): String? = words(v, key).map(t => t.trim()).filter(t => t != "")
+fn cut(v: Json, key: String): String? = v.text_at(key).map(t => t.trim()).filter(t => t != "")
 fn plan_of(a: Json): String? {
   const kind = cut(a, "organizationType").or("")
   const tier = cut(a, "userRateLimitTier") ?> { Some(t) => t, None => cut(a, "organizationRateLimitTier").or("") }

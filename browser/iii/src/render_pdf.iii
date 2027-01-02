@@ -145,7 +145,7 @@ fn show_pdf_page(id: String, browser: Target, to: Target, context: String, page:
       None => { viewer = viewer_of(browser, context) }
       Some(v) => {
         const a = cdp(v, "DOMSnapshot.getSnapshot", { computedStyleWhitelist: [] }, max(until - uptime(), 1)) ?> { Ok(a) => a, Err(TimedOut) => break, Err(e) => throw failed("PDF viewer did not load the document: ${e.message}") }
-        if is_shown(list_in(a, "domNodes"), page) { return }
+        if is_shown(a.items_at("domNodes"), page) { return }
       }
     }
     sleep(50)
@@ -154,12 +154,12 @@ fn show_pdf_page(id: String, browser: Target, to: Target, context: String, page:
   throw failed("PDF viewer did not show the fitted page within ${load} ms")
 }
 fn viewer_of(browser: Target, context: String): Target? {
-  const all = cdp_try(browser, "Target.getTargets").map(a => list_in(a, "targetInfos"))?
+  const all = cdp_try(browser, "Target.getTargets").map(a => a.items_at("targetInfos"))?
   const v = all.find(t => words(t, "browserContextId") == context && words(t, "type") == "iframe" && words(t, "url") == PDF_VIEWER)?
   const session = cdp_try(browser, "Target.attachToTarget", { targetId: words(v, "targetId"), flatten: true }).map(a => words(a, "sessionId")).filter(s => s != "")?
   return Some({ line: browser.line, session })
 }
-fn attribute(node: Json, name: String): String? = list_in(node, "attributes").find(a => words(a, "name") == name).map(a => words(a, "value"))
+fn attribute(node: Json, name: String): String? = node.items_at("attributes").find(a => words(a, "name") == name).map(a => words(a, "value"))
 /// Loaded, whole in the window, and at the page that was asked for, or the last one.
 fn is_shown(nodes: Json[], page: Int): Bool throws BrowserError {
   if nodes.any(n => ["VIEWER-ERROR-DIALOG", "VIEWER-PASSWORD-DIALOG"].contains(words(n, "nodeName"))) { throw failed("PDF viewer did not load the document: document unavailable") }
@@ -167,7 +167,7 @@ fn is_shown(nodes: Json[], page: Int): Bool throws BrowserError {
   // The button says what it does next, once the page fits.
   const fitted = node_of(nodes, "CR-ICON-BUTTON", "fit").then(n => attribute(n, "iron-icon")) == Some("pdf:fit-page-width")
   const current = node_of(nodes, "INPUT", "pageSelector").then(n => words(n, "inputValue").int())
-  const length = node_of(nodes, "SPAN", "pagelength").map(n => list_in(n, "childNodeIndexes")).or([]).flat_map(i => i.int().then(i => nodes.get(i)).then(c => words(c, "nodeValue").trim().int()) ?> { Some(n) => [n], None => [] }).first().or(0)
+  const length = node_of(nodes, "SPAN", "pagelength").map(n => n.items_at("childNodeIndexes")).or([]).flat_map(i => i.int().then(i => nodes.get(i)).then(c => words(c, "nodeValue").trim().int()) ?> { Some(n) => [n], None => [] }).first().or(0)
   return loaded && fitted && length > 0 && current == Some(min(page, length))
 }
 fn node_of(nodes: Json[], name: String, id: String): Json? = nodes.reverse().find(n => words(n, "nodeName") == name && attribute(n, "id") == Some(id))

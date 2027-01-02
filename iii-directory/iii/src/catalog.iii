@@ -18,8 +18,8 @@ type Listed = { namespace: String, id: String }
 fn listed_in(answer: Json): Listed[] throws DirectoryError {
   const rows = (answer ?> { List(_) => Some(answer), _ => answer.get("functions") ?> { Some(f) => Some(f), None => answer.get("items") } }) ?> { Some(List(all)) => all, _ => throw refused("catalog list response was malformed") }
   const out = rows.map(r => {
-    const id = [r.string(), words(r, "function_id"), words(r, "id"), words(r, "name")].compact().first()
-    return id.map(id => Listed { namespace: words(r, "namespace").or("default"), id })
+    const id = [r.string(), r.text_at("function_id"), r.text_at("id"), r.text_at("name")].compact().first()
+    return id.map(id => Listed { namespace: r.text_at("namespace").or("default"), id })
   })
   if out.any(l => l == None) { throw refused("catalog list response was malformed") }
   return out.compact().filter(l => !is_hidden_from_search(l.id))
@@ -29,7 +29,7 @@ fn flag(v: Json, key: String): Bool = v.get(key).then(b => b.bool()).or(false)
 fn is_public(info: Json): Bool = info.get("error") == None && !info.get("metadata").map(m => flag(m, "internal")).or(false) && !flag(info, "private")
 fn entry_in(l: Listed, info: Json): Entry {
   const schema = [info.get("parameters"), info.get("request_format"), info.get("request_schema")].compact().first()
-  return { name: l.id, description: words(info, "description").or(""), fields: field_names(schema), namespaces: [l.namespace] }
+  return { name: l.id, description: info.text_at("description").or(""), fields: field_names(schema), namespaces: [l.namespace] }
 }
 fn field_names(schema: Json?): String[] = schema.then(s => s.get("properties")) ?> { Some(Object(p)) => p.keys().sorted(), _ => [] }
 /// Copies that a search can not tell apart share a row.
@@ -80,7 +80,7 @@ fn infos_of(b: Batch): { answered: Bool, infos: { key: String, info: Json }[] } 
     }
   }
   const rows = v.get("functions").map(f => f.items()).or([])
-  return { answered: true, infos: rows.map(r => [words(r, "function_id"), words(r, "id"), words(r, "name")].compact().first().map(id => { key: "${b.namespace} ${id}", info: r })).compact() }
+  return { answered: true, infos: rows.map(r => [r.text_at("function_id"), r.text_at("id"), r.text_at("name")].compact().first().map(id => { key: "${b.namespace} ${id}", info: r })).compact() }
 }
 fn mark_of(entries: Entry[]): String {
   const all: Json = entries.sorted_by(e => e.name).map(e => Entry { ..e, description: first_sentence(e.description) })

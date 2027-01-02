@@ -44,12 +44,12 @@ fn trace_query(query: String, limit: Int): Json {
   return by.over(all)
 }
 fn trace_in(v: Json): Trace? {
-  const id = text_field(v, "trace_id")?
-  const function = text_field(v, "function_id").filter(f => f != "")
-  const named = text_field(v, "name").filter(n => n.trim() != "")
+  const id = v.text_at("trace_id")?
+  const function = v.text_at("function_id").filter(f => f != "")
+  const named = v.text_at("name").filter(n => n.trim() != "")
   return Some({
-    id, label: named.or(function.or("trace")), status: text_field(v, "status").filter(s => s != "").or("unset"), from: millis(v, "start_time_unix_nano"), to: millis(v, "end_time_unix_nano"),
-    service: text_field(v, "service_name").filter(s => s != ""), function, session: v.get("trace_tags").then(t => text_field(t, "iii.session.name")).filter(s => s != ""),
+    id, label: named.or(function.or("trace")), status: v.text_at("status").filter(s => s != "").or("unset"), from: millis(v, "start_time_unix_nano"), to: millis(v, "end_time_unix_nano"),
+    service: v.text_at("service_name").filter(s => s != ""), function, session: v.get("trace_tags").then(t => t.get("iii.session.name")).then(t => t.string()).filter(s => s != ""),
     spans: v.get("span_count").then(n => n.int()).or(0), errors: v.get("error_count").then(n => n.int()).or(0), raw: v,
   })
 }

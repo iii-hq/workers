@@ -15,7 +15,7 @@ fn permission(mut t: Turn, mut l: Live, id: Json, given: Json) {
   const said_ = if held { limits_say(t.req.session_id, params) } else { NothingOfIii }
   const option = allowed(level, params, l.folder, l.named)
   let named = l.named
-  note_paths(mut named, words(params, "sessionId"), params.get("toolCall").or(null))
+  note_paths(mut named, params.text_at("sessionId"), params.get("toolCall").or(null))
   l.named = named
   option ?> { Some(o) => { const _told = respond(l.line, id, selected(o)); return }, None => {} }
   const reject = option_of(params, "reject_once")
@@ -45,7 +45,7 @@ fn question(mut t: Turn, l: Live, id: Json, params: Json) {
   const n = t.requests
   if t.cancelling { const _told = respond(l.line, id, unshown(ELICITATION)); return }
   if t.question == None { form_of(params) ?> { Some(f) => { if show(mut t, id, n, ForForm { form: f }) { return } }, None => {} } }
-  not_seen(mut t, l, id, n, words(params, "message").or(""))
+  not_seen(mut t, l, id, n, params.text_at("message").or(""))
 }
 fn not_seen(mut t: Turn, l: Live, id: Json, n: Int, message: String) {
   const _told = respond(l.line, id, unshown(ELICITATION))
@@ -99,7 +99,7 @@ fn answer_card(mut t: Turn, l: Live, a: Answer): Bool {
 }
 /// The person typed what a field does not take: the form opens again and says so, and the agent's request waits on.
 fn ask_again(mut t: Turn, l: Live, id: Json, form: Form, slip: String) {
-  const why = words(form.request.get("about").or(null), "why").or("")
+  const why = form.request.get("about").or(null).text_at("why").or("")
   const about: Json = { why: single_line("${slip} ${why}", MAX_WHY) }
   t.requests += 1
   t.row.question_id = None
@@ -135,9 +135,9 @@ fn limits_say(session: String, params: Json): LimitsSay {
     Err(e) => { log.warn("acp-client: the harness did not say what the limits of ${session} allow; the person is asked: ${e.message}"); return AskPerson { said: null } }
   }
   if said_.get("calls_iii") == Some(false) { return NothingOfIii }
-  return words(said_, "decision").or("") ?> {
+  return said_.text_at("decision").or("") ?> {
     "allow" => MayRun
-    "deny" => MayNot { why: words(said_, "reason").or("This conversation may not run it.") }
+    "deny" => MayNot { why: said_.text_at("reason").or("This conversation may not run it.") }
     _ => AskPerson { said: said_ }
   }
 }
@@ -146,9 +146,9 @@ fn limits_card(params: Json, name: String, said_: Json): Card? {
   const p = params.and("options", options)
   const c = card_of(p, name)?
   const choice = said_.get("choice").or(null)
-  const label = words(choice, "label") ?> { Some(x) => x, None => { return Some(c) } }
+  const label = choice.text_at("label") ?> { Some(x) => x, None => { return Some(c) } }
   const once = option_of(p, "allow_once") ?> { Some(x) => x, None => { return Some(c) } }
-  return Some(offer_here(c, label, words(choice.get("rule").or(null), "plain"), once, { function_id: said_.get("function_id").or(null), namespace: said_.get("namespace").or(null) }))
+  return Some(offer_here(c, label, choice.get("rule").or(null).text_at("plain"), once, { function_id: said_.get("function_id").or(null), namespace: said_.get("namespace").or(null) }))
 }
 fn keep_here(session: String, keep: Json) {
   ask("harness::limits::always", keep.and("session_id", session), 5000) ?> { Ok(_) => {}, Err(e) => log.warn("acp-client: the harness did not keep what the person always allows in ${session}; it asks again next time: ${e.message}") }

@@ -188,7 +188,7 @@ fn document_at(s: Signer, u: Web, named: Bool): Json? throws OauthError {
 /// `named`: the server itself named this document, so one that is for something else is a fault and not a wrong guess.
 fn resource_in(s: Signer, body: String, named: Bool): Json? throws OauthError {
   const v = body.json().filter(v => is_resource(v)) ?> { Some(v) => v, None => { return None } }
-  if is_for(s.base, text_at(v, "resource")) { return Some(v) }
+  if is_for(s.base, v.text_at("resource")) { return Some(v) }
   if named { throw NoMetadata }
   return None
 }
@@ -200,8 +200,8 @@ fn is_for(base: Web, resource: String?): Bool {
 }
 fn by_document_of(given: Signer, at: Web, v: Json): Signer? throws OauthError {
   const scopes = v.get("scopes_supported").then(x => strings(x)).or([])
-  const s = Signer { ..given, resource: text_at(v, "resource"), of_resource: scopes }
-  const all = [text_at(v, "authorization_server").or("")].concat(v.get("authorization_servers").then(x => strings(x)).or([])).map(t => t.trim()).filter(t => t != "").unique()
+  const s = Signer { ..given, resource: v.text_at("resource"), of_resource: scopes }
+  const all = [v.text_at("authorization_server").or("")].concat(v.get("authorization_servers").then(x => strings(x)).or([])).map(t => t.trim()).filter(t => t != "").unique()
   if all.is_empty() { return None }
   for name in all {
     const u = (web_of(name) ?> { Some(u) => Some(u), None => joined_url(at, name) }) ?> { Some(u) => u, None => continue }
@@ -229,7 +229,7 @@ fn grounds_in(v: Json): Grounds? {
   for k in ["scopes_supported", "response_types_supported", "code_challenge_methods_supported"] { if present(v, k).map(l => strings(l) == None).or(false) { return None } }
   const ways = v.get("token_endpoint_auth_methods_supported").map(w => w ?> { List(all) => all.map(x => x.string()).compact(), _ => [] }).or([])
   return Some({
-    issuer: text_at(v, "issuer"), authorize: text_at(v, "authorization_endpoint")?, token: text_at(v, "token_endpoint")?, register: text_at(v, "registration_endpoint"),
+    issuer: v.text_at("issuer"), authorize: v.text_at("authorization_endpoint")?, token: v.text_at("token_endpoint")?, register: v.text_at("registration_endpoint"),
     scopes: list_at(v, "scopes_supported"), responses: list_at(v, "response_types_supported"), challenges: list_at(v, "code_challenge_methods_supported"),
     by_document: v.get("client_id_metadata_document_supported") == Some(true), names_itself: v.get("authorization_response_iss_parameter_supported") == Some(true),
     by_post: ways.contains("client_secret_post") && !ways.contains("client_secret_basic")
@@ -274,8 +274,8 @@ fn register_client(s: Signer, redirect: String, scopes: String[], web: Bool): Si
   const p = register_at(s.base, to, body.text()) ?> { Ok(p) => p, Err(_) => throw NoRegistration }
   if p.status < 200 || p.status >= 300 { throw NoRegistration }
   const v = p.body.json().filter(v => v.get("redirect_uris").then(r => strings(r)) != None && !no_text_at(v, "client_secret")) ?> { Some(v) => v, None => throw NoRegistration }
-  const id = text_at(v, "client_id") ?> { Some(i) => i, None => throw NoRegistration }
-  return with_client(s, id, text_at(v, "client_secret").filter(x => x != ""), redirect)
+  const id = v.text_at("client_id") ?> { Some(i) => i, None => throw NoRegistration }
+  return with_client(s, id, v.text_at("client_secret").filter(x => x != ""), redirect)
 }
 fn register_at(base: Web, first: Web, body: String): Page throws FetchError {
   let to = first
@@ -319,7 +319,7 @@ fn finished(l: Started, callback: Web): Signer throws OauthError {
   return Signer { ..l.s, granted }
 }
 fn last_pair(u: Web, name: String): String? = pairs_of(u).filter(p => p.name == name).last().map(p => p.value)
-fn scopes_in(token: Json): String[]? = text_at(token, "scope").map(s => s.split(" "))
+fn scopes_in(token: Json): String[]? = token.text_at("scope").map(s => s.split(" "))
 fn kept_as(s: Signer, token: Json, granted: String[]): Json = {
   client_id: s.client_id, token_response: token, granted_scopes: granted, token_received_at: now() / 1000, issuer: s.grounds.then(g => g.issuer).map(i => json_of_text(i)).or(null)
 }
@@ -334,9 +334,9 @@ fn token_from(s: Signer, asks: Pair[]): Json throws TokenError {
   const headers = secret ?> { Some(x) => base.concat([{ name: "authorization", value: "Basic ${"${formed(s.client_id)}:${formed(x)}".bytes().base64()}" }]), None => base }
   const p = oauth_ask(s.base, "POST", to, headers, form(asks.concat(in_body))) ?> { Ok(p) => p, Err(_) => throw NoToken }
   const v = p.body.json() ?> { Some(v) => v, None => throw NoToken }
-  if p.status != 200 { if text_at(v, "error") == Some("invalid_grant") { throw GrantOver }; throw NoToken }
-  const kind = text_at(v, "token_type") ?> { Some(k) => k.lower(), None => throw NoToken }
-  if text_at(v, "access_token") == None || no_text_at(v, "refresh_token") || no_text_at(v, "scope") { throw NoToken }
+  if p.status != 200 { if v.text_at("error") == Some("invalid_grant") { throw GrantOver }; throw NoToken }
+  const kind = v.text_at("token_type") ?> { Some(k) => k.lower(), None => throw NoToken }
+  if v.text_at("access_token") == None || no_text_at(v, "refresh_token") || no_text_at(v, "scope") { throw NoToken }
   const small: Json = { token_type: kind }
   return small.over(v)
 }
@@ -355,14 +355,14 @@ fn token_of(id: String): String? throws OauthError {
     const left = lasts.or(0) - max(now() / 1000 - since.or(0), 0)
     if left < max(min(RENEW_BEFORE, lasts.or(0) / 2), 1) { return Some(renewed(id)?) }
   }
-  return text_at(t, "access_token")
+  return t.text_at("access_token")
 }
 /// A new token. `NotSignedIn`: only a person can help now.
 fn renewed(id: String): String throws OauthError {
   const s = signer_of(id)?
   using t = turn("oauth ${s.keeper.slot}") then t.give()
   const c = load_kept(s.keeper)? ?> { Some(c) => c, None => throw NotSignedIn }
-  if text_at(c, "client_id") != Some(s.client_id) { throw NotSignedIn }
+  if c.text_at("client_id") != Some(s.client_id) { throw NotSignedIn }
   const refresh = refresh_in(c) ?> { Some(r) => r, None => throw NotSignedIn }
   const grant = c.get("granted_scopes").then(g => strings(g)).or([])
   const asked = scopes_to_renew(s.limit, grant)?
@@ -380,7 +380,7 @@ fn renewed(id: String): String throws OauthError {
   const whole = fresh.over(old)
   const granted = scopes_in(whole).or(if asked.is_empty() { grant } else { asked })
   save_kept(s.keeper, kept_as(s, whole, if grant.is_empty() && asked.is_empty() { granted } else { grant }))
-  return text_at(whole, "access_token").or("")
+  return whole.text_at("access_token").or("")
 }
 fn scopes_to_renew(limit: String[]?, granted: String[]): String[] throws OauthError {
   const all = limit.or([]).unique()
@@ -398,9 +398,9 @@ fn restored(k: Keeper, url: String, challenge: String?, client: Client?): Signer
   if challenge != None || limit != None { s = constrained(found_grounds(s, challenge)?, limit) }
   const c = load_kept(k)? ?> { Some(c) if present(c, "token_response") != None => c, _ => { return None } }
   if s.grounds == None { s = found_grounds(s, None) }
-  const id = text_at(c, "client_id").or("")
+  const id = c.text_at("client_id").or("")
   const now_ = s.grounds.then(g => g.issuer)
-  const before = text_at(c, "issuer")
+  const before = c.text_at("issuer")
   if now_ != None && before != None && now_ != before {
     // The tokens are for who signed in before. Only a client id that is an address goes with it.
     if web_of(id).map(u => u.scheme == "https" && u.path != "/").or(false) { save_kept(k, { client_id: id, token_response: null, granted_scopes: [], token_received_at: null, issuer: now_.map(i => json_of_text(i)).or(null) }) } else { wipe_kept(k) }
@@ -454,10 +454,10 @@ fn mint(url: String, secret: String, body: String): String throws MintFailed {
   const text = all_of(r, "", OAUTH_MOST, false, until) ?> { Ok(b) => readable(b), Err(_) => throw MintFailed { error: no_mint() } }
   const v = text.json().or(null)
   if !is_ok(r) {
-    const words_ = first_of(text_at(v, "error_description"), text_at(v, "error"))
+    const words_ = first_of(v.text_at("error_description"), v.text_at("error"))
     throw MintFailed { error: refused_mint(words_ ?> { Some(w) => scrub(w, [secret]).chars().take(200).join(""), None => "HTTP ${r.status}" }) }
   }
-  return text_at(v, "access_token").filter(t => t != "") ?> { Some(t) => t, None => throw MintFailed { error: refused_mint("the answer holds no access_token") } }
+  return v.text_at("access_token").filter(t => t != "") ?> { Some(t) => t, None => throw MintFailed { error: refused_mint("the answer holds no access_token") } }
 }
 fn no_mint(): ServerError = { code: ConnectFailed, message: "token endpoint did not answer" }
 fn refused_mint(why: String): ServerError = { code: CredentialRejected, message: "token request rejected: ${why}" }

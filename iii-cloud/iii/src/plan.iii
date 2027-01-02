@@ -71,9 +71,9 @@ fn web_fix(i: Json, plan: Json): String {
 fn issues_of(plan: Json): Json[] = ["issues", "deploy_issues"].flat_map(k => plan.get(k).or([]).items())
 const OF_A_VALUE = ["EMPTY_DEFAULT_VARIABLE", "SECRET_MISSING", "LOCAL_VARIABLE_UNSET"]
 fn problem_of(i: Json, plan: Json): Problem {
-  const cloud = text_at(i, "code").or("UNKNOWN")
+  const cloud = i.text_at("code").or("UNKNOWN")
   const code = text_in(i, ["context", "iii_code"]).or(cloud)
-  const severity = text_at(i, "severity") ?> { Some("block") => Severity.Block, Some("info") => Severity.Info, _ => Severity.Warn }
+  const severity = i.text_at("severity") ?> { Some("block") => Severity.Block, Some("info") => Severity.Info, _ => Severity.Warn }
   const file = text_in(i, ["location", "file"])
   const line = part(i, ["location", "line"]).then(l => l.int())
   const path = text_in(i, ["location", "path"]).filter(p => p != "")
@@ -82,7 +82,7 @@ fn problem_of(i: Json, plan: Json): Problem {
   const ours = OF_A_VALUE.contains(code) && variable.map(v => is_database_name(v)).or(false)
   const p: Problem = {
     id: problem_id("cloud_plan", code, file, if path == None { line } else { None }, path.or(detail.or(""))), source: CloudPlan, code, cloud_code: Some(cloud), severity,
-    owner: if ours { Owner.Agent } else { owner_for(code, text_at(i, "kind"), severity) }, title: title_for(code), detail, file, line, excerpt: i.get("excerpt").then(e => excerpt_of(e)),
+    owner: if ours { Owner.Agent } else { owner_for(code, i.text_at("kind"), severity) }, title: title_for(code), detail, file, line, excerpt: i.get("excerpt").then(e => excerpt_of(e)),
     fix: if ours { variable.map(v => "Point ${v} at the managed database's binding (`\${DATABASE_<ALIAS>_URL}`) in the app file; iii cloud makes the database.") } else { plan_fix(code, i, plan) }, variable,
   }
   return if code == "LITERAL_CREDENTIAL" { without_literal(p, i) } else { p }
@@ -120,8 +120,8 @@ fn plan_digest(plan: Json): String {
 fn differing_keys(a: Json, b: Json): String[] = DIGEST_KEYS.filter(k => a.get(k).or(null) != b.get(k).or(null)).concat(SOURCE_KEYS.filter(k => part(a, ["source", k]) != part(b, ["source", k])))
 
 fn confirmations(plan: Json): Confirmations = {
-  resources: plan.get("resources").or([]).items().filter(r => text_at(r, "action") == Some("create")).map(r => ResourceConfirmation { kind: text_at(r, "kind").or(""), alias: text_at(r, "alias").or(""), binding: text_at(r, "binding"), tier: text_in(r, ["postgres", "tier"]) }),
-  overrides: plan.get("overrides").or([]).items().map(o => OverrideConfirmation { setting: text_at(o, "setting").or(""), console: o.get("console").or(null), file: o.get("file").or(null) }),
+  resources: plan.get("resources").or([]).items().filter(r => r.text_at("action") == Some("create")).map(r => ResourceConfirmation { kind: r.text_at("kind").or(""), alias: r.text_at("alias").or(""), binding: r.text_at("binding"), tier: text_in(r, ["postgres", "tier"]) }),
+  overrides: plan.get("overrides").or([]).items().map(o => OverrideConfirmation { setting: o.text_at("setting").or(""), console: o.get("console").or(null), file: o.get("file").or(null) }),
 }
 fn empty_plan(status: PlanStatus, error: WorkerError?): PlanPart = { status, fingerprint: None, digest: None, blocking: 0, warnings: 0, at_least: false, confirmations: { resources: [], overrides: [] }, web_candidates: None, error, summary: None }
 fn plan_part(answer: Json, problems: Problem[], skipped: Problem[]): PlanPart {
@@ -129,9 +129,9 @@ fn plan_part(answer: Json, problems: Problem[], skipped: Problem[]): PlanPart {
   const blocking = problems.filter(p => p.severity == Severity.Block).len()
   const can = answer.get("can_deploy").then(c => c.bool()).or(blocking == 0)
   return {
-    status: if can { Clean } else { Blocked }, fingerprint: text_at(answer, "fingerprint"), digest: Some(plan_digest(plan)), blocking, warnings: skipped.filter(p => p.severity == Severity.Warn).len(), at_least: blocking > 0,
+    status: if can { Clean } else { Blocked }, fingerprint: answer.text_at("fingerprint"), digest: Some(plan_digest(plan)), blocking, warnings: skipped.filter(p => p.severity == Severity.Warn).len(), at_least: blocking > 0,
     confirmations: confirmations(plan), web_candidates: part(plan, ["settings", "web_candidates"]), error: None,
-    summary: plan.get("workers").map(w => PlanSummary { workers: w.items().len(), groups: plan.get("groups").or([]).items().flat_map(g => listed(text_at(g, "name"))) }),
+    summary: plan.get("workers").map(w => PlanSummary { workers: w.items().len(), groups: plan.get("groups").or([]).items().flat_map(g => listed(g.text_at("name"))) }),
   }
 }
 /// The plan for a commit, and for another compose file when one is named. iii cloud must have planned what was asked.
@@ -140,9 +140,9 @@ fn fetch_plan(t: Target, commit: String, manifest: String?): Answer throws No {
   const a = raw(get("/teams/${t.team_id}/environments/${t.env.id}/plan", query: [Param { name: "commit", value: asked }].concat(manifest.map(m => [Param { name: "manifest", value: m }]).or([]))))
   if a.status != 200 { return a }
   const source = part(a.body, ["plan", "source"]).or(null)
-  const got = text_at(source, "commit").map(c => c.lower()).or(asked)
+  const got = source.text_at("commit").map(c => c.lower()).or(asked)
   if !same_commit(got, asked) { throw cloud_fault("The cloud planned ${short(got)} instead of ${short(asked)}.") }
-  if manifest != None && text_at(source, "manifest") != manifest { throw cloud_fault("iii cloud planned ${text_at(source, "manifest").or("the environment's file")} instead of ${manifest.or("")}.") }
+  if manifest != None && source.text_at("manifest") != manifest { throw cloud_fault("iii cloud planned ${source.text_at("manifest").or("the environment's file")} instead of ${manifest.or("")}.") }
   return a
 }
 

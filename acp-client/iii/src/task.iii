@@ -83,7 +83,7 @@ fn bind_task(session: String, turn_id: String, entry_id: String) {
 }
 fn settle_task(session: String, turn_id: String, report: Json, reply: String) {
   const t = Tasks.get(session).filter(t => t.turn_id == Some(turn_id)) ?> { Some(t) => t, None => { return } }
-  const status = words(report, "status").or("")
+  const status = report.text_at("status").or("")
   const error: Json = if status == "completed" { null } else if status == "cancelled" { TASK_STOPPED } else { report.get("reason").or(null) }
   const result: Json = if reply == "" { null } else { reply }
   const value: Json = { session_id: session, parent_session_id: t.parent, agent: t.agent, task: t.task, status: if status == "completed" { "done" } else { "error" }, result, error, updated_at_ms: now() }

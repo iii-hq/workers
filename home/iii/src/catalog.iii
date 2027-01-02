@@ -101,7 +101,7 @@ fn declares(ns: String, w: Json): { widget: Widget, shape: Shape }? {
   const sizes = filled_texts(w.get("sizes")).filter(s => !s.is_empty())?
   const size = filled_text(w.get("size")).filter(s => sizes.contains(s)).or(middle(sizes))
   const params = w.get("params").or([]).items()
-  const title = line(string_at(w, "title")?, MAX_TITLE)
+  const title = line(w.text_at("title")?, MAX_TITLE)
   if title == "" { return None }
   const blurb = line(field(w, "blurb"), MAX_BLURB)
   const known = TABLE.declared.get(kind)
@@ -120,8 +120,8 @@ fn plainly(title: String, params: Json[]): String? {
   const parts = params.partition(p => there(p, "when") != None || there(p, "sizes") != None)
   let said_ = ""
   for p in parts.no.concat(parts.yes) {
-    const key = string_at(p, "key")?
-    const label = small(string_at(p, "label").or(key))
+    const key = p.text_at("key")?
+    const label = small(p.text_at("label").or(key))
     const part = field(p, "kind") ?> {
       "toggle" => "{${key}:with ${label}|without ${label}}"
       "text" | "from" | "many" => "{${key}:}"
@@ -162,7 +162,7 @@ fn widget_now(kind: String, mark: Json?): Widget? {
   return Some(Widget { ..widget, params: Some(catalog().kinds.get(kind).map(s => s.params).or([]).map(p => with_options(kind, p, mark))) })
 }
 fn with_options(kind: String, param: Json, mark: Json?): Json {
-  const id = string_at(param, "fn") ?> { Some(id) => id, None => { return param } }
+  const id = param.text_at("fn") ?> { Some(id) => id, None => { return param } }
   if !gives_options(kind, id) {
     log.warn("the choices are not asked for: it is no function of the widget's worker", { kind, function_id: id })
     return with_field(param, "no_options", NO_OPTIONS)

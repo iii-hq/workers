@@ -185,7 +185,7 @@ fn sample_lane(s: Sampling, all: Int[]) throws EvalError { for i in all { sample
 /// Each reply is stored as it comes, with its cost. One that nobody told a cost of is counted, a failed one too: the provider
 /// may want money for a request whose answer got lost.
 fn sample(s: Sampling, i: Int) throws EvalError {
-  const request = with_field(with_field(s.request, "request_id", "${s.p.id}-${i}-${now()}"), "session_id", "eval-reproduce-${s.p.id}")
+  const request = s.request.and("request_id", "${s.p.id}-${i}-${now()}").and("session_id", "eval-reproduce-${s.p.id}")
   const since = uptime()
   const reply: Reply = ask("router::complete", request, SAMPLE_TIMEOUT) ?> {
     Ok(j) => { ..reply_read(seek(j, "message"), seek(j, "usage"), i, uptime() - since), signal: rule_signal(s.signal, s.context, seek(j, "message")) }
@@ -217,7 +217,7 @@ fn reply_calls(message: Json): { target: String, description: String?, payload: 
   if is_wrapper(name) { { target: text_at(a, "function").or("agent_call"), description: text_at(a, "description"), payload: seek(a, "payload") } } else { { target: name, description: None, payload: a } }
 })
 fn reply_read(message: Json, usage: Json, index: Int, duration_ms: Int): Reply {
-  const u = if is_object(usage) { usage } else { seek(message, "usage") }
+  const u = if usage.is_object() { usage } else { seek(message, "usage") }
   return {
     index, calls: reply_calls(message).map(c => ReplyCall { target: c.target, description: c.description, payload: cut(written(c.payload), PAYLOAD_CHARS) }),
     thinking: cut(texts_of(message, "thinking"), PREVIEW_CHARS), text: cut(texts_of(message, "text"), PREVIEW_CHARS), duration_ms: Some(duration_ms),

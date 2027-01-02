@@ -4,10 +4,10 @@
 
 /// The paths that running calls named, by session and call. `all` is false when one of them could not be read.
 type NamedPaths = { all: Bool, paths: String[] }
-fn named_key(session: String?, call_: Json): String? = words(call_, "toolCallId").map(id => "${session.or("")}\n${id}")
+fn named_key(session: String?, call_: Json): String? = call_.text_at("toolCallId").map(id => "${session.or("")}\n${id}")
 fn note_paths(mut named: Map<String, NamedPaths>, session: String?, u: Json) {
   const key = named_key(session, u) ?> { Some(k) => k, None => { return } }
-  if ["completed", "failed", "cancelled"].contains(words(u, "status").or("")) { named.delete(key); return }
+  if ["completed", "failed", "cancelled"].contains(u.text_at("status").or("")) { named.delete(key); return }
   // A piece of content on v2 is one item and no list.
   const one: Json = [u.get("content").or(null)]
   const seen: Json = if is(u, "sessionUpdate", "tool_call_content_chunk") { { content: one } } else { u }
@@ -22,14 +22,14 @@ fn declared(c: Json): String[]? {
   const locations = plain_list(c, "locations")?
   const content = plain_list(c, "content")?
   let out: String[] = []
-  for l in locations { out.push(words(l, "path")?) }
+  for l in locations { out.push(l.text_at("path")?) }
   for d in content.filter(d => is(d, "type", "diff")) {
     const changes = plain_list(d, "changes")?
     for x in changes {
-      out.push(words(x, "path")?)
-      if present(x, "oldPath") != None { out.push(words(x, "oldPath")?) }
+      out.push(x.text_at("path")?)
+      if present(x, "oldPath") != None { out.push(x.text_at("oldPath")?) }
     }
-    if changes.is_empty() || present(d, "path") != None { out.push(words(d, "path")?) }
+    if changes.is_empty() || present(d, "path") != None { out.push(d.text_at("path")?) }
   }
   return Some(out)
 }
@@ -44,13 +44,13 @@ fn allowed(level: AutoAllow, params: Json, folder: Folder?, named: Map<String, N
 }
 fn allows_edit(params: Json, folder: Folder?, named: Map<String, NamedPaths>): Bool {
   const c = params.get("toolCall").or(null)
-  const kind = words(c, "kind").or("")
+  const kind = c.text_at("kind").or("")
   if ["read", "search"].contains(kind) { return true }
   if !["edit", "delete", "move"].contains(kind) { return false }
   const f = folder ?> { Some(f) => f, None => { return false } }
   const paths = declared(c).or([])
   if paths.is_empty() { return false }
-  const before = named_key(words(params, "sessionId"), c).then(k => named.get(k)).or({ all: true, paths: [] })
+  const before = named_key(params.text_at("sessionId"), c).then(k => named.get(k)).or({ all: true, paths: [] })
   return before.all && stay_in(f, paths.concat(before.paths).unique())
 }
 const INSIDE = `

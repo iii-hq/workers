@@ -22,8 +22,8 @@ type Kept = { update: Json, size: Int }
 type Replay = { updates: Kept[], total: Int, cut: Bool }
 fn new_replay(): Replay = { updates: [], total: 0, cut: false }
 fn keep_update(mut r: Replay, given: Json) {
-  const kind = words(given, "sessionUpdate").or("")
-  const text = words(given.get("content").or(null), "text")
+  const kind = given.text_at("sessionUpdate").or("")
+  const text = given.get("content").or(null).text_at("text")
   const person = kind == "user_message_chunk"
   let u = given
   if person && text == None {
@@ -54,7 +54,7 @@ fn content_item(text: String): Json {
 /// What the mapper reads of it, so that it looks as in a live turn.
 fn shrunk(given: Json): Json {
   let u = given
-  words(u.get("content").or(null), "text") ?> { Some(t) => { u = with_text(u, capped_text(t)) }, None => {} }
+  u.get("content").or(null).text_at("text") ?> { Some(t) => { u = with_text(u, capped_text(t)) }, None => {} }
   present(u, "rawInput") ?> { Some(raw) => { u = u.and("rawInput", { truncated: "${size_of(raw)} bytes" }) }, None => {} }
   const lines = u.get("content").filter(c => is_list(c)).map(c => content_lines(c))
   lines ?> { Some(l) => { u = u.and("content", if l.is_empty() { no_items() } else { content_item(capped_text(l.join("\n"))) }) }, None => {} }
@@ -103,7 +103,7 @@ type History = { rows: Json[], before: Json[], cut: Bool, messages: Int, first_m
 type Fold = { rows: Json[], index: Map<String, Int>, harness: String, at: Int }
 type Person = { id: String?, pieces: String[] }
 fn is_user(row: Json): Bool = is(row, "role", "user")
-fn spoke(row: Json): Bool = is(row, "role", "assistant") && list_at(row, "content").any(b => is(b, "type", "text") && words(b, "text").or("").trim() != "")
+fn spoke(row: Json): Bool = is(row, "role", "assistant") && list_at(row, "content").any(b => is(b, "type", "text") && b.text_at("text").or("").trim() != "")
 fn from_replay(r: Replay, harness: String, at: Int): History {
   let f = Fold { rows: [], index: map(), harness, at }
   let m = mapper("history_0")
@@ -111,7 +111,7 @@ fn from_replay(r: Replay, harness: String, at: Int): History {
   let person: Person? = None
   for k in r.updates {
     const u = k.update
-    const kind = words(u, "sessionUpdate").or("")
+    const kind = u.text_at("sessionUpdate").or("")
     if kind == "tool_call_update" && !has_call(m, u) { continue }
     if kind != "user_message_chunk" {
       fold_person(mut f, person)
@@ -119,8 +119,8 @@ fn from_replay(r: Replay, harness: String, at: Int): History {
       fold(mut f, mapped(mut m, u))
       continue
     }
-    const id = words(u, "messageId")
-    const text = words(u.get("content").or(null), "text")
+    const id = u.text_at("messageId")
+    const text = u.get("content").or(null).text_at("text")
     const open = person
     if open != None && text == None { continue }
     if open != None && open.then(p => p.id) == id {
@@ -148,7 +148,7 @@ fn from_replay(r: Replay, harness: String, at: Int): History {
     before = rows.take(first)
     rows = rows.skip(first)
   }
-  const first_message = rows.find(x => is_user(x)).map(x => cut_chars(list_at(x, "content").first().then(b => words(b, "text")).or(""), FIRST_MESSAGE))
+  const first_message = rows.find(x => is_user(x)).map(x => cut_chars(list_at(x, "content").first().then(b => b.text_at("text")).or(""), FIRST_MESSAGE))
   return { rows, before, cut, messages: rows.filter(x => is_user(x) || spoke(x)).len(), first_message }
 }
 /// A row, unless nothing of the person's is left.
@@ -299,7 +299,7 @@ test "a replay becomes rows" {
   let r = new_replay()
   for u in [said_chunk("user_message_chunk", "a", Some("1")), said_chunk("user_message_chunk", "b", Some("1")), said_chunk("agent_message_chunk", "yes", None), { sessionUpdate: "tool_call", toolCallId: "c", title: "ls", kind: "execute" }, { sessionUpdate: "tool_call_update", toolCallId: "c", status: "completed" }, { sessionUpdate: "tool_call_update", toolCallId: "gone", status: "completed" }, said_chunk("user_message_chunk", "x", None), said_chunk("user_message_chunk", "y", None), { sessionUpdate: "user_message_chunk", content: { type: "image", data: "AA" } }, { sessionUpdate: "usage_update" }] { keep_update(mut r, u) }
   const h = from_replay(r, "acp-x", 5)
-  expect h.rows.map(x => words(x, "role").or("")) == ["user", "assistant", "function_result", "user"]
+  expect h.rows.map(x => x.text_at("role").or("")) == ["user", "assistant", "function_result", "user"]
   expect h.messages == 3 && h.first_message == Some("ab") && !h.cut && h.before.is_empty()
   expect list_at(h.rows[3], "content") == [text_block("x\n\ny")] && h.rows[1].get("stop_reason") == Some("function_call")
   const p = preview_messages(h.rows)

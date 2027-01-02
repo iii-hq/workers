@@ -201,7 +201,7 @@ fn reload_page(p: Page): Bool throws BrowserError {
 /// Chromium's own list goes first. When its page slept meanwhile, the list of the tab remains.
 fn step(p: Page, back: Bool): Bool throws BrowserError {
   const list = cdp(p.to, "Page.getNavigationHistory") ?> { Ok(a) => a, Err(e) => throw failed("history read failed: ${e.message}") }
-  const entry = entry_beside(list_in(list, "entries"), int(number(list, "currentIndex")), back)
+  const entry = entry_beside(list.items_at("entries"), int(number(list, "currentIndex")), back)
   const own = Tabs.get(p.id).then(t => neighbour(t.nav, back))
   own ?> { Some(o) => change_tab(p.id, t => { ..t, nav: { ..t.nav, pending: Some(o.index) } }), None => {} }
   entry ?> {

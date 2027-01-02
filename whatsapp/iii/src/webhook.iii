@@ -71,7 +71,7 @@ fn tell(c: Cloud, events: CloudEvent[]) {
 type Delivery = { messages: Message[], receipts: Receipt[], events: CloudEvent[] }
 enum NotMeta { NotMeta { why: String } says "${why}" }
 fn wrong(why: String): NotMeta = NotMeta { why }
-fn object_in(v: Json?): Json throws NotMeta = v.filter(x => is_object(x)) ?> { Some(o) => o, None => throw wrong("invalid webhook object") }
+fn object_in(v: Json?): Json throws NotMeta = v.filter(x => x.is_object()) ?> { Some(o) => o, None => throw wrong("invalid webhook object") }
 fn all_in(v: Json?): Json[] throws NotMeta = v ?> { Some(List(all)) => all, _ => throw wrong("Cloud API returned an invalid collection") }
 fn need(v: Json, name: String): String throws NotMeta = told(Some(text_at(v, name))) ?> { Some(t) => t, None => throw wrong("missing webhook field") }
 fn who_in(raw: String): String throws NotMeta = recipient(raw) ?> { Ok(id) => id, Err(e) => throw wrong(e.message) }
@@ -173,7 +173,7 @@ fn status_in(c: Cloud, s: Json): { receipt: Receipt?, event: CloudEvent }? throw
 /// How the archive shows a message.
 fn preview(m: Json): { kind: String, text: String } throws NotMeta {
   const kind = need(m, "type")
-  const part = m.get(kind).filter(p => is_object(p)).or({})
+  const part = m.get(kind).filter(p => p.is_object()).or({})
   const shown = kind ?> {
     "text" => part.get("body").then(b => b.string()) ?> { Some(text) => { kind: "text", text }, None => throw wrong("missing message text") }
     "image" | "video" | "audio" | "document" | "sticker" => {
@@ -234,7 +234,7 @@ fn account_event(c: Cloud, entry: Json, v: Json, field: String): CloudEvent? thr
   const all: Json = [c.business_account_id, phone, field, entry_time, v]
   const items = ["groups", "calls"].map(k => v.get(k).or([]).items()).find(i => i.len() == 1)
   const item = items.map(i => i[0]).or({})
-  if !is_object(item) { throw wrong("invalid administrative event") }
+  if !item.is_object() { throw wrong("invalid administrative event") }
   const group = text_at(item, "group_id")
   if group != "" && !is_group_id(group) { throw wrong("invalid Cloud group ID") }
   const name = told(Some(text_at(item, "event"))).or(told(Some(text_at(item, "type"))).or(text_at(v, "event")))

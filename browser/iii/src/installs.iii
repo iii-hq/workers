@@ -200,7 +200,7 @@ fn run_install(platform: String, force: Bool) {
   const job = Jobs.get("").map(j => j.job_id).or("")
   const staging = "${install_dir()}/.staging-${job}"
   const zip = "${install_dir()}/.${job}.zip.partial"
-  const done = installed_chrome(platform, force, staging, zip)  ?> {
+  const done = installed_chrome(platform, force, staging, zip) ?> {
     Ok(path) => {
       change_job(j => { ..j, path: Some(path) })
       enter_phase(Done)
@@ -252,7 +252,7 @@ fn chrome_pick(manifest: String, platform: String): { version: String, url: Stri
   const stable = j.get("channels").then(c => c.get("Stable")) ?> { Some(s) => s, None => throw stopped("the Chrome for Testing manifest has no Stable channel") }
   const version = words(stable, "version")
   if !version.matches(r"^[0-9][0-9.]*$") { throw stopped("the Chrome for Testing manifest names an odd version '${version}'") }
-  const all = list_in(stable.get("downloads").or({}), "chrome")
+  const all = stable.get("downloads").or({}).items_at("chrome")
   const url = all.find(d => words(d, "platform") == platform).map(d => words(d, "url")) ?> { Some(u) => u, None => throw stopped("Chrome for Testing has no ${platform} build of Stable") }
   if !url.starts_with("https://") { throw stopped("refusing a non-https Chrome for Testing download: ${url}") }
   return { version, url }
@@ -402,7 +402,6 @@ fn get_obscura(force: Bool): GotObscura throws InstallError {
 }
 
 test "the build to install comes from Stable, over https" {
-
   const good = "{\"channels\":{\"Stable\":{\"version\":\"1.2.3\",\"downloads\":{\"chrome\":[{\"platform\":\"linux64\",\"url\":\"https://a/b.zip\"}]}}}}"
   expect chrome_pick(good, "linux64") == { version: "1.2.3", url: "https://a/b.zip" }
   expect chrome_pick(good, "mac-x64") throws Stopped

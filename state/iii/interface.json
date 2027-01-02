@@ -6,7 +6,7 @@
     "src/barrier.iii": "sha256:8cfb38af4c691f7056bdf040861697f361d857779c43c51ad109c46a4929ea03",
     "src/claims.iii": "sha256:c218462104b85e6d85b8b08dcb676f56d1924256cd14fe9151562b1b8ffa9188",
     "src/disk.iii": "sha256:23c812f8bd591886994ffe5c1f1d89707557ab78266d43a119a2b0a701b96d34",
-    "src/ops.iii": "sha256:a4dd706e38afe3d3cc789d67d60d3ca3c8df328a39cfa95ac5703ad37c8613d0",
+    "src/ops.iii": "sha256:afddd2b09b4453889a1f807cca990d3b8d268bf491b815ba5f2e30bcdb612dc5",
     "src/screens.iii": "sha256:95d430cd0d6b7ab3f406f5b47b4acee6dc8577c9690df2ed3f9cdbf3e922c3ab",
     "src/settings.iii": "sha256:9c3061fc3eb0e94c741d6ebc73656ee2a8289ad5082f52ca6d6df223cbc4ded5",
     "src/state.iii": "sha256:d05f5d9eb5fa4fb4923663f9a7039288b38d5eff822bb0dd8d23f6abea7edb20",

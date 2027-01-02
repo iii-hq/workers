@@ -43,7 +43,7 @@ fn deeds_of(r: Record): Deed[] {
   let deeds: Deed[] = []
   for op in ops {
     const name = field(op, "op")
-    const brings = name == "move" && string_at(op, "to_view") != None
+    const brings = name == "move" && op.text_at("to_view") != None
     const verb = if brings { "bring" } else { name }
     const view = field(op, if name == "add_view" { "id" } else if brings { "to_view" } else { "view" })
     // What fills a view is part of making it, and so is the temporary view that made room for this one.
@@ -77,13 +77,13 @@ fn sentence(t: Telling, r: Record, d: Deed): String {
 }
 /// How many sizes larger a widget became by `op`; None when one of the two is no size that is known here.
 fn growth(r: Record, op: Json): Int? {
-  const back = r.back.reverse().find(b => field(b, "id") == field(op, "id") && field(b, "view") == field(op, "view") && string_at(b, "size") != None)?
+  const back = r.back.reverse().find(b => field(b, "id") == field(op, "id") && field(b, "view") == field(op, "view") && b.text_at("size") != None)?
   return Some(SIZES.index_of(field(op, "size"))? - SIZES.index_of(field(back, "size"))?)
 }
 /// What was set of a view.
 fn view_set_said(r: Record, d: Deed, view: String): String {
   return ["name", "on", "opens", "temp"].filter(k => d.ops.any(o => o.get(k) != None)).join(" ") ?> {
-    "name" => r.back.reverse().find(b => field(b, "view") == d.view && string_at(b, "name") != None) ?> {
+    "name" => r.back.reverse().find(b => field(b, "view") == d.view && b.text_at("name") != None) ?> {
       Some(was) => "Renamed ${field(was, "name")} to ${view}"
       None => "Renamed a view to ${view}"
     }

@@ -45,12 +45,12 @@ fn read_manifest(root: String): Map<String, Skill> throws KernelError {
   return manifest_in(text.json() ?> { Some(j) => j, None => throw fault("MANIFEST: not valid JSON") })
 }
 fn manifest_in(m: Json): Map<String, Skill> throws KernelError {
-  if !is_object(m) { throw fault("MANIFEST: not an object") }
+  if !m.is_object() { throw fault("MANIFEST: not an object") }
   if m.get("schema_version").then(v => v.string()).or("") == "" { throw fault("MANIFEST: schema_version must be a non-empty string") }
   const skills = m.get("skills").or(null)
-  if !is_object(skills) { throw fault("MANIFEST: skills must be an object") }
+  if !skills.is_object() { throw fault("MANIFEST: skills must be an object") }
   if fields_of(skills).is_empty() { throw fault("MANIFEST: skills must be non-empty") }
-  if !is_object(m.get("path_risks").or(null)) { throw fault("MANIFEST: path_risks must be an object") }
+  if !m.get("path_risks").or(null).is_object() { throw fault("MANIFEST: path_risks must be an object") }
   if !m.get("risk_keywords").map(k => is_list(k)).or(false) { throw fault("MANIFEST: risk_keywords must be an array") }
   m.get("perimeter_protected") ?> { Some(p) => check_perimeter(p)?, None => {} }
   let all: Map<String, Skill> = map()
@@ -63,7 +63,7 @@ fn check_perimeter(p: Json) throws KernelError {
   if p.items().any(x => x.string().or("") == "") { throw fault("MANIFEST: perimeter_protected items must be non-empty strings") }
 }
 fn skill_in(key: String, s: Json): Skill throws KernelError {
-  if !is_object(s) { throw fault("MANIFEST: skills.${key} must be an object") }
+  if !s.is_object() { throw fault("MANIFEST: skills.${key} must be an object") }
   for field in ["trust_threshold", "tmvc_roots", "forbidden_zones"] { if s.get(field) == None { throw fault("MANIFEST: skills.${key} missing ${field}") } }
   for field in ["tmvc_roots", "forbidden_zones"] { if !is_list(s.get(field).or(null)) { throw fault("MANIFEST: skills.${key}.${field} must be array") } }
   s.get("gate_commands") ?> { Some(g) => check_gates(key, g)?, None => {} }

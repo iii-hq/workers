@@ -27,12 +27,12 @@ type Seen = { agents: Agent[], hidden: Int }
 type Listing = { rows: Json[], detail: String }
 
 fn pid_of(row: Json): Int? = row.get("pid").then(p => p.int())
-fn status_of_row(row: Json): AgentStatus = words(row, "state").or("") ?> {
+fn status_of_row(row: Json): AgentStatus = row.text_at("state").or("") ?> {
   "done" => Ended
   "failed" => Broken
   "stopped" => Halted
   "blocked" => Waiting
-  state => words(row, "status").or("") ?> {
+  state => row.text_at("status").or("") ?> {
     "waiting" => Waiting
     "busy" | "shell" => Busy
     "idle" => Idle
@@ -105,7 +105,7 @@ fn list_cli(all: Bool): Listing {
   }
   if r.exit_code == 0 {
     const rows = r.stdout.json().filter(j => is_list(j))
-    return rows ?> { Some(l) => { rows: l.items().filter(x => is_object(x)), detail: "" }, None => { rows: [], detail: failed_listing("output is not a JSON array", r) } }
+    return rows ?> { Some(l) => { rows: l.items().filter(x => x.is_object()), detail: "" }, None => { rows: [], detail: failed_listing("output is not a JSON array", r) } }
   }
   return { rows: [], detail: failed_listing("exit ${r.exit_code}", r) }
 }

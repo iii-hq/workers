@@ -26,7 +26,7 @@ fn chosen_environment(id: String?): Chosen_ throws No {
     if !is_good(a.status) { throw no(asked_owner(cloud_trouble(a.status, a.body))) }
     if is_removed(a.body) { throw no(trouble("ENVIRONMENT_DELETED", "This environment was removed in iii cloud; choose another.")) }
     const info = env_info(a.body) ?> { Some(e) => e, None => throw cloud_fault("iii cloud sent an environment without a branch.") }
-    const project = text_at(a.body, "project_id")
+    const project = a.body.text_at("project_id")
     const folder = recent_projects().find(r => Some(r.cloud_project_id) == project && is_dir(r.path)).map(r => r.path)
     return { t: { workspace: "", env: info, team_id: team }, folder, in_use: false }
   }
@@ -58,7 +58,7 @@ export fn ask_secret as "secret"(
   }
   const r: SecretRequest = { ...new_request(t, name, description, outside), mode: how, state: if how == SecretMode.Ask { Waiting } else { Noted } }
   keep(s => {
-    const others = items_of(s, "secrets").filter(o => !(text_at(o, "environment_id") == Some(t.env.id) && text_at(o, "name") == Some(name) && text_at(o, "state") != Some("set")))
+    const others = items_of(s, "secrets").filter(o => !(o.text_at("environment_id") == Some(t.env.id) && o.text_at("name") == Some(name) && o.text_at("state") != Some("set")))
     return with_request(with_section(s, "secrets", others), r)
   })
   tell_secret(r)
@@ -232,7 +232,7 @@ fn secret_bytes(count: Int): Bytes {
 type Kept = { builtin: Bool, set: Bool, updated_at: String? }
 fn kept_value(t: Target, name: String): Kept? throws No {
   const rows = read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}/variables")).get("variables") ?> { Some(List(all)) => all, _ => throw no(trouble("CLOUD_UNREADABLE", "iii cloud's variables can't be read now, so nothing was changed. Try again.")) }
-  return rows.find(v => text_at(v, "name") == Some(name)).map(v => Kept { builtin: text_at(v, "type") == Some("builtin"), set: text_at(v, "status") == Some("set"), updated_at: text_at(v, "updated_at") })
+  return rows.find(v => v.text_at("name") == Some(name)).map(v => Kept { builtin: v.text_at("type") == Some("builtin"), set: v.text_at("status") == Some("set"), updated_at: v.text_at("updated_at") })
 }
 type SecretGenerated = {
   name: String,
@@ -371,7 +371,7 @@ fn refuse_items(t: Target, file: String, items: SaveItem[]) throws No {
 }
 fn is_storable(value: String): Bool = value.bytes().len() <= MOST_VALUE && !value.contains("\u{0}")
 fn sibling_environments(t: Target): String[] throws No {
-  const project = text_at(read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")), "project_id") ?> { Some(p) => p, None => { return [] } }
+  const project = read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")).text_at("project_id") ?> { Some(p) => p, None => { return [] } }
   return read_environments(t.team_id, project).map(e => e.id)
 }
 fn value_files(env: EnvironmentInfo, file: String): String[] {

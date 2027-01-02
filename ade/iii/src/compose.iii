@@ -14,7 +14,7 @@ fn compose_status(file: String?): Json {
   const named = if file == None { project_file() } else { file }
   return asked_compose("compose::status", named ?> { Some(f) => { file: f }, None => no_fields() }, 10000)
 }
-fn compose_file(file: String?): String = text_field(compose_status(file), "file") ?> { Some(f) => f, None => throw compose_error("COMPOSE_UNAVAILABLE", "compose::status answered without a compose file") }
+fn compose_file(file: String?): String = compose_status(file).text_at("file") ?> { Some(f) => f, None => throw compose_error("COMPOSE_UNAVAILABLE", "compose::status answered without a compose file") }
 /// A file anywhere on this machine. It may hold secrets, so it is read in a way that nobody can observe.
 fn text_of(path: String): String? = ran_well("cat", ["--", path], 10000)
 fn compose_text(file: String): String throws ComposeError = text_of(file) ?> { Some(t) => t, None => throw compose_error("PROJECT_READ_ERROR", "cannot read ${file}") }
@@ -211,8 +211,8 @@ export fn compose_edit as "compose::edit"(
   const named: Json = operation_id ?> { Some(o) => { operation_id: o }, None => no_fields() }
   const v = asked_compose("compose::add", named.over(base), 60000)
   const requested = v.get("requested").then(n => n.int()) ?> { Some(n) => n, None => throw compose_error("INVALID_COMPOSE_RESPONSE", "missing field `requested`") }
-  const op = text_field(v, "operation_id") ?> { Some(o) => o, None => throw compose_error("INVALID_COMPOSE_RESPONSE", "missing field `operation_id`") }
-  const status = text_field(v, "status") ?> { Some(s) => s, None => throw compose_error("INVALID_COMPOSE_RESPONSE", "missing field `status`") }
+  const op = v.text_at("operation_id") ?> { Some(o) => o, None => throw compose_error("INVALID_COMPOSE_RESPONSE", "missing field `operation_id`") }
+  const status = v.text_at("status") ?> { Some(s) => s, None => throw compose_error("INVALID_COMPOSE_RESPONSE", "missing field `status`") }
   return { operation_id: op, requested, status }
 }
 
@@ -244,7 +244,7 @@ fn registry_json(address: String): Json throws ComposeError {
 }
 fn package_versions(p: Package): PackageVersion[] throws ComposeError {
   const v = registry_json("https://${p.host}/w/${p.name}/versions")?
-  return v.get("versions").or([]).items().map(x => text_field(x, "version").map(version => PackageVersion { version, tags: x.get("tags").or([]).items().map(t => t.string()).compact(), created_at: text_field(x, "created_at") })).compact()
+  return v.get("versions").or([]).items().map(x => x.text_at("version").map(version => PackageVersion { version, tags: x.get("tags").or([]).items().map(t => t.string()).compact(), created_at: x.text_at("created_at") })).compact()
 }
 /// List registry versions, newest first, with their release channels: of a declared package container, or of a worker name on the default registry.
 export fn compose_versions as "compose::versions"(
@@ -278,8 +278,8 @@ export fn compose_versions as "compose::versions"(
 /// Search the worker registry by name for workers Compose can declare (engine workers are left out).
 export fn compose_search as "compose::search"(query: String): { workers: RegistryWorker[] } {
   const v = registry_json("https://${REGISTRY}/w?search=${query.trim().url_encode()}")
-  const all = v.get("workers").or([]).items().filter(w => text_field(w, "type") != Some("engine"))
-  return { workers: all.map(w => text_field(w, "name").then(name => text_field(w, "version").map(version => RegistryWorker { name, version, description: text_field(w, "description").or(""), dependencies: w.get("dependencies").or([]).items().map(d => text_field(d, "name")).compact() }))).compact() }
+  const all = v.get("workers").or([]).items().filter(w => w.text_at("type") != Some("engine"))
+  return { workers: all.map(w => w.text_at("name").then(name => w.text_at("version").map(version => RegistryWorker { name, version, description: w.text_at("description").or(""), dependencies: w.get("dependencies").or([]).items().map(d => d.text_at("name")).compact() }))).compact() }
 }
 
 test "a compose file as it says" {

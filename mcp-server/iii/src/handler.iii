@@ -79,7 +79,7 @@ fn answer_rpc(method_: String, params: Json, id: Json, sid: String?): Json = met
 fn answer_tool(params: Json, id: Json, sid: String?): Json {
   const name = params.get("name").then(n => n.string()).or("")
   if name == "" { return rpc_error(id, INVALID_PARAMS, "tools/call requires a non-empty string name") }
-  const args = params.get("arguments").filter(a => is_object(a)).or(nothing())
+  const args = params.get("arguments").filter(a => a.is_object()).or(nothing())
   return rpc_result(id, call_tool(sid, name, args).or(refused("unknown tool: ${name} (see tools/list for available tools)")))
 }
 fn from_directory(id: Json, h: Heard): Json = h ?> { Said { value } => rpc_result(id, value), Refused { why } => rpc_error(id, INTERNAL_ERROR, said_by(why)) }

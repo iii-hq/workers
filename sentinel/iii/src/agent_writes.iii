@@ -54,7 +54,7 @@ fn live_trace(trace_id: String, include_spans: Bool): TraceGetResponse throws Re
 type LogsWanted = { trace_id: String?, service_name: String?, level: String?, since_ms: Int?, limit: Int? }
 fn live_logs(w: LogsWanted): LogsListResponse throws Refusal {
   const wanted: Json = { limit: min(w.limit.or(200), WINDOW_LOGS), trace_id: filled(w.trace_id), service_name: filled(w.service_name), level: filled(w.level), since_ms: w.since_ms }
-  const found: Json = items_of(ask_mesh("engine::logs::list", wanted)?, "logs")
+  const found: Json = (ask_mesh("engine::logs::list", wanted)?).items_at("logs")
   const clean_ones = redact_json(redactor_of(settings()), found)
   return { logs: clean_ones.value.items(), redactions: clean_ones.hits }
 }

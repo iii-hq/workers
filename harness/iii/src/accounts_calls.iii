@@ -85,13 +85,13 @@ fn tmux_takes(id: String, field: String): Bool? {
   const c = functions_now()
   const listed = c.functions.find(f => f.function_id == id).then(f => f.parameters)
   const schema = listed ?> { Some(s) => s, None => asked_schema(id, c.changes)? }
-  const properties = schema.get("properties").filter(p => is_object(p))?
+  const properties = schema.get("properties").filter(p => p.is_object())?
   return Some(properties.get(field) != None)
 }
 fn asked_schema(id: String, changes: Int): Json? {
   const seen = SchemasSeen.get(id).filter(s => s.changes == changes)
   if seen != None { return seen.map(s => s.properties) }
-  const schema = call_owner("engine::functions::info", { function_id: id }, FUNCTION_INFO_MS) ?> { Answered { value } => value.get("request_schema").filter(s => is_object(s))?, _ => { return None } }
+  const schema = call_owner("engine::functions::info", { function_id: id }, FUNCTION_INFO_MS) ?> { Answered { value } => value.get("request_schema").filter(s => s.is_object())?, _ => { return None } }
   SchemasSeen.set(id, { changes, properties: schema })
   return Some(schema)
 }

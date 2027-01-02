@@ -42,7 +42,7 @@ fn two_ends(text: String): String {
   const all = text.chars()
   return "${all.take(100).join("")} … ${all.skip(all.len() - 100).join("")}"
 }
-fn sent_row(row: Json): SentRow = { print: (if is_object(row) { row.without("timestamp").without("usage") } else { row }).text().sha256().hex(), preview: two_ends(row.get("content").or(row).text()) }
+fn sent_row(row: Json): SentRow = { print: (if row.is_object() { row.without("timestamp").without("usage") } else { row }).text().sha256().hex(), preview: two_ends(row.get("content").or(row).text()) }
 fn prefix_change(session_id: String, system_prompt: String?, messages: Json[]): RowChange? {
   const rows = [given(system_prompt.or(""))].concat(messages)
   const sent = rows.map(r => sent_row(r))

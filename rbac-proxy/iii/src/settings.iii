@@ -100,7 +100,7 @@ fn stored(): Json = call("configuration::get", { id: entry_id() }) with { namesp
 /// Everything that was checked before it counts. What it refuses it names without its value: that can hold a credential.
 fn policy_of(value: Json): Policy throws Unfit {
   const given: Json = if value == null { {} } else { value }
-  if !is_object(given) { throw Unfit { why: "it is no object" } }
+  if !given.is_object() { throw Unfit { why: "it is no object" } }
   const whole = given.over({ host: "0.0.0.0", port: 49200, expose_worker_internals: false, rbac: {} })
   whole.misread<Config>() ?> {
     Some(why) => throw Unfit { why: if why.starts_with("unknown field") { why } else if why.starts_with("`") { "${why.before(":")} has a wrong value" } else { "a field has a wrong value" } }
@@ -136,7 +136,6 @@ fn url_shape(u: String): String {
   const m = u.find_match(r"^(?<scheme>wss?)://([^/?#@]*@)?(\[[^\]]*\]|[^/?#:]*)(:(?<port>\d+))?") ?> { Some(m) => m, None => { return "unparseable url" } }
   return "${m.scheme}, port ${m.port.or(if m.scheme == "wss" { "443" } else { "80" })}"
 }
-fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
 
 /// Which authentication admits new connections to the worker endpoint `/` and telemetry `/otel`. `/ws/channels/*` sockets are not authenticated by the proxy in any mode: the engine checks their channel access keys.
 enum AuthMode {

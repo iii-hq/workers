@@ -43,23 +43,23 @@ fn cut_to(text: String, most: Int, levels: Int): String {
 type About = { server: String, read: Bool, asked: String?, many: Bool }
 fn words(t: String): Json = { type: "text", text: t }
 fn contents_block(item: Json, a: About): Json? {
-  const uri = text_at(item, "uri")?
-  text_at(item, "text") ?> {
+  const uri = item.text_at("uri")?
+  item.text_at("text") ?> {
     Some(t) => { return Some(words(if a.many || a.asked != Some(uri) { "[${uri}]\n${t}" } else { t })) }
     None => {}
   }
-  const blob = text_at(item, "blob")?
-  const mime = text_at(item, "mimeType").or("application/octet-stream")
+  const blob = item.text_at("blob")?
+  const mime = item.text_at("mimeType").or("application/octet-stream")
   return Some(if mime.starts_with("image/") { { type: "image", mime, data: blob } } else { words("[binary resource ${uri}, ${mime}, ${blob.len()} bytes, not shown]") })
 }
-fn known_block(item: Json, a: About): Json? = text_at(item, "type") ?> {
-  Some("text") => Some(words(text_at(item, "text")?))
-  Some("image") => Some({ type: "image", mime: text_at(item, "mimeType")?, data: text_at(item, "data")? })
-  Some("audio") => Some(words("[audio ${text_at(item, "mimeType")?}, ${text_at(item, "data")?.len()} bytes, not shown]"))
+fn known_block(item: Json, a: About): Json? = item.text_at("type") ?> {
+  Some("text") => Some(words(item.text_at("text")?))
+  Some("image") => Some({ type: "image", mime: item.text_at("mimeType")?, data: item.text_at("data")? })
+  Some("audio") => Some(words("[audio ${item.text_at("mimeType")?}, ${item.text_at("data")?.len()} bytes, not shown]"))
   Some("resource") => contents_block(item.get("resource")?, a)
   Some("resource_link") => {
-    const first = "${text_at(item, "name")?}: ${text_at(item, "uri")?}"
-    const more = text_at(item, "description").map(d => "\n${d}").or("")
+    const first = "${item.text_at("name")?}: ${item.text_at("uri")?}"
+    const more = item.text_at("description").map(d => "\n${d}").or("")
     Some(words(first + more + (if a.read { "\nread it with `mcp::${a.server}::resources::read`" } else { "" })))
   }
   None => contents_block(item, a)
@@ -75,13 +75,13 @@ fn cap_to(blocks: Json[], most: Int, note: String, levels: Int): Capped {
   for whole in blocks {
     const more = if out.is_empty() { 0 } else { BLOCK_COSTS }
     let b = whole
-    if text_at(b, "type") == Some("image") {
-      const data = text_at(b, "data").or("")
+    if b.text_at("type") == Some("image") {
+      const data = b.text_at("data").or("")
       const n = cost(data, levels) + more
       if n <= left { left -= n; out.push(b); continue }
-      b = words("[image ${text_at(b, "mime").or("")}, ${data.len()} bytes, not shown]")
+      b = words("[image ${b.text_at("mime").or("")}, ${data.len()} bytes, not shown]")
     }
-    const text = text_at(b, "text").or("")
+    const text = b.text_at("text").or("")
     const n = cost(text, levels) + more
     if n > left {
       out.push(words("${cut_to(text, left - more, levels)}\n${note}"))
@@ -104,15 +104,15 @@ fn prompt_result(result: Json, a: About): Json {
   const own = About { ..a, asked: None, many: false }
   const messages = rows_at(result, "messages")
   let left = CAP
-  const about = text_at(result, "description").map(d => if cost(d, 2) <= CAP { d } else { "${cut_to(d, CAP, 2)}\n${PROMPT_CUT}" })
+  const about = result.text_at("description").map(d => if cost(d, 2) <= CAP { d } else { "${cut_to(d, CAP, 2)}\n${PROMPT_CUT}" })
   left = max(left - about.map(d => cost(d, 2)).or(0), 0)
   let out: PromptMessage[] = []
   for m in messages {
-    const role = text_at(m, "role").or("user")
+    const role = m.text_at("role").or("user")
     const frame = MESSAGE_COSTS + cost(role, 2)
     if left <= frame { break }
     const c = cap_to([block(m.get("content").or(null), own)], left - frame, PROMPT_CUT, 2)
-    left = max(left - frame - c.blocks.map(b => cost(text_at(b, if text_at(b, "type") == Some("image") { "data" } else { "text" }).or(""), 2)).sum(), 0)
+    left = max(left - frame - c.blocks.map(b => cost(b.text_at(if b.text_at("type") == Some("image") { "data" } else { "text" }).or(""), 2)).sum(), 0)
     out.push({ role, content: c.blocks })
     if c.cut { break }
   }
@@ -154,7 +154,7 @@ enum ToolFailed { ToolFailed { why: String } says "${why}" }
 fn tool_result(result: Json, a: About, data: Bool, meta: Bool): Json throws ToolFailed {
   const items = rows_at(result, "content")
   if result.get("isError") == Some(true) {
-    const texts = items.filter(i => text_at(i, "type") == Some("text")).map(i => text_at(i, "text")).compact()
+    const texts = items.filter(i => i.text_at("type") == Some("text")).map(i => i.text_at("text")).compact()
     throw ToolFailed { why: if texts.is_empty() { "the tool reported an error without a message" } else { cut_to(texts.join("\n"), CAP, 1) } }
   }
   const as_text = items.is_empty()
@@ -184,9 +184,9 @@ fn harness_bytes(r: Json): Int {
 enum NoView { NoView { why: String } says "no_view: ${why}" }
 /// A view whole, as what is cut can not be shown.
 fn view_result(result: Json, uri: String): Json throws NoView {
-  const item = rows_at(result, "contents").find(i => text_at(i, "uri") == Some(uri)) ?> { Some(i) => i, None => throw NoView { why: "the server returned nothing at ${uri}" } }
-  if text_at(item, "mimeType").or("").replace_match(r"\s", m => "").lower() != VIEW_MIME { throw NoView { why: "${uri} is not an MCP Apps view" } }
-  const text = text_at(item, "text") ?> { Some(t) => t, None => throw NoView { why: "${uri} came without its HTML as text" } }
+  const item = rows_at(result, "contents").find(i => i.text_at("uri") == Some(uri)) ?> { Some(i) => i, None => throw NoView { why: "the server returned nothing at ${uri}" } }
+  if item.text_at("mimeType").or("").replace_match(r"\s", m => "").lower() != VIEW_MIME { throw NoView { why: "${uri} is not an MCP Apps view" } }
+  const text = item.text_at("text") ?> { Some(t) => t, None => throw NoView { why: "${uri} came without its HTML as text" } }
   if text.len() > VIEW_MOST { throw NoView { why: "${uri} is ${text.len()} bytes, more than the ${VIEW_MOST} handed out" } }
   const out: Json = { uri, mimeType: VIEW_MIME, text }
   return item.get("_meta").filter(m => is_object(m)) ?> { Some(m) => out.over({ _meta: m }), None => out }
@@ -236,7 +236,7 @@ test "each kind of block" {
 }
 test "what is too long is cut between two characters" {
   const out = capped([words("a" + "😀".repeat(CAP / 4)), words("dropped")], TOOL_CUT)
-  expect out.len() == 1 && text_at(out[0], "text")?.len() == CAP - 3 + 1 + TOOL_CUT.len()
+  expect out.len() == 1 && out[0].text_at("text")?.len() == CAP - 3 + 1 + TOOL_CUT.len()
   const image: Json = { type: "image", mime: "image/png", data: "A".repeat(CAP) }
   expect capped([words("ok"), image, words("after")], "n") == [words("ok"), words("[image image/png, 122880 bytes, not shown]"), words("after")]
   const raw = "\"\\\n".repeat(60000)

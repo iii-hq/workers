@@ -186,7 +186,7 @@ fn hide_settings(j: Json): Hiding throws Never = j ?> {
   _ => { body: j, hidden: 0 }
 }
 fn gathered(all: Hiding[]): Hiding = { body: all.map(h => h.body), hidden: all.map(h => h.hidden).sum() }
-fn label_of(j: Json): String? = text_at(j, "name").or_else_some(text_at(j, "key"))
+fn label_of(j: Json): String? = j.text_at("name").or_else_some(j.text_at("key"))
 fn or_else_some(a: String?, b: String?): String? = if a == None { b } else { a }
 fn hide_value(name: String, j: Json): Hiding throws Never = j ?> {
   Text(s) => shown_value(name, s) ?> { Some(t) => { body: t, hidden: 1 }, None => { body: j, hidden: 0 } }

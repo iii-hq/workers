@@ -165,12 +165,12 @@ fn applied(ops: Json[], change_id: String?, note: String?, device: Which?, stric
 fn clean_names(op: Json): Json {
   let o = object(op)
   for k in ["name", "view", "to_view", "copy"] {
-    string_at(op, k) ?> { Some(name) if !has_controls(name) => o.set(k, line(name, name.len())), _ => {} }
+    op.text_at(k) ?> { Some(name) if !has_controls(name) => o.set(k, line(name, name.len())), _ => {} }
   }
   return if o.is_empty() { op } else { json_map(o) }
 }
 /// The kinds of the widgets that an op adds.
-fn kinds_in(op: Json): String[] = op.get("items").or([]).items().concat([op]).map(w => string_at(w, "kind")).compact()
+fn kinds_in(op: Json): String[] = op.get("items").or([]).items().concat([op]).map(w => w.text_at("kind")).compact()
 
 /// Takes back a change of Home: the one with `change_id` (the `change.id` that home::apply answered), or the last one that your chat made. What somebody changed after it stays as they left it: `skipped` says what and who, and with nothing left to take back it is refused. It never guesses at another change: when the refusal names one, its last line is data, with the `change_id` of `earlier` (yours) or `last` (the last of anybody). Call again with it only if the person means that change. Undoing an undo does the change again.
 export fn undo(
@@ -347,7 +347,7 @@ fn with_devices(all: DeviceName[], ops: Json[], own: Bool): Json[] throws No {
   let out: Json[] = []
   for e in ops.indexed() {
     const temp = e.value.get("temp").or(null)
-    const named = string_at(temp, "device") ?> { Some(n) => n, None => { out.push(e.value); continue } }
+    const named = temp.text_at("device") ?> { Some(n) => n, None => { out.push(e.value); continue } }
     const id = device_named(all, named) ?> { Ok(d) => d.id, Err(No { code, why }) => if own { named } else { throw no(code, "ops[${e.index}]: ${why}") } }
     out.push(with_field(e.value, "temp", with_field(temp, "device", id)))
   }

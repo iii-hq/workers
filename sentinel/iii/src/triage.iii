@@ -28,10 +28,10 @@ fn kind_sql(kind: TriageKind): String = "triage LIKE '{\"kind\":\"${wire_name(ki
 type Untriaged = { id: String, service_name: String, function_id: String?, exception_type: String?, message: String, source: String, count: Int, sessions: Int, first_seen_ms: Int, last_seen_ms: Int }
 fn untriaged(seen_before: Int, offset: Int): Untriaged[] throws Refusal =
   query("SELECT g.id, g.namespace, g.service_name, g.function_id, g.exception_type, g.message_sample, g.source, g.occurrence_count, g.first_seen_ms, g.last_seen_ms, (SELECT COUNT(*) FROM sentinel_group_sessions s WHERE s.group_id = g.id) AS sessions_affected FROM sentinel_groups g WHERE g.triage IS NULL AND g.archived = 0 AND g.first_seen_ms <= ? ORDER BY g.first_seen_ms, g.id LIMIT ? OFFSET ?", [seen_before, TRIAGE_BATCH, offset])
-    .map(r => Untriaged {
-      id: text_in(r, "id").or(""), service_name: text_in(r, "service_name").or(""), function_id: text_in(r, "function_id"), exception_type: text_in(r, "exception_type"), message: text_in(r, "message_sample").or(""),
-      source: text_in(r, "source").or(""), count: count_in(Some(r), "occurrence_count"), sessions: count_in(Some(r), "sessions_affected"), first_seen_ms: int_in(r, "first_seen_ms").or(0), last_seen_ms: int_in(r, "last_seen_ms").or(0),
-    })
+  .map(r => Untriaged {
+    id: text_in(r, "id").or(""), service_name: text_in(r, "service_name").or(""), function_id: text_in(r, "function_id"), exception_type: text_in(r, "exception_type"), message: text_in(r, "message_sample").or(""),
+    source: text_in(r, "source").or(""), count: count_in(Some(r), "occurrence_count"), sessions: count_in(Some(r), "sessions_affected"), first_seen_ms: int_in(r, "first_seen_ms").or(0), last_seen_ms: int_in(r, "last_seen_ms").or(0),
+  })
 /// The text is written here, with the kind first: `relevant_sql` looks at the beginning.
 fn triage_text(t: GroupTriage): String {
   const rest_of: Json = { confidence: t.confidence, source: t.source, model: t.model, at_ms: t.at_ms }
@@ -72,8 +72,8 @@ fn label_all(due: Untriaged[], c: TriageConfig, at: Int): Int throws Refusal {
   }
   for r in fields_of(reply.get("results").or(null)) {
     const answer = r.value.get("answers").then(a => a.get("kind")).or(null)
-    const kind: TriageKind = word_of(answer, "choice").then(k => kind_named(k)) ?> { Some(k) => k, None => { continue } }
-    label(r.key, { kind, confidence: answer.get("confidence").then(x => x.float()).or(0.0), source: Judge, model: word_of(reply, "model"), at_ms: at })?
+    const kind: TriageKind = answer.text_at("choice").then(k => kind_named(k)) ?> { Some(k) => k, None => { continue } }
+    label(r.key, { kind, confidence: answer.get("confidence").then(x => x.float()).or(0.0), source: Judge, model: reply.text_at("model"), at_ms: at })?
     labelled = labelled + 1
   }
   return labelled
@@ -84,7 +84,7 @@ fn ask_judge(asking: Json[], c: TriageConfig): Json throws NoJudgement {
   const more: Json = { model: filled(Some(c.model)), provider: c.provider }
   const request: Json = more.over({ timeout_ms: JUDGE_BUDGET, evaluations: asking })
   const reply: Json = call(JUDGE, request) with { timeout: JUDGE_WAIT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw Judged { why: "sentinel/dependency: ${JUDGE}: ${e.code}: ${e.message}" } }
-  if word_of(reply, "status") != Some("ok") { throw Judged { why: word_of(reply, "code").or("error") } }
+  if reply.text_at("status") != Some("ok") { throw Judged { why: reply.text_at("code").or("error") } }
   return reply
 }
 

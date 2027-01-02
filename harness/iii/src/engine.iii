@@ -38,7 +38,7 @@ fn compose_bound(id: String, payload: Json): Json {
   }
   if !id.starts_with("compose::") { return payload }
   const given_: Json = if payload == null { {} } else { payload }
-  return if is_object(given_) { given_.also("file", compose_file()).also("namespace", compose_namespace()) } else { given_ }
+  return if given_.is_object() { given_.also("file", compose_file()).also("namespace", compose_namespace()) } else { given_ }
 }
 
 // ── one call

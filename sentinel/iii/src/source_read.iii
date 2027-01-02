@@ -10,7 +10,7 @@ fn read_source(group_id: String, path: String, line_from: Int?, line_to: Int?): 
   const session_id = calling_chat() ?> { Some(s) => s, None => throw NoInvestigation { why: "source reads require invocation session identity" } }
   const i = investigation_of_chat(session_id)? ?> { Some(i) => i, None => throw NoInvestigation { why: "unknown investigation session" } }
   if !is_investigation_session(session_id) || !members_of(i.id)?.contains(group_id) { throw NotThisGroup { why: "source read is not an authorized member" } }
-  const worker = query("SELECT service_name FROM sentinel_groups WHERE id = ?", [group_id]).first().then(r => word_of(r, "service_name")) ?> { Some(w) => w, None => throw NotFound { what: "member issue" } }
+  const worker = query("SELECT service_name FROM sentinel_groups WHERE id = ?", [group_id]).first().then(r => r.text_at("service_name")) ?> { Some(w) => w, None => throw NotFound { what: "member issue" } }
   const c = settings()
   const project = project_of(c, worker) ?> { Some(p) => p, None => throw NoEvidence { why: "source_unavailable: no authorized Sentinel project mapping" } }
   const from = line_from.or(1)

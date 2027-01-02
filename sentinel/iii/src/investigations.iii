@@ -285,7 +285,7 @@ fn with_waiting(all: InvestigationSummary[]): InvestigationSummary[] {
 }
 /// The models that take tools, by name, and first the one that the last investigation ran on.
 fn offered_models(listing: Json, latest: InvestigationSummary?): InvestigationModel[] {
-  const all = items_of(listing, "models").map(r => model_in(r)).compact().sorted_by(m => m.name + "\u{0}" + m.provider)
+  const all = listing.items_at("models").map(r => model_in(r)).compact().sorted_by(m => m.name + "\u{0}" + m.provider)
   const parts = all.partition(m => latest.map(l => l.model == m.model && l.provider.map(p => p == m.provider).or(true)).or(false))
   return parts.yes.concat(parts.no)
 }
@@ -293,7 +293,7 @@ fn model_in(r: Json): InvestigationModel? {
   const model = trimmed_word(r, "id")?
   return Some({ model, provider: trimmed_word(r, "provider")?, name: trimmed_word(r, "display_name").or(model) })
 }
-fn trimmed_word(r: Json, field: String): String? = filled(word_of(r, field).map(w => w.trim()))
+fn trimmed_word(r: Json, field: String): String? = filled(r.text_at(field).map(w => w.trim()))
 
 test "the last model comes first, and one without a provider not at all" {
   const listing: Json = { models: [{ id: "b", provider: "p", display_name: "Bee" }, { id: "a", provider: "p" }, { id: "x" }] }

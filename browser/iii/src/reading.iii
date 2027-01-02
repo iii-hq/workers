@@ -21,7 +21,7 @@ fn outline_of(nodes: Json[], most: Int): Outline {
     const name = ax_value(n, "name")
     const quiet = n.get("ignored") == Some(true) || name == "" && QUIET_ROLES.contains(role)
     const depth = if quiet { top.depth } else { top.depth + 1 }
-    for c in list_in(n, "childIds").reverse() { stack.push({ id: c.string().or(""), depth }) }
+    for c in n.items_at("childIds").reverse() { stack.push({ id: c.string().or(""), depth }) }
     if !quiet { lines.push({ text: "${"  ".repeat(top.depth)}${line_of(role, name, ax_value(n, "value"))}", node: n.get("backendDOMNodeId").then(b => b.int()) }) }
   }
   return { lines, truncated: false }
@@ -79,7 +79,7 @@ export fn snapshot(
   const p = awake(session_id)
   const _on = cdp_try(p.to, "Accessibility.enable")
   const tree = cdp(p.to, "Accessibility.getFullAXTree") ?> { Ok(a) => a, Err(e) => throw failed("accessibility tree failed: ${e.message}") }
-  const o = outline_of(list_in(tree, "nodes"), int(config.max_snapshot_nodes))
+  const o = outline_of(tree.items_at("nodes"), int(config.max_snapshot_nodes))
   const shown = with_refs(session_id, o.lines)
   const plain = o.lines.map(l => l.text)
   const last = Pages.get(session_id).then(q => q.outline)
@@ -199,7 +199,7 @@ fn dom_node(id: String, node: Json, mut left: Int): DomNode? throws Never {
   const named = id_and_classes(node, 200)
   const ref = node_name(id, node.get("backendNodeId").then(n => n.int()).or(0))
   let children: DomNode[] = []
-  for c in list_in(node, "children") { dom_node(id, c, mut left) ?> { Some(n) => { children.push(n) }, None => {} } }
+  for c in node.items_at("children") { dom_node(id, c, mut left) ?> { Some(n) => { children.push(n) }, None => {} } }
   return Some({
     ref, tag: words(node, "nodeName").lower(), id: named.id, classes: named.classes, text: if is_text { Some(shortened(text, 120)) } else { None },
     child_count: max(node.get("childNodeCount").then(n => n.int()).or(0), 0), children: if children.is_empty() { None } else { Some(children) },
@@ -207,7 +207,7 @@ fn dom_node(id: String, node: Json, mut left: Int): DomNode? throws Never {
 }
 /// The attributes of a node come as one list: a name, its value, the next name.
 fn attributes_of(node: Json): { name: String, value: String }[] {
-  const all = list_in(node, "attributes").map(a => a.string().or(""))
+  const all = node.items_at("attributes").map(a => a.string().or(""))
   return (0..all.len() / 2).map(i => ({ name: all.get(2 * i).or(""), value: all.get(2 * i + 1).or("") }))
 }
 fn id_and_classes(node: Json, most: Int): { id: String?, classes: String? } {

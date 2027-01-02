@@ -36,10 +36,9 @@ fn account(): Account? {
   return Accounts.get("")
 }
 fn account_in(v: Json): Account? = Some({
-  token: text_field(v, "token").filter(t => t != "")?, expires_at: text_field(v, "expires_at"), user: v.get("user").or(null),
-  teams: v.get("teams").or([]).items(), team_id: text_field(v, "team_id"),
+  token: v.text_at("token").filter(t => t != "")?, expires_at: v.text_at("expires_at"), user: v.get("user").or(null),
+  teams: v.get("teams").or([]).items(), team_id: v.text_at("team_id"),
 })
-fn text_field(v: Json, key: String): String? = v.get(key).then(t => t.string())
 /// For its owner only, in a folder for its owner only.
 fn keep(a: Account) {
   Accounts.set("", a)
@@ -83,9 +82,9 @@ fn cloud_call(method: String, path: String, body: Json?, token: String?): Json t
   throw cloud_failure(r.status, v)
 }
 fn cloud_failure(status: Int, v: Json): CloudError {
-  const code = text_field(v, "code")
-  const message = text_field(v, "message")
-  if code != None && message != None { return Failed { status, code: code.or(""), message: message.or(""), fix: text_field(v, "fix") } }
+  const code = v.text_at("code")
+  const message = v.text_at("message")
+  if code != None && message != None { return Failed { status, code: code.or(""), message: message.or(""), fix: v.text_at("fix") } }
   return failure(status, "HTTP_${status}", status ?> {
     401 => "Sign in to iii Cloud again."
     403 => "Your account can't do that on this team."
@@ -102,13 +101,13 @@ fn signed_call(method: String, path: String, body: Json?): Json throws CloudErro
 
 fn sign_in(): Json throws CloudError {
   const v = cloud_call("POST", "auth/device", Some({ name: "iii ADE", platform: "worker" }), None)?
-  const device = text_field(v, "device_code") ?> { Some(d) => d, None => throw failure(502, "BAD_ANSWER", UNREADABLE) }
-  const user_code = text_field(v, "user_code") ?> { Some(d) => d, None => throw failure(502, "BAD_ANSWER", UNREADABLE) }
-  const verification_uri = text_field(v, "verification_uri") ?> { Some(d) => d, None => throw failure(502, "BAD_ANSWER", UNREADABLE) }
+  const device = v.text_at("device_code") ?> { Some(d) => d, None => throw failure(502, "BAD_ANSWER", UNREADABLE) }
+  const user_code = v.text_at("user_code") ?> { Some(d) => d, None => throw failure(502, "BAD_ANSWER", UNREADABLE) }
+  const verification_uri = v.text_at("verification_uri") ?> { Some(d) => d, None => throw failure(502, "BAD_ANSWER", UNREADABLE) }
   const generation = uuid()
   const lasts = v.get("expires_in").then(s => s.int()).filter(s => s >= 0).or(600)
   const every = max(v.get("interval").then(s => s.int()).filter(s => s >= 0).or(5), 1)
-  Signing.set("", { generation, user_code, verification_uri, verification_uri_complete: text_field(v, "verification_uri_complete"), until: uptime() + lasts * 1000, error: None })
+  Signing.set("", { generation, user_code, verification_uri, verification_uri_complete: v.text_at("verification_uri_complete"), until: uptime() + lasts * 1000, error: None })
   wait_for_yes(generation, device, every) with { wait: false }
   return summary()
 }
@@ -128,8 +127,8 @@ fn wait_for_yes(generation: String, device: String, first: Int) execution { in_o
       Err(Failed { status: _, code: "DEVICE_CODE_EXPIRED", message: _, fix: _ }) => { stop_signing(generation, EXPIRED); return }
       Err(e) => { stop_signing(generation, e.message); return }
     }
-    const token = text_field(v, "token") ?> { Some(t) => t, None => { stop_signing(generation, UNREADABLE); return } }
-    let a = Account { token, expires_at: text_field(v, "expires_at"), user: v.get("user").or(null), teams: [], team_id: None }
+    const token = v.text_at("token") ?> { Some(t) => t, None => { stop_signing(generation, UNREADABLE); return } }
+    let a = Account { token, expires_at: v.text_at("expires_at"), user: v.get("user").or(null), teams: [], team_id: None }
     cloud_call("GET", "me", None, Some(token)) ?> { Ok(me) => { a = with_me(a, me) }, Err(_) => {} }
     // Who signed out or gave up meanwhile does not want it any more.
     if !is_signing(generation) { return }
@@ -141,9 +140,9 @@ fn wait_for_yes(generation: String, device: String, first: Int) execution { in_o
 /// The team that was chosen stays while it is there, else it is the personal one, else the first.
 fn with_me(a: Account, me: Json): Account {
   const teams = me.get("teams").or([]).items()
-  const kept = a.team_id.filter(id => teams.any(t => text_field(t, "id") == Some(id)))
+  const kept = a.team_id.filter(id => teams.any(t => t.text_at("id") == Some(id)))
   const usual = teams.find(t => t.get("personal") == Some(true)) ?> { Some(t) => Some(t), None => teams.first() }
-  return Account { ..a, user: me.get("user").or(a.user), teams, team_id: kept ?> { Some(id) => Some(id), None => usual.then(t => text_field(t, "id")) } }
+  return Account { ..a, user: me.get("user").or(a.user), teams, team_id: kept ?> { Some(id) => Some(id), None => usual.then(t => t.text_at("id")) } }
 }
 fn look_again() throws CloudError {
   const token = token_now()?
@@ -159,7 +158,7 @@ fn sign_out() {
 }
 fn choose_team(team: String) throws CloudError {
   const a = account() ?> { Some(a) => a, None => throw signed_out() }
-  if !a.teams.any(t => text_field(t, "id") == Some(team)) { throw failure(404, "UNKNOWN_TEAM", "You're not on that team.") }
+  if !a.teams.any(t => t.text_at("id") == Some(team)) { throw failure(404, "UNKNOWN_TEAM", "You're not on that team.") }
   keep(Account { ..a, team_id: Some(team) })
 }
 
@@ -167,9 +166,9 @@ fn choose_team(team: String) throws CloudError {
 
 fn remember(team: String, v: Json) {
   for c in v.get("computers") ?> { Some(List(all)) => all, _ => [v] } {
-    const id = text_field(c, "id") ?> { Some(t) => t, None => continue }
-    const console = text_field(c, "url") ?> { Some(t) => t, None => continue }
-    const engine = text_field(c, "engine_url") ?> { Some(t) => t, None => continue }
+    const id = c.text_at("id") ?> { Some(t) => t, None => continue }
+    const console = c.text_at("url") ?> { Some(t) => t, None => continue }
+    const engine = c.text_at("engine_url") ?> { Some(t) => t, None => continue }
     Addresses.set("${team}/${id}", { console, engine })
   }
 }
@@ -235,7 +234,7 @@ fn cloud_answer(a: Asked, parts: String[], body: Json): Page throws CloudError e
     "sign-in/cancel" => { Signing.delete(""); return json_page(200, summary()) }
     "sign-out" => { sign_out(); return json_page(200, summary()) }
     "team" => {
-      const team = text_field(body, "team_id") ?> { Some(t) => t, None => { return unfit(Some("missing field `team_id`")) } }
+      const team = body.text_at("team_id") ?> { Some(t) => t, None => { return unfit(Some("missing field `team_id`")) } }
       choose_team(team)?
       return json_page(200, summary())
     }
@@ -245,7 +244,7 @@ fn cloud_answer(a: Asked, parts: String[], body: Json): Page throws CloudError e
   if !is_cloud_id(team) || parts.len() > 4 && !is_cloud_id(parts[4]) { throw bad_id() }
   if parts[3] == "computer-sizes" { return json_page(200, signed_call("GET", "teams/${team}/computer-sizes", None)?) }
   if parts.len() == 4 {
-    if a.method == "POST" && text_field(body, "name") == None { return unfit(Some("missing field `name`")) }
+    if a.method == "POST" && body.text_at("name") == None { return unfit(Some("missing field `name`")) }
     const v = if a.method == "POST" { signed_call("POST", "teams/${team}/computers", Some(new_computer(body)))? } else { signed_call("GET", "teams/${team}/computers", None)? }
     remember(team, v)
     return json_page(200, v)
@@ -268,7 +267,7 @@ fn cloud_answer(a: Asked, parts: String[], body: Json): Page throws CloudError e
 }
 fn new_computer(body: Json): Json {
   const name: Json = { name: body.get("name") }
-  return text_field(body, "size") ?> { Some(size) => name.over({ size }), None => name }
+  return body.text_at("size") ?> { Some(size) => name.over({ size }), None => name }
 }
 /// What workers ship there for the console, and nothing else of that computer.
 fn computer_console(a: Asked, team: String, id: String, path: String): Page throws CloudError {

@@ -29,7 +29,7 @@ fn bridge_for(r: SessionRecord): Bridge throws CursorTrouble = open_bridge(if r.
 
 fn resume_agent(b: Bridge, r: SessionRecord) throws CursorTrouble {
   const a = unary(b, AGENTS, "ResumeAgent", { agentId: r.agent_id, options: agent_options(r, None)? })?
-  if words(a, "agentId") != Some(r.agent_id) { throw Failed { why: "Cursor Bridge resumed a different agent id than requested" } }
+  if a.text_at("agentId") != Some(r.agent_id) { throw Failed { why: "Cursor Bridge resumed a different agent id than requested" } }
 }
 fn create_agent(b: Bridge, r: SessionRecord) throws CursorTrouble {
   const ask: Json = { options: agent_options(r, said(r.name))? }
@@ -39,7 +39,7 @@ fn create_agent(b: Bridge, r: SessionRecord) throws CursorTrouble {
     Err(Denied_ { code: "already_exists" }) => { return resume_agent(b, r)? }
     Err(e) => throw e
   }
-  if words(a, "agentId") != Some(r.agent_id) { throw Failed { why: "Cursor Bridge returned a different agent id than requested" } }
+  if a.text_at("agentId") != Some(r.agent_id) { throw Failed { why: "Cursor Bridge returned a different agent id than requested" } }
 }
 /// A run that is over by now cannot be stopped any more, and that is fine.
 fn cancel_run(b: Bridge, agent: String?, run_id: String) throws CursorTrouble {
@@ -191,7 +191,7 @@ fn observe_run(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int,
 }
 fn turn_key(r: SessionRecord): String = [said(r.send_idempotency_key), said(r.active_run_id), said(r.last_run_id)].compact().first().or("pending")
 fn frame_key(r: SessionRecord, frame: Json, mut seen: Map<String, Int>): String {
-  const offset = words(frame, "offset").or("")
+  const offset = frame.text_at("offset").or("")
   if offset != "" { return "cursor-${hash("${r.agent_id}:${turn_key(r)}:observe:${offset}").take(40)}" }
   let all: Map<String, Json> = map()
   for k in ["sdkMessage", "result", "done", "interactionUpdate", "step"] { frame.get(k) ?> { Some(v) => { all.set(k, v) }, None => {} } }
@@ -233,7 +233,7 @@ fn wait_for_run(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int
     begun(c, RENEW) ?> {
       Ok(a) => {
         let x = a
-        return answer_of(b, mut x, uptime() + config.rpc_timeout_ms)?.get("result") ?> { Some(j) if is_object(j) => j, _ => throw Failed { why: "Cursor Bridge gave no result of a run" } }
+        return answer_of(b, mut x, uptime() + config.rpc_timeout_ms)?.get("result") ?> { Some(j) if j.is_object() => j, _ => throw Failed { why: "Cursor Bridge gave no result of a run" } }
       }
       Err(NoAnswer) if uptime() < until => renew(mut r, claim, mut renewed)
       Err(e) => throw broken(e.message)
@@ -256,7 +256,7 @@ fn usage_from(b: Bridge, r: SessionRecord, run_id: String?): AgentUsage throws C
 fn usage_in(a: Json): AgentUsage throws CursorTrouble {
   const u = a.get("usage").or(null)
   let runs: RunUsage[] = []
-  for x in u.get("runs").or([]).items() { usage_of(x.get("usage").or(null))? ?> { Some(used) => { runs.push({ run_id: words(x, "runId").or(""), usage: used, cost: Some(cost_of(x.get("cost"))) }) }, None => {} } }
+  for x in u.get("runs").or([]).items() { usage_of(x.get("usage").or(null))? ?> { Some(used) => { runs.push({ run_id: x.text_at("runId").or(""), usage: used, cost: Some(cost_of(x.get("cost"))) }) }, None => {} } }
   return { usage: Some(usage_of(u.get("usage").or(null))?), cost: Some(cost_of(u.get("cost"))), runs }
 }
 type AgentInfo = { agent_id: String, name: String, summary: String, status: String, archived: Bool, created_at: String??, last_modified: String??, runtime: Runtime??, cwd: String??, repositories: String[], metadata: Map<String, String> }
@@ -265,20 +265,20 @@ fn agent_info(a: Json): AgentInfo {
   const local = object_in(a, "local")
   const cloud = object_in(a, "cloud")
   return {
-    agent_id: words(a, "agentId").or(""), name: words(a, "name").or(""), summary: words(a, "summary").or(""), status: state_word(a.get("status"), AGENT_STATES, "AGENT_INFO_STATUS_"),
-    archived: a.get("archived") == Some(true), created_at: Some(words(a, "createdAt")), last_modified: Some(words(a, "lastModified")),
+    agent_id: a.text_at("agentId").or(""), name: a.text_at("name").or(""), summary: a.text_at("summary").or(""), status: state_word(a.get("status"), AGENT_STATES, "AGENT_INFO_STATUS_"),
+    archived: a.get("archived") == Some(true), created_at: Some(a.text_at("createdAt")), last_modified: Some(a.text_at("lastModified")),
     runtime: Some(if local != None { Some(Local) } else if cloud != None { Some(Cloud) } else { None }),
-    cwd: Some(local.then(l => words(l, "cwd"))),
+    cwd: Some(local.then(l => l.text_at("cwd"))),
     repositories: cloud.then(c => c.get("repos")).or([]).items().map(x => x.string()).compact(),
     metadata: cloud.then(c => c.get("metadata")).then(m => m.read<Map<String, String>>()).or(map()),
   }
 }
 fn run_snapshot(r: Json): RunSnapshot throws CursorTrouble = {
-  run_id: words(r, "runId").or(""), agent_id: words(r, "agentId").or(""), status: run_state(r.get("status")), result: words(r, "result").or(""), model: r.get("model").then(m => words(m, "id")).or(""),
-  duration_ms: Some(r.get("durationMs") ?> { Some(d) => Some(whole(d)?), None => None }), created_at: Some(words(r, "createdAt")), usage: Some(usage_of(r.get("usage").or(null))?),
+  run_id: r.text_at("runId").or(""), agent_id: r.text_at("agentId").or(""), status: run_state(r.get("status")), result: r.text_at("result").or(""), model: r.get("model").then(m => m.text_at("id")).or(""),
+  duration_ms: Some(r.get("durationMs") ?> { Some(d) => Some(whole(d)?), None => None }), created_at: Some(r.text_at("createdAt")), usage: Some(usage_of(r.get("usage").or(null))?),
 }
 fn bridge_models(a: Json): CursorModel[] = a.get("items").or([]).items().map(m => CursorModel {
-  id: words(m, "id").or(""), display_name: words(m, "displayName").or(""), description: words(m, "description").or(""),
-  parameters: m.get("parameters").or([]).items().map(p => Parameter { id: words(p, "id").or(""), display_name: words(p, "displayName").or(""), values: p.get("values").or([]).items().map(v => ParameterValue { value: words(v, "value").or(""), display_name: words(v, "displayName").or("") }) }),
-  variants: m.get("variants").or([]).items().map(v => Variant { params: v.get("params").or([]).items().map(x => x.read<Chosen>()).compact(), display_name: words(v, "displayName").or(""), description: words(v, "description").or(""), is_default: v.get("isDefault") == Some(true) }),
+  id: m.text_at("id").or(""), display_name: m.text_at("displayName").or(""), description: m.text_at("description").or(""),
+  parameters: m.get("parameters").or([]).items().map(p => Parameter { id: p.text_at("id").or(""), display_name: p.text_at("displayName").or(""), values: p.get("values").or([]).items().map(v => ParameterValue { value: v.text_at("value").or(""), display_name: v.text_at("displayName").or("") }) }),
+  variants: m.get("variants").or([]).items().map(v => Variant { params: v.get("params").or([]).items().map(x => x.read<Chosen>()).compact(), display_name: v.text_at("displayName").or(""), description: v.text_at("description").or(""), is_default: v.get("isDefault") == Some(true) }),
 })

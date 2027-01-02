@@ -54,7 +54,7 @@ fn place(e: Entry, account: TurnAccount?): Placed throws Unplaced {
     }
   }
   const builtin = answer.get("builtin") == Some(true)
-  const home = words(answer, "codex_home").filter(h => h != "")
+  const home = answer.text_at("codex_home").filter(h => h != "")
   const out: Placed = { account_id: Some(a.id), name: a.name.or(None), home, builtin, fell_back: None }
   const folder = home ?> {
     Some(f) => f
@@ -69,7 +69,7 @@ fn place(e: Entry, account: TurnAccount?): Placed throws Unplaced {
 }
 /// The owner's own words when it refused, else ours, and never the error itself, which a transport may have filled.
 fn refused_account(agent: String, named: String, message: String): Unplaced {
-  const own = message.index_of("{").then(at => message.slice(at, message.len()).json()).then(b => words(b, "message")).filter(m => m != "")
+  const own = message.index_of("{").then(at => message.slice(at, message.len()).json()).then(b => b.text_at("message")).filter(m => m != "")
   return own ?> {
     Some(m) => Unplaced { why: "The ${agent} account ${named} can't be used now. ${m}", retryable: false }
     None => Unplaced { why: "${agent}'s accounts didn't answer in time. Try again.", retryable: true }

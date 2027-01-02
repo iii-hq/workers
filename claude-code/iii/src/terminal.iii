@@ -83,7 +83,7 @@ fn project_folder(): String {
   const v = ask("compose::list", {}, 15000) ?> { Ok(v) => v, Err(e) => { log.warn("claude-code terminal: compose::list did not answer: ${e.message}"); return "" } }
   const all = v.get("projects").or(null).items().filter(p => filled(p, "file") != None)
   const mine = all.find(p => p.get("containers").or(null).items().any(c => is(c, "container", "claude-code")))
-  const file = if mine != None { mine } else { all.first() } ?> { Some(p) => words(p, "file").or(""), None => { return "" } }
+  const file = if mine != None { mine } else { all.first() } ?> { Some(p) => p.text_at("file").or(""), None => { return "" } }
   const cut = file.last_index_of("/").or(0)
   return if cut > 0 { file.slice(0, cut) } else { "/" }
 }
@@ -180,13 +180,13 @@ fn no_status(): AuthStatus = { billing: NotKnown, label: "billing unknown", deta
 
 /// With an API key the CLI still names the login as its method, while the key is what is billed. So the key is looked at first.
 fn auth_in(raw: String): AuthStatus {
-  const v = raw.json().filter(j => is_object(j)) ?> { Some(v) => v, None => { return no_status() } }
-  const key = words(v, "apiKeySource").or("")
-  const plan_type = words(v, "subscriptionType").or("")
-  const email = words(v, "email").or("")
-  const organization = words(v, "orgName").or("")
+  const v = raw.json().filter(j => j.is_object()) ?> { Some(v) => v, None => { return no_status() } }
+  const key = v.text_at("apiKeySource").or("")
+  const plan_type = v.text_at("subscriptionType").or("")
+  const email = v.text_at("email").or("")
+  const organization = v.text_at("orgName").or("")
   const logged_in = v.get("loggedIn") == Some(true)
-  const all = AuthStatus { ..no_status(), logged_in, method: words(v, "authMethod").or(""), email, organization, subscription_type: plan_type, api_key_source: key }
+  const all = AuthStatus { ..no_status(), logged_in, method: v.text_at("authMethod").or(""), email, organization, subscription_type: plan_type, api_key_source: key }
   if key != "" {
     const via = if key == "ANTHROPIC_API_KEY" { key } else { "${key} (api key)" }
     const login = if logged_in { " The claude.ai login${if email == "" { "" } else { " (${email})" }} is signed in but NOT billed — unset the key to use the subscription." } else { "" }

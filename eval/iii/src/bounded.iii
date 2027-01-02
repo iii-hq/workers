@@ -29,11 +29,11 @@ fn preview_of(entry: Json): { shown: Json, reduced: Bool } {
 fn visible(entry: Json): Json {
   let out: Map<String, Json> = map()
   out.set("entry_id", seek(entry, "entry_id"))
-  if is_object(seek(entry, "message")) { out.set("message", visible_message(seek(entry, "message"))) }
-  if is_object(seek(entry, "custom")) {
+  if seek(entry, "message").is_object() { out.set("message", visible_message(seek(entry, "message"))) }
+  if seek(entry, "custom").is_object() {
     let custom = fields_of(seek(entry, "custom"))
     // `data.message` says `data.text` again.
-    if is_object(seek(entry, "custom/data")) { custom.set("data", without(seek(entry, "custom/data"), "message")) }
+    if seek(entry, "custom/data").is_object() { custom.set("data", without(seek(entry, "custom/data"), "message")) }
     out.set("custom", custom)
   }
   return out

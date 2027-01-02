@@ -25,7 +25,7 @@ fn rows_in(text: String): Json[]? {
 fn msn(row: Json): String = row.get("msn_id").then(x => x.string()).or("")
 fn state(row: Json): String = row.get("state").then(x => x.string()).or("")
 fn mission_of(row: Json): String? = row.get("mission_rel").then(x => x.string()).filter(x => x != "")
-fn is_row(row: Json): Bool = is_object(row) && row.msn().trim() != "" && STATES.contains(row.state())
+fn is_row(row: Json): Bool = row.is_object() && row.msn().trim() != "" && STATES.contains(row.state())
 /// Without what an older version kept in it, and with counts that are counts.
 fn clean(row: Json): Json {
   let out: Map<String, Json> = map()

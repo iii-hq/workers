@@ -96,7 +96,7 @@ fn job_worktree(h: Harness, id: String, cwd: String): String? throws Trouble {
   const file = "${h.config_dir}/jobs/${id}/state.json"
   const text = read_text(file) ?> { Ok(t) => t, Err(e) => throw Trouble { why: "its job record ${file} could not be read (${e.message})" } }
   const record = json_in(text) ?> { Some(r) => r, None => throw Trouble { why: "its job record ${file} is not JSON" } }
-  const dir = words(record, "cwd") ?> { Some(d) => d, None => throw Trouble { why: "its job record ${file} names no folder" } }
+  const dir = record.text_at("cwd") ?> { Some(d) => d, None => throw Trouble { why: "its job record ${file} names no folder" } }
   if !same_dir(dir, cwd) { throw Trouble { why: "its job record says it started in ${dir}, not in the conversation's folder" } }
   const tree = record.get("worktreePath").or(null)
   if tree == null { return None }
@@ -116,7 +116,7 @@ fn last_worktree(lines: String[]): String? {
     const entry = json_in(l).or(null)
     if is(entry, "type", "worktree-state") {
       const session = entry.get("worktreeSession").or(null)
-      last = if session == null { None } else { Some(words(session, "worktreePath").or("a worktree")) }
+      last = if session == null { None } else { Some(session.text_at("worktreePath").or("a worktree")) }
     }
   }
   return last

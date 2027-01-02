@@ -34,7 +34,6 @@ fn fields(v: Json): Map<String, Json>? = v ?> { Object(all) => Some(all), _ => N
 fn is_object(v: Json): Bool = fields(v) != None
 /// A field that says something: `null` does not.
 fn present(v: Json, key: String): Json? = v.get(key).filter(x => x != null)
-fn text_at(v: Json, key: String): String? = v.get(key).then(x => x.string())
 fn strings(v: Json): String[]? {
   if v ?> { List(_) => false, _ => true } { return None }
   const all = v.items().map(x => x.string())
@@ -127,17 +126,17 @@ fn wrong_url(at: String, v: Json?, https: Bool, ref: Bool): Issue[] {
   const secret = web_of(s).then(u => pairs_of(u).find(p => looks_secret(p.name)))
   return secret ?> { Some(p) => [issue(at, "query parameter `${p.name}` looks like a secret; make the whole value a reference (`secret://NAME`)")], None => [] }
 }
-fn wrong_auth_urls(a: Json): Issue[] = text_at(a, "type") ?> {
+fn wrong_auth_urls(a: Json): Issue[] = a.text_at("type") ?> {
   Some("client_credentials") if present(a, "token_url") != None => wrong_url("/auth/token_url", a.get("token_url"), false, false)
   Some("oauth") if present(a, "client_metadata_url") != None => wrong_url("/auth/client_metadata_url", a.get("client_metadata_url"), true, false)
   _ => []
 }
-fn is_ref_at(v: Json, key: String): Bool = text_at(v, key).then(s => ref_in(s)) != None
+fn is_ref_at(v: Json, key: String): Bool = v.text_at(key).then(s => ref_in(s)) != None
 fn no_text_at(v: Json, key: String): Bool = present(v, key).map(x => x.string() == None).or(false)
 fn wrong_auth(a: Json): Issue[] {
   if !is_object(a) { return [issue("/auth", OBJECT)] }
   let out: Issue[] = []
-  text_at(a, "type") ?> {
+  a.text_at("type") ?> {
     Some("bearer") => { if !is_ref_at(a, "token") { out.push(issue("/auth/token", REF_ONLY)) } }
     Some("client_credentials") => {
       if !is_ref_at(a, "client_secret") { out.push(issue("/auth/client_secret", REF_ONLY)) }
@@ -190,7 +189,7 @@ fn literals(o: Json, web: Bool, has_auth: Bool): Issue[] {
 }
 fn wrong_program(o: Json): Issue[] {
   let out: Issue[] = []
-  if text_at(o, "command").or("").trim() == "" { out.push(issue("/command", "must be a non-empty string")) }
+  if o.text_at("command").or("").trim() == "" { out.push(issue("/command", "must be a non-empty string")) }
   if present(o, "args").map(a => strings(a) == None).or(false) { out.push(issue("/args", "must be an array of strings")) }
   if present(o, "cwd").map(c => !c.string().or("").starts_with("/")).or(false) { out.push(issue("/cwd", "must be an absolute path")) }
   present(o, "env") ?> {
@@ -209,7 +208,7 @@ fn expansions(v: Json, at: String): Issue[] throws Never = v ?> {
   Object(all) => all.entries().flat_map(x => expansions(x.value, "${at}/${in_pointer(x.key)}"))
   _ => []
 }
-fn known_in_auth(a: Json): String[]? = text_at(a, "type") ?> {
+fn known_in_auth(a: Json): String[]? = a.text_at("type") ?> {
   Some("bearer") => Some(["type", "token"])
   Some("client_credentials") => Some(["type", "token_url", "client_id", "client_secret", "scope"])
   Some("oauth") => Some(["type", "scopes", "client_id", "client_secret", "client_metadata_url", "authorize_params"])
@@ -232,23 +231,23 @@ fn unknown_in(o: Json, web: Bool?): Issue[] {
 
 fn words_at(o: Json, key: String): Named[] = present(o, key).then(m => fields(m)).or(map()).entries().map(e => Named { name: e.key, value: word_in(e.value.string().or("")) })
 fn entry_of(name: String, o: Json, web: Bool): Entry? {
-  const way = if web { Web_ { url: word_in(text_at(o, "url")?), headers: words_at(o, "headers"), auth: auth_of(present(o, "auth"))? } } else {
-    Program { command: text_at(o, "command")?, args: present(o, "args").then(a => strings(a)).or([]).map(a => word_in(a)), env: words_at(o, "env"), cwd: text_at(o, "cwd") }
+  const way = if web { Web_ { url: word_in(o.text_at("url")?), headers: words_at(o, "headers"), auth: auth_of(present(o, "auth"))? } } else {
+    Program { command: o.text_at("command")?, args: present(o, "args").then(a => strings(a)).or([]).map(a => word_in(a)), env: words_at(o, "env"), cwd: o.text_at("cwd") }
   }
   return Some({ name, disabled: o.get("disabled").then(d => d.bool()).or(false), way })
 }
 fn auth_of(v: Json?): Auth? {
   const a = v ?> { Some(a) => a, None => { return Some(NoAuth) } }
-  return text_at(a, "type")? ?> {
+  return a.text_at("type")? ?> {
     "bearer" => Some(Bearer { token: ref_at(a, "token")? })
-    "client_credentials" => Some(Credentials { token_url: text_at(a, "token_url")?, client_id: text_at(a, "client_id")?, client_secret: ref_at(a, "client_secret")?, scope: text_at(a, "scope") })
+    "client_credentials" => Some(Credentials { token_url: a.text_at("token_url")?, client_id: a.text_at("client_id")?, client_secret: ref_at(a, "client_secret")?, scope: a.text_at("scope") })
     _ => Some(Oauth {
-      scopes: present(a, "scopes").then(s => strings(s)).or([]), client_id: text_at(a, "client_id"), client_secret: ref_at(a, "client_secret"), client_metadata_url: text_at(a, "client_metadata_url"),
+      scopes: present(a, "scopes").then(s => strings(s)).or([]), client_id: a.text_at("client_id"), client_secret: ref_at(a, "client_secret"), client_metadata_url: a.text_at("client_metadata_url"),
       authorize_params: present(a, "authorize_params").then(p => fields(p)).or(map()).entries().map(p => pair(p.key, p.value.string().or(""))),
     })
   }
 }
-fn ref_at(a: Json, key: String): String? = text_at(a, key).then(s => ref_in(s))
+fn ref_at(a: Json, key: String): String? = a.text_at(key).then(s => ref_in(s))
 
 fn refs_of(e: Entry): String[] {
   const words = e.way ?> {

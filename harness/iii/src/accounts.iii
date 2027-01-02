@@ -20,7 +20,7 @@ fn runs_on_claude_code(o: TurnOptions): Bool = is_claude_code(o.provider, o.mode
 fn account_option(options: Map<String, Json>?): String? = options.then(o => o.get(CLAUDE_CODE)).then(c => c.text_at("account")).filter(id => id != "")
 fn with_account_option(options: Map<String, Json>?, id: String): Map<String, Json> {
   let all = options.or(map())
-  const mine = all.get(CLAUDE_CODE).filter(c => is_object(c)).or({})
+  const mine = all.get(CLAUDE_CODE).filter(c => c.is_object()).or({})
   all.set(CLAUDE_CODE, mine.and("account", id))
   return all
 }
@@ -35,7 +35,7 @@ fn without_account_option(options: Map<String, Json>): Map<String, Json> {
 }
 /// For comparing two sets of options: an empty namespace says nothing, and no options at all are None.
 fn without_account(options: Map<String, Json>?): Map<String, Json>? =
-  options.map(o => without_account_option(o).filter((k, v) => !is_object(v) || !fields_of(v).is_empty())).filter(o => !o.is_empty())
+  options.map(o => without_account_option(o).filter((k, v) => !v.is_object() || !fields_of(v).is_empty())).filter(o => !o.is_empty())
 
 // ── what tmux says of Claude Code's accounts
 

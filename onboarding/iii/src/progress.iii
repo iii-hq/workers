@@ -26,10 +26,9 @@ fn stored(subject: String): Kept = kept_in(call("state::get", { scope: SCOPE, ke
 /// A reset leaves a `null` for its tour, because `state::update` removes at the top only. Nobody sees these.
 fn kept_in(p: Json): Kept = { tours: only_read(p.get("tours").or(null)), updated_at: p.get("updated_at").or(null), subscribed_at: p.get("subscribed_at").or(null) }
 fn only_read(tours: Json): Json {
-  const all: Map<String, Json> = tours ?> { Object(all) => all.filter((id, t) => is_object(t)), _ => map() }
+  const all: Map<String, Json> = tours ?> { Object(all) => all.filter((id, t) => t.is_object()), _ => map() }
   return all
 }
-fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
 fn is_closed(tours: Json, tour_id: String, step_id: String): Bool = tours.get(tour_id).then(t => t.get("steps")).then(s => s.get(step_id)).then(s => s.get("status")).then(s => s.string()) == Some("complete")
 fn is_done(t: Tour, seen: Json): Bool = t.steps.all(s => is_closed(seen, t.id, s.id))
 

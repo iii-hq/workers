@@ -88,7 +88,7 @@ fn execution_of(execution_id: String, b: Json): E2eExecutionRef {
   const availability = first_text(b, ["detail/availability", "${summary}/availability"])
   const cohorts = items_at(b, "detail/plan_execution/measurements/cohorts")
   const metrics = seek(b, "detail/scenario_metrics") ?> { List(all) => all, _ => items_at(b, "${summary}/scenario_metrics") }
-  const judged = if is_object(seek(b, "detail/assessment_summary")) { seek(b, "detail/assessment_summary") } else { seek(b, "${summary}/assessment_summary") }
+  const judged = if seek(b, "detail/assessment_summary").is_object() { seek(b, "detail/assessment_summary") } else { seek(b, "${summary}/assessment_summary") }
   return {
     execution_id, label: first_text(b, ["${summary}/label", "detail/label"]), status: first_text(b, ["${summary}/status", "detail/status"]),
     conclusion: first_text(b, ["${summary}/conclusion", "detail/conclusion"]), started_at: first_text(b, ["${summary}/started_at", "detail/started_at"]).then(t => t.time()),

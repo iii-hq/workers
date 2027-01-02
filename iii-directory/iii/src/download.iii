@@ -136,9 +136,9 @@ fn bundle_in(text: String, worker: String): Bundle throws DirectoryError {
   const unread = refused("D320 registry_error: could not decode the registry response.")
   const body = text.json() ?> { Some(b) => b, None => throw unread }
   const files = body.get("skills") ?> { Some(s) => s.read<BundleFile[]>() ?> { Some(f) => f, None => throw unread }, None => [] }
-  const name = words(body, "name")
+  const name = body.text_at("name")
   if name.map(n => n != worker).or(false) { throw refused("registry returned worker name ${quoted(name.or(""))}, expected ${quoted(worker)}") }
-  return { version: words(body, "version"), skills: files }
+  return { version: body.text_at("version"), skills: files }
 }
 fn from_registry(w: Wanted): Written throws DirectoryError {
   const answer = bundle_of(w)
@@ -280,7 +280,7 @@ fn clone(repo: String, branch: String, to: File) throws DirectoryError {
   const v = call("shell::exec", { command: "git", args, env: { GIT_TERMINAL_PROMPT: "0", GIT_PROTOCOL_FROM_USER: "0" }, timeout_ms: within }) with { timeout: within + 5000 } ?> { Ok(v) => v, Err(e) => throw refused("spawn git: ${e.message}") }
   if v.get("timed_out").then(t => t.bool()).or(false) { throw refused("git clone timed out after ${within} ms") }
   const code = v.get("exit_code").then(c => c.int())
-  if code != Some(0) { throw refused("git clone --branch ${branch} exited with ${code.map(c => "exit status: ${c}").or("a signal")}: ${words(v, "stderr").or("").trim()}") }
+  if code != Some(0) { throw refused("git clone --branch ${branch} exited with ${code.map(c => "exit status: ${c}").or("a signal")}: ${v.text_at("stderr").or("").trim()}") }
 }
 /// What is there itself. A link in somebody's repository is not followed.
 fn kind_itself(f: File): FileKind? = f.info() ?> { Ok(i) => i.map(i => i.kind), Err(_) => None }

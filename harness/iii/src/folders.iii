@@ -83,7 +83,7 @@ fn store_folders(path: String, folders: SavedFolder[]) throws HarnessError {
 
 /// Whether a document at `projects_file_path` is the catalogue of folders that was there before the chat projects.
 fn is_old_catalog(document: Json): Bool {
-  if !is_object(document) || document.get("version") == Some(2) { return false }
+  if !document.is_object() || document.get("version") == Some(2) { return false }
   const entries = document.get("projects") ?> { Some(p) => p, None => document.get("folders").or(null) }
   return is_list(entries) && entries.items().all(e => e.text_at("path") != None)
 }

@@ -23,7 +23,7 @@ fn wait_reason(draft: Bool, checks: Checks, review: String?, mergeable: String?,
 }
 fn read_pulls(repo: String): Pull[] {
   const list: Json = call("github::pr::list", { repo, state: "open", limit: 1000 })
-  const pulls = items_of(list, "value").at_once(row => read_pull(repo, row))
+  const pulls = list.items_at("value").at_once(row => read_pull(repo, row))
   const as_of = now().iso()
   return pulls.map(p => Pull { ..p, as_of })
 }
@@ -32,14 +32,14 @@ fn read_pull(repo: String, row: Json): Pull {
   const checks_asked = spawn call("github::pr::checks", { repo, number: n })
   const view_asked: Json = call("github::pr::view", { repo, number: n })
   const view = object_of(view_asked, "value")
-  const c = checked(items_of(checks_asked.join(), "value"))
+  const c = checked(checks_asked.join().items_at("value"))
   const draft = filled(row, "isDraft")
   return {
     repo, number: n, title: word(row, "title"), url: word(row, "url"), headRefName: word(row, "headRefName"), isDraft: draft,
     createdAt: word(row, "createdAt"), updatedAt: word(row, "updatedAt"),
     checks: c.checks, failing: c.failing,
-    reviewDecision: or_null(maybe(view, "reviewDecision")), mergeable: or_null(maybe(view, "mergeable")), card: None,
-    waitReason: or_null(wait_reason(draft, c.checks, maybe(view, "reviewDecision"), maybe(view, "mergeable"), maybe(view, "mergeStateStatus"))),
+    reviewDecision: or_null(view.text_at("reviewDecision")), mergeable: or_null(view.text_at("mergeable")), card: None,
+    waitReason: or_null(wait_reason(draft, c.checks, view.text_at("reviewDecision"), view.text_at("mergeable"), view.text_at("mergeStateStatus"))),
     as_of: "",
   }
 }

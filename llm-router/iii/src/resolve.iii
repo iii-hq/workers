@@ -54,7 +54,7 @@ export fn update_credential as "provider::update_credential"(
   ..
 ): { ok: Bool } metadata { internal: true } throws RouterError execution { unobservable } {
   proven(id, token)
-  if !is_object(credential) { throw InvalidRequest { why: "credential object is required" } }
+  if !credential.is_object() { throw InvalidRequest { why: "credential object is required" } }
   using t = turn("entry") then t.give()
   const value = with_credential(read_entry(), id, credential)
   write_entry(value)

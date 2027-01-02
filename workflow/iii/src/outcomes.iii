@@ -23,7 +23,6 @@ const CONTINUE = "The provider failed temporarily and your previous turn ended b
 /// The text has the code of the error: whether a send was refused or only failed is read in it, also in what is stored.
 fn harness(function_id: String, args: Json): Json throws Refusal = call(function_id, args) with { timeout: patience() } ?> { Ok(v) => v, Err(e) => throw refuse(remote_error(e.code, e.message)) }
 fn remote_error(code: String, message: String): String = "remote error (${code}): ${message}"
-fn text_at(j: Json, field: String): String? = j.get(field).then(x => x.string())
 /// The session waits for an observer, or is about to hear of it. An older harness has another name for it.
 fn is_observing(status: Json): Bool = status.get("observing") == Some(true) || status.get("expects_wake") == Some(true)
 /// What the status of its session says of a node. The last turn of the session counts and not the one that was sent: an agent may

@@ -67,10 +67,10 @@ fn effort_row(c: Choice): Json {
 fn commands_of(k: Known?): Json {
   let rows: Json[] = []
   for c in k.then(c => c.available_commands).or([]) {
-    const name = words(c, "name").or("").replace_match("^/+", m => "")
+    const name = c.text_at("name").or("").replace_match("^/+", m => "")
     if name == "" { continue }
-    const r: Json = { name, description: words(c, "description").or("") }
-    rows.push(r.and_some("input_hint", words(c.get("input").or(null), "hint").map(h => text_json(h))))
+    const r: Json = { name, description: c.text_at("description").or("") }
+    rows.push(r.and_some("input_hint", c.get("input").or(null).text_at("hint").map(h => text_json(h))))
   }
   return { commands: rows }
 }

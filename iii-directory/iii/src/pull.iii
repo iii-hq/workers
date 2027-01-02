@@ -11,7 +11,7 @@ resource Bringing = memory<Bool>() aside
 
 type Installed = { name: String, version: String }
 fn versions_in(status: Json): Installed[]? = status.get("containers") ?> {
-  Some(List(all)) => Some(all.map(c => words(c, "container").map(name => Installed { name, version: words(c, "version").or("") })).compact())
+  Some(List(all)) => Some(all.map(c => c.text_at("container").map(name => Installed { name, version: c.text_at("version").or("") })).compact())
   _ => None
 }
 /// What to ask for, or None when its skills are right as they are. Skills of one's own in the local folder are never replaced.

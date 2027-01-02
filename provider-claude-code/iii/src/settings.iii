@@ -51,7 +51,7 @@ fn line_list(v: Json, key: String): String[]? throws BadSettings {
   return Some(all)
 }
 fn only_keys(v: Json, where_: String, known: String[]) throws BadSettings {
-  if !is_object(v) { throw BadSettings { why: "${where_}: expected a mapping" } }
+  if !v.is_object() { throw BadSettings { why: "${where_}: expected a mapping" } }
   for k in fields(v).keys() { if !known.contains(k) { throw BadSettings { why: "${where_}: unknown field `${k}`" } } }
 }
 

@@ -35,4 +35,3 @@ fn first_of(a: String?, b: String?): String? = a ?> { Some(_) => a, None => b }
 
 type Field = { key: String, value: Json }
 fn fields_of(j: Json): Field[] = j ?> { Object(all) => all.entries().map(e => Field { key: e.key, value: e.value }), _ => [] }
-fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }

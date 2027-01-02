@@ -375,15 +375,15 @@ fn take_server(name: String, run: Int, entry: Entry, g: Greeting) throws NotUp {
     }
     _ => []
   }
-  const instructions = text_at(g.result, "instructions").filter(t => t.trim() != "")
+  const instructions = g.result.text_at("instructions").filter(t => t.trim() != "")
   const caps = g.result.get("capabilities").or(null)
   const has_resources = present(caps, "resources") != None
   const has_prompts = present(caps, "prompts") != None
   const o = tools_wanted(name, tools, instructions != None)
-  const about = present(g.result, "serverInfo").filter(i => is_object(i)).map(i => ServerInfo { name: text_at(i, "name").or(""), title: Some(text_at(i, "title")), version: text_at(i, "version").or("") })
+  const about = present(g.result, "serverInfo").filter(i => is_object(i)).map(i => ServerInfo { name: i.text_at("name").or(""), title: Some(i.text_at("title")), version: i.text_at("version").or("") })
   const s = Servers.get(name) ?> { Some(s) if s.run == run => s, _ => { close_conn(conn) with { wait: false }; throw NotUp { wait: None } } }
   Servers.set(name, Server { ..s, info: Info {
-    ..s.info, protocol: text_at(g.result, "protocolVersion"), server: about, instructions, resources: has_resources, prompts_too: has_prompts, listed: true, tools: tools_seen(o.wanted), skipped: o.skipped,
+    ..s.info, protocol: g.result.text_at("protocolVersion"), server: about, instructions, resources: has_resources, prompts_too: has_prompts, listed: true, tools: tools_seen(o.wanted), skipped: o.skipped,
     no_templates: if has_resources { s.info.no_templates } else { None },
   } })
   const prompts = if has_prompts { listed_prompts(name, conn) } else { took_prompts(name, { offer: { wanted: [], skipped: [] }, views: [] }); Some([]) }
@@ -399,7 +399,7 @@ fn list_trouble(name: String, e: McpError): String = if e == Silent { no_answer(
 fn is_prompt(t: Target): Bool = t ?> { PromptOf { name: _ } => true, _ => false }
 fn tools_at(conn: String): Json[] throws McpError {
   const all = all_pages(conn, "tools/list", "tools", LIST_WITHIN)?
-  if all.any(t => text_at(t, "name") == None || !t.get("inputSchema").map(i => is_object(i)).or(false)) { throw OtherError { why: "Unexpected response type" } }
+  if all.any(t => t.text_at("name") == None || !t.get("inputSchema").map(i => is_object(i)).or(false)) { throw OtherError { why: "Unexpected response type" } }
   return all
 }
 fn tools_seen(all: Wanted[]): ToolSeen[] = all.filter(w => w.target ?> { ToolOf { name: _, app: _, typed: _ } => true, _ => false }).map(w => ToolSeen { name: w.def.id.slice("mcp::${w.server}::".len(), w.def.id.len()), annotations: annotations_of(w.def) }).sorted_by(t => t.name)
@@ -438,7 +438,7 @@ fn listed_prompts(name: String, conn: String): Wanted[]? {
 }
 fn prompts_at(conn: String): Json[] throws McpError {
   const all = all_pages(conn, "prompts/list", "prompts", LIST_WITHIN)?
-  if all.any(x => text_at(x, "name") == None) { throw OtherError { why: "Unexpected response type" } }
+  if all.any(x => x.text_at("name") == None) { throw OtherError { why: "Unexpected response type" } }
   return all
 }
 fn took_prompts(name: String, o: PromptOffer) {
@@ -673,7 +673,7 @@ fn answer_for(w: Wanted, input: Json): Json throws CallFailed {
     PromptOf { name: prompt } => {
       const all = prompt_args(args) ?> { Ok(a) => a, Err(e) => throw CallFailed { why: e.message } }
       const r = ask_server(name, s.conn, "prompts/get", Some({ name: prompt, arguments: all }), CALL_WITHIN, Some(PromptsChanged))?
-      if text_at(r, "resultType") == Some("input_required") { throw CallFailed { why: "MCP error: the prompt asked for input this client does not provide" } }
+      if r.text_at("resultType") == Some("input_required") { throw CallFailed { why: "MCP error: the prompt asked for input this client does not provide" } }
       return prompt_result(r, a)
     }
   }

@@ -211,7 +211,7 @@ export fn read_styles as "styles::read"(
   const node = pushed_node(p, backend_node(p, ref))
   const a = cdp(p.to, "CSS.getComputedStyleForNode", { nodeId: node }) ?> { Ok(a) => a, Err(e) => throw failed("computed styles failed: ${e.message}") }
   const wanted = properties.or(DESIGN)
-  const shown = list_in(a, "computedStyle").map(s => StyleProperty { name: words(s, "name"), value: words(s, "value") }).filter(s => wanted.contains("*") || wanted.contains(s.name))
+  const shown = a.items_at("computedStyle").map(s => StyleProperty { name: words(s, "name"), value: words(s, "value") }).filter(s => wanted.contains("*") || wanted.contains(s.name))
   const inline = cdp_try(p.to, "CSS.getInlineStylesForNode", { nodeId: node }).then(a => a.get("inlineStyle")).map(s => words(s, "cssText"))
   return { ref, properties: shown, inline_style: inline.filter(t => t != "") }
 }
@@ -220,7 +220,7 @@ fn pushed_node(p: Page, node: Int): Int throws BrowserError {
   const _dom = cdp_try(p.to, "DOM.enable")
   const _css = cdp_try(p.to, "CSS.enable")
   const a = cdp(p.to, "DOM.pushNodesByBackendIdsToFrontend", { backendNodeIds: [node] }) ?> { Ok(a) => a, Err(e) => throw failed("node push failed: ${e.message}") }
-  return list_in(a, "nodeIds").get(0).then(n => n.int()) ?> { Some(n) => n, None => throw failed("element no longer exists") }
+  return a.items_at("nodeIds").get(0).then(n => n.int()) ?> { Some(n) => n, None => throw failed("element no longer exists") }
 }
 
 /// Set one inline CSS property on an element, live in the page. Visual experiment only: the page's source files are untouched, and the edit dies with the next navigation.

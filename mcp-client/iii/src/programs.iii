@@ -161,8 +161,8 @@ fn greet_program(c: Conn, until: Int): Greeting throws McpError {
   using over = key then { Waited.delete(over); Arrived.delete(over) }
   tell_program(c, hello_of(), until)
   const v = arrived(c, key, until)
-  const result = if v.get("error") != None { result_in(v) } else { v.get("result").filter(r => is_object(r) && text_at(r, "protocolVersion") != None) ?> { Some(r) => r, None => throw BadAnswer { why: "unexpected response" } } }
-  const now_ = Conn { ..c, protocol: text_at(result, "protocolVersion").or("") }
+  const result = if v.get("error") != None { result_in(v) } else { v.get("result").filter(r => is_object(r) && r.text_at("protocolVersion") != None) ?> { Some(r) => r, None => throw BadAnswer { why: "unexpected response" } } }
+  const now_ = Conn { ..c, protocol: result.text_at("protocolVersion").or("") }
   tell_program(now_, { jsonrpc: "2.0", method: "notifications/initialized" }, until)
   Conns.set(c.id, now_)
   return { c: now_, result }

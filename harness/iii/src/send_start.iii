@@ -201,7 +201,7 @@ fn reasoned_options(s: Starting, o: TurnOptions): ReasonedOptions throws Harness
 }
 /// What the person set for the session: the language of the answers and the composer's choices.
 fn with_settings(s: Starting, o: TurnOptions, m: Message): TurnOptions {
-  const about = if s.about != None { s.about } else { s.request.session.then(i => i.metadata).filter(j => is_object(j)).map(j => fields_of(j)) }
+  const about = if s.about != None { s.about } else { s.request.session.then(i => i.metadata).filter(j => j.is_object()).map(j => fields_of(j)) }
   const stored = about.then(a => language_in(a))
   const before = s.prev.then(p => p.options.response_language)
   const language = if stored != None { stored } else if before != None { before } else { detected_language(m) }
@@ -223,7 +223,7 @@ fn placed_session(s: Starting, o: TurnOptions): Placed throws HarnessError execu
   return { session_id, options: prepare_root(session_id, o, s.prev, opts(r).budget_ledger), metadata }
 }
 fn first_metadata(s: Starting, o: TurnOptions, mirror: Map<String, Json>): Map<String, Json>? {
-  const sent = s.request.session.then(i => i.metadata).filter(j => is_object(j)).map(j => fields_of(j))
+  const sent = s.request.session.then(i => i.metadata).filter(j => j.is_object()).map(j => fields_of(j))
   let all = mirror.merge(sent.or(map()))
   s.agent ?> { Some(a) => all.set("agent_profile", agent_snapshot(a)), None => {} }
   o.response_language ?> { Some(l) => all.set(LANGUAGE_KEY, language_metadata(l)), None => {} }

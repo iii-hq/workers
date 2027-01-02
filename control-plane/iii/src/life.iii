@@ -6,7 +6,7 @@ export event on_changed as "on-changed"(scope: String, as_of: String, parts: Str
 fn has_github(): Bool = Counts.get("github") == Some(1)
 fn look_for_github() {
   const all: Json = call("engine::functions::list", { include_internal: true })
-  const ids = items_of(all, "functions").map(f => word(f, "function_id")).set()
+  const ids = all.items_at("functions").map(f => word(f, "function_id")).set()
   const there = ["github::pr::list", "github::pr::checks", "github::pr::view"].all(f => ids.has(f))
   Counts.set("github", if there { 1 } else { 0 })
 }

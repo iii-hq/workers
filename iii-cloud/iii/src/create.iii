@@ -3,11 +3,11 @@
 const ENVIRONMENT_NAME = "^[a-z0-9]+(-[a-z0-9]+)*$"
 fn is_environment_name(name: String): Bool = name.len() <= 30 && name.matches(ENVIRONMENT_NAME)
 
-fn said_in(body: Json): String = "${text_at(body, "code").or("")} ${text_at(body, "message").or("")}".lower()
+fn said_in(body: Json): String = "${body.text_at("code").or("")} ${body.text_at("message").or("")}".lower()
 /// What iii cloud's refusal means here.
 fn create_trouble(status: Int, body: Json, name_taken: String): WorkerError {
   const text = said_in(body)
-  const code = text_at(body, "code").or("").lower()
+  const code = body.text_at("code").or("").lower()
   const of_plan = code == "limit_exceeded" || code.contains("plan_limit") || text.contains("plan limit") || text.contains("limit of the plan")
   const no_branch = text.contains("branch") && text.matches("not found|exist|unknown")
   if status == 402 || (status != 429 && of_plan) { return with_cloud("PLAN_LIMIT", "The team's plan limit is reached.", status, body) }
@@ -18,7 +18,7 @@ fn create_trouble(status: Int, body: Json, name_taken: String): WorkerError {
   if status == 422 && text.contains("branch") { return with_cloud("INVALID_BRANCH", "That is not a valid branch name.", status, body) }
   return cloud_trouble(status, body)
 }
-fn with_cloud(code: String, message: String, status: Int, body: Json): WorkerError = trouble(code, text_at(body, "message").filter(m => m != "").map(m => "${message} (${m})").or(message), status: Some(status))
+fn with_cloud(code: String, message: String, status: Int, body: Json): WorkerError = trouble(code, body.text_at("message").filter(m => m != "").map(m => "${message} (${m})").or(message), status: Some(status))
 
 // A create is sent with a key, so that a second click makes nothing twice. A refusal, or an answer about something that is gone since, uses the key up.
 fn keyed(key: String): String = "${key}:${map_of(records(), "create_attempts").get(key).then(n => n.int()).or(0)}"
@@ -49,14 +49,14 @@ export fn create_project as "project::create"(
   const project = resolve_project(path, team_id: team_id)
   const want = project.repository.lower()
   const listed_ = read_cloud(get("/teams/${team_id}/github/repositories", query: [Param { name: "full_name", value: want }]))
-  const repo = listed_.get("repositories").or([]).items().find(r => text_at(r, "full_name").map(n => n.lower()) == Some(want)) ?> { Some(r) => r, None => throw invalid("the team's GitHub App can't see this repository; install it first") }
+  const repo = listed_.get("repositories").or([]).items().find(r => r.text_at("full_name").map(n => n.lower()) == Some(want)) ?> { Some(r) => r, None => throw invalid("the team's GitHub App can't see this repository; install it first") }
   const repository_id = repository_id_of(repo)
-  const choosable = repo.get("manifests").or([]).items().any(m => text_at(m, "path") == Some(manifest) && m.get("choosable").then(c => c.bool()).or(false))
+  const choosable = repo.get("manifests").or([]).items().any(m => m.text_at("path") == Some(manifest) && m.get("choosable").then(c => c.bool()).or(false))
   if !choosable { throw no(trouble("MANIFEST_NOT_FOUND", "That compose file is not one of the repository's choosable manifests.")) }
   const key = "iii-cloud:project:${team_id}:${repository_id}:${manifest}:${environment_name}"
   const body: Json = { repository_id, manifest, environment_name, production: production.or(true) }
   let a = post_once("/teams/${team_id}/projects", body, key)
-  const first = a.body.get("project").then(p => text_at(p, "id"))
+  const first = a.body.get("project").then(p => p.text_at("id"))
   if is_good(a.status) && first.map(id => is_deleted("/teams/${team_id}/projects/${id}")).or(false) {
     spent(key)
     a = post_once("/teams/${team_id}/projects", body, key)
@@ -69,8 +69,8 @@ export fn create_project as "project::create"(
     }
     throw no(create_trouble(a.status, a.body, "PROJECT_NAME_TAKEN"))
   }
-  const project_id = a.body.get("project").then(p => text_at(p, "id")).or("")
-  if project_id == "" || a.body.get("environment").then(e => text_at(e, "id")).or("") == "" { throw cloud_fault("iii cloud sent a project without its ids.") }
+  const project_id = a.body.get("project").then(p => p.text_at("id")).or("")
+  if project_id == "" || a.body.get("environment").then(e => e.text_at("id")).or("") == "" { throw cloud_fault("iii cloud sent a project without its ids.") }
   const selected_ = resolve_project(path, cloud_project_id: project_id)
   return { cloud_projects: selected_.cloud_projects, project_id: Some(project_id), environment_id: selected_.environment.map(e => e.id), project: selected_ }
 }
@@ -135,7 +135,7 @@ export fn create_environment as "project::create_environment"(
   const team = known.cloud.team.id
   const key = "iii-cloud:env:${cloud_project_id}:${called}"
   let a = post_once("/teams/${team}/projects/${cloud_project_id}/environments", body, key)
-  if is_good(a.status) && text_at(a.body, "id").map(id => is_deleted("/teams/${team}/environments/${id}")).or(false) {
+  if is_good(a.status) && a.body.text_at("id").map(id => is_deleted("/teams/${team}/environments/${id}")).or(false) {
     spent(key)
     a = post_once("/teams/${team}/projects/${cloud_project_id}/environments", body, key)
   }
@@ -143,7 +143,7 @@ export fn create_environment as "project::create_environment"(
     spent(key)
     throw no(create_trouble(a.status, a.body, "ENV_NAME_TAKEN"))
   }
-  const id = text_at(a.body, "id").filter(i => i != "") ?> { Some(i) => i, None => throw cloud_fault("iii cloud sent an environment without an id.") }
+  const id = a.body.text_at("id").filter(i => i != "") ?> { Some(i) => i, None => throw cloud_fault("iii cloud sent an environment without an id.") }
   // The values that were made up for the one it copies are made up here too.
   from ?> { Some(f) => keep(s => map_of(s, "auto_filled").get(f) ?> { Some(marks) => with_entry(s, "auto_filled", id, Some(marks)), None => s }), None => {} }
   const project = resolve_project(p.path, cloud_project_id: cloud_project_id)

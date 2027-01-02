@@ -154,14 +154,14 @@ fn context_for(c: Config, s: Said, text: String, is_new: Bool): Aside[] {
 }
 fn thread_before(s: Said, most: Int): Aside[] {
   const a = as_bot("conversations.replies", { channel: s.channel, ts: s.thread_ts, limit: max(most, 1) }) ?> { Ok(v) => v, Err(e) => { log.warn("conversations.replies backfill failed", { why: e.message }); return [] } }
-  return a.get("messages").or([]).items().filter(m => text_in(m, "ts") != Some(s.ts)).flat_map(m => [aside_of(m)].compact())
+  return a.get("messages").or([]).items().filter(m => m.text_at("ts") != Some(s.ts)).flat_map(m => [aside_of(m)].compact())
 }
 /// A message of the thread. What bots write is left out, as it is when it comes.
 fn aside_of(m: Json): Aside? {
-  if text_in(m, "bot_id") != None { return None }
+  if m.text_at("bot_id") != None { return None }
   const files = m.get("files").then(f => f.read<SlackFile[]>()).or([])
-  const text = "${text_in(m, "text").or("").trim()}${names_of(files)}"
-  return if text == "" { None } else { Some(Aside { user: text_in(m, "user"), text }) }
+  const text = "${m.text_at("text").or("").trim()}${names_of(files)}"
+  return if text == "" { None } else { Some(Aside { user: m.text_at("user"), text }) }
 }
 /// The harness's own command, alone or with what to look after.
 fn is_compact(text: String): Bool = text.trim().matches(r"^/compact(\s|$)")

@@ -81,11 +81,11 @@ fn recover_text(session: String, before: Int, result: Json) {
 
 // ── what it gets, and what its answer means
 
-fn prompt_text(prompt: Json[]): String = prompt.map(p => text_at(p, "type").or("") ?> { "text" => text_at(p, "text"), "resource" => p.get("resource").then(r => text_at(r, "text")), _ => None }).compact().join("\n")
+fn prompt_text(prompt: Json[]): String = prompt.map(p => p.text_at("type").or("") ?> { "text" => p.text_at("text"), "resource" => p.get("resource").then(r => r.text_at("text")), _ => None }).compact().join("\n")
 fn blocks_of(prompt: Json[]): Json[] = prompt.map(p => block_of(p)).compact()
-fn block_of(p: Json): Json? = text_at(p, "type")? ?> {
-  "text" => { const text = text_at(p, "text")?; Some({ type: "text", text }) }
-  "resource" => { const r = p.get("resource")?; Some({ type: "text", text: "<resource uri=\"${text_at(r, "uri").or("")}\">\n${text_at(r, "text").or("")}\n</resource>" }) }
+fn block_of(p: Json): Json? = p.text_at("type")? ?> {
+  "text" => { const text = p.text_at("text")?; Some({ type: "text", text }) }
+  "resource" => { const r = p.get("resource")?; Some({ type: "text", text: "<resource uri=\"${r.text_at("uri").or("")}\">\n${r.text_at("text").or("")}\n</resource>" }) }
   _ => None
 }
 fn payload_for(session: String, cwd: String, prompt: Json[]): Json {
@@ -95,11 +95,11 @@ fn payload_for(session: String, cwd: String, prompt: Json[]): Json {
 type Payload = { session_id: String, cwd: String, messages: { role: String, content: Json[], timestamp: Int }[], timeout_ms: Int, model: String?, provider: String?, system_prompt: String? }
 
 fn was_accepted(v: Json): Bool = (v.get("stopped") ?> { Some(s) => Some(s), None => v.get("value").then(x => x.get("stopped")) }) == Some(true)
-fn status_in(v: Json): String = text_at(v, "status").or("").replace_match("^RUN_LIFECYCLE_STATUS_", m => "")
+fn status_in(v: Json): String = v.text_at("status").or("").replace_match("^RUN_LIFECYCLE_STATUS_", m => "")
 /// Whether the agent says that nothing runs any more.
 fn says_over(given: Json): Bool {
   const v = given.get("value").or(given)
-  return flag_at(v, "terminal") || ["FINISHED", "CANCELLED", "ERROR", "EXPIRED"].contains(status_in(v)) || !flag_at(v, "stopped") && text_at(v, "reason") == Some("no cancellable run id")
+  return flag_at(v, "terminal") || ["FINISHED", "CANCELLED", "ERROR", "EXPIRED"].contains(status_in(v)) || !flag_at(v, "stopped") && v.text_at("reason") == Some("no cancellable run id")
 }
 fn stop_reason(v: Json, accepted: Bool?): String {
   const r = reason_in(v)
@@ -108,7 +108,7 @@ fn stop_reason(v: Json, accepted: Bool?): String {
 fn reason_in(v: Json): String {
   const s = status_in(v)
   if ["MAX_TURN_REQUESTS", "MAX_TOKENS", "CANCELLED"].contains(s) { return s.lower() }
-  const own = text_at(v, "stop_reason") ?> { Some(r) => Some(r), None => list_at(v, "messages").then(all => all.filter(m => text_at(m, "role") == Some("assistant")).last()).then(m => text_at(m, "stop_reason")) }
+  const own = v.text_at("stop_reason") ?> { Some(r) => Some(r), None => list_at(v, "messages").then(all => all.filter(m => m.text_at("role") == Some("assistant")).last()).then(m => m.text_at("stop_reason")) }
   return own.or("") ?> { "length" => "max_tokens", "aborted" => "cancelled", "error" => "refusal", _ => "end_turn" }
 }
 

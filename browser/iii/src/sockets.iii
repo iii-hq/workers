@@ -164,7 +164,6 @@ fn number_bytes(n: Int, count: Int): Bytes {
   return out.bytes()
 }
 
-
 const STEP = 10000
 fn sent(c: Connection, b: Bytes): Bool = c.write(b, within: STEP) ?> { Ok(_) => true, Err(_) => false }
 

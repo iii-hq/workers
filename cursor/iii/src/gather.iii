@@ -75,7 +75,7 @@ fn take_text(mut g: Gathered, tells: Bool) {
 fn run_id_of(frame: Json): String? {
   const r = frame.get("result").or(null)
   const m = frame.get("sdkMessage").then(s => s.get("message")).or(null)
-  return [words(r, "runId"), r.get("result").then(x => words(x, "runId")), frame.get("done").then(d => words(d, "runId")), words(m, "run_id"), words(m, "runId")].compact().first()
+  return [r.text_at("runId"), r.get("result").then(x => x.text_at("runId")), frame.get("done").then(d => d.text_at("runId")), m.text_at("run_id"), m.text_at("runId")].compact().first()
 }
 
 /// Takes one frame of Cursor. `tells`: whether observers hear what it says.
@@ -83,30 +83,30 @@ fn take(mut g: Gathered, frame: Json, tells: Bool, key: String?) throws CursorTr
   g.key = key
   g.told = 0
   run_id_of(frame) ?> { Some(id) => { g.run_id = Some(id) }, None => {} }
-  object_in(frame, "sdkMessage") ?> { Some(m) => take_message(mut g, words(m, "type").or(""), m.get("message").or({}), tells), None => {} }
-  object_in(frame, "interactionUpdate") ?> { Some(u) => take_update(mut g, words(u, "type").or(""), u.get("update").or({}), tells), None => {} }
+  object_in(frame, "sdkMessage") ?> { Some(m) => take_message(mut g, m.text_at("type").or(""), m.get("message").or({}), tells), None => {} }
+  object_in(frame, "interactionUpdate") ?> { Some(u) => take_update(mut g, u.text_at("type").or(""), u.get("update").or({}), tells), None => {} }
   object_in(frame, "result") ?> { Some(r) => take_result(mut g, r), None => {} }
 }
 fn take_result(mut g: Gathered, r: Json) throws CursorTrouble {
   g.state = run_state(r.get("status"))
-  g.error_code = words(r, "errorCode")
+  g.error_code = r.text_at("errorCode")
   const x = object_in(r, "result") ?> { Some(x) => x, None => { return } }
   g.state = run_state(x.get("status") ?> { Some(s) => Some(s), None => r.get("status") })
-  g.result = words(x, "result").or("")
-  x.get("model").then(m => words(m, "id")).filter(m => m != "") ?> { Some(m) => { g.model = m }, None => {} }
+  g.result = x.text_at("result").or("")
+  x.get("model").then(m => m.text_at("id")).filter(m => m != "") ?> { Some(m) => { g.model = m }, None => {} }
   usage_of(x.get("usage").or(null))? ?> { Some(u) => { g.usage = Some(u) }, None => {} }
 }
 fn take_message(mut g: Gathered, kind: String, m: Json, tells: Bool) throws CursorTrouble {
   kind ?> {
     "assistant" => {
-      const text = m.get("message").then(x => x.get("content")).or([]).items().filter(b => words(b, "type") == Some("text")).map(b => words(b, "text").or("")).join("")
+      const text = m.get("message").then(x => x.get("content")).or([]).items().filter(b => b.text_at("type") == Some("text")).map(b => b.text_at("text").or("")).join("")
       if text != "" {
         g.snapshot = text
         take_text(mut g, tells)
       }
     }
     "thinking" => {
-      const text = words(m, "text").or("")
+      const text = m.text_at("text").or("")
       if text != "" {
         g.thinking = text
         if tells { rest_after(text, g.told_thinking) ?> { Some(d) => tell_thinking(mut g, d, "thinking-delta"), None => {} } }
@@ -114,15 +114,15 @@ fn take_message(mut g: Gathered, kind: String, m: Json, tells: Bool) throws Curs
     }
     "status" => {
       if m.get("status") != None { g.state = run_state(m.get("status")) }
-      words(m, "message").filter(t => t != "") ?> { Some(t) => { g.error = Some(t) }, None => {} }
+      m.text_at("message").filter(t => t != "") ?> { Some(t) => { g.error = Some(t) }, None => {} }
     }
     "usage" => { usage_of(m.get("usage").or(null))? ?> { Some(u) => { g.usage = Some(u) }, None => {} } }
     "tool_call" => {
       const id = first_word(m, ["call_id", "callId"])
-      const name = words(m, "name").or("")
+      const name = m.text_at("name").or("")
       if id == "" || name == "" { return }
       const given = m.get("args").filter(a => a != null).or({})
-      words(m, "status").or("") ?> {
+      m.text_at("status").or("") ?> {
         "running" => start_call(mut g, id, name, given, tells)
         "completed" => end_call(mut g, id, name, given, m.get("result"), false, tells)
         "error" => end_call(mut g, id, name, given, m.get("result"), true, tells)
@@ -132,7 +132,7 @@ fn take_message(mut g: Gathered, kind: String, m: Json, tells: Bool) throws Curs
     _ => {}
   }
 }
-fn first_word(j: Json, keys: String[]): String = keys.map(k => words(j, k)).compact().first().or("")
+fn first_word(j: Json, keys: String[]): String = keys.map(k => j.text_at(k)).compact().first().or("")
 fn take_update(mut g: Gathered, kind: String, u: Json, tells: Bool) {
   const delta = first_word(u, ["text", "delta"])
   if kind == "text-delta" {
@@ -157,7 +157,7 @@ fn take_update(mut g: Gathered, kind: String, u: Json, tells: Bool) {
   if kind == "tool-call-started" { start_call(mut g, id, name, given, tells) }
   if kind == "tool-call-completed" {
     const result = object_in(call_, "result")
-    end_call(mut g, id, name, given, result, result.then(r => words(r, "status")) == Some("error"), tells)
+    end_call(mut g, id, name, given, result, result.then(r => r.text_at("status")) == Some("error"), tells)
   }
 }
 

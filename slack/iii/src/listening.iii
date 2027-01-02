@@ -53,10 +53,10 @@ fn listened(s: Socket, key: String): String? {
     const m = next_message(s, 1000) ?> { Ok(m) => m, Err(Quiet) => { continue }, Err(e) => { return Some(e.message) } }
     const text = m ?> { Words { text: t } => t, Ended { code: _, why: _ } => { return None }, _ => { continue } }
     const f = object_of(text) ?> { Some(f) => f, None => { log.warn("a socket frame that is no JSON"); continue } }
-    const kind = text_in(f, "type").or("")
+    const kind = f.text_at("type").or("")
     if kind == "hello" { log.info("socket mode hello") }
     if kind == "disconnect" { log.info("socket mode disconnect frame; reconnecting"); return None }
-    const id = text_in(f, "envelope_id") ?> { Some(id) => id, None => { continue } }
+    const id = f.text_at("envelope_id") ?> { Some(id) => id, None => { continue } }
     // Without an answer Slack sends it again, to the connection that the settings ask for now.
     if !is_wanted(key) { log.info("socket mode frame left unacknowledged: this connection is being replaced"); return None }
     const yes: Json = { envelope_id: id }
@@ -80,7 +80,7 @@ fn address_of_socket(key: String): String throws Failed {
   if socket_for(c) != Some(key) { throw Failed { why: "socket mode: the configuration no longer asks for this connection" } }
   const token = secret("app_token", c.app_token) ?> { Ok(Some(t)) => t, Ok(None) => throw Failed { why: "socket mode: app_token not configured" }, Err(Failed { why }) => throw Failed { why: "socket mode: ${why}" } }
   const a = slack_with({ token, root: root_of(default_of(c)), within: 15000 }, "apps.connections.open", {})
-  return text_in(a, "url") ?> { Some(u) => u, None => throw Failed { why: "apps.connections.open: missing url" } }
+  return a.text_at("url") ?> { Some(u) => u, None => throw Failed { why: "apps.connections.open: missing url" } }
 }
 fn socket_at(address: String): Socket throws Failed {
   const u = url_of(if address.starts_with("wss://") { address.replace("wss://", "https://") } else { address.replace("ws://", "http://") }).filter(u => u.tls || is_here(u) && loopback_is_fine()) ?> { Some(u) => u, None => throw Failed { why: "socket connect: this is no address of a socket" } }

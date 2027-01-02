@@ -33,10 +33,10 @@ fn row_json(r: ChatRow): Json {
   return if r.note_in_system { c.and("note_in_system", true) } else { c }
 }
 fn row_from(v: Json): ChatRow? = Some({
-  session_id: words(v, "session_id")?, agent: words(v, "agent")?, fingerprint: words(v, "fingerprint")?, cwd: words(v, "cwd")?,
-  acp_session_id: words(v, "acp_session_id"), turn_id: words(v, "turn_id"), assistant_entry_id: words(v, "assistant_entry_id"), question_id: words(v, "question_id"),
-  report: present(v, "report"), context_owed: v.get("context_owed") == Some(true), context_before: words(v, "context_before"),
-  adopted: v.get("adopted") == Some(true), note_in_system: v.get("note_in_system") == Some(true), home: words(v, "home"),
+  session_id: v.text_at("session_id")?, agent: v.text_at("agent")?, fingerprint: v.text_at("fingerprint")?, cwd: v.text_at("cwd")?,
+  acp_session_id: v.text_at("acp_session_id"), turn_id: v.text_at("turn_id"), assistant_entry_id: v.text_at("assistant_entry_id"), question_id: v.text_at("question_id"),
+  report: present(v, "report"), context_owed: v.get("context_owed") == Some(true), context_before: v.text_at("context_before"),
+  adopted: v.get("adopted") == Some(true), note_in_system: v.get("note_in_system") == Some(true), home: v.text_at("home"),
 })
 /// Its agent session is forgotten. A turn that is being settled stays.
 fn released(r: ChatRow): ChatRow = { ..r, acp_session_id: None, fingerprint: "", cwd: "", adopted: false, note_in_system: false, home: None }

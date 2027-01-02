@@ -3,7 +3,7 @@
   "worker": "email",
   "source": {
     "iii.worker.yaml": "sha256:f40b6fa9c86f3106e742d0277104bbb7e206d96250d092559f44bba50d01b30d",
-    "src/credentials.iii": "sha256:cd015258a7269fd53b33c43f954b8014ca9912b620378223a09c2b0923da0d93",
+    "src/credentials.iii": "sha256:aff753fa09fff97507415cfd2cd2b4215fd96f531ba39ab658c523a8c2ee889b",
     "src/imap.iii": "sha256:b3e569851444a445e6066ade637388b562c557bdfa8add5d390f66a2cb0bc084",
     "src/letter.iii": "sha256:7e56cd01f2e84f8bef07498775983ef2b67d08a6c7bf895c127f6e4e5629ea09",
     "src/letters.iii": "sha256:c0f3d5f3872154db96b5a178f76073471bb92cdfd903de21e1b254a0a941b3f8",

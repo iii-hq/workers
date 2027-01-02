@@ -60,7 +60,7 @@ type DefaultModel = { model: String, provider: String, options: Map<String, Json
 /// `default_model` of the Chat settings, `{ model: "<provider>::<id>", thinking_level }`, as a message says it.
 fn default_from(v: Json): DefaultModel? {
   const m = field(v, "model").split_once("::")?
-  return Some({ model: m.after, provider: m.before, options: string_at(v, "thinking_level").map(e => effort_options(m.before, e)) })
+  return Some({ model: m.after, provider: m.before, options: v.text_at("thinking_level").map(e => effort_options(m.before, e)) })
 }
 /// An effort by its name, as the iii app's composer says it on a message.
 fn effort_options(provider: String, effort: String): Map<String, Json> {
@@ -130,7 +130,7 @@ fn model_rows(m: Models): Json[] {
 /// Whether the harness has the model that a message would name. None: nobody could be asked. That is also what it says when the
 /// model's own provider lists nothing, whatever the others list.
 fn has_model(m: Models, model: String, provider: String?): Bool? {
-  const own = model_rows(m).filter(r => provider == None || string_at(r, "provider") == provider)
+  const own = model_rows(m).filter(r => provider == None || r.text_at("provider") == provider)
   return if own.is_empty() { None } else { Some(own.any(r => field(r, "id") == model)) }
 }
 enum Listed { All(Seen_[]), NotListed { code: String, message: String } }

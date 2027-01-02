@@ -65,23 +65,7 @@ fn words(e: HarnessError): String = e ?> {
 
 // ── JSON
 
-/// This object with one more field; an object with only this one when it is none.
-fn and(j: Json, field: String, v: Json): Json {
-  let all: Map<String, Json> = fields_of(j)
-  all.set(field, v)
-  return all
-}
-fn without(j: Json, field: String): Json = j ?> {
-  Object(f) => {
-    let all = f
-    all.delete(field)
-    const left: Json = all
-    left
-  }
-  _ => j
-}
 fn fields_of(j: Json): Map<String, Json> = j ?> { Object(f) => f, _ => map() }
-fn is_object(j: Json): Bool = j ?> { Object(_) => true, _ => false }
 fn is_list(j: Json): Bool = j ?> { List(_) => true, _ => false }
 fn is_text(j: Json): Bool = j ?> { Text(_) => true, _ => false }
 /// What is at a path of fields, when it is there and is not null.

@@ -12,8 +12,8 @@ fn voice_notice_text(): String = voice_words("Before anything that is hard to un
 fn voice_limits_text(): String = voice_words("Don't ask aloud whether you may do something: call it, and what needs their yes waits for their tap on a card, which nothing said aloud answers. Ask only when you aren't sure what they said.")
 const TYPED_NOTICE = "The person is typing again: your replies are read on the screen, so answer as you usually would."
 
-fn voice_mark(o: TurnOptions): Json? = o.metadata.then(m => m.get(VOICE_KEY)).filter(v => is_object(v))
-fn with_voice_mark(o: TurnOptions, mark: Json): TurnOptions = { ..o, metadata: Some(o.metadata.filter(m => is_object(m)).or({}).and(VOICE_KEY, mark)) }
+fn voice_mark(o: TurnOptions): Json? = o.metadata.then(m => m.get(VOICE_KEY)).filter(v => v.is_object())
+fn with_voice_mark(o: TurnOptions, mark: Json): TurnOptions = { ..o, metadata: Some(o.metadata.filter(m => m.is_object()).or({}).and(VOICE_KEY, mark)) }
 /// The turn answers words said aloud. `entry_id`: the message's, when the send fixed it.
 fn voice_marked(o: TurnOptions, v: SpokenMessage, entry_id: String?): TurnOptions {
   const none: Json = {}

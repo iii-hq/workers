@@ -73,7 +73,7 @@ fn decide_description(arguments: Json, now_: SessionSummary, at: Int): Described
   named_ ?> {
     Some(t) => {
       // Clients name a sub-agent by its display name before its title.
-      m.get("subagent_display").filter(d => is_object(d)) ?> { Some(d) => { set.set("subagent_display", d.and("name", short_words(t, SUBAGENT_NAME_CHARS))) }, None => {} }
+      m.get("subagent_display").filter(d => d.is_object()) ?> { Some(d) => { set.set("subagent_display", d.and("name", short_words(t, SUBAGENT_NAME_CHARS))) }, None => {} }
       set.set("title_by", "agent")
     }
     None => {}

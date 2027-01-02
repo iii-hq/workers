@@ -29,7 +29,7 @@ fn ask_person(p: Pending) throws Failed {
   // The thread waits for the card now.
   pause_step(r.session_id, None)
   const said = as_bot("chat.postMessage", { channel: r.target.channel, thread_ts: r.target.thread_ts, text: head, blocks: card(head, detail, buttons(token)) })
-  keep_card(token, { session_id: p.session_id, function_call_id: token, function_id: p.function_id, channel: r.target.channel, message_ts: text_in(said, "ts").or(""), namespace: p.namespace, head: Some(head), detail: Some(detail) })
+  keep_card(token, { session_id: p.session_id, function_call_id: token, function_id: p.function_id, channel: r.target.channel, message_ts: said.text_at("ts").or(""), namespace: p.namespace, head: Some(head), detail: Some(detail) })
 }
 
 // ── a click

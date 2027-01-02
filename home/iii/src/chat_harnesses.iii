@@ -54,7 +54,7 @@ fn harnesses_of(answer: Json): Seen_[] {
   const entries = answer.get("harnesses").or([]).items()
   // A harness worker that knows of limits says so of its own loop.
   const asks = entries.any(e => field(e, "id") == III && can(e, "limits"))
-  return entries.filter(e => string_at(e, "id") != None).map(e => one_harness(e, asks))
+  return entries.filter(e => e.text_at("id") != None).map(e => one_harness(e, asks))
 }
 fn can(entry: Json, what: String): Bool = entry.get("capabilities").then(c => c.get(what)) == Some(true)
 fn one_harness(e: Json, asks: Bool): Seen_ {

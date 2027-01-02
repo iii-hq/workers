@@ -115,13 +115,13 @@ fn examples_in(text: String): Examples {
   return { prompts, kits: kits.take(8) }
 }
 fn is_kit(id: String): Bool = id.matches(r"^[a-z0-9._-]{1,128}/[a-z0-9._-]{1,128}(@[^\s\x00-\x1f\x7f]{1,64})?$")
-fn one_line(v: Json, key: String): String? = text_field(v, key).map(t => one_spaced(t)).filter(t => t != "")
+fn one_line(v: Json, key: String): String? = v.text_at(key).map(t => one_spaced(t)).filter(t => t != "")
 fn within_(field_: String, t: String, most: Int): String throws BadExample { if t.char_count() > most { throw Bad { why: "its ${field_} is longer than ${most} characters" } }; return t }
 fn example(v: Json): ExamplePrompt throws BadExample {
   const title = within_("title", one_line(v, "title") ?> { Some(t) => t, None => throw Bad { why: "it has no title" } }, 80)?
   const description = one_line(v, "description")
   within_("description", description.or(""), 280)?
-  const prompt = within_("prompt", text_field(v, "prompt").map(p => p.trim()).filter(p => p != "") ?> { Some(p) => p, None => throw Bad { why: "${quoted(title)} has no prompt" } }, 4000)?
+  const prompt = within_("prompt", v.text_at("prompt").map(p => p.trim()).filter(p => p != "") ?> { Some(p) => p, None => throw Bad { why: "${quoted(title)} has no prompt" } }, 4000)?
   const agent = one_line(v, "agent").or("default")
   if !agent.matches("^[A-Za-z0-9._-]{1,128}$") { throw Bad { why: "${quoted(title)} names an invalid agent profile ${quoted(agent)}" } }
   let models: PromptModel[] = []
@@ -129,14 +129,14 @@ fn example(v: Json): ExamplePrompt throws BadExample {
   return { title, description, agent, prompt, models }
 }
 fn prompt_model(v: Json): PromptModel throws BadExample {
-  const effort = text_field(v, "effort").map(e => e.trim()).filter(e => e != "" && e != "default").map(e => e.lower())
+  const effort = v.text_at("effort").map(e => e.trim()).filter(e => e != "" && e != "default").map(e => e.lower())
   const provider = model_id(v, "provider")?
   const model = model_id(v, "model")?
   if effort.map(e => !EFFORTS.contains(e)).or(false) { throw Bad { why: "effort ${quoted(effort.or(""))} is not one of ${EFFORTS.join(", ")}" } }
   return { provider, model, effort }
 }
 fn model_id(v: Json, field_: String): String throws BadExample {
-  const id = text_field(v, field_).or("").trim()
+  const id = v.text_at(field_).or("").trim()
   if id == "" { throw Bad { why: "it has no ${field_}" } }
   if id.char_count() > 128 || id.matches(r"[\s\x00-\x1f\x7f]") { throw Bad { why: "${field_} ${quoted(id)} is not an id" } }
   return id
@@ -148,7 +148,7 @@ fn model_id(v: Json, field_: String): String throws BadExample {
 type Ran = { code: Int?, out: String }
 /// None when it could not run, or took too long.
 fn ran(program: String, all: String[], within: Int): Ran? = call("shell::program::run", { program, args: all, timeout_ms: within }) with { timeout: within + 5000 } ?> {
-  Ok(v) => if v.get("timed_out") == Some(true) { None } else { Some({ code: v.get("exit_code").then(c => c.int()), out: text_field(v, "stdout").or("") }) }
+  Ok(v) => if v.get("timed_out") == Some(true) { None } else { Some({ code: v.get("exit_code").then(c => c.int()), out: v.text_at("stdout").or("") }) }
   Err(e) => { log.debug("a program did not run", { program, error: e.message }); None }
 }
 fn ran_well(program: String, all: String[], within: Int): String? = ran(program, all, within).filter(r => r.code == Some(0)).map(r => r.out)
@@ -210,10 +210,10 @@ fn local_login(tool: String, f: File): SignIn {
 }
 fn verdict(tool: String, v: Json): SignIn {
   if tool == "codex" {
-    if text_field(v, "auth_mode") != Some("chatgpt") { return Unusable { why: "Codex is signed in with an API key, not a ChatGPT account" } }
-    return if v.get("tokens").then(t => text_field(t, "access_token")).or("") == "" { Unusable { why: "the Codex sign-in has no session token" } } else { SignedIn }
+    if v.text_at("auth_mode") != Some("chatgpt") { return Unusable { why: "Codex is signed in with an API key, not a ChatGPT account" } }
+    return if v.get("tokens").then(t => t.text_at("access_token")).or("") == "" { Unusable { why: "the Codex sign-in has no session token" } } else { SignedIn }
   }
-  return if v.get("claudeAiOauth").then(o => text_field(o, "accessToken")).or("") == "" { Unusable { why: "the Claude Code sign-in has no subscription token" } } else { SignedIn }
+  return if v.get("claudeAiOauth").then(o => o.text_at("accessToken")).or("") == "" { Unusable { why: "the Claude Code sign-in has no subscription token" } } else { SignedIn }
 }
 /// On a Mac the login is in the Keychain, under the name of the person, or under any name when there is none.
 fn keychain_has_login(): Bool {

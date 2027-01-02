@@ -25,11 +25,11 @@ fn from_board(view: Json): Question? {
   return Some({
     key: "${word(q, "session_id")}/${word(q, "question_id")}",
     sessionId: word(q, "session_id"), questionId: word(q, "question_id"),
-    ticketId: maybe(comment, "ticket_id"), commentId: maybe(comment, "id"),
+    ticketId: comment.text_at("ticket_id"), commentId: comment.text_at("id"),
     questions: part(q, "questions"), about: object_of(q, "about"), askedAt: number(q, "asked_at"),
     state: word(view, "state"),
-    answerText: maybe(answer, "answer_text"), by: answer.get("by"), outcome: maybe(answer, "outcome"),
-    settledAt: maybe(reply, "created_at").then(t => t.time()), recordedBy: maybe(comment, "recorded_by"),
+    answerText: answer.text_at("answer_text"), by: answer.get("by"), outcome: answer.text_at("outcome"),
+    settledAt: reply.text_at("created_at").then(t => t.time()), recordedBy: comment.text_at("recorded_by"),
     harness: None, board: Some(view),
   })
 }
@@ -38,11 +38,11 @@ fn from_harness(ask: Json, board: Question?): Question {
   return {
     key: key_of_ask(ask),
     sessionId: word(ask, "session_id"), questionId: word(ask, "question_id"),
-    ticketId: maybe(about, "ticket") ?> { Some(t) => Some(t), None => board.then(b => b.ticketId) },
+    ticketId: about.text_at("ticket") ?> { Some(t) => Some(t), None => board.then(b => b.ticketId) },
     commentId: board.then(b => b.commentId),
     questions: part(ask, "questions"), about, askedAt: number(ask, "asked_at"),
     state: word(ask, "state"),
-    answerText: maybe(ask, "answer_text"), by: ask.get("by"), outcome: maybe(ask, "outcome"),
+    answerText: ask.text_at("answer_text"), by: ask.get("by"), outcome: ask.text_at("outcome"),
     settledAt: ask.get("settled_at").then(t => t.int()), recordedBy: board.then(b => b.recordedBy),
     harness: Some(ask), board: board.then(b => b.board),
   }

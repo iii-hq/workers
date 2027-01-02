@@ -176,7 +176,7 @@ fn question_box(to: Target): { there: Bool, at: BoxCorner? } throws BrowserError
 fn question_frame(tree: Json): String? throws Never {
   const f = tree.get("frame").or({})
   if words(f, "url").matches("^https?://challenges\\.cloudflare\\.com/cdn-cgi/challenge-platform/") { return Some(words(f, "id")) }
-  for c in list_in(tree, "childFrames") { question_frame(c) ?> { Some(id) => return Some(id), None => {} } }
+  for c in tree.items_at("childFrames") { question_frame(c) ?> { Some(id) => return Some(id), None => {} } }
   return None
 }
 fn corner(quad: Json): BoxCorner? {

@@ -12,7 +12,7 @@
     "src/rows.iii": "sha256:a4a754dce1e398f13004b7a75e81500698aa5d25261dd695b245545ad4bfd475",
     "src/semantic.iii": "sha256:e7105f49b27618200b9846324df86c636b40c13b719b16e96b23769dee0c3f31",
     "src/settings.iii": "sha256:435203701ca83896bfd06dead835e4b0c2d12aef3c942572c68ca0ca1fbb0f2c",
-    "src/talk.iii": "sha256:33b6eefae1ddc0b28699113245b72b7f132f6ebc134e1bef4229d2736bba60e1",
+    "src/talk.iii": "sha256:f559fc14b121b46ba6b7d7aabacb606eb2790f5d6d70c3042d13f31d2660c7a0",
     "src/verify.iii": "sha256:2856d75143b902f29c98d924e2fbbbc9e3188506a1675d439cd60fa09d52a022",
     "src/words.iii": "sha256:d48be4b1fdd9fb3009856cbde928c9657018548ee8329d06b69a41563f62adb0"
   },

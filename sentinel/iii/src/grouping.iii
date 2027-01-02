@@ -82,7 +82,7 @@ fn readable(title: String): String {
 /// `[<id>] no route`. In the sentence it does: `<n> seconds without an answer`.
 fn without_preamble(title: String): String =
   title.find_match(r"^(?P<type>(?:[^\s:<\[(][^\s:]*(?:::[^\s:]+)*: )?)(?:[\[(]?(?:<n>-<n>-<n>[T ]<n>:<n>(?::<n>)?Z?)[\])]?[\s:;,|-]+|[\[(](?:<id>|<hex>|<n>\.<n>:<n>|<n>-<n>-<n>|<n>:<n>:<n>Z?)[\])][\s:;,|-]+|(?:<id>|<hex>|<n>\.<n>:<n>|<n>-<n>-<n>|<n>:<n>:<n>Z?)\s*[:;,|-]\s+)+")
-    .filter(m => m.end < title.len()).map(m => m.type + rest(title, m.end)).or(title)
+  .filter(m => m.end < title.len()).map(m => m.type + rest(title, m.end)).or(title)
 /// Cut with an ellipsis when it is longer than this many characters, at a word where there is one.
 fn shorten(t: String, most: Int): String {
   const head = first_chars(t, most)

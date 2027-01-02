@@ -31,7 +31,7 @@ type ApprovalSettings = {
 type SettingsResponse = { settings: ApprovalSettings }
 
 fn settings_in(v: Json): ApprovalSettings? {
-  if !is_object(v) { return None }
+  if !v.is_object() { return None }
   const s: ApprovalSettings? = v.over({ mode: "manual", always_allow: [], approved_always: [], mode_set_at: 0 }).read()
   if s == None { log.warn("unparseable approval_settings record; treating as absent") }
   return s

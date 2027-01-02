@@ -10,7 +10,7 @@ fn needs_in(text: String): Json[] {
   }
   return out
 }
-fn is_need(v: Json): Bool = ["id", "session_id", "kind", "answer_in", "text"].all(k => words(v, k) != None) && v.get("at_ms").then(n => n.int()) != None
+fn is_need(v: Json): Bool = ["id", "session_id", "kind", "answer_in", "text"].all(k => v.text_at(k) != None) && v.get("at_ms").then(n => n.int()) != None
 fn whole_need(v: Json): Json {
   let out = no_fields()
   for k in ["id", "at_ms", "session_id", "claude_version", "kind", "answer_in", "text"] { out = out.and(k, v.get(k).or(null)) }

@@ -38,7 +38,7 @@ fn prepare_info_result(call_id: String, arguments: Json, r: ResultData, ledger: 
   const source_content_digest = content_digest(result.content)
   return { result, updates: updates.map_values(u => if u.source_function_call_id == call_id { { ..u, source_content_digest } } else { u }) }
 }
-fn whole_json(content: ContentBlock[]): Json? = if content.len() == 1 { text_in(content[0]).then(t => t.json()).filter(j => is_object(j)) } else { None }
+fn whole_json(content: ContentBlock[]): Json? = if content.len() == 1 { text_in(content[0]).then(t => t.json()).filter(j => j.is_object()) } else { None }
 fn contract_target(contract: Json, id: String): String = contract.text_at("namespace").filter(n => n != resolve_namespace(id)).map(n => "${id} in namespace `${n}`").or(id)
 fn contract_marker(contract: Json, id: String, source: String, repeats: Int): Json {
   const marker = also({ function_id: id, contract_status: "unchanged_in_context", source_function_call_id: source }, "namespace", contract.text_at("namespace"))
@@ -55,7 +55,7 @@ fn contract_candidates(arguments: Json, answer: Json): Candidate[] {
 fn valid_contract(row: Json): String? {
   const schema_of = ["parameters", "request_format", "request_schema"].any(k => row.get(k) != None)
   const answers = ["response_format", "response_schema"].any(k => row.get(k) != None)
-  return if is_object(row) && row.get("error") == None && schema_of && answers { contract_id(row) } else { None }
+  return if row.is_object() && row.get("error") == None && schema_of && answers { contract_id(row) } else { None }
 }
 
 // ── which contracts the model still sees
@@ -82,7 +82,7 @@ fn is_info_call(c: Json): Bool = c.text_at("function_id") == Some(FUNCTIONS_INFO
 
 const NOT_FOR_THE_MODEL = ["response_schema", "response_format", "metadata", "observer_count", "worker_name", "sealed", "$schema", "title", "grade"]
 fn compact_contract(row: Json): Json {
-  if !is_object(row) { return row }
+  if !row.is_object() { return row }
   let out = row
   for key in NOT_FOR_THE_MODEL { out = out.without(key) }
   const effects = out.get("effects")
@@ -116,7 +116,7 @@ fn touches(effects: Json): Json? {
 /// Without what says nothing to a model. A definition that is used once stands where it is used.
 fn compact_schema(schema: Json): Json {
   const key = ["definitions", "$defs"].find(k => schema.get(k) != None) ?> { Some(k) => k, None => { return without_boilerplate(schema) } }
-  const all = schema.get(key).filter(d => is_object(d)) ?> { Some(d) => fields_of(d), None => { return without_boilerplate(schema) } }
+  const all = schema.get(key).filter(d => d.is_object()) ?> { Some(d) => fields_of(d), None => { return without_boilerplate(schema) } }
   const bare = schema.without(key)
   const refs = refs_in(bare).concat(all.values().flat_map(d => refs_in(d)))
   const once = all.filter((name, _) => refs.count(r => r == name) == 1)
@@ -146,14 +146,14 @@ fn with_schemas(node: Json, f: (Json) => Json): Json = node ?> {
   Object(o) => {
     let out = node
     for e in o.entries() {
-      if KEYED.contains(e.key) && is_object(e.value) { out = out.and(e.key, each_value(e.value, f)) } else if PLAIN.contains(e.key) { out = out.and(e.key, e.value ?> { List(l) => l.map(x => f(x)), Object(_) => f(e.value), _ => e.value }) }
+      if KEYED.contains(e.key) && e.value.is_object() { out = out.and(e.key, each_value(e.value, f)) } else if PLAIN.contains(e.key) { out = out.and(e.key, e.value ?> { List(l) => l.map(x => f(x)), Object(_) => f(e.value), _ => e.value }) }
     }
     out
   }
   _ => node
 }
 fn schemas_in(node: Json): Json[] = node ?> {
-  Object(o) => o.entries().flat_map(e => if KEYED.contains(e.key) && is_object(e.value) { fields_of(e.value).values() } else if PLAIN.contains(e.key) { if e.value.is_list() { e.value.items() } else { [e.value] } } else { [] })
+  Object(o) => o.entries().flat_map(e => if KEYED.contains(e.key) && e.value.is_object() { fields_of(e.value).values() } else if PLAIN.contains(e.key) { if e.value.is_list() { e.value.items() } else { [e.value] } } else { [] })
   _ => []
 }
 fn refs_in(node: Json): String[] throws Never = [ref_name(node)].compact().concat(schemas_in(node).flat_map(s => refs_in(s)))
@@ -163,7 +163,7 @@ fn inlined(node: Json, once: Map<String, Json>, within_: String[]): Json throws 
   return once.get(name) ?> { Some(body) => inlined(node.without("$ref").over(body), once, within_.concat([name])), None => node }
 }
 fn without_boilerplate(node: Json): Json throws Never {
-  if !is_object(node) { return node }
+  if !node.is_object() { return node }
   const bare = node.without("$schema").without("title")
   return with_schemas(if bare.get("default").map(d => d.kind() == "null").or(false) { bare.without("default") } else { bare }, s => without_boilerplate(s))
 }

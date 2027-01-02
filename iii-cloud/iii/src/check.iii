@@ -61,7 +61,7 @@ export fn check(
   if push ?> { Some(p) => p, None => from_page && handoff_id == None && commit == None && in_use().then(p => p.workspace).map(w => w.mode == WorkspaceMode.Worktree).or(false) && is_fix_branch(t) } { push_fix_branch(t, sha) }
   const fetched = fetch_branch(t.workspace, t.env.branch, sha)
   const body = if signed_out_ == None { read_cloud(get("/teams/${t.team_id}/environments/${t.env.id}")) } else { null }
-  const env_file = if body == null { t.env.manifest } else { text_at(body, "manifest") }
+  const env_file = if body == null { t.env.manifest } else { body.text_at("manifest") }
   const asked = (if manifest != None { manifest } else { work_file(t.env.id, env_file) }).filter(m => Some(m) != env_file)
   const file = if asked != None { asked } else { env_file }
   const planned = plan_of(t, sha, asked, signed_out_, commit != None)
@@ -133,7 +133,7 @@ fn plan_of(t: Target, sha: String, manifest: String?, signed_out_: WorkerError?,
     Ok(a) => a
     Err(e) => { if SIGNED_OUT.contains(trouble_in(e).code) { throw e } else { return { plan: empty_plan(Unavailable, Some(trouble_in(e))), problems: [], value: None } } }
   }
-  if a.status == 404 && text_at(a.body, "message").map(m => m.lower().contains("commit")).or(false) { return { plan: empty_plan(CommitNotPlanned, None), problems: [], value: None } }
+  if a.status == 404 && a.body.text_at("message").map(m => m.lower().contains("commit")).or(false) { return { plan: empty_plan(CommitNotPlanned, None), problems: [], value: None } }
   if a.status != 200 { return { plan: empty_plan(Unavailable, Some(cloud_trouble(a.status, a.body))), problems: [], value: None } }
   const plan = a.body.get("plan").or(null)
   const all = issues_of(plan).map(i => problem_of(i, plan))
@@ -144,7 +144,7 @@ fn plan_of(t: Target, sha: String, manifest: String?, signed_out_: WorkerError?,
 fn plan_again(t: Target, sha: String, manifest: String?): Answer throws No {
   for _ in 0..2 {
     const a = fetch_plan(t, sha, manifest)
-    const may_come = a.status == 503 && (text_at(a.body, "code") == Some("SOURCE_UNAVAILABLE") || text_at(a.body, "fix").map(f => f.lower().contains("try again")).or(false))
+    const may_come = a.status == 503 && (a.body.text_at("code") == Some("SOURCE_UNAVAILABLE") || a.body.text_at("fix").map(f => f.lower().contains("try again")).or(false))
     if !may_come { return a }
     sleep(2000)
   }
@@ -153,7 +153,7 @@ fn plan_again(t: Target, sha: String, manifest: String?): Answer throws No {
 fn skipped_in(section: String, env: String): String[] = map_of(records(), section).get(env).or([]).items().flat_map(n => listed(n.string()))
 /// A hand-off that the person has not let change anything.
 fn refuse_question(handoff: String?) throws No {
-  const intent = items_of(records(), "handoffs").find(h => handoff != None && text_at(h, "id") == handoff).then(h => text_in(h, ["agent", "intent"]))
+  const intent = items_of(records(), "handoffs").find(h => handoff != None && h.text_at("id") == handoff).then(h => text_in(h, ["agent", "intent"]))
   if intent.map(i => i != "fix").or(false) { throw no(trouble("NOT_AUTHORIZED", "The person asked a question: nothing is changed, checked or deployed until they authorize a fix on the page (Fix, or words that say to fix it). Answer, and say what you would change.")) }
 }
 fn skipped_names(env: String): String[] = skipped_in("skipped_values", env)
@@ -169,7 +169,7 @@ type Looked = { t: Target, file: String?, settings: Json, plan: Json?, signed_ou
 /// What can be seen on this machine, without running anything of the project.
 fn local_problems(l: Looked): Problem[] {
   let out: Problem[] = []
-  const engine = support_matrix().then(m => text_at(m, "engine"))
+  const engine = support_matrix().then(m => m.text_at("engine"))
   const version = iii_here()
   if engine != None && version != engine {
     const wants = engine.or("")
@@ -206,7 +206,7 @@ fn printing(whose: String, its: String, command: String): Problem =
   here("COMMAND_PRINTS_ENVIRONMENT", "${whose} prints the environment", "This command prints every variable, secrets included, into the log. ${its} is `${without_values(command, hidden_here().values)}`. Take it out; read the whole log of the run with `iii-cloud::check::read` instead.")
 
 /// The names that iii cloud has a value for.
-fn cloud_set(plan: Json?): String[] = plan.then(p => p.get("variables")).or([]).items().filter(v => text_at(v, "status") == Some("set")).flat_map(v => listed(text_at(v, "name"))).concat(variable_rows().filter(r => r.status == "set").map(r => r.name)).unique()
+fn cloud_set(plan: Json?): String[] = plan.then(p => p.get("variables")).or([]).items().filter(v => v.text_at("status") == Some("set")).flat_map(v => listed(v.text_at("name"))).concat(variable_rows().filter(r => r.status == "set").map(r => r.name)).unique()
 fn names_here(): String[] = env_paths().flat_map(p => text_of(p).map(t => pairs_of(t).map(x => x.name)).or([])).unique()
 fn value_problems(m: Manifest, l: Looked): Problem[] {
   const r = read_of(m)

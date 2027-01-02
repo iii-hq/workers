@@ -12,7 +12,7 @@ fn exec(command: String, args: String[]?, cwd: String, env: Map<String, String>,
   if !env.is_empty() { input = input.and("env", env) }
   const v = ask("shell::exec", input, within + 30000)
   // No exit code: it was killed at its limit of time or by a signal, and that is never a success.
-  return { stdout: words(v, "stdout").or(""), stderr: words(v, "stderr").or(""), exit_code: v.get("exit_code").then(c => c.int()).or(-1) }
+  return { stdout: v.text_at("stdout").or(""), stderr: v.text_at("stderr").or(""), exit_code: v.get("exit_code").then(c => c.int()).or(-1) }
 }
 /// The same, where a call that fails is a program that failed.
 fn run_in(program: String, args: String[], cwd: String): Ran = exec(program, args, cwd, map(), EXEC_MS) ?> {

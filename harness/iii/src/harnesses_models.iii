@@ -88,7 +88,7 @@ export fn harness_commands as "harnesses::commands"(
   return { harness: id, commands: command_rows(answer.get("commands"), from) }
 }
 fn command_rows(list: Json?, source: String): SlashCommand[] =
-  list_rows(list.map(l => given(l.items().map(r => if is_object(r) { r.over({ description: "" }) } else { r }))), source, r => r.read<SlashCommand>().map(c => c.name.trim() != ""), r => r.misread<SlashCommand>()).map(r => r.read<SlashCommand>()).compact()
+  list_rows(list.map(l => given(l.items().map(r => if r.is_object() { r.over({ description: "" }) } else { r }))), source, r => r.read<SlashCommand>().map(c => c.name.trim() != ""), r => r.misread<SlashCommand>()).map(r => r.read<SlashCommand>()).compact()
 
 /// A harness's model list changed: { harness, provider? }; read harness::harnesses::models { harness } again. For iii, llm-router's models or providers changed (a provider registered, reconciled its models, came or went, or its credential changed).
 export event on_models_changed as "harnesses::on-models-changed"(

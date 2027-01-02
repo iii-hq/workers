@@ -48,12 +48,12 @@ const ANNOTATIONS = ["description", "title", "default", "examples", "$comment"]
 fn says_no_type(s: Json?): Bool = s ?> { Some(Bool(b)) => b, Some(Object(o)) => o.keys().all(k => ANNOTATIONS.contains(k)), _ => false }
 /// A parameter without a type takes the text as it is, and the function gets a text where the model meant an object.
 fn parse_untyped(schema: Json, arguments: Json): Reconciled? {
-  const known = schema.get("properties").filter(p => is_object(p))?
+  const known = schema.get("properties").filter(p => p.is_object())?
   let out = arguments
   let changes: Repair[] = []
   for e in fields_of(arguments).entries() {
     if !says_no_type(known.get(e.key)) { continue }
-    embedded(e.value).filter(v => is_object(v) || v.is_list()) ?> {
+    embedded(e.value).filter(v => v.is_object() || v.is_list()) ?> {
       Some(v) => {
         out = out.and(e.key, v)
         changes.push(repaired(below({ at: "", depth: 0 }, e.key).at, Parsed, e.value, v))
@@ -139,7 +139,7 @@ fn repair_questions(schema: Json, arguments: Json): RepairQuestion[] {
   }
   // A schema that lets unknown fields pass does not name them.
   if missing.has("") && !unknown.has("") {
-    const known = schema.get("properties").filter(p => is_object(p))
+    const known = schema.get("properties").filter(p => p.is_object())
     const strays = known.map(k => fields_of(arguments).keys().filter(f => k.get(f) == None)).or([])
     if !strays.is_empty() { unknown.set("", strays) }
   }
@@ -197,7 +197,7 @@ fn with_answers(arguments: Json, asked_: RepairQuestion[], answers: Json): Recon
     q.value ?> {
       AskRename { object, from, candidates } => {
         const to = sure_choice(said_).then(i => candidates.get(i)) ?> { Some(t) => t, None => { continue } }
-        const own = at_pointer(current, object).filter(o => is_object(o)) ?> { Some(o) => o, None => { continue } }
+        const own = at_pointer(current, object).filter(o => o.is_object()) ?> { Some(o) => o, None => { continue } }
         const value = own.get(from) ?> { Some(v) => v, None => { continue } }
         // Two names for one parameter: nobody knows which was meant.
         if targets.count(t => t == targets[q.index]) > 1 || own.get(to) != None { continue }
@@ -213,7 +213,7 @@ fn with_answers(arguments: Json, asked_: RepairQuestion[], answers: Json): Recon
       AskDrop { object, keys } => {
         if said_.get("noul").then(n => n.float()).or(0.0) < JUDGE_THRESHOLD { continue }
         for key in keys {
-          const own = at_pointer(current, object).filter(o => is_object(o)) ?> { Some(o) => o, None => { break } }
+          const own = at_pointer(current, object).filter(o => o.is_object()) ?> { Some(o) => o, None => { break } }
           const value = own.get(key) ?> { Some(v) => v, None => { continue } }
           current = put_at(current, object, own.without(key))
           changes.push(repaired("${object}/${key}", Dropped, value, null))

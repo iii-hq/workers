@@ -30,7 +30,7 @@ fn without_old_thinking(w: Window, before: LoadedEntry[]): Window {
 fn notice_data(kind: String, message: Json): Json =
   { kind, text: message.items_at("content").map(b => b.text_at("text")).compact().join("\n"), message }
 fn notice_message(data: Json): Message? {
-  const stored = data.get("message").filter(m => is_object(m)).then(m => message_in(if m.get("timestamp") == None { m.and("timestamp", 0) } else { m })).filter(m => m.role == User)
+  const stored = data.get("message").filter(m => m.is_object()).then(m => message_in(if m.get("timestamp") == None { m.and("timestamp", 0) } else { m })).filter(m => m.role == User)
   if stored != None { return stored }
   return filled(data.text_at("text")).map(t => Message { role: User, content: [said(t)], timestamp: 0 })
 }

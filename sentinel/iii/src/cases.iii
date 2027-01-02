@@ -42,7 +42,7 @@ fn investigation_counts(): InvestigationCounts throws Refusal {
 /// Groups that say an investigation runs when none does.
 fn groups_left(most: Int): String[] throws Refusal =
   query("SELECT g.id FROM sentinel_groups g WHERE g.status = 'investigating' AND NOT EXISTS (SELECT 1 FROM sentinel_investigations i WHERE i.group_id = g.id AND i.status = 'running') AND NOT EXISTS (SELECT 1 FROM sentinel_investigation_members m WHERE m.group_id = g.id AND m.active = 1) LIMIT ?", [most])
-    .map(r => text_in(r, "id")).compact()
+  .map(r => text_in(r, "id")).compact()
 /// A record that never began, or can't be closed as it should, and why.
 fn fail_investigation(id: String, why: String) throws Refusal {
   execute("UPDATE sentinel_investigation_members SET active = 0 WHERE investigation_id = ?", [id])
@@ -133,7 +133,7 @@ fn add_note(investigation_id: String, text: String, most: Int): Int? throws Refu
 }
 /// A row of a transaction is a list of its columns.
 fn first_number(row: Json): Int? {
-  const v = if is_object(row) { fields_of(row).first().map(f => f.value) } else { row.at(0) }
+  const v = if row.is_object() { fields_of(row).first().map(f => f.value) } else { row.at(0) }
   return v.then(v => first_some(v.int(), v.string().then(t => t.int())))
 }
 fn first_some(a: Int?, b: Int?): Int? = a ?> { Some(_) => a, None => b }

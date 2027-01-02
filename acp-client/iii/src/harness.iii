@@ -107,7 +107,7 @@ fn agent_steer(
   if session_id == "" || turn_id == "" || user_entry_id == "" { return { accepted: false, reason: "missing session, turn or entry ids" } }
   if has_files(m) { return { accepted: false, reason: "a message with files attached waits for a turn of its own" } }
   let blocks = plain_blocks(m, false)
-  if blocks.all(b => words(b, "text").or("").trim() == "") { return { accepted: false, reason: "the message is empty" } }
+  if blocks.all(b => b.text_at("text").or("").trim() == "") { return { accepted: false, reason: "the message is empty" } }
   if may_be_command(first_text(m)) { return { accepted: false, reason: "a slash command runs as a turn of its own" } }
   said.or(None) ?> { Some(s) => blocks.push(text_block(s)), None => {} }
   const prompt: Json = blocks

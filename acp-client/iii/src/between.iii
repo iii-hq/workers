@@ -61,19 +61,19 @@ fn heard_between(mut l: Live, m: Inbound, agents_own: Bool) {
   let session: String? = None
   m ?> {
     Request { id, method, params } => { answer_unseen(mut l, id, method, params); return }
-    Notification { method, params } => { if method != "session/update" { return }; session = words(params, "sessionId"); u = params.get("update").or(null) }
+    Notification { method, params } => { if method != "session/update" { return }; session = params.text_at("sessionId"); u = params.get("update").or(null) }
     _ => { return }
   }
   let named = l.named
   note_paths(mut named, session, u)
   l.named = named
   if session != Some(l.acp) { return }
-  const kind = words(u, "sessionUpdate").or("")
+  const kind = u.text_at("sessionUpdate").or("")
   if kind == "usage_update" { l.values = took_update(l.values, u); return }
   if ["config_option_update", "current_mode_update", "available_commands_update"].contains(kind) { options_moved(mut l, u, agents_own); return }
   if kind == "session_info_update" { pass_name(l.session_id, u); return }
   if kind == "agent_message_chunk" || kind == "agent_thought_chunk" {
-    const id = words(u, "messageId")
+    const id = u.text_at("messageId")
     if id != None && id != l.message_id { put(mut l.writer, close_open(mut l.between)) }
     if id != None || l.between.open == None { l.message_id = id }
   }
@@ -86,7 +86,7 @@ fn answer_unseen(mut l: Live, id: Json, method: String, params: Json) {
   const level = if l.limited { Off } else { allows_alone(l.session_id, l.key) }
   const option = if is_permission { allowed(level, params, l.folder, l.named) } else { None }
   let named = l.named
-  note_paths(mut named, words(params, "sessionId"), params.get("toolCall").or(null))
+  note_paths(mut named, params.text_at("sessionId"), params.get("toolCall").or(null))
   l.named = named
   option ?> { Some(o) => { const _told = respond(l.line, id, selected(o)); return }, None => {} }
   const _told = respond(l.line, id, unshown(method))

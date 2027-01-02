@@ -102,9 +102,9 @@ fn take_line(mut l: Line, bytes: Bytes, mut out: Json[]) {
   const text = bytes.text().or("")
   if bytes.len() > 0 && text == "" { l.dropped += 1; return }
   if text.trim() == "" { return }
-  const frame = text.json().filter(j => is_object(j)) ?> { Some(f) => f, None => { l.dropped += 1; return } }
+  const frame = text.json().filter(j => j.is_object()) ?> { Some(f) => f, None => { l.dropped += 1; return } }
   const params = frame.get("params").or(null)
-  words(frame, "method") ?> {
+  frame.text_at("method") ?> {
     Some(method) => {
       const m: Inbound = frame.get("id") ?> { Some(id) => Request { id, method, params }, None => Notification { method, params } }
       route_all(mut l, as_spoken(mut l, m), mut out)
@@ -123,7 +123,7 @@ fn take_answer(mut l: Line, frame: Json, mut out: Json[]) {
   // One that is not waited for is a late answer.
   const w = l.waiting.get(id) ?> { Some(w) => w, None => { return } }
   l.waiting.delete(id)
-  let reply: Reply = present(frame, "error").filter(e => is_object(e)) ?> { Some(e) => Bad { fault: fault_of(e) }, None => Good { result: frame.get("result").or(null) } }
+  let reply: Reply = present(frame, "error").filter(e => e.is_object()) ?> { Some(e) => Bad { fault: fault_of(e) }, None => Good { result: frame.get("result").or(null) } }
   if w.offers_second { reply = agreed(mut l, reply) }
   l.second ?> {
     Some(s) => {
@@ -161,7 +161,7 @@ fn route_all(mut l: Line, all: Inbound[], mut out: Json[]) {
   for m in all {
     m ?> {
       Request { id, method, params } => {
-        if method == ELICITATION && words(params, "sessionId") == None { out.push(good_answer(id, { action: "cancel" })) } else if method != PERMISSION && method != ELICITATION { out.push(bad_answer(id, METHOD_NOT_FOUND, "Method not found: ${method}")) } else { l.inbound.push(m) }
+        if method == ELICITATION && params.text_at("sessionId") == None { out.push(good_answer(id, { action: "cancel" })) } else if method != PERMISSION && method != ELICITATION { out.push(bad_answer(id, METHOD_NOT_FOUND, "Method not found: ${method}")) } else { l.inbound.push(m) }
       }
       _ => l.inbound.push(m)
     }
@@ -210,7 +210,7 @@ fn open_line(a: Launch): String throws CannotStart {
     Ok(v) => v
     Err(e) => { drop_line(line); throw NotStarted { why: "could not start `${a.command}`: ${e.message}" } }
   }
-  Lines.get(line) ?> { Some(l) => Lines.set(line, { ..l, program_id: words(made, "program_id").or(""), access_key: words(made, "access_key").or("") }), None => {} }
+  Lines.get(line) ?> { Some(l) => Lines.set(line, { ..l, program_id: made.text_at("program_id").or(""), access_key: made.text_at("access_key").or("") }), None => {} }
   return line
 }
 /// Whether the program was not there at all.
@@ -237,7 +237,7 @@ fn send_request(line: String, method: String, params: Json, fenced: Bool): Int {
   const id = l.next_id
   l.next_id += 1
   if l.ended != None { shut(mut l, id, fenced); Lines.set(line, l); return id }
-  l.waiting.set(id, { method, session: words(params, "sessionId"), offers_second: method == "initialize" && params.get("protocolVersion") == Some(2), fenced })
+  l.waiting.set(id, { method, session: params.text_at("sessionId"), offers_second: method == "initialize" && params.get("protocolVersion") == Some(2), fenced })
   l.second ?> { Some(s) => { let now_ = s; note_sent(mut now_, method, params); l.second = Some(now_) }, None => {} }
   Lines.set(line, l)
   write_frame(line, { jsonrpc: "2.0", id, method, params }) ?> {
@@ -326,7 +326,7 @@ fn stop_line(line: String) {
 /// What a person reads of an error: the agent's message, and its data as the text that it is, or as JSON.
 fn fault_text(f: Fault): String {
   const data = f.data ?> { Some(d) => d, None => { return f.message } }
-  const text = data.string() ?> { Some(t) => Some(t), None => if fields(data).len() == 1 { words(data, "details") } else { None } }
+  const text = data.string() ?> { Some(t) => Some(t), None => if fields(data).len() == 1 { data.text_at("details") } else { None } }
   return text.filter(t => t.trim() != "") ?> { Some(t) => "${f.message}: ${t}", None => "${f.message} ${data.text()}" }
 }
 /// The agent's sentence when somebody else has the session open.

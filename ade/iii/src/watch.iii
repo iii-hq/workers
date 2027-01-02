@@ -31,7 +31,7 @@ type WatchedPlace = { file: String, namespace: String, state_dir: String }
 /// None when the daemon names no project, or one whose files this worker may not see.
 fn watched_place(): WatchedPlace? {
   const v = compose_status(None)
-  const h = WatchedPlace { file: text_field(v, "file")?, namespace: text_field(v, "namespace")?, state_dir: text_field(v, "state_dir")? }
+  const h = WatchedPlace { file: v.text_at("file")?, namespace: v.text_at("namespace")?, state_dir: v.text_at("state_dir")? }
   const near = ProjectFolder.at(file_name(h.file)).real() ?> { Ok(f) => f.path == h.file || h.file == "${env("III_COMPOSE_DIR").or("")}/${file_name(h.file)}", Err(_) => false }
   if !near || env("III_COMPOSE_STATE_DIR") != Some(h.state_dir) { log.warn("the files of the compose project are not where III_COMPOSE_DIR and III_COMPOSE_STATE_DIR say", { file: h.file, state_dir: h.state_dir }); return None }
   return Some(h)

@@ -184,12 +184,12 @@ fn keep_host_root(root: String): Unit throws Down execution { in_order } {
   const identity = call("ide::configuration-id", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw Down { why: failed(e.code, e.message) } }
   const id = identity.get("id").then(i => i.string()).filter(i => i.trim() != "") ?> { Some(id) => id, None => throw Down { why: "IDE returned an invalid configuration identity" } }
   const held = call("configuration::get", { id, raw: true }) with { namespace: "default" } ?> { Ok(v) => v.get("value").or(null), Err(e) => throw Down { why: failed(e.code, e.message) } }
-  if !is_object(held) { throw Down { why: "IDE configuration is not an object; refusing to replace it" } }
+  if !held.is_object() { throw Down { why: "IDE configuration is not an object; refusing to replace it" } }
   call("configuration::set", { id, value: with_host_root(held, root) }) with { namespace: "default" } ?> { Ok(_) => {}, Err(e) => throw Down { why: failed(e.code, e.message) } }
 }
 fn with_host_root(value: Json, root: String): Json {
   const nothing: Json = {}
-  const fs = value.get("fs").filter(f => is_object(f)).or(nothing)
+  const fs = value.get("fs").filter(f => f.is_object()).or(nothing)
   const roots = fs.get("host_roots").or(null).items()
   const host_roots = if roots.any(r => r.string() == Some(root)) { roots } else { roots.concat([root]) }
   const inner: Json = { host_roots }

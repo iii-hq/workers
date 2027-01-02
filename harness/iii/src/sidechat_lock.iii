@@ -144,7 +144,7 @@ fn filled_from_lock(l: SideChatLock, prev: TurnRecord?, r: SendRequest): SendReq
   }
   if o.functions == None && was.map(w => w.functions.map(f => f.plain()) != l.functions.map(f => f.plain())).or(true) { o = { ..o, functions: Some(l.functions.or(FunctionPolicy {})) } }
   const root = lock_root(l)
-  if root != None && o.metadata.then(m => m.get(FS_SCOPE)) == None && was.map(w => w.filesystem_root() != root).or(true) && o.metadata.map(m => is_object(m)).or(true) {
+  if root != None && o.metadata.then(m => m.get(FS_SCOPE)) == None && was.map(w => w.filesystem_root() != root).or(true) && o.metadata.map(m => m.is_object()).or(true) {
     o = { ..o, metadata: Some(o.metadata.or({}).and(FS_SCOPE, { root: root.or("") })) }
   }
   const skills = prev.filter(p => is_over(p.status)).then(p => p.options.skill_context)

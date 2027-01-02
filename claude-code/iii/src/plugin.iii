@@ -19,7 +19,7 @@ enum Coverage { On { scope: String }, Off, Absent }
 fn coverage_in(list: Json, folder: String): Coverage {
   const mine = list.items().filter(e => is(e, "id", PLUGIN))
   const on = mine.filter(e => e.get("enabled") == Some(true) && (is(e, "scope", "user") || is(e, "projectPath", folder)))
-  if !on.is_empty() { return On { scope: on.find(e => is(e, "projectPath", folder)).then(e => words(e, "scope")).or("user") } }
+  if !on.is_empty() { return On { scope: on.find(e => is(e, "projectPath", folder)).then(e => e.text_at("scope")).or("user") } }
   return if mine.any(e => is(e, "scope", "local") && is(e, "projectPath", folder)) { Off } else { Absent }
 }
 fn not_loaded(folder: String, why: String): PluginStatus = { state: NotLoaded, folder, detail: "the iii plugin is not loaded in ${folder}: ${why}" }
@@ -116,10 +116,10 @@ const ENGINE_GUIDE = "You are outside the iii harness. Reach the engine with the
 fn profile_text(profile: Json): String {
   const skills = profile.get("skills").or(null).items().map(s => s.string()).compact().concat(MCP_SKILLS).unique()
   const listed = skills.map(s => "`${s}`").join(", ")
-  return joined([ENGINE_GUIDE, words(profile, "system_prompt").or("").trim(), "First read these skills with `directory::skills::get { id }`: ${listed}."], "\n\n")
+  return joined([ENGINE_GUIDE, profile.text_at("system_prompt").or("").trim(), "First read these skills with `directory::skills::get { id }`: ${listed}."], "\n\n")
 }
 fn default_profile(): Told = ask("directory::agents::get", { id: "default" }, 15000) ?> {
-  Ok(p) => if words(p, "system_prompt").or("").trim() == "" { { text: "", detail: "the default profile has no prompt" } } else { { text: profile_text(p), detail: "" } }
+  Ok(p) => if p.text_at("system_prompt").or("").trim() == "" { { text: "", detail: "the default profile has no prompt" } } else { { text: profile_text(p), detail: "" } }
   Err(e) => { text: "", detail: "the default profile could not be read (${e.message})" }
 }
 

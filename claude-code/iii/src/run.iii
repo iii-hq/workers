@@ -69,7 +69,7 @@ fn refusal(r: Request, chosen: Bool): String? {
 fn prompt_of(r: Request): String throws Trouble {
   r.prompt ?> { Some(p) => { return p }, None => {} }
   const last = r.messages.or([]).filter(m => m.role == "user").last() ?> { Some(m) => m, None => throw Trouble { why: "claude::run requires `prompt` or a user message in `messages`" } }
-  return last.content.string() ?> { Some(t) => t, None => last.content.items().map(b => words(b, "text").or("")).filter(t => t != "").join("\n") }
+  return last.content.string() ?> { Some(t) => t, None => last.content.items().map(b => b.text_at("text").or("")).filter(t => t != "").join("\n") }
 }
 
 /// A turn whose place is taken. It gives the place back, and then tells that the turn settled: who hears that can start the
@@ -286,7 +286,7 @@ fn start_claude(o: Json, own_env: Map<String, String>, gated: Bool, prompt: Stri
   const c = command_of(o, arguments_for(o, gated))
   const extra = given(o, "env").or({}).read<Map<String, String>>().or(map())
   const env_ = if given(o, "env") == None { own_env } else { extra }
-  const talk = open_talk(c.program, c.args, words(o, "cwd").or(""), env_)
+  const talk = open_talk(c.program, c.args, o.text_at("cwd").or(""), env_)
   const first: Json = { request_id: uuid(), type: "control_request", request: first_message(o) }
   const said: Json = { type: "user", session_id: "", message: { role: "user", content: [{ type: "text", text: prompt }] }, parent_tool_use_id: null }
   // When it ended already, what it said tells more than the write that failed.

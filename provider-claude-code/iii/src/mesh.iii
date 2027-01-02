@@ -13,17 +13,15 @@ fn no_fields(): Json {
   return none
 }
 fn fields(v: Json): Map<String, Json> = v ?> { Object(all) => all, _ => map() }
-fn is_object(v: Json): Bool = v ?> { Object(_) => true, _ => false }
 fn is_list(v: Json): Bool = v ?> { List(_) => true, _ => false }
 /// A field that says something: `null` does not.
 fn present(v: Json, key: String): Json? = v.get(key).filter(x => x != null)
 /// Agents disagree on how some keys are written, so both ways are read.
 fn field(v: Json, camel: String, snake: String): Json? = present(v, camel) ?> { Some(x) => Some(x), None => present(v, snake) }
-fn words(v: Json, key: String): String? = v.get(key).then(x => x.string())
 /// A text with something in it.
-fn filled(v: Json, key: String): String? = words(v, key).filter(t => t.trim() != "")
+fn filled(v: Json, key: String): String? = v.text_at(key).filter(t => t.trim() != "")
 fn words_of(v: Json, camel: String, snake: String): String? = field(v, camel, snake).then(x => x.string())
-fn is(v: Json, key: String, text: String): Bool = words(v, key) == Some(text)
+fn is(v: Json, key: String, text: String): Bool = v.text_at(key) == Some(text)
 /// The field at the end of a way such as `auth/status`, or null.
 fn deep(v: Json, way: String): Json = way.split("/").fold(v, (at, key) => at.get(key).or(null))
 fn list_at(v: Json, key: String): Json[] = v.get(key).or(null).items()

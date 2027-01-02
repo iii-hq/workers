@@ -108,7 +108,7 @@ fn identity_file(): String throws FileError {
 fn saved_identity(site: String, name: String): Identity? throws BrowserError {
   open_identities()
   const said: Json = call("database::query", { db: IDENTITIES, sql: "SELECT CAST(element_data AS TEXT) AS element_data FROM storage WHERE url = ? AND identifier = ?", params: [site, name] }) ?> { Ok(v) => v, Err(e) => throw failed(e.message) }
-  const row = list_in(said, "rows").first() ?> { Some(r) => r, None => return None }
+  const row = said.items_at("rows").first() ?> { Some(r) => r, None => return None }
   return words(row, "element_data").json().then(j => j.read<Identity>()) ?> { Some(i) => Some(i), None => throw failed("what is kept of `${name}` can not be read") }
 }
 /// Nothing is written when the file would grow past its limit: the second statement then fails, and takes the first one back.

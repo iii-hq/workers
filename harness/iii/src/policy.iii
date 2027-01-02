@@ -264,8 +264,8 @@ fn plan_call(id: String, function_id: String, arguments: Json, expose: ExposeMod
 fn aimed(id: String, function_id: String, payload: Json, written_: Json, namespace: String?): PlannedCall {
   const describes = function_id == "engine::functions::info"
   let arguments = payload
-  if describes && namespace != None && is_object(payload) && blank_field(payload, "namespace") { arguments = arguments.and("namespace", namespace) }
-  if is_object(payload) {
+  if describes && namespace != None && payload.is_object() && blank_field(payload, "namespace") { arguments = arguments.and("namespace", namespace) }
+  if payload.is_object() {
     for mark in DEGRADED_MARKERS { if payload.get(mark) == None { arguments = arguments.also(mark, written_.get(mark)) } }
   }
   return { id, function_id, arguments, submits: false, namespace: if describes { None } else { namespace } }
@@ -274,7 +274,7 @@ fn blank_field(j: Json, field: String): Bool = j.get(field) ?> { None | Some(Nul
 /// The object in a payload that came as a text. What comes after it marks it as one that is not run. A text that begins with no object stays a text, which is not run either.
 fn payload_in(s: String): Json {
   const end = first_object_end(s) ?> { Some(n) => n, None => { return s } }
-  const value = s.slice(0, end).json().filter(v => is_object(v)) ?> { Some(v) => v, None => { return s } }
+  const value = s.slice(0, end).json().filter(v => v.is_object()) ?> { Some(v) => v, None => { return s } }
   const rest = s.slice(end, s.len())
   const after_ = end + rest.len() - rest.replace_match(r"^[ \t\n\r]+", m => "").len()
   if after_ >= s.len() { return value }
@@ -325,10 +325,10 @@ fn as_agent_call(b: ContentBlock): ContentBlock = b ?> {
 fn envelope_of(id: String, function_id: String, written_: Json): Json? {
   const own = function_id == SUBMIT_RESULT || OWN_TOOLS.contains(function_id) || is_agent_call(function_id)
   const payload = written_.get("payload")
-  if own || !is_object(written_) || written_.text_at("function") != None || is_degraded(written_) { return None }
-  if payload != None && !payload.map(p => is_object(p) || is_text(p)).or(false) { return None }
+  if own || !written_.is_object() || written_.text_at("function") != None || is_degraded(written_) { return None }
+  if payload != None && !payload.map(p => p.is_object() || is_text(p)).or(false) { return None }
   const c = plan_call(id, function_id, written_, AgentCall)
-  if !is_object(c.arguments) || is_degraded(c.arguments) { return None }
+  if !c.arguments.is_object() || is_degraded(c.arguments) { return None }
   const call_: Json = { function: c.function_id }
   const described = if payload == None { None } else { written_.get("description").filter(d => d.string().map(t => t.trim() != "").or(false)) }
   return Some(call_.also("description", described).also("namespace", c.namespace).and("payload", c.arguments))

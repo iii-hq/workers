@@ -75,7 +75,7 @@ fn tmux_code(code: String, message: String): String {
   if known.contains(own) { return own }
   const from = message.index_of("{") ?> { Some(i) => i, None => { return "" } }
   const to = message.last_index_of("}") ?> { Some(i) if i > from => i, _ => { return "" } }
-  const inner = json_in(message.slice(from, to + 1)).then(v => words(v, "code")).or("")
+  const inner = json_in(message.slice(from, to + 1)).then(v => v.text_at("code")).or("")
   return if known.contains(inner) { inner } else { "" }
 }
 
@@ -92,7 +92,7 @@ fn token_of(account: String): AccountToken throws AccountError {
 fn token_in(raw: Json, account: String): AccountToken throws AccountError {
   const named = present(raw, "account")
   if named != None && named.then(n => n.string()).map(n => n.trim()) != Some(account) { throw AccountsUnread { why: "${CREDENTIAL_FN} answered for the account ${named.or(null).text()}, not \"${account}\"" } }
-  const token = words(raw, "access_token").map(t => t.trim()).filter(t => t != "") ?> { Some(t) => t, None => throw AccountsUnread { why: "${CREDENTIAL_FN} answered no access_token" } }
+  const token = raw.text_at("access_token").map(t => t.trim()).filter(t => t != "") ?> { Some(t) => t, None => throw AccountsUnread { why: "${CREDENTIAL_FN} answered no access_token" } }
   return { account, access_token: token, expires_at_ms: raw.get("expires_at_ms").then(e => e.int()) }
 }
 /// Anthropic turned it down. The global account may be another one by now too.
@@ -117,7 +117,7 @@ fn global_in(raw: Json): String throws AccountError {
 }
 
 /// The account of a turn, as the harness set it. None is the global one.
-fn requested_account(options: Json): String? = words(options, "account").map(a => a.trim()).filter(a => a != "")
+fn requested_account(options: Json): String? = options.text_at("account").map(a => a.trim()).filter(a => a != "")
 /// The credential of a call, and the account's token when `tmux` gave it.
 type CallCredential = { cred: Json?, token: AccountToken? }
 enum CredentialError { NoCredential { wrong: Wrong } says "${wrong.why}" }

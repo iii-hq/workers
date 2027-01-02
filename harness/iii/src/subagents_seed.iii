@@ -138,7 +138,7 @@ fn child_route(r: SpawnRequest, agent: ResolvedAgent?, parent: TurnRecord?): Mod
 /// Its own effort, else its profile's, else its parent's. With its own one, the provider's own settings of the parent for it go.
 fn child_reasoning(asked_: ThinkingLevel?, up: TurnOptions?, agent: ResolvedAgent?, provider: String?): Reasoned {
   const options = up.then(o => o.provider_options)
-  if asked_ != None { return { thinking_level: asked_, provider_options: options.map(all => all.map_values(v => if is_object(v) { v.without("thinking").without("reasoning_effort") } else { v })) } }
+  if asked_ != None { return { thinking_level: asked_, provider_options: options.map(all => all.map_values(v => if v.is_object() { v.without("thinking").without("reasoning_effort") } else { v })) } }
   const from = Reasoned { thinking_level: up.then(o => o.thinking_level), provider_options: options }
   return agent ?> { Some(a) => agent_reasoning(a, provider, from), None => from }
 }

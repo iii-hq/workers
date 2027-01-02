@@ -17,7 +17,7 @@ fn in_session(p: Json?): String throws Wrong { const v = needed(p)?; return v.re
 
 /// The answer to one message. None for a notification, which gets none.
 fn handle(body: Json): Json? {
-  const method = text_at(body, "method").or("")
+  const method = body.text_at("method").or("")
   const params = body.get("params")
   const id = body.get("id")
   return answered(method, params) ?> {

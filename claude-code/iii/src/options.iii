@@ -51,7 +51,7 @@ fn arguments_for(o: Json, gated: Bool): String[] throws Trouble {
   const denied = strings(o.get("disallowedTools"))
   if !denied.is_empty() { a.push("--disallowedTools=${denied.join(",")}") }
   given(o, "tools") ?> { Some(t) => a.push("--tools=${if is_list(t) { strings(Some(t)).join(",") } else { "default" }}"), None => {} }
-  given(o, "mcpServers").filter(s => is_object(s) && s != {}) ?> { Some(mcpServers) => { const c: Json = { mcpServers }; a = a.concat(["--mcp-config", c.text()]) }, None => {} }
+  given(o, "mcpServers").filter(s => s.is_object() && s != {}) ?> { Some(mcpServers) => { const c: Json = { mcpServers }; a = a.concat(["--mcp-config", c.text()]) }, None => {} }
   given(o, "settingSources") ?> { Some(s) => a.push("--setting-sources=${strings(Some(s)).join(",")}"), None => {} }
   for s in SWITCHES { if truthy(o.get(s.option)) { a.push(s.flag) } }
   given(o, "fallbackModel") ?> {
@@ -63,8 +63,8 @@ fn arguments_for(o: Json, gated: Bool): String[] throws Trouble {
   }
   for d in strings(o.get("additionalDirectories")) { a.push("--add-dir=${d}") }
   for p in o.get("plugins").or(null).items() {
-    if !is(p, "type", "local") { throw Trouble { why: "Unsupported plugin type: ${words(p, "type").or("undefined")}" } }
-    a.push("${if truthy(p.get("skipMcpDiscovery")) { "--plugin-dir-no-mcp" } else { "--plugin-dir" }}=${words(p, "path").or("")}")
+    if !is(p, "type", "local") { throw Trouble { why: "Unsupported plugin type: ${p.text_at("type").or("undefined")}" } }
+    a.push("${if truthy(p.get("skipMcpDiscovery")) { "--plugin-dir-no-mcp" } else { "--plugin-dir" }}=${p.text_at("path").or("")}")
   }
   given(o, "resumeDropsTurn") ?> { Some(v) => a.push("--resume-drops-turn=${plain(v)}"), None => {} }
   if o.get("persistSession") == Some(false) { a.push("--no-session-persistence") }
@@ -78,7 +78,7 @@ fn thinking_arguments(o: Json): String[] {
     // The older name for the same.
     None => given(o, "maxThinkingTokens") ?> { Some(n) => { return if n == 0 { ["--thinking=disabled"] } else { ["--max-thinking-tokens=${n.text()}"] } }, None => { return [] } }
   }
-  const way = words(t, "type").or("")
+  const way = t.text_at("type").or("")
   let a: String[] = []
   if way == "enabled" { a.push(given(t, "budgetTokens") ?> { Some(n) => "--max-thinking-tokens=${n.text()}", None => "--thinking=adaptive" }) }
   if way == "adaptive" || way == "disabled" { a.push("--thinking=${way}") }

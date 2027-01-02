@@ -26,8 +26,8 @@ export fn files_upload as "files::upload"(
   }
   const x = credentials("files.getUploadURLExternal", { workspace, use_user_token })
   const place = slack_with(x, "files.getUploadURLExternal", { filename, length: bytes.len() })
-  const to = text_in(place, "upload_url") ?> { Some(u) => u, None => throw Failed { why: "files.upload: missing upload_url" } }
-  const file_id = text_in(place, "file_id") ?> { Some(id) => id, None => throw Failed { why: "files.upload: missing file_id" } }
+  const to = place.text_at("upload_url") ?> { Some(u) => u, None => throw Failed { why: "files.upload: missing upload_url" } }
+  const file_id = place.text_at("file_id") ?> { Some(id) => id, None => throw Failed { why: "files.upload: missing file_id" } }
   const url = url_of(to) ?> { Some(u) => u, None => throw Failed { why: "files.upload post: the address is no URL" } }
   const mark = "iii-${uuid()}"
   const name = filename.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
@@ -70,7 +70,7 @@ fn find_file(id: String, route: Route): Found throws Failed {
   const x = credentials("files.info", route)
   return { x, file: slack_with(x, "files.info", { file: id }).get("file").or(null) }
 }
-fn says(f: Found, key: String): String? = text_in(f.file, key)
+fn says(f: Found, key: String): String? = f.file.text_at(key)
 fn size_said(f: Found): Int? = f.file.get("size").then(n => n.int())
 /// The file itself. Of one that somebody uploaded Slack says the exact size, and the page to sign in has another. Slack's own
 /// kinds (snippets, posts, canvases) come in another form than the size counts.

@@ -64,29 +64,27 @@ fn summary_of(j: Json): TraceSummary = {
   trace_id: j.get("trace_id").then(x => x.string()).or(""),
   status: j.get("status").then(x => x.string()).or(""),
   error_count: whole(j, "error_count"),
-  service_name: word_of(j, "service_name"),
-  function_id: word_of(j, "function_id"),
-  name: word_of(j, "name"),
+  service_name: j.text_at("service_name"),
+  function_id: j.text_at("function_id"),
+  name: j.text_at("name"),
   trace_tags: texts_of(j.get("trace_tags").or(null)),
   span_count: whole(j, "span_count"),
 }
-fn word_of(j: Json, field: String): String? = j.get(field).then(x => x.string())
 fn whole(j: Json, field: String): Int = j.get(field).then(x => x.int()).filter(n => n >= 0).or(0)
 fn texts_of(j: Json): Map<String, String> {
   let out: Map<String, String> = map()
   for f in fields_of(j) { f.value.string() ?> { Some(t) => out.set(f.key, t), None => {} } }
   return out
 }
-fn items_of(j: Json, field: String): Json[] = j.get(field).map(x => x.items()).or([])
 
 fn traces(ids: String[]): TraceSummary[] throws Refusal =
   call("engine::traces::list", { trace_ids: ids, limit: max(ids.len(), 1) }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> {
-    Ok(v) => items_of(v, "traces").map(t => summary_of(t))
+    Ok(v) => v.items_at("traces").map(t => summary_of(t))
     Err(e) => throw no_answer("engine::traces::list", e.code, e.message)
   }
 fn trace_row(trace_id: String): Json throws Refusal =
   call("engine::traces::list", { trace_ids: [trace_id], limit: 1 }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> { Ok(v) => v, Err(e) => throw no_answer("engine::traces::list", e.code, e.message) }
-fn traces_patiently(trace_id: String): TraceSummary[] = items_of(patiently(Row { trace_id }), "traces").map(t => summary_of(t))
+fn traces_patiently(trace_id: String): TraceSummary[] = patiently(Row { trace_id }).items_at("traces").map(t => summary_of(t))
 fn trace_exists(trace_id: String): Bool = traces([trace_id]) ?> { Ok(all) => !all.is_empty(), Err(_) => false }
 
 fn whole_tree(trace_id: String): Json throws Refusal =
@@ -96,11 +94,11 @@ fn spans_of(query: Json): Json throws Refusal =
 /// A trace's tree, or of one that is too big its error spans alone, nested by their own parent links: that is the failure and the way it
 /// came up.
 fn tree_of(trace_id: String): Json[] {
-  const spans = items_of(patiently(Row { trace_id }), "traces").first().map(t => whole(t, "span_count")).or(0)
-  if spans <= TREE_SPANS { return items_of(patiently(Tree { trace_id }), "roots") }
+  const spans = patiently(Row { trace_id }).items_at("traces").first().map(t => whole(t, "span_count")).or(0)
+  if spans <= TREE_SPANS { return patiently(Tree { trace_id }).items_at("roots") }
   let all: Json[] = []
   while all.len() < ERROR_SPANS_MOST {
-    const page = items_of(patiently(Errors { trace_id, offset: all.len() }), "spans")
+    const page = patiently(Errors { trace_id, offset: all.len() }).items_at("spans")
     all = all.concat(page)
     if page.len() < ERROR_SPANS_PAGE { break }
   }
@@ -108,39 +106,39 @@ fn tree_of(trace_id: String): Json[] {
 }
 /// Flat spans as the tree has them: each under its parent when that is among them. One whose parents go round in a circle stays flat.
 fn nested(spans: Json[]): Json[] {
-  const ids = spans.map(s => word_of(s, "span_id").or(""))
+  const ids = spans.map(s => s.text_at("span_id").or(""))
   let placed: String[] = []
   let out: Json[] = []
   for s in spans {
-    const parent = word_of(s, "parent_span_id")
-    if parent.map(p => ids.contains(p) && Some(p) != word_of(s, "span_id")).or(false) { continue }
+    const parent = s.text_at("parent_span_id")
+    if parent.map(p => ids.contains(p) && Some(p) != s.text_at("span_id")).or(false) { continue }
     out.push(with_children(s, spans, mut placed))
   }
   for s in spans {
-    if !placed.contains(word_of(s, "span_id").or("")) { out.push(s.over({ children: [] })); placed.push(word_of(s, "span_id").or("")) }
+    if !placed.contains(s.text_at("span_id").or("")) { out.push(s.over({ children: [] })); placed.push(s.text_at("span_id").or("")) }
   }
   return out
 }
 fn with_children(s: Json, spans: Json[], mut placed: String[]): Json throws Never {
-  const id = word_of(s, "span_id").or("")
+  const id = s.text_at("span_id").or("")
   placed.push(id)
   let children: Json[] = []
   for c in spans {
-    const own = word_of(c, "span_id").or("")
-    if id != "" && word_of(c, "parent_span_id") == Some(id) && !placed.contains(own) { children.push(with_children(c, spans, mut placed)) }
+    const own = c.text_at("span_id").or("")
+    if id != "" && c.text_at("parent_span_id") == Some(id) && !placed.contains(own) { children.push(with_children(c, spans, mut placed)) }
   }
   const more: Json = { children }
   return more.over(s)
 }
 fn trace_logs(trace_id: String): Json[] =
   call("engine::logs::list", { trace_id, severity_min: LOG_SEVERITY, limit: LOG_LIMIT }) with { timeout: CALL_TIMEOUT, trace: own_trace(), baggage: { "iii.tag.hidden": "sentinel store" } } ?> {
-    Ok(v) => items_of(v, "logs")
+    Ok(v) => v.items_at("logs")
     Err(_) => []
   }
 
 test "spans find their parents, and a circle is not lost" {
   const spans: Json[] = [{ span_id: "a" }, { span_id: "b", parent_span_id: "a" }, { span_id: "c", parent_span_id: "gone" }, { span_id: "x", parent_span_id: "y" }, { span_id: "y", parent_span_id: "x" }]
   const tree = nested(spans)
-  expect tree.map(t => word_of(t, "span_id").or("")) == ["a", "c", "x", "y"]
-  expect items_of(tree[0], "children").len() == 1
+  expect tree.map(t => t.text_at("span_id").or("")) == ["a", "c", "x", "y"]
+  expect tree[0].items_at("children").len() == 1
 }

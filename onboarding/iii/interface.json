@@ -3,7 +3,7 @@
   "worker": "onboarding",
   "source": {
     "iii.worker.yaml": "sha256:4fd522e1b2eb48c861fa8ba225b549a18a4a331a607aa8b1ff8d4efc8508bf21",
-    "src/progress.iii": "sha256:1a2bb2e301cb2beb0239b61dd30c40525e1dee95e54d9c401cb448156a3f30ab",
+    "src/progress.iii": "sha256:7fd5484dad3192206c7ac76678da0720e383921a5b4e6b694599ecd4a808952d",
     "src/screens.iii": "sha256:7dfb871e0f37ddb252f1caef70ae010625d25a318c28412fe25584410a5c02e0",
     "src/signup.iii": "sha256:ad5b9c96a4ee09f357584d9f071517681b18849109cee699cb359ddc3742beae",
     "src/tours.iii": "sha256:ddf6f0945276ea6a7b09376597cd732eec561b12c889c96c7626243f38c10d92",

@@ -106,7 +106,7 @@ fn defaults(): Json {
 }
 /// The stored fields over the usual ones, also within the sections: a part of a section is enough.
 fn filled_in(value: Json, usual: Json): Json {
-  if !is_object(value) || !is_object(usual) { return value }
+  if !value.is_object() || !usual.is_object() { return value }
   let out: Map<String, Json> = map()
   for f in fields_of(usual) { out.set(f.key, f.value) }
   for f in fields_of(value) { out.set(f.key, usual.get(f.key) ?> { Some(u) => filled_in(f.value, u), None => f.value }) }
@@ -118,7 +118,7 @@ fn settings_of(stored: Json): Config throws Refusal {
   const whole = if stored == null { defaults() } else { filled_in(stored, defaults()) }
   let all: Map<String, Json> = map()
   for f in fields_of(whole) { all.set(f.key, if (f.key == "projects" || f.key == "repositories") && f.value != null { f.value.items().map(p => filled_project(p)) } else { f.value }) }
-  const value: Json = if is_object(whole) { all } else { whole }
+  const value: Json = if whole.is_object() { all } else { whole }
   const c = value.read<Config>() ?> { Some(c) if value.misread<Config>() == None => c, _ => throw InvalidRequest { why: "stored sentinel configuration is invalid: ${value.misread<Config>().or("it has another form")}" } }
   const folded = with_projects(c)?
   fault_of(folded) ?> { Some(why) => throw InvalidRequest { why }, None => {} }

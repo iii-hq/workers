@@ -98,8 +98,8 @@ fn working_children(): String[] throws Trouble {
     let input: Json = { status: "working", metadata: { agent: "claude-code" }, limit: 100 }
     if cursor != "" { input = input.and("cursor", cursor) }
     const page = ask("session::list", input, SESSION_MS)
-    out = out.concat(page.get("sessions").or(null).items().map(s => words(s, "session_id")).compact())
-    cursor = words(page, "next_cursor").or("")
+    out = out.concat(page.get("sessions").or(null).items().map(s => s.text_at("session_id")).compact())
+    cursor = page.text_at("next_cursor").or("")
     if cursor == "" { break }
   }
   return out
