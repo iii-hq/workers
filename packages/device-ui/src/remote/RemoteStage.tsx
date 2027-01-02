@@ -28,12 +28,14 @@ export function RemoteStage({
   api,
   device,
   source,
+  visible,
   onBack,
   onOpenChat,
 }: {
   api: RemoteApi
   device: RemoteDevice
   source?: Source
+  visible: boolean
   onBack?: () => void
   onOpenChat?: (chat: string) => void
 }) {
@@ -41,7 +43,7 @@ export function RemoteStage({
   const [again, setAgain] = useState(0)
   const [problem, setProblem] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
-  const { picture, size } = usePicture(api, device, canvas, again)
+  const { picture, size } = usePicture(api, device, canvas, again, visible)
   const { confirm, dialog } = useConfirm()
   const queue = useMemo(
     () =>

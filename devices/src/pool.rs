@@ -122,6 +122,21 @@ impl Pool {
         Err(self.refused(status, &code))
     }
 
+    /// What the pool says of a wish of ours. When that can't be read, it has the
+    /// wish all the same: as good as no answer, and to be asked again.
+    async fn wish(&self, request: RequestBuilder) -> Result<Request, Failure> {
+        let answer = self.fine(self.send(request).await?).await?;
+        let bytes = answer.bytes().await.map_err(|_| self.unreachable())?;
+        let asked = serde_json::from_slice::<Asked>(&bytes);
+        asked
+            .map(|asked| asked.request)
+            .map_err(|_| self.nothing_said())
+    }
+
+    fn nothing_said(&self) -> Failure {
+        Failure::Unreachable(self.unreadable().to_string())
+    }
+
     async fn get<T: DeserializeOwned>(&self, parts: &[&str]) -> Result<T, Failure> {
         self.call(self.http.get(self.route(parts)).timeout(TIMEOUT))
             .await
@@ -156,15 +171,22 @@ impl Pool {
 
     /// A lease's picture as it changes: to be read piece by piece.
     pub async fn stream(&self, lease: &str) -> Result<Response, Failure> {
-        // No limit on the whole: it lasts as long as somebody watches.
         let request = self.http.get(self.route(&["leases", lease, "stream"]));
-        let answer = self.send(request).await?;
-        // Without the route, the screen is off there.
-        let off = answer.status() == StatusCode::NOT_FOUND;
-        self.fine(answer).await.map_err(|failure| match failure {
-            Failure::Other(_) if off => self.refused(StatusCode::NOT_FOUND, "STREAM_UNAVAILABLE"),
-            failure => failure,
-        })
+        let begins = async {
+            let answer = self.send(request).await?;
+            // Without the route, the screen is off there.
+            let off = answer.status() == StatusCode::NOT_FOUND;
+            self.fine(answer).await.map_err(|failure| match failure {
+                Failure::Other(_) if off => {
+                    self.refused(StatusCode::NOT_FOUND, "STREAM_UNAVAILABLE")
+                }
+                failure => failure,
+            })
+        };
+        // Until it begins. No limit on the whole: it lasts as long as somebody
+        // watches.
+        let begun = tokio::time::timeout(TIMEOUT, begins).await;
+        begun.unwrap_or_else(|_| Err(self.unreachable()))
     }
 
     /// Open a lease's input line. The token goes along as in [`Self::send`].
@@ -318,8 +340,7 @@ impl Pool {
             .header("Idempotency-Key", name)
             .timeout(TIMEOUT)
             .json(&wish);
-        let asked: Asked = self.call(request).await?;
-        Ok(asked.request.id)
+        Ok(self.wish(request).await?.id)
     }
 
     /// How far a wish is. Answers when something changed, or after a while.
@@ -329,17 +350,16 @@ impl Pool {
         url.query_pairs_mut()
             .append_pair("wait", &seconds.to_string());
         let timeout = TIMEOUT + Duration::from_secs(seconds);
-        let asked: Asked = self.call(self.http.get(url).timeout(timeout)).await?;
         let Request {
             state,
             queue_position,
             lease,
             error,
             ..
-        } = asked.request;
+        } = self.wish(self.http.get(url).timeout(timeout)).await?;
         Ok(match (state.as_str(), lease) {
             ("granted", Some(lease)) => Progress::Granted(lease),
-            ("granted", None) => return Err(self.unreadable()),
+            ("granted", None) => return Err(self.nothing_said()),
             ("queued", _) => Progress::Queued(queue_position),
             ("cancelled", _) => Progress::Cancelled,
             ("failed", _) => {

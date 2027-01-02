@@ -81,6 +81,43 @@ fn ui_plumbing_is_marked_internal() {
     }
 }
 
+/// What an app or a web page wrote can come back with these. A new function
+/// belongs in one of the two lists, so that nobody forgets to ask which.
+#[test]
+fn every_function_says_whether_it_brings_back_what_is_on_the_screen() {
+    let brings = [
+        "android::screenshot",
+        "android::frame",
+        "android::media::read",
+    ];
+    let brings_nothing = [
+        "android::tenants::list",
+        "android::devices::list",
+        "android::devices::boot",
+        "android::devices::shutdown",
+        "android::open",
+        "android::control",
+        "android::recording::start",
+        "android::recording::stop",
+        "android::media::list",
+        "android::media::delete",
+        "android::media::delete-left-over",
+        "android::storage",
+        "android::gesture",
+        "android::button",
+        "android::type",
+        "android::key",
+        "android::apps::launch",
+        "android::apps::terminate",
+        "android::open-url",
+        "android::touch",
+        "android::watch",
+    ];
+    let listed: HashSet<&str> = brings.into_iter().chain(brings_nothing).collect();
+    let ids: HashSet<&str> = catalog().iter().map(|spec| spec.id).collect();
+    assert_eq!(listed, ids);
+}
+
 /// Whoever has control says so with every call that would be refused without.
 #[test]
 fn every_act_takes_the_holders_word() {

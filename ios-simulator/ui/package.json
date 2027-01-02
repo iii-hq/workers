@@ -5,8 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
-    "watch": "node build.mjs --watch",
-    "test": "vitest run"
+    "watch": "node build.mjs --watch"
   },
   "dependencies": {
     "@iii-dev/console-ui": "workspace:*",
@@ -19,7 +18,6 @@
     "esbuild": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
+    "typescript": "catalog:"
   }
 }

@@ -2,12 +2,16 @@
 
 mod support;
 
+use std::time::Duration;
+
 use devices::commands::Do;
 use devices::models::{Model, Platform};
 use devices::pool::Pool;
 use devices::source::{Failure, Progress, Token};
 use serde_json::json;
 use support::{Asked, StandIn};
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpListener;
 
 const SECRET: &str = "slk_test";
 
@@ -206,6 +210,33 @@ async fn another_program_at_that_address_is_no_pool() {
         failure.to_string().contains("can't be reached"),
         "{failure}"
     );
+}
+
+#[tokio::test]
+async fn a_wish_the_pool_took_is_not_over_because_its_answer_can_not_be_read() {
+    for answer in ["{}", "<html>Sign in</html>"] {
+        let stand_in = StandIn::new(move |_: &Asked| (201, answer.into())).await;
+        let pool = pool(&stand_in);
+        let asked = pool.ask(&iphone(), "k").await.unwrap_err();
+        assert!(matches!(&asked, Failure::Unreachable(why) if why.contains("0.11.0")));
+        let so_far = pool.progress("req_1", false).await.unwrap_err();
+        assert!(matches!(so_far, Failure::Unreachable(_)), "{so_far:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_picture_that_never_begins_is_given_up() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let pool = Pool::new("Mac mini", &url, Token::new(SECRET.into())).unwrap();
+    let asking = tokio::spawn(async move { pool.stream("lse_1").await.map(|_| ()) });
+    // It takes the question, and says nothing.
+    let (mut line, _) = listener.accept().await.unwrap();
+    assert!(line.read(&mut [0; 1024]).await.unwrap() > 0);
+    tokio::time::pause();
+    let ended = tokio::time::timeout(Duration::from_secs(60), asking).await;
+    let ended = ended.expect("somebody waits for ever").unwrap();
+    assert!(matches!(ended, Err(Failure::Unreachable(_))), "{ended:?}");
 }
 
 #[tokio::test]

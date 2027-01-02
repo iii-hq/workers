@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,8 @@ use crate::sums::Sums;
 
 /// A token is read again after this long, in case nobody told that it changed.
 const TOKEN_FOR: Duration = Duration::from_secs(5 * 60);
+/// A source is reached anew so many times when its token changes meanwhile.
+const TRIES: u32 = 5;
 
 /// A source that was reached.
 struct Known {
@@ -36,6 +39,9 @@ pub struct Sources {
     places: Places,
     near: Near,
     known: Mutex<HashMap<String, Known>>,
+    /// How often the tokens had to be read again. It changes, and is compared,
+    /// while `known` is locked.
+    changes: AtomicU64,
     /// The sources without a token that were taken out. One that comes back is
     /// the same again: two would keep the same notes.
     left: Mutex<Vec<Known>>,
@@ -52,6 +58,7 @@ impl Sources {
             places,
             near,
             known: Mutex::default(),
+            changes: AtomicU64::default(),
             left: Mutex::default(),
             making: AsyncMutex::default(),
         }
@@ -107,6 +114,34 @@ impl Sources {
 
     /// The source, once it is known to be one that may be used.
     pub async fn reach(&self, id: &str) -> Result<(Arc<Source>, Limits), Missing> {
+        for _ in 0..TRIES {
+            let since = self.changes.load(Ordering::SeqCst);
+            match self.try_to_reach(id, since).await {
+                Ok(Some(reached)) => return Ok(reached),
+                Err(missing) if self.known_since(since).is_some() => return Err(missing),
+                // What came of an old token, good or bad, isn't so any more.
+                _ => {}
+            }
+        }
+        Err(Missing {
+            why: "its token or the settings change all the time; try again in a moment".into(),
+            for_sure: false,
+        })
+    }
+
+    /// What is known, unless the tokens have to be read again since. Whoever asked
+    /// before that has an old one in hand, and puts it over no newer one.
+    fn known_since(&self, since: u64) -> Option<MutexGuard<'_, HashMap<String, Known>>> {
+        let known = self.known();
+        (self.changes.load(Ordering::SeqCst) == since).then_some(known)
+    }
+
+    /// `None` when the tokens have to be read again meanwhile.
+    async fn try_to_reach(
+        &self,
+        id: &str,
+        since: u64,
+    ) -> Result<Option<(Arc<Source>, Limits)>, Missing> {
         let no = |why: String| Missing {
             why,
             for_sure: false,
@@ -132,7 +167,7 @@ impl Sources {
                 && same.settings == settings
                 && same.read.is_some_and(|at| at.elapsed() < TOKEN_FOR)
             {
-                return Ok((same.source.clone(), limits));
+                return Ok(Some((same.source.clone(), limits)));
             }
             same.map(|k| k.source.clone())
         };
@@ -152,16 +187,23 @@ impl Sources {
                     (Ok(secret), _) => secret,
                     // The secrets worker restarts: no reason to lose sight of a device.
                     (Err(missing), Some(source)) if !missing.for_sure => {
-                        return Ok((source.clone(), limits));
+                        let same = self.known_since(since);
+                        return Ok(same.map(|_| (source.clone(), limits)));
                     }
                     (Err(missing), _) => {
-                        self.known().remove(id);
+                        if let Some(mut known) = self.known_since(since) {
+                            known.remove(id);
+                        }
                         return Err(missing);
                     }
                 };
-                self.places
-                    .allow(&reference, address, secret.stored)
-                    .map_err(no)?;
+                {
+                    let Some(_same) = self.known_since(since) else {
+                        return Ok(None);
+                    };
+                    let allowed = self.places.allow(&reference, address, secret.change);
+                    allowed.map_err(no)?;
+                }
                 let token = secret.token;
                 match before.filter(|source| source.has(&token)) {
                     Some(source) => source,
@@ -171,16 +213,27 @@ impl Sources {
                 }
             }
         };
-        let known = Known {
+        let has_token = settings.secret().is_some();
+        let new = Known {
             settings,
             source: source.clone(),
             read: Some(Instant::now()),
         };
-        let before = self.known().insert(id.to_string(), known);
+        let before = {
+            // A source without a token is the only one of its kind: it stays.
+            let known = match has_token {
+                true => self.known_since(since),
+                false => Some(self.known()),
+            };
+            let Some(mut known) = known else {
+                return Ok(None);
+            };
+            known.insert(id.to_string(), new)
+        };
         if let Some(before) = before.filter(|b| !Arc::ptr_eq(&b.source, &source)) {
             self.leave(before);
         }
-        Ok((source, limits))
+        Ok(Some((source, limits)))
     }
 
     /// Whose an Expo source's token is, and what projects are there. It needs no
@@ -193,7 +246,7 @@ impl Sources {
         fine?;
         let (reference, address) = settings.secret().ok_or("it has no access token")?;
         let secret = (self.token)(reference.clone()).await.map_err(|m| m.why)?;
-        self.places.allow(&reference, address, secret.stored)?;
+        self.places.allow(&reference, address, secret.change)?;
         let api = self.near.api(secret.token)?;
         api.viewer().await.map_err(|refusal| refusal.why)
     }
@@ -213,7 +266,7 @@ impl Sources {
             );
         }
         let secret = (self.token)(reference.clone()).await.map_err(|m| m.why)?;
-        self.places.allow(&reference, ADDRESS, secret.stored)?;
+        self.places.allow(&reference, ADDRESS, secret.change)?;
         let api = self.near.api(secret.token)?;
         api.viewer().await.map_err(|refusal| refusal.why)
     }
@@ -279,7 +332,9 @@ impl Sources {
 
     /// Read the tokens again before their next use.
     pub fn read_tokens_again(&self) {
-        for known in self.known().values_mut() {
+        let mut known = self.known();
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        for known in known.values_mut() {
             known.read = None;
         }
     }

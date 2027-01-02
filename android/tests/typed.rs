@@ -73,13 +73,14 @@ fn the_log_holds_no_message_even_at_trace() {
         .with(filter_fn(may_log));
     tracing::subscriber::with_default(subscriber, || {
         tracing::trace!(target: "tungstenite::protocol", "Received message hunter2");
-        tracing::warn!(target: "tungstenite::protocol", "a warning");
+        tracing::warn!(target: "tungstenite::protocol", "a warning with hunter2");
+        tracing::warn!(target: "hyper", "another library's warning");
         tracing::trace!("our own line");
     });
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(!log.contains("hunter2"), "{log}");
     assert!(
-        log.contains("a warning") && log.contains("our own line"),
+        log.contains("another library's warning") && log.contains("our own line"),
         "{log}"
     );
 }

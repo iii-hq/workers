@@ -95,6 +95,7 @@ async fn while_a_person_has_control_every_function_keeps_the_others_out() {
         "android::media::list",
         "android::media::read",
         "android::media::delete",
+        "android::media::delete-left-over",
         // Another person may watch.
         "android::watch",
     ];

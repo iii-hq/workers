@@ -159,7 +159,7 @@ async fn touches_and_text_reach_the_shell_in_order() {
     let text = text.into_iter().map(|c| (c, 0)).collect();
     shell.play(text, &act).await.unwrap();
     let back = json!({ "op": "button", "button": "back", "phase": "down" });
-    shell.call(back).await.unwrap();
+    shell.call(back, 0).await.unwrap();
     assert_eq!(
         sdk.typed(),
         [
@@ -462,7 +462,7 @@ async fn two_fingers_go_through_the_console_and_are_lifted_when_stopped() {
     // move that comes late presses nothing.
     sdk.write("turned", "90");
     let by_hand = |phase: &str| json!({ "op": "touch", "phase": phase, "x": 960, "y": 810, "x2": 1440, "y2": 270 });
-    shell.call(by_hand("down")).await.unwrap();
+    shell.call(by_hand("down"), 0).await.unwrap();
     let down = sdk.read("fingers");
     let down = down.lines().last().unwrap();
     assert!(
@@ -472,7 +472,7 @@ async fn two_fingers_go_through_the_console_and_are_lifted_when_stopped() {
     e.control("Pixel_7", "window", 30, false).await.unwrap();
     assert!(sdk.read("fingers").trim_end().ends_with(up));
     let lifted = sdk.read("fingers");
-    shell.call(by_hand("move")).await.unwrap();
+    shell.call(by_hand("move"), 0).await.unwrap();
     assert_eq!(sdk.read("fingers"), lifted);
 
     // One finger is `input`'s again.
@@ -529,7 +529,7 @@ async fn an_emulator_our_adb_server_forgot_is_made_known_again() {
     forget();
     let shell = e.shell("Pixel_7").await.unwrap();
     shell
-        .call(input::chord(&["enter".into()]).unwrap())
+        .call(input::chord(&["enter".into()]).unwrap(), 0)
         .await
         .unwrap();
     assert_eq!(sdk.typed(), ["input keyevent 66"]);
@@ -643,6 +643,29 @@ async fn a_start_without_room_is_refused_but_for_a_person_who_insists() {
     let key = Emulators::key("Pixel_7");
     let act = e.controls.begin(&key, person, Doing::Using).unwrap();
     e.boot("Pixel_7", true, true, &act).await.unwrap();
+}
+
+#[tokio::test]
+async fn what_devices_that_are_gone_left_is_told_and_deleted() {
+    let sdk = Sdk::new();
+    let e = &sdk.emulators;
+    let media = e.media().root;
+    for (device, file, size) in [
+        ("Pixel_7", "screenshot-1.png", 5),
+        ("Gone", "screenshot-2.png", 7),
+        ("Gone", "recording-3.webm", 11),
+        // Nothing this worker made: never told, never deleted.
+        ("Gone", "notes.txt", 100),
+    ] {
+        std::fs::create_dir_all(media.join(device)).unwrap();
+        std::fs::write(media.join(device).join(file), vec![0; size]).unwrap();
+    }
+    let told = e.storage().await.unwrap().left_over;
+    assert_eq!((told.count, told.bytes), (2, 18));
+    assert_eq!(e.delete_left_over().await.unwrap(), told);
+    assert_eq!(e.storage().await.unwrap().left_over.count, 0);
+    assert_eq!(e.media_list(None).len(), 1);
+    assert!(media.join("Gone/notes.txt").exists());
 }
 
 #[tokio::test]

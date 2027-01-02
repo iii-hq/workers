@@ -78,18 +78,11 @@ fn read_seed(path: &str) -> Option<WorkerConfig> {
     }
 }
 
-/// What goes over a WebSocket is not for the log, whatever `RUST_LOG` says.
-fn may_be_logged(target: &str, level: tracing::Level) -> bool {
-    level != tracing::Level::TRACE || !target.contains("tungstenite")
-}
-
 fn log() {
     let wanted = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::registry()
         .with(wanted)
-        .with(filter_fn(|about| {
-            may_be_logged(about.target(), *about.level())
-        }))
+        .with(filter_fn(iii_device_control::typed::may_log))
         .with(tracing_subscriber::fmt::layer())
         .init();
 }
@@ -164,10 +157,11 @@ async fn run() -> Result<()> {
 
     // The observable function before anything that calls it.
     events::register(&iii);
+    let stored = secrets::Stored::default();
     let devices = Devices::new(
         cfg.into_shared(),
         Leases::new(folder.join("leases.json"), events::teller(iii.clone())),
-        secrets::from_worker(iii.clone()),
+        secrets::from_worker(iii.clone(), stored.clone()),
         Places::new(folder.join("places.json")),
     );
     devices.sources.find_left_behind(&folder.join("machines"));
@@ -181,7 +175,7 @@ async fn run() -> Result<()> {
     functions::register_all(&iii, &desk);
     iii_console_ui::register_configuration_identity(&iii, "devices", configuration::config_id());
     configuration::observe_config_changes(&iii, devices.clone());
-    secrets::observe_changes(&iii, devices.clone());
+    secrets::observe_changes(&iii, devices.clone(), stored);
     ui::register(&iii);
 
     let looking = tokio::spawn(async move {
@@ -200,19 +194,4 @@ async fn run() -> Result<()> {
     looking.abort();
     iii.shutdown_async().await;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_goes_over_a_websocket_is_never_logged() {
-        use tracing::Level;
-        for target in ["tungstenite", "tungstenite::protocol", "tokio_tungstenite"] {
-            assert!(!may_be_logged(target, Level::TRACE), "{target}");
-            assert!(may_be_logged(target, Level::DEBUG), "{target}");
-        }
-        assert!(may_be_logged("devices::leases", Level::TRACE));
-    }
 }

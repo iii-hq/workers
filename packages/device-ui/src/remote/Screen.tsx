@@ -1,5 +1,6 @@
 import { Button } from '@iii-dev/console-ui'
 import { type RefObject, useEffect, useRef } from 'react'
+import { pressed } from '../lib/keys'
 import type { Phase } from './api'
 import type { Picture } from './video'
 
@@ -111,8 +112,9 @@ export function Screen({ canvas, picture, size, onTouch, onText, onKeys, onAgain
     }
   }, [shown, canvas])
 
-  // Whatever takes the screen away, no finger stays on it.
+  // Whatever takes the picture or the screen away, no finger stays on it.
   useEffect(() => {
+    if (!shown) return
     const lift = () => {
       if (finger.current) touch.current('up', finger.current.at.x, finger.current.at.y)
       finger.current = null
@@ -122,7 +124,7 @@ export function Screen({ canvas, picture, size, onTouch, onText, onKeys, onAgain
       window.removeEventListener('pagehide', lift)
       lift()
     }
-  }, [])
+  }, [shown])
 
   const key = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape' && e.shiftKey) {
@@ -131,15 +133,11 @@ export function Screen({ canvas, picture, size, onTouch, onText, onKeys, onAgain
     }
     // Pasting comes as an event of its own.
     if (!shown || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v')) return
-    const held = [e.metaKey && 'cmd', e.ctrlKey && 'ctrl', e.altKey && 'alt'].filter(Boolean) as string[]
-    const named = NAMED[e.key]
-    if (!named && e.key.length !== 1) return
+    const sends = pressed(e, NAMED)
+    if (!sends) return
     e.preventDefault()
-    if (named) return onKeys([...held, ...(e.shiftKey ? ['shift'] : []), named])
-    if (held.length === 0) return onText(e.key)
-    // The key itself, not what it writes with Alt.
-    const plain = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(e.code)
-    onKeys([...held, (plain?.[1] ?? plain?.[2] ?? e.key).toLowerCase()])
+    if ('text' in sends) onText(sends.text)
+    else onKeys(sends.keys)
   }
 
   const paste = (e: React.ClipboardEvent<HTMLDivElement>) => {

@@ -142,13 +142,21 @@ impl Leases {
         }
     }
 
-    /// Every device of the sources `gone` names goes back.
+    /// Every device of the sources `gone` names goes back, and nobody waits for
+    /// one of theirs any more.
     pub(super) fn leave(&self, gone: impl Fn(&str) -> bool) {
         let mut state = self.state();
-        for coming in state.coming.values_mut().filter(|c| gone(&c.source)) {
-            coming.unwanted = true;
+        let mut changed = Vec::new();
+        for (id, coming) in &mut state.coming {
+            let waits = !coming.unwanted && !matches!(coming.stage, Stage::Failed(_));
+            if waits && gone(&coming.source) {
+                coming.unwanted = true;
+                changed.push(id.clone());
+            }
         }
+        let before = state.before.len();
         state.before.retain(|_, note| !gone(&note.source));
+        let forgotten = before != state.before.len();
         let left: Vec<String> = state
             .held
             .iter()
@@ -165,12 +173,13 @@ impl Leases {
                 .gone
                 .insert(id.clone(), (why.to_string(), Instant::now()));
         }
-        if left.is_empty() {
+        changed.extend(left);
+        if changed.is_empty() && !forgotten {
             return;
         }
         self.write_down(&state);
         drop(state);
-        for id in left {
+        for id in changed {
             (self.tell)(&id);
         }
     }

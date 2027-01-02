@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use iii_device_control::android::input;
-use iii_device_control::room::Storage;
+use iii_device_control::room::{LeftOver, Storage};
 use iii_device_control::typed;
 use iii_device_control::{
     Act, ControlTold, Doing, Gesture, UseTold, called_by_a_chat, calling_session, now_ms,
@@ -469,6 +469,9 @@ functions! {
     MEDIA_DELETE = "android::media::delete", "Delete a screenshot or recording",
         "Delete a saved screenshot or recording.",
         MediaInput => MediaDeleteOutput;
+    MEDIA_DELETE_LEFT_OVER = "android::media::delete-left-over", "Delete what gone devices left",
+        "Delete for good every saved screenshot and recording of virtual devices that are gone. android::storage tells first how many there are and how big (left_over). Returns what was deleted.",
+        TenantInput => LeftOver;
     GESTURE = "android::gesture", "Make a gesture",
         "Perform a touch gesture on a running device: tap, double_tap, long_press, swipe or pinch, in screenshot pixels (top-left origin).",
         GestureInput => Ack;
@@ -697,7 +700,8 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
                     (f64::from(height) / scale).round(),
                 );
             }
-            text.push('.');
+            text += ". ";
+            text += iii_device_control::ON_THE_SCREEN;
             let mut content = Vec::new();
             if let Some((data, _)) = shot.preview {
                 content.push(json!({ "type": "image", "mime": "image/jpeg", "data": data }));
@@ -782,6 +786,15 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
             })
         },
     );
+    register(
+        iii,
+        emulators,
+        MEDIA_DELETE_LEFT_OVER,
+        |e, req: TenantInput| async move {
+            only_tenant(req.tenant.as_deref())?;
+            e.delete_left_over().await
+        },
+    );
     register(iii, emulators, GESTURE, |e, req: GestureInput| async move {
         let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
         let gesture = Gesture {
@@ -811,7 +824,7 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         let shell = e.shell(&req.udid).await?;
         act.check()?;
         e.used(&act, &req.udid, BUTTON.id);
-        shell.call(cmd).await?;
+        shell.call(cmd, act.turn()).await?;
         Ok(Ack { ok: true })
     });
     register(iii, emulators, TYPE, |e, req: TypeInput| async move {
@@ -836,7 +849,7 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         let shell = e.shell(&req.udid).await?;
         act.check()?;
         e.used(&act, &req.udid, KEY.id);
-        shell.call(cmd).await?;
+        shell.call(cmd, act.turn()).await?;
         Ok(Ack { ok: true })
     });
     register(iii, emulators, APP_LAUNCH, |e, req: AppInput| async move {
@@ -886,7 +899,7 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         act.check()?;
         // Waited for, so that a quick finger doesn't run ahead of Android:
         // the live view joins the moves it could not send yet.
-        shell.call(cmd).await?;
+        shell.call(cmd, act.turn()).await?;
         Ok(Ack { ok: true })
     });
     register(iii, emulators, WATCH, |e, req: WatchInput| async move {

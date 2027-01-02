@@ -109,7 +109,7 @@ pub struct DeviceStorage {
     pub ours: bool,
 }
 
-/// Screenshots and recordings of simulators that are gone.
+/// Screenshots and recordings of devices that are gone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct LeftOver {
     pub count: u64,
@@ -136,7 +136,7 @@ pub struct Storage {
     /// Room left on the disk, where that can be told.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub free_bytes: Option<u64>,
-    /// Of simulators that are gone: what `media::delete-left-over` would delete.
+    /// Of devices that are gone: what `media::delete-left-over` would delete.
     pub left_over: LeftOver,
 }
 

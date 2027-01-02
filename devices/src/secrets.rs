@@ -1,7 +1,8 @@
 //! A source's token, read from the `secrets` worker when it is needed. It is kept
 //! in memory only, never in the configuration or an answer.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use futures_util::future::BoxFuture;
 use iii_quiet_traces::Quiet;
@@ -34,11 +35,48 @@ pub struct Missing {
     pub for_sure: bool,
 }
 
-/// A token, and when it was last stored.
+/// A token, and the last change of its secret. `None` when that wasn't told.
 #[derive(Debug, Clone)]
 pub struct Secret {
     pub token: Token,
+    pub change: Option<Change>,
+}
+
+/// Times are as the `secrets` worker writes them: the later one is the greater.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// When anything about the secret last changed, if only who may read it.
+    pub at: String,
+    /// When its value was last stored, if that was heard of.
     pub stored: Option<String>,
+}
+
+/// When each value was last stored, as the `secrets` worker told of it since this
+/// worker runs. Nothing else tells a value that was stored from a change of who
+/// may read it.
+#[derive(Debug, Clone, Default)]
+pub struct Stored(Arc<Mutex<HashMap<String, String>>>);
+
+impl Stored {
+    /// `told`: what an observer of [`ON_CHANGED_FN`] gets.
+    fn hear(&self, told: &Changed) {
+        let event = |key: &str| told.output[key].as_str();
+        if told.function_id == ON_CHANGED_FN
+            && let Some("created" | "rotated") = event("action")
+            && let (Some(reference), Some(at)) = (event("ref"), event("updated_at"))
+        {
+            let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            known.insert(reference.to_string(), at.to_string());
+        }
+    }
+
+    fn change(&self, reference: &str, at: &str) -> Change {
+        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Change {
+            at: at.to_string(),
+            stored: known.get(reference).cloned(),
+        }
+    }
 }
 
 /// Reads the token behind a reference.
@@ -60,9 +98,10 @@ pub fn reference(text: &str) -> Option<String> {
     fine.then(|| format!("{SCHEME}{name}"))
 }
 
-pub fn from_worker(iii: Arc<IIIClient>) -> Read {
+/// `stored` is what [`observe_changes`] hears.
+pub fn from_worker(iii: Arc<IIIClient>, stored: Stored) -> Read {
     Arc::new(move |reference| {
-        let iii = iii.clone();
+        let (iii, stored) = (iii.clone(), stored.clone());
         Box::pin(async move {
             let ask = |function: &str, payload: Value| {
                 let request = CallRequest {
@@ -76,12 +115,13 @@ pub fn from_worker(iii: Arc<IIIClient>) -> Read {
             // The time first, then the value.
             let name = reference.trim_start_matches(SCHEME);
             let about = ask(ABOUT_FN, json!({ "name": name })).await;
-            let stored = about
-                .ok()
-                .and_then(|a| Some(a.get("updated_at")?.as_str()?.to_string()));
+            let change = about.ok().and_then(|about| {
+                let at = about.get("updated_at")?.as_str()?;
+                Some(stored.change(&reference, at))
+            });
             let answer = ask(RESOLVE_FN, json!({ "ref": reference })).await;
             let token = read(answer.as_ref(), &reference)?;
-            Ok(Secret { token, stored })
+            Ok(Secret { token, change })
         })
     })
 }
@@ -121,17 +161,33 @@ fn read(answer: Result<&Value, &Error>, reference: &str) -> Result<Token, Missin
     }
 }
 
+/// What is read of a call that was observed.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
-struct Changed {}
+struct Changed {
+    /// The function that was called.
+    #[serde(default)]
+    function_id: String,
+    /// The event: it names the secret, but not its value.
+    #[serde(default)]
+    output: Value,
+}
 
-/// Read the tokens again when a secret changed. The event names it, but not its
-/// value; which one it was makes no difference.
-pub fn observe_changes(iii: &IIIClient, devices: Arc<Devices>) {
+/// Read the tokens again when a secret changed; which one it was makes no
+/// difference. `stored` hears of it from our own observer alone: anybody can call
+/// this function, and say whatever they like.
+pub fn observe_changes(iii: &IIIClient, devices: Arc<Devices>, stored: Stored) {
+    let observer = Arc::new(OnceLock::<String>::new());
+    let ours = observer.clone();
     iii.register_function(
         ON_CHANGE_TOLD_FN,
-        RegisterFunction::new_async(move |Quiet(_): Quiet<Changed>| {
-            let devices = devices.clone();
+        RegisterFunction::new_async(move |Quiet(told): Quiet<Changed>| {
+            let (devices, stored, ours) = (devices.clone(), stored.clone(), ours.clone());
             async move {
+                // The engine says through which observer a call came.
+                let through = iii_sdk::current_invocation().and_then(|call| call.activation);
+                if through.is_some_and(|by| ours.get() == Some(&by.observer_id)) {
+                    stored.hear(&told);
+                }
                 devices.settle_in().await;
                 Ok::<_, Error>(json!({ "ok": true }))
             }
@@ -139,10 +195,11 @@ pub fn observe_changes(iii: &IIIClient, devices: Arc<Devices>) {
         .description("Internal: read the sources' tokens again after a secret changed.")
         .metadata(json!({ "internal": true })),
     );
-    iii.observe(
+    let handle = iii.observe(
         Source::function(ON_CHANGED_FN).capture([Capture::Output]),
         ON_CHANGE_TOLD_FN,
     );
+    let _ = observer.set(handle.id().to_string());
 }
 
 #[cfg(test)]
@@ -165,6 +222,34 @@ mod tests {
             "sécret://a",
         ] {
             assert_eq!(reference(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_value_that_was_stored_is_told_from_any_other_change() {
+        let stored = Stored::default();
+        let told = |function: &str, action: &str, at: &str| {
+            let event = json!({
+                "name": "MAC", "ref": "secret://MAC", "action": action, "updated_at": at
+            });
+            let observed = json!({
+                "observer_id": "o", "function_id": function, "status": "success", "output": event
+            });
+            stored.hear(&serde_json::from_value(observed).unwrap());
+            let change = stored.change("secret://MAC", at);
+            assert_eq!(change.at, at);
+            change.stored.unwrap_or_default()
+        };
+        assert_eq!(told(ON_CHANGED_FN, "access_changed", "1"), "");
+        assert_eq!(told(ON_CHANGED_FN, "created", "2"), "2");
+        assert_eq!(told(ON_CHANGED_FN, "access_changed", "3"), "2");
+        assert_eq!(told(ON_CHANGED_FN, "rotated", "4"), "4");
+        assert_eq!(told(ON_CHANGED_FN, "deleted", "5"), "4");
+        assert_eq!(told("somebody::elses", "rotated", "6"), "4");
+        assert_eq!(stored.change("secret://OTHER", "7").stored, None);
+        // A call with nothing in it, or not what was expected.
+        for call in [json!({}), json!({ "output": "rotated" })] {
+            stored.hear(&serde_json::from_value(call).unwrap());
         }
     }
 

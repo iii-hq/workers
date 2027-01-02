@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use iii_device_control::event_id;
 use iii_sdk::errors::Error;
 use iii_sdk::{CallAction, CallRequest, IIIClient, RegisterFunction};
 use schemars::JsonSchema;
@@ -16,6 +17,8 @@ pub const ON_CHANGED_FN: &str = "devices::on-changed";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChangedEvent {
+    /// The same when this event is delivered again.
+    pub event_id: String,
     /// The device or the wish that changed, or a source; of a real phone only its
     /// source. Read `devices::list` for how things are.
     pub id: String,
@@ -27,6 +30,8 @@ pub const ON_PAID_FN: &str = "devices::on-paid";
 /// it runs.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PaidEvent {
+    /// The same when this event is delivered again.
+    pub event_id: String,
     /// Its id in `devices::list`.
     pub device: String,
     pub model: String,
@@ -42,6 +47,7 @@ pub struct PaidEvent {
 impl PaidEvent {
     pub fn new(device: &str, model: &str, paid: &ExpoConfig, by: String) -> Self {
         Self {
+            event_id: event_id(),
             device: device.to_string(),
             model: model.to_string(),
             source: paid.called(),
@@ -74,7 +80,13 @@ pub fn register(iii: &IIIClient) {
 
 /// Tell everybody who observes it. Doesn't wait, and works from any thread.
 pub fn teller(iii: Arc<IIIClient>) -> Box<dyn Fn(&str) + Send + Sync> {
-    Box::new(move |id| tell(&iii, ON_CHANGED_FN, json!({ "id": told(id) })))
+    Box::new(move |id| {
+        tell(
+            &iii,
+            ON_CHANGED_FN,
+            json!({ "event_id": event_id(), "id": told(id) }),
+        )
+    })
 }
 
 /// Anybody may observe it, and only a person hears of a real phone.

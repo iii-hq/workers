@@ -2,7 +2,7 @@
 //! that leads into it.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -67,6 +67,21 @@ pub struct There {
     pub dir: PathBuf,
 }
 
+/// Write a program by way of another process: written by this one, it is "busy"
+/// while a program that another test starts at that moment still holds the file.
+fn write_program(path: &Path, text: &str) {
+    let mut writer = Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = writer.stdin.take().unwrap();
+    std::io::Write::write_all(&mut input, text.as_bytes()).unwrap();
+    drop(input);
+    assert!(writer.wait().unwrap().success());
+}
+
 impl There {
     pub fn new() -> Self {
         static MACHINES: AtomicU32 = AtomicU32::new(0);
@@ -115,8 +130,7 @@ impl There {
     fn program(&self, name: &str, text: &str) {
         let file = self.dir.join(name);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, text).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&file, text);
     }
 
     pub fn tell(&self, name: &str, text: &str) {

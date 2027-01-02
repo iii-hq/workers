@@ -5,8 +5,7 @@
 
 use std::io::Read;
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -78,6 +77,21 @@ pub struct Sdk {
     pub emulators: Arc<Emulators>,
 }
 
+/// Write a program by way of another process: written by this one, it is "busy"
+/// while a program that another test starts at that moment still holds the file.
+fn write_program(path: &Path, text: &str) {
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = writer.stdin.take().unwrap();
+    std::io::Write::write_all(&mut input, text.as_bytes()).unwrap();
+    drop(input);
+    assert!(writer.wait().unwrap().success());
+}
+
 impl Sdk {
     /// Two devices, tools that work, and a worker over them.
     pub fn new() -> Self {
@@ -86,8 +100,7 @@ impl Sdk {
         for (path, script) in [("platform-tools/adb", ADB), ("emulator/emulator", EMULATOR)] {
             let path = sdk.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, script).unwrap();
-            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+            write_program(&path, script);
         }
         let about = sdk.join("platform-tools/source.properties");
         std::fs::write(about, "Pkg.Revision=36.0.0\n").unwrap();

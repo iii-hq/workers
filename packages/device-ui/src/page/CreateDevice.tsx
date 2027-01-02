@@ -11,7 +11,7 @@ import {
   StatusPanel,
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { DeviceApi, Runtime } from '../lib/api'
 
 /** Pick a runtime and a device type (iPhones first), name it, create. */
@@ -24,7 +24,8 @@ export function CreateDeviceDialog({
   api: DeviceApi
   open: boolean
   onOpenChange: (open: boolean) => void
-  onCreated: (udid: string) => void
+  /** `left`: the dialog it was asked in is closed since. */
+  onCreated: (udid: string, left: boolean) => void
 }) {
   const [runtimes, setRuntimes] = useState<Runtime[] | null>(null)
   const [runtime, setRuntime] = useState<string>()
@@ -32,10 +33,13 @@ export function CreateDeviceDialog({
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** Counts on when the dialog closes: a late answer changes nothing in the next one. */
+  const opening = useRef(0)
 
   useEffect(() => {
     if (!open) return
     setError(null)
+    setBusy(false)
     let cancelled = false
     api
       .runtimes()
@@ -49,6 +53,7 @@ export function CreateDeviceDialog({
       .catch((err) => !cancelled && setError(errorMessage(err)))
     return () => {
       cancelled = true
+      opening.current++
     }
   }, [api, open])
 
@@ -66,17 +71,20 @@ export function CreateDeviceDialog({
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!deviceType) return
+    const mine = opening.current
+    const left = () => mine !== opening.current
     setBusy(true)
     setError(null)
     try {
       const { device } = await api.create(name.trim() || typeName, deviceType, runtime)
+      if (left()) return onCreated(device.udid, true)
       onOpenChange(false)
       setName('')
-      onCreated(device.udid)
+      onCreated(device.udid, false)
     } catch (err) {
-      setError(errorMessage(err))
+      if (!left()) setError(errorMessage(err))
     } finally {
-      setBusy(false)
+      if (!left()) setBusy(false)
     }
   }
 

@@ -89,6 +89,7 @@ function useArrivals(host: Host, missing: readonly WorkerId[], refresh: () => vo
 export function DevicesPage({
   host,
   panelSide = 'left',
+  visible = true,
   onRequestClose,
   paneId,
   tabId,
@@ -103,6 +104,9 @@ export function DevicesPage({
   const [storage, setStorage] = useState(false)
   const [tenants, setTenants] = useState<string[]>([DEFAULT_TENANT])
   const [tenantQuery, setTenantQuery] = useState('')
+  /** What is chosen by the time an answer comes. */
+  const keptNow = useRef(kept)
+  keptNow.current = kept
   const chosen = readRemoteKey(kept)
   const isRemote = chosen !== null
   const selected = isRemote ? kept : chosenKey(kept, tenant)
@@ -415,6 +419,7 @@ export function DevicesPage({
                 api={remote.api}
                 device={openOne}
                 source={sourceOf(openOne.source)}
+                visible={visible}
                 onBack={back}
                 onOpenChat={chat ? (id) => chat(id) : undefined}
               />
@@ -433,8 +438,11 @@ export function DevicesPage({
                 source={sourceOf(modelOne.source) as (typeof sources)[number]}
                 onBack={back}
                 onAsked={(id) => {
-                  setAsked(id)
-                  setSelected(openKey(id))
+                  // Who chose another one since stays there.
+                  if (keptNow.current === kept) {
+                    setAsked(id)
+                    setSelected(openKey(id))
+                  }
                   remote.refresh()
                 }}
               />
@@ -444,9 +452,10 @@ export function DevicesPage({
                 host={host}
                 api={api}
                 device={device}
+                visible={visible}
                 commands={commands}
                 onBack={back}
-                onDeleted={() => setSelected(null)}
+                onDeleted={() => keptNow.current === kept && setSelected(null)}
               />
             ) : (
               <EmptyState
@@ -464,8 +473,8 @@ export function DevicesPage({
         api={ios}
         open={creating}
         onOpenChange={setCreating}
-        onCreated={(udid) => {
-          open(deviceKey('ios-simulator', tenant, udid))
+        onCreated={(udid, left) => {
+          if (!left) open(deviceKey('ios-simulator', tenant, udid))
           refresh()
         }}
       />

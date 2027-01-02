@@ -83,6 +83,9 @@ pub struct Held {
     pub(crate) opened: SystemTime,
     pub(crate) used: Instant,
     pub(crate) looked: Instant,
+    /// It was used again after it wasn't kept any more, and its source hasn't
+    /// heard of that yet: it can run out at any moment.
+    pub(crate) to_renew: bool,
     /// Since when the source says it knows no such lease.
     pub(crate) unknown: Option<Instant>,
 }
@@ -149,6 +152,7 @@ impl Held {
         // A clock that was set back makes it no older.
         let open = self.opened.elapsed().unwrap_or_default();
         match due(longest, (open, self.used.elapsed(), self.looked.elapsed())) {
+            Due::Nothing if self.to_renew => Due::Renew,
             Due::Nothing if self.unknown.is_some() => Due::Check,
             due => due,
         }
@@ -161,15 +165,27 @@ impl Held {
         Some(since.as_millis() as u64)
     }
 
-    /// Whether it wasn't kept any more: it can run out at any moment.
-    pub(crate) fn left_alone(&self) -> bool {
-        self.used.elapsed() >= IN_USE
+    /// Somebody did something on it, or watches it. True until its source heard of
+    /// it, if nobody had for so long that it isn't kept any more.
+    pub(crate) fn is_used(&mut self) -> bool {
+        self.to_renew |= self.used.elapsed() >= IN_USE;
+        self.used = Instant::now();
+        self.to_renew
+    }
+
+    /// Its source knows it, and with `kept` it was just renewed.
+    pub(crate) fn is_there(&mut self, kept: bool) {
+        self.looked = Instant::now();
+        self.unknown = None;
+        self.to_renew &= !kept;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pool::Pool;
+    use crate::source::Token;
 
     #[test]
     fn a_device_is_kept_while_it_is_used_and_no_longer_than_allowed() {
@@ -181,6 +197,41 @@ mod tests {
         assert_eq!(look(600, 30, 120), Due::Renew);
         assert_eq!(look(3_000, 900, 120), Due::Check);
         assert_eq!(look(7_200, 1, 1), Due::GiveBack);
+    }
+
+    #[test]
+    fn one_that_was_left_alone_is_renewed_until_that_went_through() {
+        let pool = Pool::new("Mac", "http://127.0.0.1:1", Token::new("t".into()));
+        let now = Instant::now();
+        let mut held = Held {
+            source: "mac".into(),
+            client: Arc::new(Source::Pool(pool.unwrap())),
+            lease: Lease {
+                id: "a".into(),
+                platform: "ios".into(),
+                device: "iPhone 17 Pro".into(),
+                os: String::new(),
+                udid: None,
+                label: None,
+            },
+            owner: None,
+            opened: SystemTime::now(),
+            used: now - IN_USE,
+            looked: now,
+            to_renew: false,
+            unknown: None,
+        };
+        let due = |held: &Held| held.due(Duration::from_secs(7_200));
+        assert!(held.is_used());
+        // Its source didn't hear of it: the next call tries again, and so does
+        // the next look, though the last one was a moment ago.
+        assert!(held.is_used());
+        assert_eq!(due(&held), Due::Renew);
+        held.is_there(false);
+        assert!(held.is_used(), "it was only looked at");
+        held.is_there(true);
+        assert!(!held.is_used());
+        assert_eq!(due(&held), Due::Nothing);
     }
 
     #[test]

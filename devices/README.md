@@ -63,6 +63,8 @@ iii call devices::close-any --json '{"device":"mac-mini/iii-19c5a","model":"iPho
 - **What becomes of it then** is its `closing` in `devices::list`. A pool's is
   `deleted` with all that is on it. One of a machine is `shut_down`, or
   `left_running` if it ran before.
+- **A gesture takes 10 seconds at most.** On one device, gestures and the finger
+  of the live view take turns.
 - **`localhost` on a device is its own computer's,** not this server's.
   `devices::open-url` opens it and says so.
 - **After a restart** the worker finds its devices again, also those still on
@@ -94,7 +96,8 @@ That is why this worker
   settings, or in `.env`;
 - keeps it in memory, and never puts it in an answer, the settings or a log at any
   level;
-- ties it to one address: after a change of the address, it is stored again;
+- ties it to one address: after a change of the address, it is stored again while
+  this worker runs. A change of who may read it doesn't count as that;
 - refuses a token with any other role, and an address that is neither HTTPS nor
   this same machine;
 - runs only a handful of fixed commands there, and offers no function that takes
@@ -293,7 +296,7 @@ on `localhost`). Elsewhere the page shows one picture a second.
 | `devices::apps::launch`, `apps::terminate`, `open-url` | Apps and addresses |
 
 Observe `devices::on-changed` to hear when the list changes, and
-`devices::on-paid`. No other call here can be observed (`NOT_OBSERVABLE`): each
+`devices::on-paid`. An event delivered again keeps its `event_id`. No other call here can be observed (`NOT_OBSERVABLE`): each
 can carry what somebody types, their screen or their phone. `devices::touch`,
 `devices::watch`, `devices::webrtc::*`, `devices::sources::test` and
 `devices::expo::*` belong to the page; agents are denied them.

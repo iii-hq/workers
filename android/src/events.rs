@@ -87,6 +87,8 @@ pub fn frame_keys(tenant: &str, udid: &str) -> Vec<String> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceChangedEvent {
+    /// The same when this event is delivered again.
+    pub event_id: String,
     pub tenant: String,
     pub udid: String,
     pub name: String,
@@ -106,6 +108,8 @@ pub struct DeviceChangedEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MediaChangedEvent {
+    /// The same when this event is delivered again.
+    pub event_id: String,
     pub tenant: String,
     pub udid: String,
     /// Media name, `<udid>/<file>`.
@@ -135,6 +139,8 @@ pub struct FrameEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActivityEvent {
+    /// The same when this event is delivered again.
+    pub event_id: String,
     pub tenant: String,
     pub udid: String,
     /// The function that drove it; `android::open` asks to be shown.

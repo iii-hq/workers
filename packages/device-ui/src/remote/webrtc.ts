@@ -56,9 +56,14 @@ export async function playWebRtc(api: RemoteApi, device: string, paint: Paint, s
 
   let last = performance.now()
   let timer = 0
+  let over = false
+  let leave = () => {}
+  // It lets go of the screen there; the page may be closing already.
+  const closeThere = () => void api.rtcClose(device, session).catch(() => {})
   try {
     await new Promise<void>((done, fail) => {
-      signal.addEventListener('abort', () => done(), { once: true })
+      leave = () => done()
+      signal.addEventListener('abort', leave)
       const present = () => {
         if (signal.aborted) return
         last = performance.now()
@@ -88,16 +93,19 @@ export async function playWebRtc(api: RemoteApi, device: string, paint: Paint, s
         const offer = connection.localDescription?.sdp
         if (signal.aborted || !offer) return
         const answer = await api.rtcOffer(device, session, offer)
+        // It was closed there before it was open: once more.
+        if (over) return closeThere()
         if (!signal.aborted) await connection.setRemoteDescription({ type: 'answer', sdp: answer })
       }
       connect().catch(fail)
     })
   } finally {
+    over = true
+    signal.removeEventListener('abort', leave)
     window.clearInterval(timer)
     connection.close()
     video.srcObject = null
     video.remove()
-    // It lets go of the screen there; the page may be closing already.
-    void api.rtcClose(device, session).catch(() => {})
+    closeThere()
   }
 }

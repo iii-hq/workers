@@ -31,28 +31,26 @@ where
     Ok(())
 }
 
-/// What is down on one device: a touch, buttons, keys. Whoever is cut off in
-/// the middle can't lift them any more, so somebody else has to.
+/// What is down on one device: a touch, buttons, keys, each with the turn of the
+/// act that pressed it ([`crate::Act::turn`]). Whoever is cut off in the middle
+/// can't lift them any more, so somebody else has to.
 #[derive(Default)]
-pub struct Pressed(Vec<(String, Value)>);
+pub struct Pressed(Vec<(String, Value, u64)>);
 
 impl Pressed {
-    /// Follow a command on its way to the device.
-    pub fn note(&mut self, cmd: &Value) {
-        let what = match cmd["op"].as_str() {
-            Some("touch") => "touch".to_string(),
-            Some("button") => format!("button {}", cmd["button"]),
-            Some("key") => format!("key {}", cmd["usage"]),
-            _ => return,
-        };
-        let known = self.0.iter().position(|(w, _)| *w == what);
+    /// Follow a command of an act of `turn` on its way to the device.
+    pub fn note(&mut self, cmd: &Value, turn: u64) {
+        let Some(what) = Self::what(cmd) else { return };
+        let known = self.0.iter().position(|(w, ..)| *w == what);
         match (cmd["phase"].as_str(), known) {
             (Some("up"), Some(i)) => {
                 self.0.remove(i);
             }
             // A finger is lifted where it is, not where it came down.
-            (Some("down" | "move"), Some(i)) => self.0[i].1 = cmd.clone(),
-            (Some("down"), None) => self.0.push((what, cmd.clone())),
+            (Some("move"), Some(i)) => self.0[i].1 = cmd.clone(),
+            // Pressed again, it is whoever's who pressed it last.
+            (Some("down"), Some(i)) => self.0[i] = (what, cmd.clone(), turn),
+            (Some("down"), None) => self.0.push((what, cmd.clone(), turn)),
             _ => {}
         }
     }
@@ -61,13 +59,32 @@ impl Pressed {
         self.0.is_empty()
     }
 
-    /// The commands that lift everything, the last pressed first.
-    pub fn let_go(&mut self) -> Vec<Value> {
-        let lift = |(_, mut cmd): (String, Value)| {
+    /// The commands that lift everything pressed until the end of turn `over`, the
+    /// last pressed first.
+    pub fn let_go(&mut self, over: u64) -> Vec<Value> {
+        let lift = |(_, mut cmd, _): (String, Value, u64)| {
             cmd["phase"] = json!("up");
             cmd
         };
-        self.0.drain(..).rev().map(lift).collect()
+        let old = self.0.extract_if(.., |(_, _, turn)| *turn <= over);
+        let mut up: Vec<Value> = old.map(lift).collect();
+        up.reverse();
+        up
+    }
+
+    /// What `cmd` is about was pressed after turn `over`.
+    pub fn is_later(&self, cmd: &Value, over: u64) -> bool {
+        let what = Self::what(cmd);
+        (self.0.iter()).any(|(w, _, turn)| Some(w) == what.as_ref() && *turn > over)
+    }
+
+    fn what(cmd: &Value) -> Option<String> {
+        match cmd["op"].as_str()? {
+            "touch" => Some("touch".into()),
+            "button" => Some(format!("button {}", cmd["button"])),
+            "key" => Some(format!("key {}", cmd["usage"])),
+            _ => None,
+        }
     }
 }
 
@@ -193,16 +210,29 @@ mod tests {
             touch("down", 1.0, 1.0, None),
             touch("move", 5.0, 9.0, None),
         ] {
-            pressed.note(&cmd);
+            pressed.note(&cmd, 1);
         }
         assert_eq!(
-            pressed.let_go(),
+            pressed.let_go(1),
             [touch("up", 5.0, 9.0, None), key(225, "up")]
         );
-        assert!(pressed.let_go().is_empty());
+        assert!(pressed.let_go(1).is_empty());
         // The rest of a drag that was cut off presses nothing.
-        pressed.note(&touch("move", 6.0, 9.0, None));
-        assert!(pressed.let_go().is_empty());
+        pressed.note(&touch("move", 6.0, 9.0, None), 1);
+        assert!(pressed.let_go(1).is_empty());
+    }
+
+    #[test]
+    fn what_a_later_turn_pressed_stays_down() {
+        let mut pressed = Pressed::default();
+        pressed.note(&key(225, "down"), 1);
+        pressed.note(&touch("down", 1.0, 1.0, None), 1);
+        // The next one's finger comes down where the last one's still is.
+        pressed.note(&touch("down", 2.0, 2.0, None), 2);
+        assert!(pressed.is_later(&touch("up", 1.0, 1.0, None), 1));
+        assert!(!pressed.is_later(&key(225, "up"), 1));
+        assert_eq!(pressed.let_go(1), [key(225, "up")]);
+        assert_eq!(pressed.let_go(2), [touch("up", 2.0, 2.0, None)]);
     }
 
     #[test]

@@ -98,16 +98,30 @@ impl Shell {
 
     /// Send a command. The answer comes when it ran; `None` when there was
     /// nothing to run.
-    async fn write(&self, cmd: &Value) -> Result<Option<oneshot::Receiver<bool>>, String> {
+    async fn write(
+        &self,
+        cmd: &Value,
+        turn: u64,
+    ) -> Result<Option<oneshot::Receiver<bool>>, String> {
         let line = input::line(cmd)?;
-        self.pressed().note(cmd);
+        // In the order in which Android gets them: a finger of an earlier turn is
+        // not lifted once somebody else's is down.
+        let mut stdin = self.stdin.lock().await;
+        {
+            let mut pressed = self.pressed();
+            if cmd["phase"] == "up" && pressed.is_later(cmd, turn) {
+                return Ok(None);
+            }
+            pressed.note(cmd, turn);
+        }
         self.last_used.store(now_ms(), Ordering::Relaxed);
         let Some(line) = line else { return Ok(None) };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.waiting().insert(id, tx);
         let line = format!("{line} </dev/null >/dev/null 2>&1; echo {DONE} {id} $?\n");
-        let sent = self.stdin.lock().await.write_all(line.as_bytes()).await;
+        let sent = stdin.write_all(line.as_bytes()).await;
+        drop(stdin);
         if sent.is_err() || !self.is_alive() {
             self.waiting().remove(&id);
             return Err(GONE.into());
@@ -115,26 +129,30 @@ impl Shell {
         Ok(Some(rx))
     }
 
-    /// Send, and wait until Android took it.
-    pub async fn call(&self, cmd: Value) -> Result<(), String> {
+    /// Send, and wait until Android took it. `turn`: the one of the act it is a
+    /// part of.
+    pub async fn call(&self, cmd: Value, turn: u64) -> Result<(), String> {
         let touch = cmd["op"] == "touch";
         if !touch || (cmd.get("x2").is_none() && self.two.lock().await.is_none()) {
-            return self.one(cmd).await;
+            return self.one(cmd, turn).await;
         }
         if cmd["phase"] == "down" {
             // One finger may be down already, and Android knows it by another way.
-            let up = self.pressed().let_go();
+            let up = self.pressed().let_go(u64::MAX);
             for cmd in up.into_iter().filter(|cmd| cmd.get("x2").is_none()) {
-                let _ = self.one(cmd).await;
+                let _ = self.one(cmd, turn).await;
             }
         }
-        self.two_fingers(&cmd).await
+        self.two_fingers(&cmd, turn).await
     }
 
     /// Through the emulator's console: Android's own `input` moves one finger.
-    async fn two_fingers(&self, cmd: &Value) -> Result<(), String> {
+    async fn two_fingers(&self, cmd: &Value, turn: u64) -> Result<(), String> {
         input::check(cmd)?;
         let mut two = self.two.lock().await;
+        if cmd["phase"] == "up" && self.pressed().is_later(cmd, turn) {
+            return Ok(());
+        }
         self.last_used.store(now_ms(), Ordering::Relaxed);
         if cmd["phase"] == "down" {
             let turned = self.adb.shell(self.port, Upright::ASK).await?;
@@ -144,7 +162,7 @@ impl Shell {
         // move would press them again.
         let Some(upright) = *two else { return Ok(()) };
         if cmd["phase"] != "up" {
-            self.pressed().note(cmd);
+            self.pressed().note(cmd, turn);
         }
         let events = input::fingers(cmd, &upright);
         let words = ["event", "send"].into_iter();
@@ -154,7 +172,7 @@ impl Shell {
             // Up only once the emulator said so.
             let mut held = cmd.clone();
             held["phase"] = json!(if sent.is_ok() { "up" } else { "down" });
-            self.pressed().note(&held);
+            self.pressed().note(&held, turn);
             if sent.is_ok() {
                 *two = None;
             }
@@ -162,8 +180,8 @@ impl Shell {
         sent.map_err(|refusal| refusal.to_string())
     }
 
-    async fn one(&self, cmd: Value) -> Result<(), String> {
-        let Some(answer) = self.write(&cmd).await? else {
+    async fn one(&self, cmd: Value, turn: u64) -> Result<(), String> {
+        let Some(answer) = self.write(&cmd, turn).await? else {
             return Ok(());
         };
         match tokio::time::timeout(Duration::from_secs(10), answer).await {
@@ -178,22 +196,23 @@ impl Shell {
     /// because somebody takes control or Android refuses a step, it lifts what
     /// it holds down.
     pub async fn play(self: &Arc<Self>, steps: Vec<Step>, act: &Act) -> Result<(), String> {
-        let played = run_steps(steps, || act.check(), |cmd, _| self.call(cmd)).await;
+        let played = run_steps(steps, || act.check(), |cmd, _| self.call(cmd, act.turn())).await;
         if played.is_err() {
-            self.let_go().await;
+            self.let_go(act.turn()).await;
         }
         played
     }
 
-    /// Lift every finger that is down, and wait a moment until it is up. One
-    /// that takes longer is lifted all the same.
-    pub async fn let_go(self: &Arc<Self>) {
-        let up = self.pressed().let_go();
+    /// Lift every finger pressed until the end of turn `over`, and wait a moment
+    /// until it is up. One that takes longer is lifted all the same. What went
+    /// down since then is somebody else's.
+    pub async fn let_go(self: &Arc<Self>, over: u64) {
+        let up = self.pressed().let_go(over);
         let shell = self.clone();
         let lift = tokio::spawn(async move {
             for cmd in up {
                 for _ in 0..LIFT_TRIES {
-                    match shell.call(cmd.clone()).await {
+                    match shell.call(cmd.clone(), over).await {
                         Ok(()) => break,
                         Err(_) if !shell.is_alive() => return,
                         Err(error) => tracing::warn!(error, "a finger was not lifted"),

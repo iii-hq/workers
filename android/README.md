@@ -100,7 +100,8 @@ watched it on the page for `idle_shutdown_minutes`; the small preview doesn't co
 watching. One a person started never is. A start is refused
 with the numbers when memory or disk are short, and nothing is shut down to make
 room; a person can start it all the same (`anyway`). `android::storage` tells
-what each device takes.
+what each device takes, and what devices that are gone left behind;
+`android::media::delete-left-over` deletes the latter for good.
 
 ## Configuration
 
@@ -128,7 +129,7 @@ this worker calls them. Nothing is built for a function nobody observes.
 
 | Function | Args | Event |
 |---|---|---|
-| `android::on-device-changed` | none; filter on `input.udid` | `{ tenant, udid, name, state, previous_state, change, preview, timestamp }` when a device is added, removed, started or shut down, or a person takes control of it or gives it back (`change: "control"`), or a recording begins or ends (`change: "recording"`) |
-| `android::on-media-changed` | none; filter on `input.udid` | `{ tenant, udid, name, kind, change, timestamp }` when a screenshot or recording is saved or deleted |
+| `android::on-device-changed` | none; filter on `input.udid` | `{ event_id, tenant, udid, name, state, previous_state, change, preview, timestamp }` when a device is added, removed, started or shut down, or a person takes control of it or gives it back (`change: "control"`), or a recording begins or ends (`change: "recording"`) |
+| `android::on-media-changed` | none; filter on `input.udid` | `{ event_id, tenant, udid, name, kind, change, timestamp }` when a screenshot or recording is saved or deleted |
 | `android::on-frame-event` | `{ tenant?, udid? }` | `{ tenant, udid, data, width, height, device_width, device_height, seq }`, one JPEG of the live view, while someone renews `android::watch` every few seconds (the lease lasts 15s) |
-| `android::on-activity` | none; filter on `input.udid` | `{ tenant, udid, function, by_a_chat, timestamp }` after a caller drove a device |
+| `android::on-activity` | none; filter on `input.udid` | `{ event_id, tenant, udid, function, by_a_chat, timestamp }` after a caller drove a device |

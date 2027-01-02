@@ -41,6 +41,9 @@ type Request = (Arc<Source>, String);
 
 type Notes = HashMap<String, Note>;
 
+/// By the device's id.
+type Listed<T> = Vec<(String, T)>;
+
 #[derive(Default)]
 struct State {
     held: HashMap<String, Held>,
@@ -71,7 +74,43 @@ fn has_room(state: &State, source_id: &str, limits: Limits) -> Result<(), String
              back first"
         ));
     }
+    // They are taken up again, and then there would be too many.
+    let before = state.before.values();
+    let before = before.filter(|n| n.source == source_id && n.takes_a_place());
+    if here + before.count() >= limits.at_once {
+        return Err(
+            "this worker just started, and still looks for the devices it had at that source; try \
+             again in a moment"
+                .into(),
+        );
+    }
     Ok(())
+}
+
+fn held_in(state: &State) -> Listed<Held> {
+    let mut held: Vec<_> = state.held.clone().into_iter().collect();
+    held.sort_by_key(|(_, h)| h.opened);
+    held
+}
+
+/// Those somebody waits for, and for a while why one didn't come.
+fn coming_in(state: &mut State) -> Listed<Coming> {
+    let is_told = |c: &Coming| {
+        let why = matches!(&c.stage, Stage::Failed(why) if !why.is_empty());
+        why && c.changed.elapsed() < TOLD_FOR
+    };
+    // One that is still asked for stays, for its note.
+    state
+        .coming
+        .retain(|_, c| !matches!(c.stage, Stage::Failed(_)) || c.unwanted || is_told(c));
+    let mut coming: Vec<_> = state
+        .coming
+        .iter()
+        .filter(|(_, c)| is_told(c) || !c.unwanted)
+        .map(|(id, c)| (id.clone(), c.clone()))
+        .collect();
+    coming.sort_by_key(|(_, c)| c.asked);
+    coming
 }
 
 impl Leases {
@@ -91,26 +130,18 @@ impl Leases {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn held(&self) -> Vec<(String, Held)> {
-        let mut held: Vec<_> = self.state().held.clone().into_iter().collect();
-        held.sort_by_key(|(_, h)| h.opened);
-        held
+    pub fn held(&self) -> Listed<Held> {
+        held_in(&self.state())
     }
 
-    pub fn coming(&self) -> Vec<(String, Coming)> {
-        let failed = |c: &Coming| matches!(c.stage, Stage::Failed(_));
+    pub fn coming(&self) -> Listed<Coming> {
+        coming_in(&mut self.state())
+    }
+
+    /// Both at one moment: one that just arrives is in one of them.
+    pub fn all(&self) -> (Listed<Held>, Listed<Coming>) {
         let mut state = self.state();
-        state
-            .coming
-            .retain(|_, c| !failed(c) || c.changed.elapsed() < TOLD_FOR);
-        let mut coming: Vec<_> = state
-            .coming
-            .iter()
-            .filter(|(_, c)| failed(c) || !c.unwanted)
-            .map(|(id, c)| (id.clone(), c.clone()))
-            .collect();
-        coming.sort_by_key(|(_, c)| c.asked);
-        coming
+        (held_in(&state), coming_in(&mut state))
     }
 
     pub fn device(&self, id: &str, who: &Who) -> Result<Held, String> {
@@ -130,15 +161,17 @@ impl Leases {
     }
 
     /// Somebody did something on it, or watches it. True when nobody had for so
-    /// long that its lease has to be renewed at once.
+    /// long that its lease has to be renewed at once, until it [was](Self::renewed).
     pub fn used(&self, id: &str) -> bool {
         let mut state = self.state();
-        let Some(held) = state.held.get_mut(id) else {
-            return false;
-        };
-        let left_alone = held.left_alone();
-        held.used = Instant::now();
-        left_alone
+        state.held.get_mut(id).is_some_and(Held::is_used)
+    }
+
+    /// Its source heard that it is used.
+    pub fn renewed(&self, id: &str) {
+        if let Some(held) = self.state().held.get_mut(id) {
+            held.is_there(true);
+        }
     }
 
     // ── asking for one ──────────────────────────────────────────────────
@@ -202,7 +235,16 @@ impl Leases {
                 changed: Instant::now(),
             };
             state.coming.insert(id.to_string(), coming);
-            self.write_down(&state);
+            // What isn't noted isn't asked for: a restart would lose it.
+            if let Err(error) = self.note(&state) {
+                tracing::warn!(%error, "could not write down which chat has which device");
+                state.coming.remove(id);
+                return Err(
+                    "could not note that this device is asked for, so it isn't; look at the \
+                     disk of the devices worker"
+                        .into(),
+                );
+            }
         }
         (self.tell)(id);
         tokio::spawn(self.clone().fetch(id.to_string()));
@@ -286,11 +328,8 @@ impl Leases {
     /// source is still asked, as it may have begun. False when it is over.
     async fn missed(&self, id: &str, client: &Source, misses: &mut u32, why: String) -> bool {
         *misses += 1;
-        if *misses == MISSES && !self.is_unwanted(id) {
-            self.stage(id, Stage::Failed(why));
-            if let Some(coming) = self.state().coming.get_mut(id) {
-                coming.unwanted = true;
-            }
+        if *misses == MISSES {
+            self.give_up(id, why);
         }
         tokio::time::sleep(Duration::from_secs(u64::from((*misses).min(30)))).await;
         // About half a minute for each miss.
@@ -299,6 +338,22 @@ impl Leases {
         }
         self.forget(id);
         false
+    }
+
+    /// Nobody is kept waiting for it any more. Noted before its source is asked
+    /// again: a restart must not bring back what was told as failed.
+    fn give_up(&self, id: &str, why: String) {
+        {
+            let mut state = self.state();
+            let Some(coming) = state.coming.get_mut(id).filter(|c| !c.unwanted) else {
+                return;
+            };
+            coming.stage = Stage::Failed(why);
+            coming.changed = Instant::now();
+            coming.unwanted = true;
+            self.write_down(&state);
+        }
+        (self.tell)(id);
     }
 
     fn stage(&self, id: &str, stage: Stage) {
@@ -330,10 +385,13 @@ impl Leases {
     fn forget(&self, id: &str) {
         {
             let mut state = self.state();
-            if let Some(coming) = state.coming.get(id)
-                && !matches!(coming.stage, Stage::Failed(_))
-            {
-                state.coming.remove(id);
+            match state.coming.get_mut(id) {
+                Some(coming) if matches!(coming.stage, Stage::Failed(_)) => {
+                    coming.unwanted = false;
+                }
+                _ => {
+                    state.coming.remove(id);
+                }
             }
             self.write_down(&state);
         }
@@ -349,11 +407,10 @@ impl Leases {
             coming.is_some_and(|c| lease.udid.as_deref() != c.model.serial())
         };
         if another {
-            let owed = Owed::new(source_in(id), client, &lease.id, UNKNOWN_FOR);
-            self.state().owed.push(owed);
+            self.owe(id, &lease.id, client, UNKNOWN_FOR);
             let why = "the pool lent another phone of the same kind, and it went back. Try again \
                        when the one you mean is free";
-            self.stage(id, Stage::Failed(why.into()));
+            self.failed(id, &Failure::Other(why.into()));
             return self.settle().await;
         }
         let wanted = {
@@ -371,6 +428,7 @@ impl Leases {
                         opened: SystemTime::now(),
                         used: now,
                         looked: now,
+                        to_renew: false,
                         unknown: None,
                     };
                     state.held.insert(id.to_string(), held);
@@ -503,7 +561,12 @@ impl Leases {
         let mut state = self.state();
         let coming = state.coming.get_mut(id)?;
         if matches!(coming.stage, Stage::Failed(_)) {
-            state.coming.remove(id);
+            if coming.unwanted {
+                // Its source is still asked for it: only why isn't told any more.
+                coming.stage = Stage::Failed(String::new());
+            } else {
+                state.coming.remove(id);
+            }
             return Some(None);
         }
         coming.unwanted = true;
@@ -538,7 +601,8 @@ impl Leases {
                 continue;
             };
             let (client, lease) = (&held.client, &held.lease.id);
-            let answer = match held.due(limit.longest) {
+            let due = held.due(limit.longest);
+            let answer = match due {
                 Due::Nothing => continue,
                 Due::Renew => client.renew(lease).await,
                 Due::Check => client.lease(lease).await.map(|_| ()),
@@ -553,8 +617,7 @@ impl Leases {
             match answer {
                 Ok(()) => {
                     if let Some(held) = self.state().held.get_mut(&id) {
-                        held.looked = Instant::now();
-                        held.unknown = None;
+                        held.is_there(due == Due::Renew);
                     }
                 }
                 Err(Failure::Unknown) => {
@@ -572,3 +635,6 @@ impl Leases {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

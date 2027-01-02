@@ -22,17 +22,21 @@ class NoDecoder extends Error {}
 
 type Paint = (source: CanvasImageSource, width: number, height: number) => void
 
-const wait = (ms: number, signal: AbortSignal) =>
+/** Resolves after `ms`, or as soon as `signal` ends it. */
+export const wait = (ms: number, signal: AbortSignal) =>
   new Promise<void>((done) => {
-    const timer = setTimeout(done, ms)
-    signal.addEventListener('abort', () => {
+    if (signal.aborted) return done()
+    const end = () => {
       clearTimeout(timer)
+      signal.removeEventListener('abort', end)
       done()
-    })
+    }
+    const timer = setTimeout(end, ms)
+    signal.addEventListener('abort', end)
   })
 
 /** Draws one stream until it ends. Resolves when the lease is over, throws when it broke off. */
-async function play(picture: Bytes, paint: Paint, signal: AbortSignal) {
+export async function play(picture: Bytes, paint: Paint, signal: AbortSignal) {
   let decoder: VideoDecoder | null = null
   let failed: Error | null = null
   let whole = false
@@ -74,7 +78,10 @@ async function play(picture: Bytes, paint: Paint, signal: AbortSignal) {
 
   const split = createSplitter()
   // Nobody looks any more: the pool stops sending at once.
-  signal.addEventListener('abort', () => void picture.cancel?.(), { once: true })
+  const leave = () => void picture.cancel?.()
+  // It may have come too late.
+  if (signal.aborted) return leave()
+  signal.addEventListener('abort', leave)
   try {
     for await (const piece of picture) {
       if (signal.aborted) return
@@ -87,6 +94,7 @@ async function play(picture: Bytes, paint: Paint, signal: AbortSignal) {
       }
     }
   } finally {
+    signal.removeEventListener('abort', leave)
     // `configure` made it, which the compiler can't see from here.
     const made = decoder as VideoDecoder | null
     if (made && made.state !== 'closed') made.close()
@@ -107,12 +115,13 @@ async function stills(api: RemoteApi, device: string, paint: Paint, signal: Abor
   }
 }
 
-/** Shows a device's live picture in `canvas` while the tab is seen. `again` starts it anew. */
+/** Shows a device's live picture in `canvas` while its pane and the tab are seen. `again` starts it anew. */
 export function usePicture(
   api: RemoteApi,
   { id: device, picture: comes }: RemoteDevice,
   canvas: RefObject<HTMLCanvasElement | null>,
   again: number,
+  visible: boolean,
 ) {
   const [picture, setPicture] = useState<Picture>({ state: 'connecting' })
   const [size, setSize] = useState<{ width: number; height: number } | null>(null)
@@ -124,8 +133,11 @@ export function usePicture(
     return () => document.removeEventListener('visibilitychange', look)
   }, [])
 
+  const seen = visible && !hidden
   useEffect(() => {
-    if (hidden) return
+    // Also while nobody looks: a picture that stands still takes no touch.
+    setPicture({ state: 'connecting' })
+    if (!seen) return
     const stop = new AbortController()
     const { signal } = stop
     let tries = 0
@@ -173,10 +185,9 @@ export function usePicture(
         }
       }
     }
-    setPicture({ state: 'connecting' })
     void run()
     return () => stop.abort()
-  }, [api, device, comes, canvas, hidden, again])
+  }, [api, device, comes, canvas, seen, again])
 
   return { picture, size }
 }

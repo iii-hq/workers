@@ -44,9 +44,29 @@ enum What {
         asked_ms: u64,
         model: Model,
         request: Option<String>,
+        /// Nobody waits any more: called off, or given back once it is there.
+        #[serde(default)]
+        unwanted: bool,
     },
     /// To be given back, whenever it comes.
     Owed,
+}
+
+impl Note {
+    /// Somebody still wants it.
+    fn is_wanted(&self) -> bool {
+        match self.what {
+            What::Held { .. } => true,
+            What::Coming { unwanted, .. } => !unwanted,
+            What::Owed => false,
+        }
+    }
+
+    /// Whether it has to be taken for one that is there, or on its way: until its
+    /// source was asked, and says it has no such thing.
+    pub(super) fn takes_a_place(&self) -> bool {
+        !matches!(self.what, What::Owed) && self.missing.is_none()
+    }
 }
 
 /// A device's id is its source's id and the name we gave its lease.
@@ -78,7 +98,8 @@ pub(super) fn read(file: &Path) -> Notes {
 }
 
 impl Leases {
-    pub(super) fn write_down(&self, state: &State) {
+    /// Write down what is there, on its way and owed.
+    pub(super) fn note(&self, state: &State) -> Result<(), std::io::Error> {
         let mut notes = state.before.clone();
         let mut note = |id: String, source: &str, lease: &str, what: What| {
             let note = Note {
@@ -98,14 +119,15 @@ impl Leases {
         }
         for (id, coming) in &state.coming {
             let what = match coming.stage {
-                // It runs on only to be given back.
-                _ if coming.unwanted => What::Owed,
-                Stage::Failed(_) => continue,
+                // The source may have begun, or not: it is given back by its name.
+                _ if coming.unwanted && coming.request.is_none() => What::Owed,
+                Stage::Failed(_) if !coming.unwanted => continue,
                 _ => What::Coming {
                     owner: coming.owner.clone(),
                     asked_ms: to_ms(coming.asked),
                     model: coming.model.clone(),
                     request: coming.request.clone(),
+                    unwanted: coming.unwanted,
                 },
             };
             note(id.clone(), &coming.source, name_in(id), what);
@@ -114,7 +136,12 @@ impl Leases {
             let id = format!("{}/{}", owed.source, owed.lease);
             note(id, &owed.source, &owed.lease, What::Owed);
         }
-        if let Err(error) = file::write(&self.notes, &notes) {
+        file::write(&self.notes, &notes)
+    }
+
+    /// The same for what is so, noted or not.
+    pub(super) fn write_down(&self, state: &State) {
+        if let Err(error) = self.note(state) {
             tracing::warn!(%error, "could not write down which chat has which device");
         }
     }
@@ -141,9 +168,13 @@ impl Leases {
             .collect();
         let there = client.held().await?;
         let mut unsure = None;
-        for (id, note) in before {
-            let wanted = !matches!(note.what, What::Owed);
-            let lease = if wanted && there.contains(&note.lease) {
+        for (id, mut note) in before {
+            let is_there = there.contains(&note.lease);
+            if is_there && !note.is_wanted() {
+                // It came meanwhile.
+                note.what = What::Owed;
+            }
+            let lease = if is_there && note.is_wanted() {
                 match client.lease(&note.lease).await {
                     Ok(lease) => Some(lease),
                     // Over since the question before.
@@ -191,6 +222,7 @@ impl Leases {
                     opened: from_ms(since),
                     used: now,
                     looked: now,
+                    to_renew: false,
                     unknown: None,
                 };
                 state.held.insert(id.to_string(), held);
@@ -208,16 +240,19 @@ impl Leases {
                     asked_ms,
                     model,
                     request,
+                    unwanted,
                 },
                 None,
             ) => {
                 let asked = from_ms(asked_ms);
                 let fresh = asked.elapsed().unwrap_or_default() < ASKED_AGAIN_FOR;
-                if request.is_none() && !fresh {
+                if request.is_none() && (unwanted || !fresh) {
                     let owed = Owed::new(&note.source, client, &note.lease, MAY_COME_FOR);
                     state.owed.push(owed);
                 } else {
                     // The source says how far it is, or takes it for the same wish.
+                    // One nobody wants is called off, or goes back as what it came
+                    // to be.
                     let coming = Coming {
                         source: note.source,
                         client: client.clone(),
@@ -226,7 +261,7 @@ impl Leases {
                         stage: Stage::Asking,
                         request,
                         again: true,
-                        unwanted: false,
+                        unwanted,
                         asked,
                         changed: now,
                     };

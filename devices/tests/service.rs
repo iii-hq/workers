@@ -14,7 +14,7 @@ use devices::config::WorkerConfig;
 use devices::expo::Near;
 use devices::leases::{Leases, Owner, Stage, Who};
 use devices::places::Places;
-use devices::secrets::{Missing, Read, Secret};
+use devices::secrets::{Change, Missing, Read, Secret};
 use devices::service::{Devices, Pay};
 use devices::source::Token;
 use futures_util::StreamExt;
@@ -34,6 +34,9 @@ fn answer(asked: &Asked) -> (u16, String) {
             "udid": "R5CT10" });
     let body = match asked.line.as_str() {
         "GET /v1/identity" => {
+            if asked.headers.contains("slk_slow") {
+                std::thread::sleep(Duration::from_millis(500));
+            }
             let role = if asked.headers.contains("slk_operator") {
                 "operator"
             } else {
@@ -74,6 +77,9 @@ fn answer(asked: &Asked) -> (u16, String) {
             out.extend(frame(0x07, br#"{"reason":"expired"}"#));
             return (200, String::from_utf8(out).unwrap());
         }
+        "POST /v1/leases/lse_1/exec" if asked.body["args"][0] == "pbcopy" => {
+            return (200, "event: exit\ndata: {\"exitCode\":0}\n\n".into());
+        }
         "POST /v1/leases/lse_1/exec" => {
             let error = json!({ "error": { "code": "EXEC_LEASE_ENDED", "message": "lse_1" } });
             return (409, error.to_string());
@@ -88,6 +94,8 @@ struct Server {
     /// What the `secrets` worker answers, and how often it was asked.
     secret: Arc<Mutex<Result<&'static str, Missing>>>,
     read: Arc<AtomicUsize>,
+    /// Who may read the secret was changed so many times.
+    touched: Arc<AtomicUsize>,
     stand_in: StandIn,
     folder: PathBuf,
 }
@@ -100,16 +108,21 @@ impl Server {
         ] }));
         let secret = Arc::new(Mutex::new(Ok("slk_first")));
         let read = Arc::new(AtomicUsize::new(0));
-        let (says, count) = (secret.clone(), read.clone());
+        let touched = Arc::new(AtomicUsize::new(0));
+        let (says, count, others) = (secret.clone(), read.clone(), touched.clone());
         let token: Read = Arc::new(move |reference| {
             assert_eq!(reference, "secret://MAC");
             count.fetch_add(1, Ordering::SeqCst);
             let said = says.lock().unwrap().clone();
+            let others = others.load(Ordering::SeqCst);
             // Stored anew whenever it is another one.
             Box::pin(async move {
                 said.map(|value| Secret {
                     token: Token::new(value.to_string()),
-                    stored: Some(value.to_string()),
+                    change: Some(Change {
+                        at: format!("{value} {others}"),
+                        stored: Some(format!("{value} 0")),
+                    }),
                 })
             })
         });
@@ -126,6 +139,7 @@ impl Server {
             ),
             secret,
             read,
+            touched,
             stand_in,
             folder,
         }
@@ -417,6 +431,34 @@ async fn a_command_on_a_lease_that_is_over_ends_the_device_here() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_texts_at_once_do_not_get_onto_each_others_clipboard() {
+    const V: u64 = 0x19;
+    let server = Server::new("clipboard").await;
+    let id = server.open("1").await;
+    let using = server.devices.begin(&id, &chat("1")).await.unwrap();
+    let (one, other) = tokio::join!(
+        server.devices.type_text(&using, "grün"),
+        server.devices.type_text(&using, "größer")
+    );
+    one.and(other).unwrap();
+    let done = || {
+        let asked = server.stand_in.asked().into_iter();
+        let done = asked.filter_map(|asked| {
+            let copied = asked.body["stdin"].as_str().map(String::from);
+            let pasted = asked.body["usage"] == V && asked.body["type"] == "down";
+            copied.or(pasted.then(|| "pasted".to_string()))
+        });
+        done.collect::<Vec<_>>()
+    };
+    until(|| done().len() == 4).await;
+    let done = done();
+    assert_eq!((done[1].as_str(), done[3].as_str()), ("pasted", "pasted"));
+    let mut texts = [done[0].as_str(), done[2].as_str()];
+    texts.sort_unstable();
+    assert_eq!(texts, ["größer", "grün"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_device_goes_back_when_its_pool_or_that_pools_token_is_taken_away() {
     let server = Server::new("removed").await;
     server.open("1").await;
@@ -478,7 +520,32 @@ async fn a_token_belongs_to_one_address() {
         assert!(refused.why.contains("store the token again"), "{refused:?}");
         assert!(other.asked().is_empty());
     }
+    // Somebody else may read it now: nobody stored it again.
+    server.touched.store(1, Ordering::SeqCst);
+    server.devices.settle_in().await;
+    assert!(server.devices.sources.reach("mac").await.is_err());
+    assert!(other.asked().is_empty());
+    server.touched.store(0, Ordering::SeqCst);
     server.answers(Ok("slk_given_again"));
     server.devices.sources.reach("mac").await.unwrap();
     assert!(!other.asked().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_token_does_not_come_back_over_a_new_one() {
+    let server = Server::new("stale").await;
+    server.answers(Ok("slk_slow"));
+    let devices = server.devices.clone();
+    let old = tokio::spawn(async move {
+        let reached = devices.sources.reach("mac").await;
+        reached.map(|(source, _)| source)
+    });
+    until(|| server.times("GET /v1/identity") == 1).await;
+    // While the pool still looks at the old one.
+    server.answers(Ok("slk_the_new_one"));
+    let new = Token::new("slk_the_new_one".into());
+    let (source, _) = server.devices.sources.reach("mac").await.unwrap();
+    assert!(source.has(&new));
+    assert!(old.await.unwrap().unwrap().has(&new), "it was read again");
+    assert!(server.devices.sources.connected("mac").unwrap().has(&new));
 }

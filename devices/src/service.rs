@@ -69,18 +69,28 @@ fn not_allowed(serial: &str, how: Result<String, String>) -> String {
         Err(why) => format!("{what}: {why}"),
     }
 }
+/// A device doesn't say when it has pasted a text. Until then no other text gets
+/// onto its clipboard.
+const PASTES_WITHIN: Duration = Duration::from_secs(1);
 /// To an agent that wants one that costs money.
 const ASK: &str = "this one costs money: ask for it with devices::open-paid, or ask the person to \
                    open it on the Devices page";
 
-type Slot = Arc<AsyncMutex<Option<Arc<Line>>>>;
+/// What the calls for one device share.
+#[derive(Default)]
+struct Ways {
+    /// Its input line, opened when it is first needed.
+    line: AsyncMutex<Option<Arc<Line>>>,
+    /// Its clipboard, from when a text gets there until it is pasted.
+    clipboard: Arc<AsyncMutex<()>>,
+}
 
 pub struct Devices {
     pub config: SharedConfig,
     pub leases: Arc<Leases>,
     pub sources: Sources,
-    /// One input line for each device, opened when it is first needed.
-    lines: Mutex<HashMap<String, Slot>>,
+    /// By the device's id.
+    ways: Mutex<HashMap<String, Arc<Ways>>>,
 }
 
 /// Why the pool ended a lease, by its own word for it.
@@ -122,7 +132,7 @@ impl Devices {
             sources: Sources::new(config.clone(), token, places, near),
             config,
             leases,
-            lines: Mutex::default(),
+            ways: Mutex::default(),
         })
     }
 
@@ -436,20 +446,22 @@ impl Devices {
     /// Whether a device can still be running and cost money, or is on its way.
     fn is_counted(&self, source: &str, lease: &str) -> bool {
         let id = format!("{source}/{lease}");
-        let coming = self.leases.coming().into_iter();
+        let (held, coming) = self.leases.all();
+        let coming = coming.into_iter();
         let mut coming = coming.filter(|(_, c)| !matches!(c.stage, Stage::Failed(_)));
         self.sources
             .may_run(source)
             .map_or(true, |runs| runs.iter().any(|r| r == lease))
-            || self.leases.held().iter().any(|(held, _)| *held == id)
+            || held.iter().any(|(held, _)| *held == id)
             || coming.any(|(coming, _)| coming == id)
     }
 
     /// Whether something may run at a source and cost money that isn't in the
     /// list any more, or not yet again.
     pub fn may_still_cost(&self, id: &str) -> bool {
-        let held = self.leases.held().into_iter().map(|(id, _)| id);
-        let coming = self.leases.coming().into_iter();
+        let (held, coming) = self.leases.all();
+        let held = held.into_iter().map(|(id, _)| id);
+        let coming = coming.into_iter();
         let coming = coming.filter(|(_, c)| !matches!(c.stage, Stage::Failed(_)));
         let known = held.chain(coming.map(|(id, _)| id));
         let known: Vec<String> = known
@@ -476,6 +488,7 @@ impl Devices {
         }
         if self.leases.used(id) {
             self.told(id, held.client.renew(&held.lease.id).await)?;
+            self.leases.renewed(id);
         }
         Ok(Using {
             id: id.to_string(),
@@ -556,14 +569,16 @@ impl Devices {
         self.told(&using.id, answer)
     }
 
+    fn ways(&self, using: &Using) -> Arc<Ways> {
+        let mut ways = locked(&self.ways);
+        ways.entry(using.id.clone()).or_default().clone()
+    }
+
     /// The device's input line. Whoever comes second waits for the first to
     /// have opened it.
     pub async fn line(&self, using: &Using) -> Result<Arc<Line>, String> {
-        let slot = locked(&self.lines)
-            .entry(using.id.clone())
-            .or_default()
-            .clone();
-        let mut slot = slot.lock().await;
+        let ways = self.ways(using);
+        let mut slot = ways.line.lock().await;
         if let Some(line) = slot.as_ref().filter(|line| line.is_open()) {
             return Ok(line.clone());
         }
@@ -628,14 +643,25 @@ impl Devices {
         }
         let commands = match keys::type_commands(text) {
             Some(commands) => commands,
-            // Letters no US key has: over the clipboard.
-            None => {
-                self.run(using, Do::Copy(text)).await?;
-                keys::chord_commands(&["cmd".into(), "v".into()])?
-            }
+            None => return self.paste(using, text).await,
         };
         self.play(using, commands.into_iter().map(|c| (c, 0)).collect())
             .await
+    }
+
+    /// Letters no US key has go over the clipboard, one text at a time: two calls
+    /// would paste each other's.
+    async fn paste(&self, using: &Using, text: &str) -> Result<(), String> {
+        let keys = keys::chord_commands(&["cmd".into(), "v".into()])?;
+        let clipboard = self.ways(using).clipboard.clone().lock_owned().await;
+        self.run(using, Do::Copy(text)).await?;
+        let pasted = self.play(using, keys.into_iter().map(|c| (c, 0)).collect());
+        let pasted = pasted.await;
+        tokio::spawn(async move {
+            tokio::time::sleep(PASTES_WITHIN).await;
+            drop(clipboard);
+        });
+        pasted
     }
 
     /// Its frames, for as long as somebody reads them. Each piece is
@@ -726,6 +752,6 @@ impl Devices {
         self.leases.look_after(&limits).await;
         self.sources.keep_only(|id| limits.contains_key(id));
         let held = self.leases.held();
-        locked(&self.lines).retain(|id, _| held.iter().any(|(h, _)| h == id));
+        locked(&self.ways).retain(|id, _| held.iter().any(|(h, _)| h == id));
     }
 }

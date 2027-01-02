@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iii_device_control::{Chat, Chats, Gesture, calling_session, is_for_others, keys};
+use iii_device_control::{Chat, Chats, Gesture, Step, calling_session, is_for_others, keys};
 use iii_quiet_traces::Quiet;
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, InputStream, RegisterFunction};
@@ -38,6 +38,8 @@ const ITS_OWN: &str = "opened, but localhost there is the device's own computer,
 const LONGEST_SUM: u32 = 480;
 /// How often a finger that is drawn over the screen moves.
 const MOVE_MS: u64 = 17;
+/// Nobody else touches the device or types on it meanwhile.
+const LONGEST_GESTURE_MS: u64 = 10_000;
 
 // ── registration ────────────────────────────────────────────────────────
 
@@ -365,7 +367,8 @@ async fn screenshot(desk: Arc<Desk>, caller: Caller, id: &str) -> Result<ShotOut
             shot.scale
         );
     }
-    text.push('.');
+    text += ". ";
+    text += iii_device_control::ON_THE_SCREEN;
     Ok(ShotOutput {
         content: json!([
             { "type": "image", "mime": "image/jpeg", "data": shot.jpeg },
@@ -402,11 +405,29 @@ fn is_localhost(address: &str) -> bool {
     }
 }
 
+/// A gesture as the device gets it, no longer than it may take.
+fn steps_of(req: &GestureInput) -> Result<Vec<Step>, String> {
+    if req.duration_ms.is_some_and(|ms| ms > LONGEST_GESTURE_MS) {
+        return Err(format!(
+            "duration_ms has to be {LONGEST_GESTURE_MS} or less"
+        ));
+    }
+    let gesture = Gesture {
+        kind: &req.kind,
+        at: (req.x, req.y),
+        to: req.to_x.zip(req.to_y),
+        distances: None,
+        duration_ms: req.duration_ms,
+    };
+    gesture.steps(MOVE_MS)
+}
+
 pub fn register_all(iii: &Arc<IIIClient>, desk: &Arc<Desk>) {
     register(iii, desk, LIST, |desk, caller, _: NoInput| async move {
         let devices = &desk.devices;
         let who = caller.who();
         let sources = devices.config.load().sources();
+        let (held, coming) = devices.leases.all();
         Ok(ListOutput {
             sources: sources
                 .into_iter()
@@ -419,13 +440,12 @@ pub fn register_all(iii: &Arc<IIIClient>, desk: &Arc<Desk>) {
                     source_info(source, may_still_cost, count_lost, reconnecting, minutes)
                 })
                 .collect(),
-            devices: (devices.leases.held().into_iter())
+            devices: held
+                .into_iter()
                 .filter(|(id, _)| hears_of(&who, id))
                 .map(|device| told(&desk, device))
                 .collect(),
-            coming: devices
-                .leases
-                .coming()
+            coming: coming
                 .into_iter()
                 .filter(|(id, _)| hears_of(&who, id))
                 .map(coming_info)
@@ -499,14 +519,7 @@ pub fn register_all(iii: &Arc<IIIClient>, desk: &Arc<Desk>) {
         desk,
         GESTURE,
         |desk, caller, req: GestureInput| async move {
-            let gesture = Gesture {
-                kind: &req.kind,
-                at: (req.x, req.y),
-                to: req.to_x.zip(req.to_y),
-                distances: None,
-                duration_ms: req.duration_ms,
-            };
-            let steps = gesture.steps(MOVE_MS)?;
+            let steps = steps_of(&req)?;
             let using = desk.devices.begin(&req.device, &caller.who()).await?;
             desk.devices.play(&using, steps).await?;
             Ok(Ack { ok: true })
@@ -731,6 +744,28 @@ mod tests {
             "nothing",
         ] {
             assert!(!is_localhost(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_gesture_ends_before_others_wait_for_long() {
+        let steps = |kind: &str, ms: Option<u64>| {
+            let input = json!({
+                "device": "D1", "kind": kind, "x": 1, "y": 1, "to_x": 9, "to_y": 9,
+                "duration_ms": ms
+            });
+            steps_of(&serde_json::from_value(input).unwrap())
+        };
+        for kind in ["long_press", "swipe"] {
+            for fine in [None, Some(1), Some(LONGEST_GESTURE_MS)] {
+                let steps = steps(kind, fine).unwrap();
+                let takes: u64 = steps.iter().map(|(_, pause)| pause).sum();
+                assert!(takes <= LONGEST_GESTURE_MS + 2 * MOVE_MS, "{takes}");
+            }
+            for long in [LONGEST_GESTURE_MS + 1, u64::MAX] {
+                let why = steps(kind, Some(long)).unwrap_err();
+                assert!(why.contains("10000 or less"), "{why}");
+            }
         }
     }
 

@@ -318,7 +318,7 @@ pub struct GestureInput {
     pub to_x: Option<f64>,
     #[serde(default)]
     pub to_y: Option<f64>,
-    /// Of a swipe or a long press. Defaults: 300 / 800 ms.
+    /// Of a swipe or a long press, at most 10000. Defaults: 300 / 800 ms.
     #[serde(default)]
     pub duration_ms: Option<u64>,
 }

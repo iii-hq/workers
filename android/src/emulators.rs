@@ -20,8 +20,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use iii_device_control::android::environment;
 use iii_device_control::android::picture::Picture;
-use iii_device_control::room::{self, DeviceStorage, GB, MB, Needs, Storage};
-use iii_device_control::{Act, Asked, Chats, Controls, called_by_a_chat, now_ms};
+use iii_device_control::room::{self, DeviceStorage, GB, LeftOver, MB, Needs, Storage};
+use iii_device_control::{Act, Asked, Chats, Controls, called_by_a_chat, event_id, now_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -262,6 +262,10 @@ impl Emulators {
         act: &Act,
     ) -> Result<Device, String> {
         let device = self.device(udid)?;
+        if device.state == "Booted" {
+            act.check()?;
+            return Ok(device);
+        }
         if device.state == "Shutdown" {
             if !device.available {
                 return Err(format!(
@@ -610,8 +614,34 @@ impl Emulators {
         Ok(removed)
     }
 
+    /// The saved files of devices that are gone. A name can come back with another
+    /// device, which then keeps them.
+    fn left_over(&self) -> Result<Vec<MediaInfo>, String> {
+        let mut media = self.media_list(None);
+        // A folder that can't be read has no devices, and all of them are there.
+        let home = self.avd_home.as_deref();
+        if !home.is_some_and(|home| std::fs::read_dir(home).is_ok()) {
+            return Err("can't tell which virtual devices there are".into());
+        }
+        let avds = self.avds();
+        media.retain(|m| avds.iter().all(|avd| avd.id != m.udid));
+        Ok(media)
+    }
+
+    /// Delete them, and tell how much that was.
+    pub async fn delete_left_over(&self) -> Result<LeftOver, String> {
+        let mut deleted = Vec::new();
+        for media in self.left_over()? {
+            if self.media_delete(&media.name).await? {
+                deleted.push(media.bytes);
+            }
+        }
+        Ok(LeftOver::of(deleted.into_iter()))
+    }
+
     pub(crate) fn media_event(&self, udid: &str, name: &str, kind: Kind, change: &str) {
         self.events.media(MediaChangedEvent {
+            event_id: event_id(),
             tenant: TENANT.into(),
             udid: udid.into(),
             name: name.into(),
@@ -774,13 +804,16 @@ impl Emulators {
         }
         let key = Self::key(udid);
         let asked = self.controls.ask(&key, holder, seconds, if_free);
+        if let Some(why) = asked.refused {
+            return Err(why.into());
+        }
         if asked.changed {
             let (this, told) = (self.clone(), udid.to_string());
             tokio::spawn(async move { this.tell_who(&told, "control").await });
             if asked.control.is_some() {
                 self.controls.acts_end(&key).await;
             }
-            self.let_go(udid).await;
+            self.let_go(udid, asked.over).await;
             if asked.control.is_some() {
                 self.end_recording_of_a_chat(udid).await;
             }
@@ -788,11 +821,12 @@ impl Emulators {
         Ok(asked)
     }
 
-    /// Whoever pressed something can't lift it any more.
-    async fn let_go(&self, udid: &str) {
+    /// Whoever pressed something until the end of turn `over` can't lift it any
+    /// more.
+    async fn let_go(&self, udid: &str, over: u64) {
         let shell = lock(&self.shells).get(udid).cloned();
         if let Some(shell) = shell {
-            shell.let_go().await;
+            shell.let_go(over).await;
         }
     }
 
@@ -816,6 +850,7 @@ impl Emulators {
             tokio::spawn(async move { this.tell_who(&udid, "use").await });
         }
         self.events.activity(ActivityEvent {
+            event_id: event_id(),
             tenant: TENANT.into(),
             udid: udid.into(),
             function: function.into(),
@@ -826,6 +861,7 @@ impl Emulators {
 
     fn tell(&self, device: &Device, previous_state: String, change: &str, preview: bool) {
         self.events.device(DeviceChangedEvent {
+            event_id: event_id(),
             tenant: TENANT.into(),
             udid: device.udid.clone(),
             name: device.name.clone(),
@@ -872,10 +908,10 @@ impl Emulators {
             self.write_down();
         }
         self.tell_changes().await;
-        for (key, change) in self.controls.lapse() {
+        for (key, change, over) in self.controls.lapse() {
             let (_, udid) = key.split_once('/').unwrap_or_default();
-            if change == "control" {
-                self.let_go(udid).await;
+            if let Some(over) = over {
+                self.let_go(udid, over).await;
             }
             self.tell_who(udid, change).await;
         }
@@ -925,12 +961,14 @@ impl Emulators {
         let avds = self.avds();
         let home = self.avd_home.clone().unwrap_or_default();
         let media = self.media().root;
+        let left = self.left_over().unwrap_or_default();
         let limit = u64::from(self.config.load().max_media_gb) * GB;
         blocking(move || {
             Ok(Storage {
                 free_bytes: room::free_disk(&home),
                 media_bytes: room::folder_size(&media),
                 media_limit_bytes: limit,
+                left_over: LeftOver::of(left.iter().map(|m| m.bytes)),
                 devices: avds
                     .into_iter()
                     .map(|avd| DeviceStorage {
@@ -982,7 +1020,7 @@ impl Emulators {
         }
         let shells: Vec<Arc<Shell>> = lock(&self.shells).drain().map(|(_, s)| s).collect();
         for shell in shells {
-            shell.let_go().await;
+            shell.let_go(u64::MAX).await;
             shell.close().await;
         }
     }

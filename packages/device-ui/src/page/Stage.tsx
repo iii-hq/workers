@@ -47,6 +47,7 @@ export function Stage({
   host,
   api,
   device,
+  visible,
   commands,
   onBack,
   onDeleted,
@@ -54,6 +55,7 @@ export function Stage({
   host: Host
   api: DeviceApi
   device: Device
+  visible: boolean
   commands?: PageRenderProps['commands']
   onBack?: () => void
   onDeleted: () => void
@@ -69,7 +71,7 @@ export function Stage({
   const [recordingSince, setRecordingSince] = useState<number | null>(device.recording ? Date.now() : null)
   const [now, setNow] = useState(Date.now())
   const { confirm, dialog } = useConfirm()
-  const watching = booted && tab === 'live'
+  const watching = visible && booted && tab === 'live'
   const { screen, error: screenError, fps } = useLiveScreen(host, api, device.udid, watching)
   // This window already shows the phone: the live preview leaves it alone.
   useEffect(
@@ -80,7 +82,7 @@ export function Stage({
     () => (booted ? createInputQueue(api, device.udid, setProblem) : null),
     [api, device.udid, booted],
   )
-  const { state: control, kept, driven, take, giveBack } = useControl(api, device, input, setProblem)
+  const { state: control, kept, driven, take, giveBack } = useControl(api, device, input, visible, setProblem)
   const agentAtWork = useAgentAtWork(host, api, device.udid)
   const seq = useRef(0)
   const announce = (text: string, urgency: Announcement['urgency'] = 'polite') =>
@@ -362,6 +364,7 @@ export function Stage({
               screen={screen}
               placeholder={screenError ? `Live view unavailable: ${screenError}` : 'Connecting to the screen…'}
               can={api.can}
+              visible={visible}
               input={driven}
               onButton={(button, phase) => driven?.run(() => api.button(device.udid, button, phase))}
               onText={(text) => driven?.run(() => api.type(device.udid, text))}

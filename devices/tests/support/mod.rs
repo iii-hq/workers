@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::tungstenite::Message;
 
 #[derive(Debug, Clone)]
 pub struct Asked {
@@ -64,9 +65,34 @@ async fn begins(stream: &TcpStream) -> String {
     }
 }
 
+/// A lease's input line, as Simlock has it: ready at once, and what comes over it
+/// is kept.
+async fn take_input(stream: TcpStream, path: &str, log: &Mutex<Vec<Asked>>) {
+    let mut line = tokio_tungstenite::accept_async(stream).await.unwrap();
+    let screen: &[u8] = br#"{"width":1000,"height":2000}"#;
+    for bytes in [vec![0x83], [&[0x82_u8][..], screen].concat()] {
+        line.send(Message::binary(bytes)).await.unwrap();
+    }
+    while let Some(Ok(message)) = line.next().await {
+        let bytes = message.into_data();
+        let body = bytes.get(1..).map(serde_json::from_slice::<Value>);
+        let Some(Ok(body)) = body else {
+            continue;
+        };
+        log.lock().unwrap().push(Asked {
+            line: format!("WS {path}"),
+            headers: String::new(),
+            body,
+        });
+    }
+}
+
 /// Each message is asked as `WS /path`. An empty answer is none.
 async fn converse(stream: TcpStream, head: &str, answer: &Answer, log: &Mutex<Vec<Asked>>) {
     let path = head.split(' ').nth(1).unwrap_or_default().to_string();
+    if path.ends_with("/input") {
+        return take_input(stream, &path, log).await;
+    }
     let mut line = tokio_tungstenite::accept_async(stream).await.unwrap();
     while let Some(Ok(message)) = line.next().await {
         let Ok(text) = message.to_text() else {

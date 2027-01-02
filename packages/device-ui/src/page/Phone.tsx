@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { Abilities, TouchPoint } from '../lib/api'
+import { pressed } from '../lib/keys'
 import type { InputQueue, Screen } from './live'
 
 /**
@@ -45,6 +46,8 @@ interface PhoneProps {
   placeholder: string
   input: InputQueue | null
   can: Abilities
+  /** Somebody can see it: its pane isn't behind another one. */
+  visible: boolean
   onButton: (button: string, phase: 'down' | 'up') => void
   onText: (text: string) => void
   onKeys: (keys: string[]) => void
@@ -52,7 +55,7 @@ interface PhoneProps {
 
 type Pt = { x: number; y: number }
 
-export function Phone({ screen, placeholder, input, can, onButton, onText, onKeys }: PhoneProps) {
+export function Phone({ screen, placeholder, input, can, visible, onButton, onText, onKeys }: PhoneProps) {
   const glassRef = useRef<HTMLDivElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
   const screenRef = useRef(screen)
@@ -150,6 +153,21 @@ export function Phone({ screen, placeholder, input, can, onButton, onText, onKey
     gesture.current = null
   }
 
+  // Whatever takes the screen away, no finger stays on it.
+  useEffect(() => {
+    if (!visible) return
+    const lift = () => {
+      const g = gesture.current
+      gesture.current = null
+      if (g) send('up', ...g.last)
+    }
+    window.addEventListener('pagehide', lift)
+    return () => {
+      window.removeEventListener('pagehide', lift)
+      lift()
+    }
+  }, [visible])
+
   const canPinch = can.pinch
   // ── wheel: trackpad pinch (ctrl) and two-finger scroll as a drag ────────
   useEffect(() => {
@@ -220,22 +238,11 @@ export function Phone({ screen, placeholder, input, can, onButton, onText, onKey
     }
     // Cmd/Ctrl+V pastes through the paste event below.
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') return
-    const modifiers = [e.metaKey && 'cmd', e.ctrlKey && 'ctrl', e.altKey && 'alt'].filter(Boolean) as string[]
-    const named = NAMED_KEYS[e.key]
-    if (named) {
-      e.preventDefault()
-      onKeys([...modifiers, ...(e.shiftKey ? ['shift'] : []), named])
-      return
-    }
-    if (e.key.length !== 1) return
+    const sends = pressed(e, NAMED_KEYS)
+    if (!sends) return
     e.preventDefault()
-    if (modifiers.length > 0) {
-      // Physical key, not the produced character (alt+c is 'ç' on a Mac).
-      const physical = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(e.code)
-      onKeys([...modifiers, (physical?.[1] ?? physical?.[2] ?? e.key).toLowerCase()])
-      return
-    }
-    onText(e.key)
+    if ('text' in sends) onText(sends.text)
+    else onKeys(sends.keys)
   }
 
   const onPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {

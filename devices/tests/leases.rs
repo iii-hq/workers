@@ -14,6 +14,7 @@ use devices::pool::Pool;
 use devices::source::{Source, Token};
 use serde_json::{Value, json};
 use support::{Asked, StandIn};
+use tokio::runtime::Runtime;
 
 const MODEL: &str = "iPhone 17 Pro";
 const LIMITS: Limits = Limits {
@@ -42,6 +43,8 @@ struct Pretend {
     down: bool,
     /// It ended the lease by itself.
     over: bool,
+    /// It takes the next wish, and says so in a way nobody can read.
+    mumbles: bool,
     released: Vec<String>,
 }
 
@@ -68,6 +71,9 @@ fn answer(pretend: &Shared, asked: &Asked) -> (u16, String) {
     };
     if line == "POST /v1/lease-requests" {
         now.name = asked.body["leaseId"].as_str().unwrap().to_string();
+        if std::mem::take(&mut now.mumbles) {
+            return (201, "{}".into());
+        }
         return (201, request(json!({ "state": "queued" })));
     }
     if line.starts_with("GET /v1/lease-requests/req_1") {
@@ -98,7 +104,8 @@ fn answer(pretend: &Shared, asked: &Asked) -> (u16, String) {
             .collect();
         return (200, json!({ "leases": leases }).to_string());
     }
-    if now.over {
+    // Before it granted one, there is none to give back either.
+    if now.over || now.line != Line::Granted {
         return (404, error("UNKNOWN_LEASE"));
     }
     match line.split_once(" /v1/leases/") {
@@ -116,7 +123,9 @@ struct Server {
     source: Arc<Source>,
     leases: Arc<Leases>,
     notes: PathBuf,
-    _stand_in: StandIn,
+    /// What changed, as the pages hear it.
+    told: Arc<Mutex<Vec<String>>>,
+    stand_in: StandIn,
 }
 
 impl Server {
@@ -127,12 +136,16 @@ impl Server {
         let pool = Pool::new("Mac", &stand_in.url, Token::new("t".into())).unwrap();
         let folder = format!("devices-leases-{name}-{}", std::process::id());
         let notes = std::env::temp_dir().join(folder).join("leases.json");
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let hears = told.clone();
+        let tell = move |id: &str| hears.lock().unwrap().push(id.to_string());
         Self {
             pretend,
             source: Arc::new(Source::Pool(pool)),
-            leases: Leases::new(notes.clone(), Box::new(|_| {})),
+            leases: Leases::new(notes.clone(), Box::new(tell)),
             notes,
-            _stand_in: stand_in,
+            told,
+            stand_in,
         }
     }
 
@@ -145,6 +158,10 @@ impl Server {
     }
 
     fn open(&self, owner: Option<Owner>) -> Result<String, String> {
+        self.open_at(&self.leases, owner)
+    }
+
+    fn open_at(&self, leases: &Arc<Leases>, owner: Option<Owner>) -> Result<String, String> {
         let model = Model {
             platform: Platform::Ios,
             name: "iPhone 17 Pro".into(),
@@ -154,8 +171,27 @@ impl Server {
             phone: false,
             closed_to_us: None,
         };
-        self.leases
-            .open("mac", self.source.clone(), LIMITS, model, owner)
+        leases.open("mac", self.source.clone(), LIMITS, model, owner)
+    }
+
+    /// What the leases were to be called that the pool was asked for.
+    fn wishes(&self) -> Vec<Value> {
+        let asked = self.stand_in.asked().into_iter();
+        let wishes = asked.filter(|asked| asked.line == "POST /v1/lease-requests");
+        wishes.map(|asked| asked.body["leaseId"].clone()).collect()
+    }
+
+    /// What is written down of a device.
+    fn note(&self, id: &str) -> Value {
+        let notes: Value = serde_json::from_slice(&std::fs::read(&self.notes).unwrap()).unwrap();
+        notes[id]["what"].clone()
+    }
+
+    /// Open one in a worker that crashes afterwards: what it does by itself is
+    /// over when `worker` is shut down.
+    fn open_in(&self, worker: &Runtime) -> String {
+        let _here = worker.enter();
+        self.open(None).unwrap()
     }
 
     /// What a new start of the worker knows.
@@ -407,7 +443,8 @@ async fn a_pool_that_forgets_a_lease_for_a_moment_does_not_lose_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_gives_back_what_nobody_wanted_any_more() {
     let server = Server::new("owed").await;
-    let id = server.open(None).unwrap();
+    let first = Runtime::new().unwrap();
+    let id = server.open_in(&first);
     server.set(|p| p.line = Line::Preparing);
     server
         .until(
@@ -419,13 +456,156 @@ async fn a_restart_gives_back_what_nobody_wanted_any_more() {
         server.leases.close_any(&id, MODEL, "a person", None).await,
         Ok(true)
     );
+    first.shutdown_background();
+    // The pool can't call it off, and has no lease to give back yet.
     let again = server.restarted();
     assert!(again.may_find("mac"));
     again.find_again("mac", &server.source).await.unwrap();
     assert!(again.coming().is_empty() && again.held().is_empty());
-    let before = server.released();
     again.look_after(&limits()).await;
-    assert!(server.released() > before);
+    assert_eq!(server.released(), 0);
+    server.set(|p| p.line = Line::Granted);
+    server
+        .until("it to go back", || server.released() == 1)
+        .await;
+    assert!(again.held().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_calls_off_what_nobody_waits_for() {
+    let server = Server::new("call-off").await;
+    let first = Runtime::new().unwrap();
+    let id = server.open_in(&first);
+    server
+        .until("the pool's answer", || {
+            server.note(&id)["coming"]["request"] == "req_1"
+        })
+        .await;
+    first.shutdown_background();
+    // Nobody heard of it: the pool is away.
+    server.set(|p| p.down = true);
+    assert_eq!(
+        server.leases.close_any(&id, MODEL, "a person", None).await,
+        Ok(true)
+    );
+    server.set(|p| p.down = false);
+    let again = server.restarted();
+    again.find_again("mac", &server.source).await.unwrap();
+    server
+        .until("the pool to hear of it", || {
+            server.pretend.lock().unwrap().line == Line::Cancelled
+        })
+        .await;
+    assert!(again.coming().is_empty());
+    server
+        .until("its note to go", || server.note(&id).is_null())
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_restart_left_takes_its_place() {
+    let server = Server::new("place").await;
+    server.set(|p| p.line = Line::Granted);
+    server.open(owner("1")).unwrap();
+    server.until_there(&server.leases).await;
+
+    let again = server.restarted();
+    let open = || server.open_at(&again, None);
+    // The pool wasn't asked for it yet.
+    assert!(open().unwrap_err().contains("just started"));
+    again.find_again("mac", &server.source).await.unwrap();
+    assert!(open().unwrap_err().contains("give one back"));
+    assert_eq!(server.wishes().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_the_source_knows_nothing_of_takes_no_place() {
+    let server = Server::new("no-place").await;
+    server.set(|p| p.line = Line::Granted);
+    server.open(None).unwrap();
+    server.until_there(&server.leases).await;
+    let again = server.restarted();
+    server.set(|p| p.over = true);
+    assert!(again.has_room("mac", LIMITS).is_err());
+    again.find_again("mac", &server.source).await.unwrap();
+    assert!(again.may_find("mac"), "it is still looked for");
+    assert_eq!(again.has_room("mac", LIMITS), Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_can_not_be_noted_is_not_asked_for() {
+    let server = Server::new("full").await;
+    // A file where the folder of the notes would be.
+    let folder = server.notes.parent().unwrap();
+    std::fs::write(folder, "").unwrap();
+    let refused = server.open(None).unwrap_err();
+    assert!(refused.contains("could not note"), "{refused}");
+    assert!(server.leases.coming().is_empty());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(server.stand_in.asked().is_empty());
+    std::fs::remove_file(folder).unwrap();
+    server.open(None).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wish_whose_answer_nobody_can_read_is_not_lost() {
+    let server = Server::new("mumbles").await;
+    server.set(|p| (p.mumbles, p.line) = (true, Line::Granted));
+    let id = server.open(None).unwrap();
+    server.until_there(&server.leases).await;
+    assert_eq!(server.leases.held()[0].0, id);
+    let wishes = server.wishes();
+    assert_eq!(wishes.len(), 2);
+    assert_eq!(wishes[0], wishes[1], "the same wish");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_arrives_is_never_in_neither_list() {
+    let server = Server::new("moment-of").await;
+    server.set(|p| p.line = Line::Granted);
+    server.open(None).unwrap();
+    for _ in 0..200_000 {
+        let (held, coming) = server.leases.all();
+        assert_eq!(held.len() + coming.len(), 1);
+        if !held.is_empty() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    server.until_there(&server.leases).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pool_that_leaves_while_a_device_is_on_its_way_is_told_and_noted() {
+    let server = Server::new("leaves").await;
+    let first = Runtime::new().unwrap();
+    let id = server.open_in(&first);
+    server.set(|p| p.line = Line::Preparing);
+    server
+        .until(
+            "the pool to begin",
+            || matches!(&server.leases.coming()[..], [(_, c)] if c.stage == Stage::Preparing),
+        )
+        .await;
+    first.shutdown_background();
+    server.told.lock().unwrap().clear();
+    assert_eq!(server.note(&id)["coming"]["unwanted"], false);
+    server.leases.look_after(&HashMap::new()).await;
+    assert_eq!(server.note(&id)["coming"]["unwanted"], true);
+    assert_eq!(*server.told.lock().unwrap(), std::slice::from_ref(&id));
+    // Once is enough.
+    server.leases.look_after(&HashMap::new()).await;
+    assert_eq!(server.told.lock().unwrap().len(), 1);
+
+    // The pool is back in the settings, and the worker starts again.
+    let again = server.restarted();
+    again.find_again("mac", &server.source).await.unwrap();
+    assert!(again.coming().is_empty());
+    server.set(|p| p.line = Line::Granted);
+    server
+        .until("it to go back", || server.released() == 1)
+        .await;
+    assert!(again.held().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

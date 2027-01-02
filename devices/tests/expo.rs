@@ -282,7 +282,7 @@ fn started(stand_in: &StandIn, folder: &std::path::Path, config: WorkerConfig) -
         Box::pin(async {
             Ok(Secret {
                 token: Token::new(TOKEN.into()),
-                stored: None,
+                change: None,
             })
         })
     });
