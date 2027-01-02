@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DiffSource } from './diff-source'
 import { gitCreateBranch, gitRevert } from './git-actions'
 import { type GitCommitDetails, type GitLogCommit, gitCommitDetails, gitLog, revisionParent } from './git-log'
+import { refuseRevertOverIgnored } from './ignored-files'
 import { inTurn } from './in-turn'
 import { FileList, type Load } from './StashView'
 import { TextDialog } from './TextDialog'
@@ -315,6 +316,8 @@ export function HistoryView({
           if (!commit) return
           void perform('revert', async () => {
             await refuseUnderAgents(host, root ?? '')
+            const [parent] = commit.parents
+            if (parent) await refuseRevertOverIgnored(host, root ?? '', commit.sha, parent)
             await gitRevert(host, root ?? '', commit.sha)
             return `reverted ${commit.short}`
           })

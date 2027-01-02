@@ -11,6 +11,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { git, gitStashPush, run } from './git-actions'
+import { refuseMergeOverIgnored, refuseRebaseOverIgnored, someOf } from './ignored-files'
 
 /** A rebase, a merge or a pull can take a while on a big branch. */
 const LONG_MS = 120_000
@@ -67,11 +68,12 @@ export async function plainName(host: Host, cwd: string, name: string): Promise<
 /** The files git names when a checkout would overwrite them (local changes,
     and untracked files in the way); null when that is not why it stopped. */
 export function overwrittenFiles(output: string): string[] | null {
-  if (!/would be overwritten by checkout/.test(output)) return null
+  const heads = /would be overwritten by checkout:\s*$|would lose untracked files in them:\s*$/
+  if (!new RegExp(heads, 'm').test(output)) return null
   const files: string[] = []
   let listing = false
   for (const line of output.split('\n')) {
-    if (/would be overwritten by checkout:\s*$/.test(line)) listing = true
+    if (heads.test(line)) listing = true
     else if (listing && line.startsWith('\t')) files.push(line.slice(1))
     else listing = false
   }
@@ -114,7 +116,8 @@ async function switchIn(host: Host, cwd: string, args: string[], mode: CheckoutM
     await gitStashPush(host, cwd, { message: `smart checkout: ${args[args.length - 1]}`, includeUntracked: true })
     stashed = (await stashTip(host, cwd)) !== before
   }
-  const out = await git(host, cwd, ['switch', '--quiet', ...(mode === 'force' ? ['--force'] : []), ...args], LONG_MS)
+  const flags = ['--quiet', '--no-overwrite-ignore', ...(mode === 'force' ? ['--force'] : [])]
+  const out = await git(host, cwd, ['switch', ...flags, ...args], LONG_MS)
   if (out.exit_code !== 0) {
     // Nothing moved: the changes go back where they were, or say where they wait.
     let kept = ''
@@ -122,8 +125,14 @@ async function switchIn(host: Host, cwd: string, args: string[], mode: CheckoutM
       const back = await git(host, cwd, ['stash', 'pop', '--index'])
       if (back.exit_code !== 0) kept = '; your changes stay in the newest stash: pop it in Source control'
     }
-    const files = mode === 'plain' ? overwrittenFiles(`${out.stderr}\n${out.stdout}`) : null
-    throw files === null ? new Error(`${reason(out, 'git switch')}${kept}`) : new CheckoutBlocked(files)
+    const files = overwrittenFiles(`${out.stderr}\n${out.stdout}`)
+    if (files !== null && mode === 'plain') throw new CheckoutBlocked(files)
+    // What a stash leaves where it is: above all what git ignores.
+    const why =
+      files !== null && mode === 'smart'
+        ? `git would replace ${someOf(files)}, which could not be set aside: move it elsewhere first`
+        : reason(out, 'git switch')
+    throw new Error(`${why}${kept}`)
   }
   if (!stashed) return ''
   const back = await git(host, cwd, ['stash', 'pop'])
@@ -169,6 +178,7 @@ export async function checkoutRemoteBranch(
     return `checked out ${branch}, tracking ${remoteBranch}${await switchIn(host, cwd, ['--track', remoteBranch], mode)}`
   }
   if (resolve === 'rebase') {
+    await refuseRebaseOverIgnored(host, cwd, remoteBranch, { branch })
     await runMerging(host, cwd, ['rebase', '--autostash', remoteBranch, branch], 'git rebase', 'rebase')
     await run(host, cwd, ['branch', `--set-upstream-to=${remoteBranch}`, branch], 'git branch')
     return `checked out ${branch}, its commits rebased onto ${remoteBranch}, tracking it`
@@ -199,13 +209,14 @@ export async function checkoutRevision(
 /** `git switch -c <name> <start>`: a new branch, checked out in place. */
 export async function newBranchHere(host: Host, cwd: string, name: string, start: string): Promise<string> {
   const branch = await plainName(host, cwd, name)
-  await run(host, cwd, ['switch', '--quiet', '-c', branch, start], 'git switch -c')
+  await run(host, cwd, ['switch', '--quiet', '--no-overwrite-ignore', '-c', branch, start], 'git switch -c')
   return `created and checked out ${branch} from ${start}`
 }
 
 /** `git rebase <onto> <branch>`: checks `branch` out in place, then replays
     its commits onto `onto`. */
 export async function checkoutAndRebase(host: Host, cwd: string, branch: string, onto: string): Promise<string> {
+  await refuseRebaseOverIgnored(host, cwd, onto, { branch })
   await runMerging(host, cwd, ['rebase', onto, branch], 'git rebase', 'rebase')
   return `checked out ${branch} and rebased it onto ${onto}`
 }
@@ -228,12 +239,14 @@ export async function checkoutRemoteAndRebase(
 
 /** `git rebase <onto>`: the current branch replayed onto `onto`. */
 export async function rebaseCurrent(host: Host, cwd: string, current: string, onto: string): Promise<string> {
+  await refuseRebaseOverIgnored(host, cwd, onto)
   await runMerging(host, cwd, ['rebase', onto], 'git rebase', 'rebase')
   return `rebased ${current} onto ${onto}`
 }
 
 /** `git merge --no-edit <branch>` into the current branch. */
 export async function mergeIntoCurrent(host: Host, cwd: string, current: string, branch: string): Promise<string> {
+  await refuseMergeOverIgnored(host, cwd, branch)
   await runMerging(host, cwd, ['merge', '--no-edit', branch], 'git merge', 'merge')
   return `merged ${branch} into ${current}`
 }
@@ -247,6 +260,11 @@ export async function pullInto(
   rebase: boolean,
 ): Promise<string> {
   const { remote, branch } = splitRemote(remoteBranch)
+  // Fetched first, to see what it brings.
+  const fetched = await git(host, cwd, ['fetch', '--quiet', remote, branch], LONG_MS, NO_PROMPT)
+  if (fetched.exit_code !== 0) throw new Error(reason(fetched, 'git pull'))
+  if (rebase) await refuseRebaseOverIgnored(host, cwd, 'FETCH_HEAD', { pulled: remoteBranch })
+  else await refuseMergeOverIgnored(host, cwd, 'FETCH_HEAD')
   await runMerging(
     host,
     cwd,

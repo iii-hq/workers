@@ -210,12 +210,20 @@ describe('branch verbs', () => {
     await expect(checkoutRemoteBranch(made.host, '/r', 'origin/feat/x', ['main'])).resolves.toMatch(
       /tracking origin\/feat\/x/,
     )
-    expect(made.calls).toEqual([['switch', '--quiet', '--track', 'origin/feat/x']])
+    expect(made.calls).toEqual([['switch', '--quiet', '--no-overwrite-ignore', '--track', 'origin/feat/x']])
     const behind = hostAnswering((args) => (args.includes('rev-list') ? reply({ stdout: '0\t3\n' }) : reply()))
     await expect(checkoutRemoteBranch(behind.host, '/r', 'origin/feat/x', ['main', 'feat/x'])).resolves.toMatch(
       /reset to origin\/feat\/x/,
     )
-    expect(behind.calls.at(-1)).toEqual(['switch', '--quiet', '-C', 'feat/x', '--track', 'origin/feat/x'])
+    expect(behind.calls.at(-1)).toEqual([
+      'switch',
+      '--quiet',
+      '--no-overwrite-ignore',
+      '-C',
+      'feat/x',
+      '--track',
+      'origin/feat/x',
+    ])
   })
 
   it('stops on a local branch with commits of its own, until told to drop or rebase them', async () => {
@@ -225,10 +233,13 @@ describe('branch verbs', () => {
     )
     const dropped = hostAnswering(() => reply())
     await checkoutRemoteBranch(dropped.host, '/r', 'origin/feat/x', ['feat/x'], 'plain', 'drop')
-    expect(dropped.calls).toEqual([['switch', '--quiet', '-C', 'feat/x', '--track', 'origin/feat/x']])
+    expect(dropped.calls).toEqual([
+      ['switch', '--quiet', '--no-overwrite-ignore', '-C', 'feat/x', '--track', 'origin/feat/x'],
+    ])
     const rebased = hostAnswering(() => reply())
     await checkoutRemoteBranch(rebased.host, '/r', 'origin/feat/x', ['feat/x'], 'plain', 'rebase')
-    expect(rebased.calls).toEqual([
+    // Besides the look at what it brings.
+    expect(rebased.calls.filter((args) => args[0] !== '--no-optional-locks')).toEqual([
       ['rebase', '--autostash', 'origin/feat/x', 'feat/x'],
       ['branch', '--set-upstream-to=origin/feat/x', 'feat/x'],
     ])
@@ -250,7 +261,7 @@ describe('branch verbs', () => {
     await expect(checkoutBranch(blocked.host, '/r', 'feat/x')).rejects.toBeInstanceOf(CheckoutBlocked)
     const forced = hostAnswering(() => reply())
     await checkoutBranch(forced.host, '/r', 'feat/x', 'force')
-    expect(forced.calls).toEqual([['switch', '--quiet', '--force', 'feat/x']])
+    expect(forced.calls).toEqual([['switch', '--quiet', '--no-overwrite-ignore', '--force', 'feat/x']])
     // Smart: stashed (the stash tip moves), switched, brought back.
     let tip = 'old'
     const smart = hostAnswering((args) => {
