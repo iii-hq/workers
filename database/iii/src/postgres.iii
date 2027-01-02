@@ -219,14 +219,11 @@ fn pg_simple(l: PgLink, sql: String, until: Int = 0 - 1): String? throws DbError
 type PgColumn = { name: String, type: PgType }
 /// A statement that the server has read, under the one name that this worker uses on a connection.
 type Prepared = { params: PgType[], columns: PgColumn[] }
-fn pg_prepare(l: PgLink, sql: String, until: Int, name: String = "iii"): Prepared throws DbError {
-  const close = message("C", "S".bytes().concat(zero_ended(name)))
-  const parse = message("P", zero_ended(name).concat(zero_ended(sql)).concat(big2(0)))
-  const describe = message("D", "S".bytes().concat(zero_ended(name)))
-  pg_send(l, joined([close, parse, describe, message("S", "".bytes())]))
+/// With `first`, what `pg_first` gives.
+fn pg_prepare(l: PgLink, sql: String, until: Int, name: String = "iii", first: Bytes? = None): Prepared throws DbError {
+  pg_send(l, joined([first.or("".bytes()), pg_parse(sql, name), message("S", "".bytes())]))
   let params: Int[] = []
-  let names: String[] = []
-  let types: Int[] = []
+  let shape = NamesAndTypes { names: [], types: [] }
   let wrong: DbError? = None
   while true {
     const m = pg_next(l, until)
@@ -235,15 +232,7 @@ fn pg_prepare(l: PgLink, sql: String, until: Int, name: String = "iii"): Prepare
         let r = reader(m.body)
         for _ in 0..take_int(mut r, 2) { params.push(take_int(mut r, 4)) }
       }
-      "T" => {
-        let r = reader(m.body)
-        for _ in 0..take_int(mut r, 2) {
-          names.push(take_text(mut r))
-          take_bytes(mut r, 6)
-          types.push(take_int(mut r, 4))
-          take_bytes(mut r, 8)
-        }
-      }
+      "T" => { shape = pg_shape(m.body) }
       "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
       "Z" => { pg_ready(l, m); break }
       _ => {}
@@ -252,10 +241,67 @@ fn pg_prepare(l: PgLink, sql: String, until: Int, name: String = "iii"): Prepare
   wrong ?> { Some(e) => throw e, None => {} }
   let given: PgType[] = []
   for p in params { given.push(pg_type(l, p, until)) }
-  let columns: PgColumn[] = []
-  for i in 0..names.len() { columns.push({ name: names[i], type: pg_type(l, types[i], until) }) }
-  return { params: given, columns }
+  return { params: given, columns: columns_of(l, shape, until) }
 }
+fn pg_parse(sql: String, name: String): Bytes = joined([message("C", "S".bytes().concat(zero_ended(name))), message("P", zero_ended(name).concat(zero_ended(sql)).concat(big2(0))), message("D", "S".bytes().concat(zero_ended(name)))])
+type NamesAndTypes = { names: String[], types: Int[] }
+fn pg_shape(body: Bytes): NamesAndTypes {
+  let r = reader(body)
+  let names: String[] = []
+  let types: Int[] = []
+  for _ in 0..take_int(mut r, 2) {
+    names.push(take_text(mut r))
+    take_bytes(mut r, 6)
+    types.push(take_int(mut r, 4))
+    take_bytes(mut r, 8)
+  }
+  return { names, types }
+}
+fn columns_of(l: PgLink, shape: NamesAndTypes, until: Int): PgColumn[] throws DbError {
+  let columns: PgColumn[] = []
+  for i in 0..shape.names.len() { columns.push({ name: shape.names[i], type: pg_type(l, shape.types[i], until) }) }
+  return columns
+}
+
+/// What goes before a statement in the same trip to the server. The server skips the statement when this fails.
+fn pg_first(sql: String): Bytes = joined([message("P", zero_ended("").concat(zero_ended(sql)).concat(big2(0))), pg_bind("", big2(0), big2(0)), message("E", zero_ended("").concat(big4(0)))])
+fn pg_bind(name: String, formats: Bytes, values: Bytes): Bytes = message("B", joined([zero_ended(""), zero_ended(name), formats, values, big2(1), big2(BINARY_FORMAT)]))
+
+type PgWhole = { columns: PgColumn[], answer: PgAnswer }
+/// A statement without parameters, in one trip. Rows of a type that has to be asked for first wait until the server is done.
+fn pg_at_once(l: PgLink, sql: String, most: Int, until: Int, first: Bytes? = None): PgWhole throws DbError {
+  pg_send(l, joined([first.or("".bytes()), pg_parse(sql, "iii"), pg_bind("iii", big2(0), big2(0)), message("E", zero_ended("").concat(big4(min(most, 2147483647)))), message("S", "".bytes())]))
+  let shape = NamesAndTypes { names: [], types: [] }
+  let columns: PgColumn[]? = Some([])
+  let rows: Json[][] = []
+  let later: Bytes[] = []
+  let count = 0
+  let more = false
+  let wrong: DbError? = None
+  while true {
+    const m = pg_next(l, until)
+    m.kind ?> {
+      "t" => { const wanted = int_in(m.body, 0) >> 16; if wanted > 0 { wrong = Some(driver_error("postgres", None, "expected ${wanted} parameters but got 0")) } }
+      "T" => { shape = pg_shape(m.body); columns = known_columns(l, shape) }
+      "D" => columns ?> { Some(c) => rows.push(pg_row(m.body, c)), None => later.push(m.body) }
+      "s" => { more = true }
+      "C" => { count = pg_count(m.body) }
+      "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
+      "Z" => { pg_ready(l, m); break }
+      _ => {}
+    }
+  }
+  wrong ?> { Some(e) => throw e, None => {} }
+  const all = columns ?> { Some(c) => c, None => columns_of(l, shape, until) }
+  for b in later { rows.push(pg_row(b, all)) }
+  return { columns: all, answer: { rows, count, more } }
+}
+fn known_columns(l: PgLink, shape: NamesAndTypes): PgColumn[]? {
+  let out: PgColumn[] = []
+  for i in 0..shape.names.len() { out.push({ name: shape.names[i], type: known_type(l, shape.types[i])? }) }
+  return Some(out)
+}
+fn pg_count(tag: Bytes): Int = tag.lossy().replace("\u{0}", "").words().last().then(n => n.int()).or(0)
 
 /// `count`: how many rows the server says it was about. `more`: there are more than `most`.
 type PgAnswer = { rows: Json[][], count: Int, more: Bool }
@@ -269,7 +315,7 @@ fn pg_run(l: PgLink, p: Prepared, params: Json[], most: Int, until: Int, name: S
     formats = formats.concat(big2(if v.binary { BINARY_FORMAT } else { TEXT_FORMAT }))
     values = v.data ?> { Some(d) => values.concat(big4(d.len())).concat(d), None => values.concat(big4(0 - 1)) }
   }
-  const bind = message("B", joined([zero_ended(""), zero_ended(name), formats, values, big2(1), big2(BINARY_FORMAT)]))
+  const bind = pg_bind(name, formats, values)
   const execute = message("E", zero_ended("").concat(big4(min(most, 2147483647))))
   pg_send(l, joined([bind, execute, message("S", "".bytes())]))
   let rows: Json[][] = []
@@ -281,7 +327,7 @@ fn pg_run(l: PgLink, p: Prepared, params: Json[], most: Int, until: Int, name: S
     m.kind ?> {
       "D" => rows.push(pg_row(m.body, p.columns))
       "s" => { more = true }
-      "C" => { const tag = m.body.lossy().replace("\u{0}", ""); count = tag.words().last().then(n => n.int()).or(0) }
+      "C" => { count = pg_count(m.body) }
       "E" => { if wrong == None { wrong = Some(pg_refusal(m.body)) } }
       "Z" => { pg_ready(l, m); break }
       _ => {}
@@ -311,7 +357,7 @@ fn pg_cancel(l: PgLink) {
   c.write(joined([big4(16), big4(80877102), big4(l.pid), big4(l.key)])) ?> { Ok(_) => {}, Err(e) => log.warn("postgres: a statement could not be cancelled", { error: e.message }) }
   c.close()
 }
-/// What a caller left on the connection goes before the next one has it.
+/// What a caller left on the connection goes before the next one has it, an open transaction too.
 fn pg_clean(l: PgLink, until: Int) throws DbError {
-  pg_simple(l, "CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES;", until)
+  pg_simple(l, "ROLLBACK; CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD TEMP; DISCARD SEQUENCES;", until)
 }

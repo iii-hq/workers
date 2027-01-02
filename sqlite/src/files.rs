@@ -12,7 +12,7 @@ use rusqlite::fallible_iterator::FallibleIterator as _;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED;
 use rusqlite::types::{Value as Cell, ValueRef};
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+use rusqlite::{Connection, OpenFlags};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +49,35 @@ pub struct Statement {
     /// Refuse it when the connection is not open yet: it goes on with a transaction.
     #[serde(default)]
     pub goes_on: bool,
+}
+
+/// Statements that hold all of them or none.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct Together {
+    #[serde(flatten)]
+    pub at: Place,
+    /// `BEGIN DEFERRED`, `BEGIN IMMEDIATE` or `BEGIN EXCLUSIVE`.
+    pub begin: String,
+    pub statements: Vec<Step>,
+}
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct Step {
+    pub sql: String,
+    #[serde(default)]
+    pub params: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
+pub struct Done {
+    pub answers: Vec<Answer>,
+    /// The statement that did not work. Then nothing of the others stays either.
+    pub failed: Option<Failed>,
+}
+#[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
+pub struct Failed {
+    pub index: usize,
+    pub code: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
@@ -274,6 +303,61 @@ impl Open {
     }
 }
 
+impl Open {
+    fn all(&mut self, ask: &Together) -> Result<Done> {
+        if !["DEFERRED", "IMMEDIATE", "EXCLUSIVE"]
+            .iter()
+            .any(|how| ask.begin.eq_ignore_ascii_case(&format!("BEGIN {how}")))
+        {
+            return Err(refused("Failed", "`begin` is no way to begin"));
+        }
+        self.used = Instant::now();
+        self.rules(false)?;
+        self.conn.execute_batch(&ask.begin)?;
+        let mut answers = Vec::with_capacity(ask.statements.len());
+        for (index, step) in ask.statements.iter().enumerate() {
+            let one = Statement {
+                at: ask.at.clone(),
+                sql: step.sql.clone(),
+                params: step.params.clone(),
+                read_only: false,
+                most: None,
+                wants_rows: false,
+                goes_on: true,
+            };
+            match self.run(&one) {
+                Ok(a) => answers.push(a),
+                Err(Refused { code, message }) => {
+                    self.undo();
+                    return Ok(Done {
+                        answers: vec![],
+                        failed: Some(Failed {
+                            index,
+                            code,
+                            message,
+                        }),
+                    });
+                }
+            }
+        }
+        if let Err(e) = self.conn.execute_batch("COMMIT") {
+            self.undo();
+            return Err(e.into());
+        }
+        Ok(Done {
+            answers,
+            failed: None,
+        })
+    }
+
+    /// Some errors have ended the transaction already.
+    fn undo(&self) {
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
 /// SQLite makes the file, and not the folder that it is in.
 fn make_folder(path: &str) -> Result<()> {
     if path.starts_with("file:") {
@@ -383,17 +467,29 @@ impl Files {
         if !ask.goes_on {
             self.open(owner, &ask.at)?;
         }
+        self.on(owner, &ask.at.connection, |open| open.run(ask))
+    }
+
+    pub fn all(&self, owner: &str, ask: &Together) -> Result<Done> {
+        self.open(owner, &ask.at)?;
+        self.on(owner, &ask.at.connection, |open| open.all(ask))
+    }
+
+    fn on<T>(
+        &self,
+        owner: &str,
+        name: &str,
+        work: impl FnOnce(&mut Open) -> Result<T>,
+    ) -> Result<T> {
         let gone = || {
             refused(
                 "NoConnection",
-                format!("the connection `{}` is not open", ask.at.connection),
+                format!("the connection `{name}` is not open"),
             )
         };
-        let slot = self
-            .slot(owner, &ask.at.connection, false)
-            .ok_or_else(gone)?;
+        let slot = self.slot(owner, name, false).ok_or_else(gone)?;
         let mut held = locked(&slot);
-        held.as_mut().ok_or_else(gone)?.run(ask)
+        work(held.as_mut().ok_or_else(gone)?)
     }
 
     /// An open transaction is rolled back with it. What runs on it just now ends first.
@@ -463,11 +559,6 @@ pub fn file_of(path: &str) -> Option<PathBuf> {
     (!plain.is_empty() && !path.contains(":memory:")).then(|| PathBuf::from(plain))
 }
 
-/// Whether an error is that somebody else holds the file just now.
-pub fn is_busy(e: &Refused) -> bool {
-    e.code == format!("{:?}", ErrorCode::DatabaseBusy)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +605,26 @@ mod tests {
             code(f.run("w", &ask(":memory:", "SELECT ?1", json!({})))),
             "Failed"
         );
+    }
+
+    #[test]
+    fn all_of_them_or_none() {
+        let f = Files::default();
+        let all = |sql: &[&str]| {
+            let statements: Vec<_> = sql.iter().map(|s| json!({"sql": s})).collect();
+            let ask = json!({"path": ":memory:", "connection": "a", "begin": "BEGIN DEFERRED", "statements": statements});
+            f.all("w", &serde_json::from_value(ask).unwrap()).unwrap()
+        };
+        let done = all(&[
+            "CREATE TABLE t (n)",
+            "INSERT INTO t VALUES (1)",
+            "SELECT n FROM t",
+        ]);
+        assert_eq!(done.answers[2].rows, [vec![json!(1)]]);
+        let done = all(&["INSERT INTO t VALUES (2)", "INSERT INTO nowhere VALUES (1)"]);
+        assert_eq!(done.failed.map(|f| f.index), Some(1));
+        let left = f.run("w", &ask(":memory:", "SELECT count(*) FROM t", json!({})));
+        assert_eq!(left.unwrap().rows, [vec![json!(1)]]);
     }
 
     #[test]

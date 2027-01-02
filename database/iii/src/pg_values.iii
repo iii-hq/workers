@@ -21,14 +21,14 @@ type KnownType = { type: PgType, since: Int }
 resource Types = memory<KnownType>() aside
 
 fn pg_type(l: PgLink, oid: Int, until: Int, deep: Int = 0): PgType throws DbError {
-  const name = built_in(oid)
-  if name != None { return { oid, name: name.or(""), shape: Simple } }
-  const key = "${l.types} ${oid}"
-  const known = Types.get(key).filter(k => uptime() - k.since < 300000)
-  if known != None { return known.map(k => k.type).or({ oid, name: "", shape: Simple }) }
+  known_type(l, oid) ?> { Some(t) => return t, None => {} }
   const found = look_up_type(l, oid, until, deep)
-  Types.set(key, { type: found, since: uptime() })
+  Types.set("${l.types} ${oid}", { type: found, since: uptime() })
   return found
+}
+fn known_type(l: PgLink, oid: Int): PgType? = built_in(oid) ?> {
+  Some(name) => Some({ oid, name, shape: Simple })
+  None => Types.get("${l.types} ${oid}").filter(k => uptime() - k.since < 300000).map(k => k.type)
 }
 const TYPE_SQL = "SELECT t.typname::text, t.typtype::text, t.typcategory::text, t.typelem::text, coalesce(r.rngsubtype, 0)::text, t.typbasetype::text, t.typrelid::text FROM pg_catalog.pg_type t LEFT JOIN pg_catalog.pg_range r ON r.rngtypid = t.oid WHERE t.oid = $1"
 const FIELD_SQL = "SELECT attname::text, atttypid::text FROM pg_catalog.pg_attribute WHERE attrelid = $1 AND NOT attisdropped AND attnum > 0 ORDER BY attnum"

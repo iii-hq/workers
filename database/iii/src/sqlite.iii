@@ -22,6 +22,24 @@ fn lite_read(l: LiteLink, sql: String, params: Json[], most: Int): LiteAnswer th
 fn refuse_many(sql: String, why: String) throws DbError {
   if sql.replace_match("[\\s;]+$", m => "").contains(";") { throw driver_error("sqlite", "MULTI_STATEMENT", why) }
 }
+fn lite_begin(isolation: Isolation?): String {
+  if isolation != None && isolation != Some(Serializable) { log.warn("sqlite ignores requested isolation; using BEGIN DEFERRED (always serializable in practice)") }
+  return if isolation == Some(Serializable) { "BEGIN IMMEDIATE" } else { "BEGIN DEFERRED" }
+}
+/// A whole transaction in one call.
+fn lite_all(p: Pool, statements: Statement[], isolation: Isolation?): Written[] throws DbError {
+  for s in statements.indexed() {
+    refuse_many(s.value.sql, "rusqlite transaction step supports only a single statement; split into multiple TxStatement entries") ?> { Ok(_) => {}, Err(Failed { body }) => throw Failed { body: with_index(body, s.index) } }
+  }
+  const link = take_link(p)
+  using held = link then give_back(p, held)
+  const l = held ?> { Lite { l } => l, _ => throw driver_error("sqlite", None, "internal: a file without a connection to it") }
+  const done = lite_together(l, lite_begin(isolation), statements) ?> { Ok(d) => d, Err(NotRun { code, why }) => throw lite_error(code, why) }
+  done.failed ?> {
+    Some(f) => lite_error(f.code, with_schema_hint(l, statements[f.index].sql, f.message)) ?> { Failed { body } => throw Failed { body: with_index(body, f.index) } }
+    None => return done.answers.zip(statements).map(z => lite_written(z.left, z.right.sql))
+  }
+}
 /// A write, or a read whose rows are wanted. `as_json`: a cell of a JSON column as what it is.
 fn lite_write(l: LiteLink, sql: String, params: Json[], returning: String[], as_json: Bool): Written throws DbError {
   const a = lite_ask(l, { sql, params, wants_rows: returning.len() > 0 }) ?> {
@@ -29,10 +47,11 @@ fn lite_write(l: LiteLink, sql: String, params: Json[], returning: String[], as_
     Err(NotRun { code: "NoRows", why: _ }) => throw driver_error("sqlite", "RETURNING_MISMATCH", "`returning` was requested but the statement returns no rows — write the clause into the SQL itself: ... RETURNING ${returning.join(", ")}")
     Err(NotRun { code, why }) => throw lite_error(code, with_schema_hint(l, sql, why))
   }
-  return {
-    affected_rows: if a.columns.len() > 0 { a.rows.len() } else { a.changed }, last_insert_id: if is_insert(sql) && a.last_id != 0 { Some("${a.last_id}") } else { None },
-    columns: a.columns, rows: if as_json { with_json_cells(a).rows } else { a.rows }, elapsed_ms: 0,
-  }
+  return lite_written(if as_json { with_json_cells(a) } else { a }, sql)
+}
+fn lite_written(a: LiteAnswer, sql: String): Written = {
+  affected_rows: if a.columns.len() > 0 { a.rows.len() } else { a.changed }, last_insert_id: if is_insert(sql) && a.last_id != 0 { Some("${a.last_id}") } else { None },
+  columns: a.columns, rows: a.rows, elapsed_ms: 0,
 }
 /// sqlite keeps JSON as text, and the type of the column says that it is some. Only objects and lists: `1` may be a text.
 fn with_json_cells(a: LiteAnswer): LiteAnswer {

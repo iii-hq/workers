@@ -26,7 +26,7 @@ fn read_on(p: Pool, sql: String, params: Json[], within: Int, most: Int?): Rows 
   const started = uptime()
   const got = read_from(p, link, sql, params, started + within, most)
   const elapsed_ms = uptime() - started
-  end_read(p, link)
+  give_back(p, link, after_read: true)
   got ?> {
     Done { rows } => return { ..rows, elapsed_ms }
     Undone { body } => if code_of(body) == "QUERY_TIMEOUT" { throw query_timeout(words_of(body, "db"), within) } else { throw Failed { body } }
@@ -42,16 +42,21 @@ fn read_with(p: Pool, link: Link, sql: String, params: Json[], until: Int, most:
 fn lite_rows(a: LiteAnswer): Rows = { columns: a.columns, rows: a.rows, truncated: a.more, elapsed_ms: 0 }
 
 fn pg_read(l: PgLink, sql: String, params: Json[], until: Int, most: Int?): Rows throws DbError {
-  pg_simple(l, "START TRANSACTION READ ONLY", until)
-  return pg_rows(l, sql, params, until, most)
+  return pg_rows(l, sql, params, until, most, Some(pg_first("START TRANSACTION READ ONLY")))
 }
-fn pg_rows(l: PgLink, sql: String, params: Json[], until: Int, most: Int?): Rows throws DbError {
-  const p = pg_prepare(l, sql, until)
+fn pg_rows(l: PgLink, sql: String, params: Json[], until: Int, most: Int?, first: Bytes? = None): Rows throws DbError {
+  const a = pg_whole(l, sql, params, most.map(n => n + 1).or(0), until, first)
+  const rows = a.answer.rows
+  return { columns: pg_columns(a.columns), rows: most ?> { Some(n) => rows.take(n), None => rows }, truncated: most ?> { Some(n) => rows.len() > n, None => false }, elapsed_ms: 0 }
+}
+/// Parameters need a second trip: the server says first which types it wants.
+fn pg_whole(l: PgLink, sql: String, params: Json[], most: Int, until: Int, first: Bytes? = None): PgWhole throws DbError {
+  if params.len() == 0 { return pg_at_once(l, sql, most, until, first) }
+  const p = pg_prepare(l, sql, until, first: first)
   check_nulls(l, p, params, until)
-  const a = pg_run(l, p, params, most.map(n => n + 1).or(0), until)
-  return { columns: pg_columns(p), rows: most ?> { Some(n) => a.rows.take(n), None => a.rows }, truncated: most ?> { Some(n) => a.rows.len() > n, None => false }, elapsed_ms: 0 }
+  return { columns: p.columns, answer: pg_run(l, p, params, most, until) }
 }
-fn pg_columns(p: Prepared): Column[] = p.columns.map(c => Column { name: c.name, type: c.type.name })
+fn pg_columns(columns: PgColumn[]): Column[] = columns.map(c => Column { name: c.name, type: c.type.name })
 /// The text form of a list writes its nulls, and a server can be set to read that as a word.
 fn check_nulls(l: PgLink, p: Prepared, params: Json[], until: Int) throws DbError {
   if !p.params.zip(params).any(z => needs_array_nulls(z.left, z.right)) { return }
@@ -65,22 +70,6 @@ fn my_read(l: MyLink, sql: String, params: Json[], until: Int, most: Int?): Rows
   return { columns: my_columns(a), rows: a.rows, truncated: a.more, elapsed_ms: 0 }
 }
 fn my_columns(a: MyAnswer): Column[] = a.columns.map(c => Column { name: c.name, type: my_type_name(c) })
-
-/// A connection goes back only when its transaction and its locks are gone. Otherwise it is closed, and with it what it runs.
-fn end_read(p: Pool, link: Link) {
-  const until = uptime() + GIVE_BACK_WITHIN
-  link ?> {
-    Pg { l } => { if still_talks(l.id) && !(pg_let_go(l, until) ?> { Ok(_) => true, Err(_) => false }) { link_broke(l.id) } }
-    My { l } => { if still_talks(l.id) && !(my_simple(l, "ROLLBACK", until) ?> { Ok(_) => true, Err(_) => false }) { link_broke(l.id) } }
-    Lite { l: _ } => {}
-  }
-  give_back(p, link)
-}
-fn still_talks(id: String): Bool = Links.get(id).map(s => s.good).or(false)
-fn pg_let_go(l: PgLink, until: Int) throws DbError {
-  pg_simple(l, "ROLLBACK", until)
-  pg_simple(l, "SELECT pg_catalog.pg_advisory_unlock_all()", until)
-}
 
 // A write
 
@@ -109,13 +98,12 @@ fn write_to(link: Link, sql: String, params: Json[], returning: String[], as_jso
   }
 }
 fn pg_write(l: PgLink, sql: String, params: Json[]): Written throws DbError {
-  const p = pg_prepare(l, sql, 0 - 1)
-  check_nulls(l, p, params, 0 - 1)
-  const a = pg_run(l, p, params, 0, 0 - 1)
-  if p.columns.len() == 0 { return { affected_rows: a.count, columns: [], rows: [], elapsed_ms: 0 } }
+  const w = pg_whole(l, sql, params, 0, 0 - 1)
+  const a = w.answer
+  if w.columns.len() == 0 { return { affected_rows: a.count, columns: [], rows: [], elapsed_ms: 0 } }
   const first = a.rows.first().then(r => r.first())
   const id = if is_insert(sql) { first ?> { Some(Int(n)) => Some("${n}"), Some(Text(s)) => Some(s), _ => None } } else { None }
-  return { affected_rows: a.rows.len(), last_insert_id: id, columns: pg_columns(p), rows: a.rows, elapsed_ms: 0 }
+  return { affected_rows: a.rows.len(), last_insert_id: id, columns: pg_columns(w.columns), rows: a.rows, elapsed_ms: 0 }
 }
 
 /// The rows of a statement on a connection that somebody holds: in a transaction, or a prepared one.
@@ -139,8 +127,7 @@ fn begin_on(link: Link, isolation: Isolation?) throws DbError {
       my_simple(l, "START TRANSACTION")
     }
     Lite { l } => {
-      if isolation != None && isolation != Some(Serializable) { log.warn("sqlite ignores requested isolation; using BEGIN DEFERRED (always serializable in practice)") }
-      lite_run(l, if isolation == Some(Serializable) { "BEGIN IMMEDIATE" } else { "BEGIN DEFERRED" })
+      lite_run(l, lite_begin(isolation))
     }
   }
 }
@@ -156,6 +143,7 @@ fn try_rollback(link: Link): Bool = rollback_on(link) ?> { Ok(_) => true, Err(_)
 
 /// All of them or none.
 fn run_all(p: Pool, statements: Statement[], isolation: Isolation?): Written[] throws DbError {
+  if p.driver == Sqlite { return lite_all(p, statements, isolation) }
   const link = take_link(p)
   using held = link then give_back(p, held)
   begin_on(held, isolation)
@@ -176,8 +164,7 @@ fn step_on(link: Link, s: Statement): Written throws DbError {
         return { affected_rows: a.rows.len(), columns: my_columns(a), rows: a.rows, elapsed_ms: 0 }
       }
     }
-    Lite { l: _ } => refuse_many(s.sql, "rusqlite transaction step supports only a single statement; split into multiple TxStatement entries")
-    Pg { l: _ } => {}
+    _ => {}
   }
   return write_to(link, s.sql, s.params, [], false)
 }

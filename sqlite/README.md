@@ -6,6 +6,7 @@ SQLite files for other workers, with the SQLite that `rusqlite` brings. The `dat
 |---|---|
 | `sqlite::open` | Opens a connection, and makes the file and its folder when they are not there. `run` does this by itself. |
 | `sqlite::run` | One statement with its parameters, and its rows. |
+| `sqlite::transaction` | Several statements in a transaction of their own, in one call: all of them or none. |
 | `sqlite::close` | Closes a connection. An open transaction on it is rolled back. |
 | `sqlite::on-changed` | Observe it with `{ path }` to hear that anybody, in whatever program, has committed a change to that file. |
 

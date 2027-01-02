@@ -8,6 +8,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use iii_helpers::observability::OtelConfig;
 use iii_sdk::fx::{Fx, Idempotent};
 use iii_sdk::runtime::{FunctionRef, WorkerMetadata};
 use iii_sdk::{
@@ -18,7 +19,7 @@ use notify::{RecursiveMode, Watcher};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlite::{Answer, Changes, Files, Place, Refused, Statement, file_of};
+use sqlite::{Answer, Changes, Done, Files, Place, Refused, Statement, Together, file_of};
 
 const CHANGED: &str = "sqlite::on-changed";
 /// Nobody tells that a folder on a network has changed.
@@ -95,6 +96,16 @@ fn offer(iii: &IIIClient, files: &Arc<Files>) {
         "sqlite::run",
         RegisterFunction::new_async(run)
             .description("Runs one statement on a connection of the caller. ATTACH, and pragmas that open a hole in the file, are refused."),
+    );
+    let f = files.clone();
+    let all = move |ask: Together| {
+        let (f, owner) = (f.clone(), owner());
+        async move { aside(move || f.all(&owner, &ask)).await?.map_err(told) as Result<Done, Error> }
+    };
+    iii.register_function(
+        "sqlite::transaction",
+        RegisterFunction::new_async(all)
+            .description("Runs statements one after the other in a transaction of their own, in one call. When one does not work, `failed` says which and why, and nothing of them stays."),
     );
     let f = files.clone();
     let close = move |n: Name| {
@@ -286,10 +297,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "SQLite files: statements, transactions, and the changes that anybody makes in a file."
             .into(),
     );
+    // A span as soon as a call begins is a message for each statement. They come a little later, many together.
+    let otel = OtelConfig {
+        live_spans: Some(false),
+        ..Default::default()
+    };
     let iii = register_worker(
         &url,
         InitOptions {
             metadata: Some(about),
+            otel: Some(otel),
             ..Default::default()
         },
     );

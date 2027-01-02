@@ -40,6 +40,12 @@ fn lite_ask(l: LiteLink, ask: LiteAsk): LiteAnswer throws LiteTrouble {
   if answer.in_transaction != goes_on { if answer.in_transaction { Open.set(l.id, true) } else { Open.delete(l.id) } }
   return answer
 }
+/// `failed`: the statement that stopped them. Then nothing of them stays.
+type LiteTogether = { answers: LiteAnswer[], failed: { index: Int, code: String, message: String }? }
+fn lite_together(l: LiteLink, begin: String, statements: Statement[]): LiteTogether throws LiteTrouble {
+  const a = call("sqlite::transaction", { path: l.path, connection: l.id, journal: l.journal, begin, statements }) with { timeout: NO_END } ?> { Ok(a) => a, Err(e) => throw not_run(e.code, e.message) }
+  return a.read<LiteTogether>() ?> { Some(t) => t, None => throw NotRun { code: "Failed", why: "the worker `sqlite` gave an answer that can not be read" } }
+}
 fn not_run(code: String, message: String): LiteTrouble {
   if ["function_not_found", "worker_unavailable"].contains(code.lower()) { return NotRun { code: "Failed", why: "the worker `sqlite` is not running: the database worker opens SQLite files through it" } }
   return NotRun { code, why: message }

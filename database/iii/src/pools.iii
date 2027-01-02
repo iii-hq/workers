@@ -11,7 +11,8 @@ type PoolSlots = { free: Free[], open: Int, waiting: String[] }
 resource Pools = memory<Pool>()
 resource Slots = memory<PoolSlots>() aside
 
-const LOOK_AGAIN = 5
+/// Of a connection that was used just now nobody asks whether it still works.
+const SURELY_THERE = 1000
 const GIVE_BACK_WITHIN = 2000
 
 /// Live pool occupancy. A driver that does not say a number leaves it out.
@@ -43,30 +44,40 @@ fn take_link(p: Pool): Link throws DbError {
   const ticket = uuid()
   Slots.set(p.id, { ..slots_of(p.id), waiting: slots_of(p.id).waiting.concat([ticket]) })
   while !has_turn(p, ticket) {
-    if uptime() >= until {
+    const left = until - uptime()
+    if left <= 0 {
       const s = slots_of(p.id)
       Slots.set(p.id, { ..s, waiting: s.waiting.filter(w => w != ticket) })
       throw pool_timeout(p.name, p.acquire_ms)
     }
-    sleep(LOOK_AGAIN)
+    const mine: Mailbox<Bool> = mailbox("slot ${ticket}")
+    const _free = mine.take(left)
   }
   const s = slots_of(p.id)
   const waiting = s.waiting.filter(w => w != ticket)
   const free = s.free.last()
   Slots.set(p.id, if free == None { PoolSlots { ..s, waiting, open: s.open + 1 } } else { PoolSlots { ..s, waiting, free: s.free.take(s.free.len() - 1) } })
-  const used = free.map(f => f.link).filter(l => is_ready(l, until))
+  wake_next(p.id, p.max)
+  const used = free.filter(f => is_ready(f, until)).map(f => f.link)
   used ?> { Some(l) => return l, None => {} }
   free ?> { Some(f) => close_link(f.link), None => {} }
-  return open_link(p, until) ?> { Ok(l) => l, Err(NoWay { stage: _, message, class }) => { count_out(p.id); throw no_link(p, class.or("unknown"), message, until) } }
+  return open_link(p, until) ?> { Ok(l) => l, Err(NoWay { stage: _, message, class }) => { count_out(p); throw no_link(p, class.or("unknown"), message, until) } }
 }
-fn has_turn(p: Pool, ticket: String): Bool {
+fn has_turn(p: Pool, ticket: String): Bool = slots_of(p.id).waiting.first() == Some(ticket) && has_room(slots_of(p.id), p.max)
+fn has_room(s: PoolSlots, max: Int): Bool = s.free.len() > 0 || s.open < max
+/// Who has waited the longest looks again.
+fn wake_next(id: String, max: Int) {
+  const s = slots_of(id)
+  if !has_room(s, max) { return }
+  s.waiting.first() ?> { Some(t) => { const box: Mailbox<Bool> = mailbox("slot ${t}"); box.put(true) }, None => {} }
+}
+fn count_out(p: Pool) {
   const s = slots_of(p.id)
-  return s.waiting.first() == Some(ticket) && (s.free.len() > 0 || s.open < p.max)
+  Slots.set(p.id, { ..s, open: s.open - 1 })
+  wake_next(p.id, p.max)
 }
-fn count_out(id: String) { const s = slots_of(id); Slots.set(id, { ..s, open: s.open - 1 }) }
-/// Whether a connection that lay there still works, with nothing left on it from the last caller.
-fn is_ready(link: Link, until: Int): Bool = link ?> {
-  Pg { l } => link_works(l.id) && (pg_clean(l, until) ?> { Ok(_) => true, Err(_) => false })
+fn is_ready(f: Free, until: Int): Bool = f.link ?> {
+  Pg { l } => link_works(l.id) && (uptime() - f.since < SURELY_THERE || (pg_simple(l, "", until) ?> { Ok(_) => true, Err(_) => false }))
   My { l } => link_works(l.id)
   Lite { l: _ } => true
 }
@@ -86,19 +97,41 @@ fn close_link(link: Link) {
   link ?> { Pg { l } => pg_discard(l, false), My { l } => my_discard(l), Lite { l } => lite_close(l) }
 }
 
-/// The caller is done with it. What is broken, or still in a transaction, is closed: no other caller may get it.
-fn give_back(p: Pool, link: Link) {
+/// The caller is done with it. The server's part of that goes on beside the answer: nobody waits for it, and no other caller
+/// gets the connection before. What is broken, or still in a transaction that nobody ended, is closed.
+fn give_back(p: Pool, link: Link, after_read: Bool = false) {
   link ?> {
-    Pg { l } => { if !link_works(l.id) { pg_discard(l, true); count_out(p.id); return } }
-    My { l } => {
-      const clean = link_works(l.id) && (my_reset(l, uptime() + GIVE_BACK_WITHIN) ?> { Ok(_) => true, Err(_) => false })
-      if !clean { my_discard(l); count_out(p.id); return }
-    }
-    Lite { l } => { if !lite_is_free(l) { lite_close(l); count_out(p.id); return } }
+    Lite { l } => { if lite_is_free(l) { put_back(p, link) } else { lite_close(l); count_out(p) } }
+    _ => give_clean(p, link, after_read) with { wait: false }
   }
-  if Pools.get(p.name).map(now => now.id) != Some(p.id) { close_link(link); count_out(p.id); return }
+}
+fn give_clean(p: Pool, link: Link, after_read: Bool) {
+  const until = uptime() + GIVE_BACK_WITHIN
+  link ?> {
+    Pg { l } => {
+      const clean = is_done(l.id, after_read) && (pg_clean(l, until) ?> { Ok(_) => true, Err(_) => false })
+      if !clean { pg_discard(l, true); count_out(p); return }
+    }
+    My { l } => {
+      const clean = is_done(l.id, after_read) && (my_let_go(l, after_read, until) ?> { Ok(_) => true, Err(_) => false })
+      if !clean { my_discard(l); count_out(p); return }
+    }
+    Lite { l: _ } => {}
+  }
+  put_back(p, link)
+}
+/// A read runs in a transaction that is rolled back here.
+fn still_talks(id: String): Bool = Links.get(id).map(s => s.good).or(false)
+fn is_done(id: String, after_read: Bool): Bool = Links.get(id).map(s => s.good && (after_read || !s.in_transaction)).or(false)
+fn my_let_go(l: MyLink, after_read: Bool, until: Int) throws DbError {
+  if after_read { my_simple(l, "ROLLBACK", until) }
+  my_reset(l, until)
+}
+fn put_back(p: Pool, link: Link) {
+  if Pools.get(p.name).map(now => now.id) != Some(p.id) { close_link(link); count_out(p); return }
   const s = slots_of(p.id)
   Slots.set(p.id, { ..s, free: s.free.concat([Free { link, since: uptime() }]) })
+  wake_next(p.id, p.max)
 }
 
 /// A pool whose entry is gone or has changed: what lies there is closed now, and the rest when its caller gives it back.
@@ -114,6 +147,7 @@ fn close_idle() {
     const old = s.free.filter(f => uptime() - f.since > p.idle_ms)
     if old.len() == 0 { continue }
     Slots.set(p.id, { ..s, free: s.free.filter(f => uptime() - f.since <= p.idle_ms), open: s.open - old.len() })
+    wake_next(p.id, p.max)
     for f in old { close_link(f.link) }
   }
   const live = Pools.list().map(p => p.id)

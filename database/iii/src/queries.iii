@@ -50,7 +50,7 @@ export fn query(
   const given = params_of(params)
   const started = uptime()
   const got = shown(read_on(pool, sql, given, timeout_ms, max_rows))
-  record_history(name, sql, uptime() - started, got.row_count) with { wait: false }
+  if in_use().history_max_entries > 0 { record_history(name, sql, uptime() - started, got.row_count) with { wait: false } }
   return got
 }
 
