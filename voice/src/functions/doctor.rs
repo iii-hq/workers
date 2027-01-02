@@ -357,7 +357,7 @@ async fn cleanup_report(state: &AppState, cfg: &crate::config::WorkerConfig) -> 
         Err(problem) => CleanupReport {
             enabled: true,
             model: String::new(),
-            problem: Some(problem),
+            problem: Some(crate::problem::told(&problem).0),
         },
     }
 }

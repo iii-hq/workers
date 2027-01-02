@@ -42,6 +42,8 @@ Three surfaces, one worker:
    With the clean-up on, the text and the hints leave for that model; the
    sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
    one dictation, and the switch under your choice on **Setup** turns it off.
+   When a model choice or a permission stands in the way, your words go in
+   as dictated and a short notice says what you can do for next time.
    An app that has a dictated text already gets the same from
    [`voice::cleanup`](#a-text-you-already-have).
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
@@ -787,7 +789,9 @@ settings say. The `hints` go to the model of the clean-up and to nobody else, no
 to who listens. `cleanup_error` says why a clean-up that was wanted did not run,
 and `error` why part of the speech has no text. If `router::kinds` refuses a
 writing setting with `router/no_model`, `cleanup_error` includes the router's
-message naming the field. A dictation that heard sound, or
+message naming the field. With `cleanup_problem.code` of `choose_model`, set
+the clean-up model as `provider::model` in Voice. With `not_agreed`, ask for
+permission first. A dictation that heard sound, or
 lasted three seconds, and has no word in it answers an empty `text` and a
 `problem` with the code `no_words`, for the person to hear of it: "Voice heard no
 words. Speak closer to the microphone, or where it is quieter."

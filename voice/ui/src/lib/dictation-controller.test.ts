@@ -2,7 +2,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type CaptureHandle, startCapture } from './capture'
 import { DictationController } from './dictation'
-import type { TranscriptEvent } from './types'
+import type { DictationStopResponse, TranscriptEvent } from './types'
 
 vi.mock('./capture', () => ({ startCapture: vi.fn(), MIC_DENIED: 'microphone access was denied', MIC_INSECURE: 'insecure' }))
 
@@ -18,7 +18,7 @@ function setup() {
   vi.mocked(startCapture).mockResolvedValue({ stop: captureStop })
   let nextSession = 0
   const start = vi.fn(async () => ({ session_id: `s${++nextSession}`, model: 'test', sample_rate: 16000 }))
-  const stop = vi.fn(async (_req?: unknown) => ({ session_id: `s${nextSession}`, text: 'Kept text.', segments: [], duration_secs: 1 }))
+  const stop = vi.fn(async (_req?: unknown): Promise<DictationStopResponse> => ({ session_id: `s${nextSession}`, text: 'Kept text.', segments: [], duration_secs: 1 }))
   const push = vi.fn().mockResolvedValue({ accepted: true })
   const handlers: Array<(event: TranscriptEvent) => void> = []
   const off = vi.fn()
@@ -320,6 +320,49 @@ describe('DictationController shutdown shared by Voice and chat', () => {
 })
 
 describe('what a dictation leaves behind', () => {
+  it('returns the words before one actionable clean-up hint and never repeats a provider error', async () => {
+    const rig = setup()
+    const kept = { session_id: 's1', text: 'As I said it.', segments: [], duration_secs: 4 }
+    const skipped = { ...kept, cleanup_error: 'private words' }
+    const problem = (code: string) => ({ ...skipped, cleanup_problem: { code, message: 'private words' } })
+    const cases: [DictationStopResponse, string | undefined][] = [
+      [problem('choose_model'), 'To clean up future dictations, save the model with its provider in Voice settings.'],
+      [problem('not_agreed'), 'For clean-up, allow the selected provider or choose a local model in Voice settings.'],
+      [kept, undefined],
+      [skipped, undefined],
+      [problem('stays_on_engine'), undefined],
+      [{ ...problem('choose_model'), text: '' }, undefined],
+      [{ ...problem('choose_model'), cleanup_model: 'here::tiny' }, undefined],
+      [{ ...problem('choose_model'), error: 'Sound stopped.' }, 'Sound stopped.'],
+    ]
+    vi.useFakeTimers()
+    try {
+      for (const [result, expected] of cases) {
+        rig.stop.mockResolvedValueOnce(result)
+        await rig.controller.start()
+        expect(await rig.controller.stop()).toBe(result.text)
+        expect(rig.controller.getState().outcome).toBe(result.error)
+        vi.runOnlyPendingTimers()
+        expect(rig.controller.getState().outcome).toBe(expected)
+      }
+      rig.stop.mockResolvedValueOnce(problem('choose_model'))
+      await rig.controller.start()
+      await rig.controller.cancel()
+      vi.runOnlyPendingTimers()
+      expect(rig.controller.getState().outcome).toBeUndefined()
+
+      rig.stop.mockResolvedValueOnce(problem('choose_model'))
+      await rig.controller.start()
+      await rig.controller.stop()
+      await rig.controller.start()
+      vi.runOnlyPendingTimers()
+      expect(rig.controller.getState().outcome).toBeUndefined()
+      await rig.controller.cancel()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the words as they were heard only when the clean-up changed them, and until the next dictation', async () => {
     const rig = setup()
     const answer = { session_id: 's1', text: 'Ask Mira. ', segments: [], duration_secs: 1 }

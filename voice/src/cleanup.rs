@@ -29,7 +29,7 @@ use tokio::runtime::Handle;
 use crate::agreed::Agreed;
 use crate::choices::{bare, owner_of};
 use crate::config::WorkerConfig;
-use crate::problem::{Problem, Service};
+use crate::problem::{Problem, Service, WayOut};
 use crate::rewrite::{MOST_WORDS, accept, compared_words};
 use crate::router::{self, RouterProvider};
 use crate::steps::Steps;
@@ -265,7 +265,7 @@ impl Leave {
         let Some(tidier) = Tidier::among(iii, &listed, pinned).await else {
             // Nobody gets it, whoever calls. What the router says tells why.
             let why = resolve_model(iii, pinned).await.err();
-            return Err(why.unwrap_or_else(|| NOBODY_TIDIES.into()));
+            return Err(why.unwrap_or_else(|| choose_model(NOBODY_TIDIES)));
         };
         // Nothing leaves, whoever calls.
         if tidier.local {
@@ -283,10 +283,10 @@ impl Leave {
             return as_it_was().await;
         }
         if tidier.id.is_empty() {
-            return Err(format!(
+            return Err(choose_model(format!(
                 "nobody can tell whose model {} is; set stt.cleanup.model to provider::model",
                 tidier.model
-            ));
+            )));
         }
         if !self.agreed.to(&tidier.id) {
             let service = Service {
@@ -689,8 +689,11 @@ pub struct Pinned {
 pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, String> {
     let pinned = setting(iii, cfg).await?;
     if pinned.local_only {
-        let listed = router::providers(iii).await;
-        pinned.ready(iii, listed.as_deref()).await?;
+        let listed = router::providers(iii).await.ok_or(UNSAID)?;
+        pinned
+            .ready(iii, Some(&listed))
+            .await
+            .map_err(choose_model)?;
     }
     Ok(pinned)
 }
@@ -776,7 +779,7 @@ pub(crate) async fn setting(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinne
                 }
                 // It says one was chosen but won't name it: the text goes to no
                 // other one.
-                Some(true) => Err(UNSAID.into()),
+                Some(true) => Err(choose_model(UNSAID)),
                 // Nobody chose one, or a router too old to carry `model_chosen`
                 // (it answers without the field, as main does before #2995): the
                 // clean-up stays on Voice's own, no error.
@@ -787,7 +790,9 @@ pub(crate) async fn setting(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinne
         // texts to follow, so the clean-up stays on Voice's own.
         Err(e) if router::is_not_found(&e) => Ok(Pinned::default()),
         // Only this error from router::kinds names the invalid setting.
-        Err(Error::Remote { code, message, .. }) if code == "router/no_model" => Err(message),
+        Err(Error::Remote { code, message, .. }) if code == "router/no_model" => {
+            Err(choose_model(message))
+        }
         // Late, or its settings can't be read: one may be chosen.
         Err(_) => Err(UNSAID.into()),
     }
@@ -809,7 +814,11 @@ async fn resolve_model(iii: &IIIClient, configured: &str) -> Result<String, Stri
         })
         .await
         .map_err(|e| describe(&e))?;
-    default_model_from(&reply).ok_or_else(|| NOBODY_TIDIES.to_string())
+    default_model_from(&reply).ok_or_else(|| choose_model(NOBODY_TIDIES))
+}
+
+fn choose_model(why: impl Into<String>) -> String {
+    Problem::new("choose_model", why, &[WayOut::Choose]).into()
 }
 
 const NOBODY_TIDIES: &str = "no llm-router provider is configured; add a provider key in Settings \

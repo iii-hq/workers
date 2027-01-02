@@ -31,6 +31,9 @@
   also for a model set in Voice itself.
 - **An invalid writing setting is named.** When `router::kinds` answers
   `router/no_model`, Voice keeps its message so you can correct the field.
+- **A dictation tells you when you can help the clean-up run.** Your words
+  go in first, then a short notice says how to choose a model or allow its
+  provider. The new `cleanup_problem` code `choose_model` names the first case.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

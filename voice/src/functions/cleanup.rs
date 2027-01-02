@@ -57,9 +57,9 @@ pub struct Response {
     /// that was sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cleanup_error: Option<String>,
-    /// What a person can do about it: with the code `not_agreed`, say yes to
-    /// the `service` that would clean the text up. With `stays_on_engine`,
-    /// nothing: a step sent the text, and no yes changes it.
+    /// With `choose_model`, set the clean-up model and its provider in Voice.
+    /// With `not_agreed`, say yes to the `service` that would clean the text up.
+    /// With `stays_on_engine`, nothing: a step sent the text, and no yes changes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cleanup_problem: Option<Problem>,
 }

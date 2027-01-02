@@ -16,7 +16,7 @@ import type { Said } from './as-said'
 import { type CaptureHandle, MIC_DENIED, MIC_INSECURE, startCapture } from './capture'
 import { dictationStart, dictationStop } from './client'
 import { base64FromInt16, problemOf } from './format'
-import type { TranscriptEvent } from './types'
+import type { DictationStopResponse, TranscriptEvent } from './types'
 
 const LOCAL_FN = 'iii::voice-ui::transcript'
 const MAX_INFLIGHT_PUSHES = 4
@@ -93,6 +93,17 @@ export function failedState(state: DictationReduceState, err: unknown): Dictatio
     // A code is the worker's own refusal; a call that never came back has the bus's.
     : code && !code.startsWith('invocation') ? 'setup' : undefined
   return { ...state, status: 'error', partial: '', error: message, help }
+}
+
+/** Keep provider errors private and leave temporary failures quiet. */
+function cleanupHint(result: DictationStopResponse): string | undefined {
+  if (!result.cleanup_error || result.cleanup_model) return
+  switch (result.cleanup_problem?.code) {
+    case 'choose_model':
+      return 'To clean up future dictations, save the model with its provider in Voice settings.'
+    case 'not_agreed':
+      return 'For clean-up, allow the selected provider or choose a local model in Voice settings.'
+  }
 }
 
 interface PushQueueItem {
@@ -444,6 +455,14 @@ export class DictationController {
       // A later Cancel suppresses the result even if Stop was already sent.
       this.set(mode.discard ? { ...initialDictationReduceState }
         : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '', outcome })
+      const hint = !mode.discard && text && !outcome && res && cleanupHint(res)
+      if (hint) {
+        // Let the caller insert the words first. A new dictation clears the notice.
+        const ended = this.state
+        window.setTimeout(() => {
+          if (this.state === ended && ended.status === 'idle') this.set({ ...ended, outcome: hint })
+        }, 0)
+      }
       return mode.discard ? '' : res?.text ?? this.state.committed.join(' ')
     } catch (err) {
       this.releaseSession()

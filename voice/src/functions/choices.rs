@@ -311,7 +311,7 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
     );
     let (tidies, tidier_problem) = match tidies.unwrap_or_else(|_| Err(cleanup::UNSAID.into())) {
         Ok(who) => (Some(who), None),
-        Err(why) => (None, Some(why)),
+        Err(why) => (None, Some(crate::problem::told(&why).0)),
     };
     let whisper = cfg.stt.whisper_cpp.clone();
     let custom_whisper = tokio::task::spawn_blocking(move || {

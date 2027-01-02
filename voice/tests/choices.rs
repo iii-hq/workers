@@ -2464,9 +2464,11 @@ async fn only_the_routers_error_about_the_writing_settings_is_passed_on() {
         let why = wrote["cleanup_error"].as_str().unwrap();
         if code == "router/no_model" {
             assert_eq!(why, field);
+            assert_eq!(wrote["cleanup_problem"]["code"], "choose_model");
         } else {
             assert!(!why.contains(BROUGHT));
             assert!(why.contains("no other one"));
+            assert!(wrote["cleanup_problem"].is_null());
         }
         let list = world.list().await;
         assert_eq!(list["listening"]["cleanup"]["says"], why);
@@ -2475,6 +2477,27 @@ async fn only_the_routers_error_about_the_writing_settings_is_passed_on() {
             .unwrap();
         assert_eq!(report.cleanup.problem.as_deref(), Some(why));
     }
+    assert!(world.bus.asked("router::complete").is_empty());
+}
+
+#[tokio::test]
+async fn a_short_name_that_would_send_words_away_says_how_to_choose() {
+    let world = World::new(json!({})).await;
+    chat_provider(&world, "remote");
+    let kinds = json!({
+        "model_chosen": true, "chosen_model": "demoai::small-1", "provider_chosen": false
+    });
+    world.bus.answer("router::kinds", kinds);
+    let wrote = cleans(&world, None, json!({ "text": BROUGHT })).await;
+    assert_eq!(wrote["text"], BROUGHT);
+    assert_eq!(wrote["cleanup_problem"]["code"], "choose_model");
+    assert_eq!(wrote["cleanup_problem"]["ways_out"], json!(["choose"]));
+    assert!(
+        wrote["cleanup_error"]
+            .as_str()
+            .unwrap()
+            .contains("provider::model")
+    );
     assert!(world.bus.asked("router::complete").is_empty());
 }
 
@@ -2556,7 +2579,15 @@ async fn a_text_comes_back_as_it_was_when_nothing_good_comes_of_it() {
     world
         .bus
         .answer("router::provider::list", json!({ "providers": [] }));
-    stays(BROUGHT, "no llm-router provider").await;
+    let wrote = cleans(&world, None, json!({ "text": BROUGHT, "cleanup": true })).await;
+    assert_eq!(wrote["text"], BROUGHT);
+    assert!(
+        wrote["cleanup_error"]
+            .as_str()
+            .unwrap()
+            .contains("no llm-router provider")
+    );
+    assert_eq!(wrote["cleanup_problem"]["code"], "choose_model");
     chat_provider(&world, "remote");
     stays(BROUGHT, "llm-router is not running").await;
     world.bus.fail("router::complete", BROUGHT);
