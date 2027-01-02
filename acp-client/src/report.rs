@@ -75,6 +75,20 @@ pub struct Report {
     /// built-in one (D479). The harness records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<RanOn>,
+    #[serde(flatten)]
+    pub steered: Steered,
+}
+
+/// The messages sent into the running turn, by their entries, for a harness
+/// that asked (`confirm_read`).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Steered {
+    /// The agent has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<String>,
+    /// They never reached it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<String>,
 }
 
 /// The account a turn runs on instead of the one it was given.
@@ -93,7 +107,7 @@ pub struct Failure {
 }
 
 impl Report {
-    pub fn progress(session_id: &str, turn_id: &str, context: Context) -> Report {
+    pub fn progress(session_id: &str, turn_id: &str, context: Option<Context>) -> Report {
         Report {
             session_id: session_id.into(),
             turn_id: turn_id.into(),
@@ -101,9 +115,10 @@ impl Report {
             status: None,
             reason: None,
             error_kind: None,
-            context: Some(context),
+            context,
             failure: None,
             account: None,
+            steered: Steered::default(),
         }
     }
 
@@ -126,6 +141,7 @@ impl Report {
             context,
             failure: None,
             account: None,
+            steered: Steered::default(),
         }
     }
 
@@ -137,6 +153,11 @@ impl Report {
     /// The report with the account the turn runs on, when not its own.
     pub fn ran_on(self, account: Option<RanOn>) -> Report {
         Report { account, ..self }
+    }
+
+    /// The report with what became of the messages sent into the turn.
+    pub fn steered(self, steered: Steered) -> Report {
+        Report { steered, ..self }
     }
 }
 
@@ -229,10 +250,10 @@ mod tests {
         let report = Report::progress(
             "s",
             "t",
-            Context {
+            Some(Context {
                 used: 10,
                 size: 200_000,
-            },
+            }),
         );
         assert_eq!(
             serde_json::to_value(&report).unwrap(),

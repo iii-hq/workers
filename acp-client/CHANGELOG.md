@@ -72,6 +72,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
   block of its own after the person's message, for every agent. The description
   declares `said`.
+- **The harness hears whether a message sent while Codex works was read.** A harness
+  that asks (`confirm_read`) gets it in `harness::turn::report`, as `read` or `lost`,
+  and shows it under the message. The notice about a lost message is then left out.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

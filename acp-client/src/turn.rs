@@ -29,7 +29,7 @@ use crate::permission::{
     self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
 };
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
-use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
+use crate::report::{self, Context, Delivery, ErrorKind, Report, Steered, TurnOutcome};
 use crate::rpc::{Inbound, RpcClient, RpcError};
 use crate::runtime::{
     Conversation, Live, Phase, RunTimings, SessionRow, TurnEvent, TurnRequest, TurnSender,
@@ -172,6 +172,8 @@ struct Preparing {
 struct Prompted {
     id: u64,
     own: bool,
+    /// A steer's row, when the harness asked whether the agent reads it.
+    entry: Option<String>,
     answer: Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send>>,
 }
 
@@ -208,6 +210,8 @@ struct Turn {
     stale: bool,
     /// The agent's permission requests and questions so far, card or not.
     requests: u32,
+    /// What became of the messages steered into this turn.
+    steered: Steered,
     /// Questions answered `cancel` with a notice because no card showed them.
     unshown_questions: u32,
     /// The card waiting for the person; one at a time.
@@ -296,6 +300,7 @@ pub(crate) async fn run(
         events: sender,
         stale: false,
         requests: 0,
+        steered: Steered::default(),
         unshown_questions: 0,
         question: None,
         waiting: VecDeque::new(),
@@ -1548,6 +1553,7 @@ impl Turn {
                     prompts.push(Prompted {
                         id,
                         own: true,
+                        entry: None,
                         answer,
                     });
                     tracker.sent();
@@ -1583,13 +1589,18 @@ impl Turn {
                             let at = prompts.iter().position(|p| p.id == id);
                             match at {
                                 Some(i) => {
-                                    let Prompted { own, answer, .. } = prompts.remove(i);
+                                    let Prompted { own, entry, answer, .. } = prompts.remove(i);
                                     // Handed over right after the fence, or dropped as the reader ends.
                                     let answer = answer.await;
                                     let ok = answer.is_ok();
-                                    if !own && !ok {
-                                        lost += 1;
-                                        self.steer_lost(lost).await;
+                                    // The agent answers a steer once it has read it.
+                                    match entry {
+                                        Some(entry) => self.steer_settled(entry, ok),
+                                        None if !own && !ok => {
+                                            lost += 1;
+                                            self.steer_lost(lost).await;
+                                        }
+                                        None => {}
                                     }
                                     if own && !ok {
                                         failed = Some(answer);
@@ -1645,7 +1656,7 @@ impl Turn {
                         }
                         let _ = reply.send(delivered);
                     }
-                    TurnEvent::Steer(prompt, row, reply) => {
+                    TurnEvent::Steer(prompt, row, entry, reply) => {
                         let refusal = if !v2 {
                             Some("the agent speaks ACP version 1, which takes no message while it works")
                         } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
@@ -1677,6 +1688,7 @@ impl Turn {
                             prompts.push(Prompted {
                                 id,
                                 own: false,
+                                entry,
                                 answer,
                             });
                             tracker.sent();
@@ -1735,10 +1747,23 @@ impl Turn {
         // A steer still unanswered at the end was never recorded, however
         // the turn ended; a removed conversation is gone with it.
         if !matches!(ended, Ended::Removed(_)) {
-            let unanswered = prompts.iter().filter(|p| !p.own).count();
-            for _ in 0..unanswered {
-                lost += 1;
-                self.steer_lost(lost).await;
+            let steers: Vec<Prompted> = prompts.extract_if(.., |p| !p.own).collect();
+            for Prompted { entry, answer, .. } in steers {
+                // Its answer can be here and not read yet, after a stop that
+                // didn't wait for a picture.
+                let read = tokio::select! {
+                    biased;
+                    answer = answer => answer.is_ok(),
+                    () = std::future::ready(()) => false,
+                };
+                match entry {
+                    Some(entry) => self.steer_settled(entry, read),
+                    None if !read => {
+                        lost += 1;
+                        self.steer_lost(lost).await;
+                    }
+                    None => {}
+                }
             }
         }
         // While the process lives.
@@ -2389,6 +2414,23 @@ impl Turn {
         }
     }
 
+    /// Tells the harness what became of the steered message `entry`; the turn's
+    /// last report names it again.
+    fn steer_settled(&mut self, entry: String, read: bool) {
+        let list = match read {
+            true => &mut self.steered.read,
+            false => &mut self.steered.lost,
+        };
+        list.push(entry);
+        let host = self.manager.host().clone();
+        let backoff = self.timings().report_backoff.clone();
+        let report = Report::progress(&self.req.session_id, &self.req.turn_id, None)
+            .steered(self.steered.clone());
+        tokio::spawn(async move {
+            report::send_until_delivered(host.as_ref(), &report, &backoff).await;
+        });
+    }
+
     /// The agent refused the `n`-th message steered into this turn.
     async fn steer_lost(&mut self, n: u32) {
         let message = format!(
@@ -2417,7 +2459,7 @@ impl Turn {
         }
         self.last_progress = Some(Instant::now());
         let host = self.manager.host().clone();
-        let report = Report::progress(&self.req.session_id, &self.req.turn_id, context)
+        let report = Report::progress(&self.req.session_id, &self.req.turn_id, Some(context))
             .ran_on(self.ran_on());
         let events = self.events.clone();
         tokio::spawn(async move {
@@ -2523,6 +2565,7 @@ impl Turn {
         )
         .failing(failure)
         .ran_on(self.ran_on())
+        .steered(std::mem::take(&mut self.steered))
     }
 
     /// The pictures parked this turn that no write holds go, in the

@@ -1345,6 +1345,71 @@ async fn a_steer_the_agent_answers_with_an_error_leaves_a_notice_and_the_turn_go
     );
 }
 
+/// Steers as a harness does that marks a message once it was read.
+async fn steer_marked(s: &Started, entry: &str) {
+    let payload = json!({"session_id": "s1", "turn_id": "t1", "harness": "acp-fake",
+        "message": says("also this"), "user_entry_id": entry, "confirm_read": true});
+    let taken = s.host.invoke(STEER, payload).await.unwrap();
+    assert_eq!(taken, json!({"accepted": true, "confirms_read": true}));
+}
+
+#[tokio::test]
+async fn a_harness_that_asks_hears_when_the_agent_read_a_steer() {
+    let steps =
+        json!([{"updates": [msg("before")], "steer": {"after": [msg("after")]}, "then": "stall"}]);
+    let s = boot(v2_steps(steps), wants_v2(), fast_run()).await;
+    // The first report of it fails, and comes again.
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    s.host.answer_with("harness::turn::report", move |report| {
+        let first =
+            !report["read"].is_null() && !failed.swap(true, std::sync::atomic::Ordering::Relaxed);
+        match first {
+            true => Err("invocation timed out".into()),
+            false => Ok(json!({"ok": true})),
+        }
+    });
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    first_reply(&s).await;
+    steer_marked(&s, "e_steered").await;
+    // While the turn still runs.
+    eventually("the report again", || async {
+        let reports = s.host.reports("s1").into_iter();
+        reports
+            .filter(|r| r["read"] == json!(["e_steered"]))
+            .count()
+            == 2
+    })
+    .await;
+    assert_eq!(completed_reports(&s), 0);
+    cancel(&s, "t1").await;
+    let last = s.completed("s1", "t1").await;
+    assert_eq!(last["read"], json!(["e_steered"]));
+    assert!(last.get("lost").is_none(), "{last}");
+}
+
+#[tokio::test]
+async fn a_harness_that_asks_hears_of_a_lost_steer_and_the_chat_has_no_notice() {
+    let refused = json!({"code": -32603, "message": "busy"});
+    for step in [
+        json!({"updates": [msg("before")], "steer": {"error": refused, "after": [msg("after")]}}),
+        json!({"updates": [msg("before")], "steer": {"error": refused, "hold": true}, "then": "exit"}),
+        // As Codex does at a Stop: it throws the message away.
+        json!({"updates": [msg("before")], "steer": {"error": refused, "hold": true}, "then": "stall"}),
+    ] {
+        let s = boot(v2_steps(json!([step])), wants_v2(), fast_run()).await;
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        first_reply(&s).await;
+        steer_marked(&s, "e_steered").await;
+        if step["then"] == "stall" {
+            cancel(&s, "t1").await;
+        }
+        let last = s.completed("s1", "t1").await;
+        assert_eq!(last["lost"], json!(["e_steered"]), "{step}");
+        assert!(last.get("read").is_none(), "{last}");
+        assert!(!ids(&s).iter().any(|id| id.contains("steer_lost")));
+    }
+}
+
 /// A refusal: `accepted` false, with a reason that contains `why`.
 fn steer_refused(answer: &Value, why: &str) {
     assert_eq!(answer["accepted"], false, "{answer}");

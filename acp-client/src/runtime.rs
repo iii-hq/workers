@@ -279,11 +279,18 @@ pub struct SteerRequest {
     /// As a turn's.
     #[serde(default)]
     pub said: Option<String>,
+    /// The harness marks the message once `harness::turn::report` names it in
+    /// `read` or `lost`.
+    #[serde(default)]
+    pub confirm_read: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SteerResponse {
     pub accepted: bool,
+    /// The turn will say whether the agent has read the message.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confirms_read: bool,
     /// Why it was refused, for the harness's log.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -545,8 +552,14 @@ pub(crate) enum TurnEvent {
     Answer(AnswerRequest, oneshot::Sender<bool>),
     /// A message's text blocks the person sent while the turn runs, and the
     /// person's row, written before the agent gets the message; the turn says
-    /// why it cannot take it now, else sends it to the agent.
-    Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
+    /// why it cannot take it now, else sends it to the agent. With the row's id
+    /// the harness is told whether the agent read it.
+    Steer(
+        Vec<Value>,
+        Write,
+        Option<String>,
+        oneshot::Sender<Result<(), &'static str>>,
+    ),
 }
 
 impl TurnEvent {
@@ -722,6 +735,7 @@ impl Manager {
     pub async fn steer(&self, key: &str, req: SteerRequest) -> SteerResponse {
         let refuse = |reason: &str| SteerResponse {
             accepted: false,
+            confirms_read: false,
             reason: Some(reason.to_string()),
         };
         if req.session_id.is_empty() || req.turn_id.is_empty() || req.user_entry_id.is_empty() {
@@ -746,13 +760,15 @@ impl Manager {
             entry_id: req.user_entry_id.clone(),
             content: content.cloned().unwrap_or_default(),
         };
-        let event = TurnEvent::Steer(prompt, row, reply);
+        let entry = req.confirm_read.then(|| req.user_entry_id.clone());
+        let event = TurnEvent::Steer(prompt, row, entry, reply);
         if !self.send_event(key, &req.session_id, &req.turn_id, event) {
             return refuse("no turn with that id runs in this chat");
         }
         match timeout(STEER_WAIT, taken).await {
             Ok(Ok(Ok(()))) => SteerResponse {
                 accepted: true,
+                confirms_read: req.confirm_read,
                 reason: None,
             },
             Ok(Ok(Err(reason))) => refuse(reason),
