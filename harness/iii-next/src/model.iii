@@ -1,7 +1,7 @@
 // One reply of the model: what it is asked, and its words as they come.
 
 /// What a step that runs hears from outside: what came of its call, or that the person stopped the turn.
-enum Word { Answered(Came), Halt }
+enum Word { Answered { id: String, came: Came }, Halt }
 fn words_for(turn_id: String): Mailbox<Word> = mailbox("turn ${turn_id}")
 
 type Frame = { "type": String, partial: Json?, delta: String?, message: Json?, error: Json?, .. }
@@ -57,7 +57,8 @@ fn generate(t: Talk, r: Request): Reply {
   halted = halted || load(t.session_id).map(n => n.stopped).or(false)
   const failure = if halted { None } else { asked.join() }
   const ended = if halted { "aborted" } else { if failure != None { "error" } else { last.text_at("stop_reason").or("end") } }
-  const content = last.items_at("content").filter(b => ended != "aborted" && ended != "error" || b.text_at("type") == Some("text"))
+  const through = exposes_one(t.options.functions)
+  const content = (if through { last.items_at("content").map(b => wrapped(b)) } else { last.items_at("content") }).filter(b => ended != "aborted" && ended != "error" || b.text_at("type") == Some("text"))
   write_reply(t.session_id, entry_id, { content, streaming: false, stop_reason: ended, usage: last.get("usage"), model: last.text_at("model").or(r.model), provider: last.text_at("provider").or(r.provider.or("")) })
   return { calls: if halted || failure != None { [] } else { calls_in(content) }, text: text_of(content), failure }
 }
@@ -100,7 +101,4 @@ fn with_more(m: Json, more: String): Json {
   b.text_at("text") ?> { Some(t) => blocks.push(b.and("text", "${t}${more}")), None => blocks.push(b) }
   return m.and("content", blocks)
 }
-fn calls_in(content: Json[]): Call[] = content.filter(b => b.text_at("type") == Some("function_call")).map(b => Call {
-  id: b.text_at("id").or(""), function_id: b.text_at("function_id").or(""), arguments: b.get("arguments").or({}),
-})
 fn text_of(content: Json[]): String = content.filter(b => b.text_at("type") == Some("text")).map(b => b.text_at("text").or("")).join("")

@@ -37,7 +37,8 @@ fn run_step(session_id: String, turn_id: String, step: Int, message_preview: Str
     next(t) ?> {
       Take => { t = take(t)? }
       Generate => { t = think(t)? }
-      Run(c) => { t = work(t, c)? }
+      Run(calls) => { t = work(t, calls)? }
+      Note { call, came } => { t = settle(t, call, came)? }
       Close { call, how } => { t = settle(t, call, closed(how))? }
       Wait => {
         now_as(t, n => Some({ ..n, status: Waiting }))?
@@ -93,9 +94,10 @@ fn think(t: Talk): Talk throws Lost {
     Ok(r) => r
     Err(e) => Reply { calls: [], text: "", failure: Some({ code: e.code, message: e.message }) }
   }
+  const calls = planned(reply.calls, t.options.functions)
   return now_as(t, n => Some({
     ..n,
-    replied: true, calls: reply.calls, failure: reply.failure,
+    replied: true, calls, failure: reply.failure,
     answered: reply.calls.is_empty() && !n.stopped,
     result: if reply.text == "" { n.result } else { Some(reply.text) },
   }))
@@ -109,26 +111,27 @@ fn told(t: Talk): Talk throws Lost {
   return now_as(t, n => Some({ ..n, prompt: Some({ ..p, told: context }) }))
 }
 
-/// Runs a call and waits for what comes of it, or for a stop, whichever is first.
-fn work(t: Talk, c: Call): Talk throws Lost {
-  const began = now_as(t, n => if n.stopped { None } else { Some(with_stage(n, c.id, Began)) })?
-  if began.stopped { return began }
+/// Runs calls side by side and keeps what comes of each. It goes on when all are over, or when a stop came.
+fn work(t: Talk, calls: Call[]): Talk throws Lost {
+  const ids = calls.map(c => c.id)
+  let now_ = now_as(t, n => if n.stopped { None } else { Some(with_calls(n, ids, c => { ..c, stage: Began })) })?
   const box = words_for(t.turn_id)
-  spawn run_call(c, t.options.functions, box)
-  while true {
-    box.take(3000) ?> {
-      Some(Answered(came)) => { return settle(began, c, came) }
-      Some(Halt) => { return settle(now_as(t, n => Some({ ..n, stopped: true }))?, c, closed(Stopped)) }
+  if !now_.stopped { for c in calls { spawn run_call(c, t, box) } }
+  while !now_.stopped && now_.calls.any(c => ids.contains(c.id) && c.came == None) {
+    now_ = box.take(3000) ?> {
+      Some(Answered { id, came }) => now_as(t, n => Some(with_calls(n, [id], c => { ..c, came: Some(came) })))?
+      Some(Halt) => now_as(t, n => Some({ ..n, stopped: true }))?
       // A stop may have come by another way than the word.
-      None => { if load(t.session_id).map(n => n.stopped).or(false) { return settle(t, c, closed(Stopped)) } }
+      None => now_as(t, n => Some(n))?
     }
   }
+  return now_
 }
 fn settle(t: Talk, c: Call, came: Came): Talk throws Lost {
   write_result(t, c, came)
-  return now_as(t, n => Some(with_stage(n, c.id, Done)))
+  return now_as(t, n => Some(with_calls(n, [c.id], c => { ..c, stage: Done, came: None })))
 }
-fn with_stage(t: Talk, id: String, stage: Stage): Talk = { ..t, calls: t.calls.map(c => if c.id == id { { ..c, stage } } else { c }) }
+fn with_calls(t: Talk, ids: String[], by: (Call) => Call): Talk = { ..t, calls: t.calls.map(c => if ids.contains(c.id) { by(c) } else { c }) }
 
 /// The end is written first and told after that. So a crash in between tells it again, and never not at all. The turn is not over when
 /// something came at the last moment.

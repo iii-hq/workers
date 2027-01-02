@@ -3,6 +3,8 @@
 fn tools_of(p: FunctionPolicy?): Json[] {
   const names = allowed_names(p)
   if names.is_empty() { return [] }
+  const todo_ = if may_call(p, TODO) { [tool(TODO, "Keep the list of the steps of your work. Send the whole list each time; it replaces the one before.", todo_shape())] } else { [] }
+  if exposes_one(p) { return [agent_call()].concat(todo_) }
   const all: Json = ask("engine::functions::list", {})
   const ids = all.items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id != TODO && may_call(p, id)).unique()
   let tools: Json[] = []
@@ -12,10 +14,21 @@ fn tools_of(p: FunctionPolicy?): Json[] {
       if f.get("error") == None { tools.push(tool(f.text_at("function_id").or(""), f.text_at("description").or(""), f.get("request_schema").or({ "type": "object" }))) }
     }
   }
-  const own = if may_call(p, TODO) { [tool(TODO, "Keep the list of the steps of your work. Send the whole list each time; it replaces the one before.", todo_shape())] } else { [] }
-  return own.concat(tools.sorted_by(t => t.text_at("name").or("")))
+  return todo_.concat(tools.sorted_by(t => t.text_at("name").or("")))
 }
 fn tool(name: String, description: String, parameters: Json): Json = { name, description, parameters, execution_mode: "sequential" }
+
+/// One tool for every function that the model may call. It finds them with `directory::search_functions`.
+fn agent_call(): Json = tool(AGENT_CALL, "Call any allowed iii function by id. Discover task-capability IDs with directory::search_functions (its `capabilities` entries always in English); when `<discovery_assist>` is present, follow it. Fall back to engine::functions::list only when directory::search_functions is unavailable. Fixed-prefix inventory checks for a documented surface or after an install still apply. Before first use, get selected contracts with engine::functions::info. Calls in one assistant response run side by side when they cannot affect each other, and otherwise one after another in content order. For independent same-function work, use that function's supported bulk input.", {
+  "type": "object",
+  properties: {
+    function: { "type": "string", description: "Target iii function id." },
+    namespace: { "type": "string", description: "Engine namespace to call the function in. Omit it to call in your own namespace." },
+    description: { "type": "string", minLength: 1, maxLength: 120, description: "Short user-facing description of the action, in the response language named in the session context (else the language of the user's own prose); never inferred from names, paths or locale. Describe the work, not the function id." },
+    payload: { "type": "object", description: "Arguments for the target function." },
+  },
+  required: ["function", "description"],
+})
 
 fn todo_shape(): Json = {
   "type": "object",

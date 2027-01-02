@@ -1,0 +1,62 @@
+// What the model wants called, read from its reply.
+
+/// The one tool through which the model reaches every function it may call.
+const AGENT_CALL = "agent_call"
+fn exposes_one(p: FunctionPolicy?): Bool = p.map(p => p.expose != "native").or(true)
+
+fn is_call(b: Json): Bool = b.text_at("type") == Some("function_call")
+/// A model that names the function itself meant `agent_call`, and the conversation shows it like that.
+fn wrapped(b: Json): Json {
+  const id = b.text_at("function_id").or("")
+  if !is_call(b) || id == AGENT_CALL || id == TODO { return b }
+  return b.and("function_id", AGENT_CALL).and("arguments", { function: id, payload: b.get("arguments").or({}) })
+}
+fn calls_in(content: Json[]): Call[] = content.filter(b => is_call(b)).map(b => call_of(b.text_at("id").or(""), b.text_at("function_id").or(""), b.get("arguments").or({})))
+fn call_of(id: String, function_id: String, arguments: Json): Call {
+  if function_id != AGENT_CALL || is_cut(arguments) { return { id, function_id, arguments, broken: cut_short(function_id, arguments) } }
+  const target = arguments.text_at("function").or("")
+  const payload = arguments.get("payload").or({})
+  // Some models write the arguments as text.
+  const given = payload.string().then(s => s.json()).filter(j => j.is_object()).or(payload)
+  return {
+    id, function_id: if target == "" { AGENT_CALL } else { target }, namespace: arguments.text_at("namespace"), arguments: given,
+    broken: if target == "" { Some("agent_call was called without a function (its arguments were ${arguments.text().take(200)}). Nothing ran. Call it again with {\"function\": \"<function id>\", \"payload\": {..}}.") } else { cut_short(target, given) },
+  }
+}
+/// The router marks arguments that did not arrive whole.
+fn is_cut(a: Json): Bool = !a.is_object() || ["_partial", "_raw", "_invalid", "_streaming"].any(k => a.get(k) != None)
+fn cut_short(id: String, a: Json): String? = if is_cut(a) { Some("${id} did not run: its arguments are no complete JSON object (received ${a.text().take(200)}). Nothing ran. Send the whole call again, and a long text in smaller parts.") } else { None }
+
+/// The first call of the group that a call is in.
+fn first_of(plan: Json, i: Int): Int = plan.items_at("groups").find(g => g.items().any(x => x.int() == Some(i))).then(g => g.items().get(0)).then(x => x.int()).or(i)
+/// Says which calls can run side by side and which may run twice. The worker `effects` knows; without it every call runs alone and once.
+fn planned(calls: Call[], p: FunctionPolicy?): Call[] {
+  const alone = calls.indexed().map(c => { ..c.value, group: c.index })
+  const sound = alone.filter(c => c.broken == None && may_call(p, c.function_id))
+  if sound.is_empty() { return alone }
+  const ask: Json = { calls: sound.map(c => { function_id: c.function_id, namespace: c.namespace, input: c.arguments }), allowed_effects: p.then(p => p.allowed_effects) }
+  const plan: Json = call("effects::plan", ask) with { timeout: 3000 } ?> { Ok(v) => v, Err(_) => { return alone } }
+  // A call that is not in the plan stays between its neighbours, so a group never reaches across it.
+  let out = alone
+  for c in sound.indexed() {
+    const first = sound[first_of(plan, c.index)]
+    const between = alone.filter(a => a.group > first.group && a.group < c.value.group && !sound.any(s => s.id == a.id))
+    out = out.map(o => if o.id == c.value.id { { ..o, again: plan.items_at("calls").get(c.index).map(x => x.bool_at("repeatable") == Some(true)).or(false), group: if between.is_empty() { first.group } else { o.group } } } else { o })
+  }
+  return out
+}
+
+fn reply_block(id: String, arguments: Json): Json = { "type": "function_call", id: "c", function_id: id, arguments }
+test "a call through agent_call is a call of the function that it names" {
+  const c = calls_in([reply_block(AGENT_CALL, { function: "a::b", payload: { x: 1 }, namespace: "n" })])[0]
+  expect c.function_id == "a::b" && c.arguments == { x: 1 } && c.namespace == Some("n") && c.broken == None
+  expect calls_in([reply_block(AGENT_CALL, { function: "a::b", payload: "{\"x\":1}" })])[0].arguments == { x: 1 }
+}
+test "a function that is called by its own name is shown as agent_call" {
+  expect wrapped(reply_block("a::b", { x: 1 })) == reply_block(AGENT_CALL, { function: "a::b", payload: { x: 1 } })
+  expect wrapped(reply_block(TODO, {})) == reply_block(TODO, {})
+}
+test "arguments that did not arrive whole do not run" {
+  expect calls_in([reply_block("a::b", { _partial: true })])[0].broken != None
+  expect calls_in([reply_block(AGENT_CALL, {})])[0].broken != None
+}

@@ -1,0 +1,10 @@
+iii: v1
+name: effects
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [effects, safety, agent, discovery]
+description: Answers what a call touches, for agents and for programs. Who depends on it, what can do the same within given limits, and which calls can run side by side.
+scripts:
+  build: iiic build .
+  start: ./build/effects

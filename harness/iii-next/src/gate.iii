@@ -1,36 +1,37 @@
 // The one path of every call: it is judged, it runs, and what came of it goes into the conversation.
 
-type Came = { content: Json, is_error: Bool, details: Json }
-
 enum Verdict { Goes, Refused { code: String, why: String } }
 
-fn judge(p: FunctionPolicy?, id: String): Verdict {
-  if may_call(p, id) { return Goes }
-  return Refused { code: "policy_denied", why: "`${id}` is not allowed in this conversation. It was not called. Go on with what you may call, or say what you need." }
+fn judge(c: Call, p: FunctionPolicy?): Verdict {
+  c.broken ?> { Some(why) => { return Refused { code: "invalid_arguments", why } }, None => {} }
+  if may_call(p, c.function_id) { return Goes }
+  return Refused { code: "policy_denied", why: "`${c.function_id}` is not allowed in this conversation. It was not called. Go on with what you may call, or say what you need." }
 }
 fn failed(text: String, error: Json): Came = { content: said(text), is_error: true, details: { error } }
 
 /// Runs a call and leaves what came of it where the step waits.
-fn run_call(c: Call, p: FunctionPolicy?, to: Mailbox<Word>) {
-  const came = judge(p, c.function_id) ?> {
+fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
+  const p = t.options.functions
+  const came = judge(c, p) ?> {
     Refused { code, why } => failed(why, code)
-    Goes => reach(c, p)
+    Goes => reached(c, p) ?> { Ok(v) => with_reason(came_of(v), c, t), Err(e) => went_wrong(c, t, e.code, e.message) }
   }
-  to.put(Answered(came))
+  to.put(Answered { id: c.id, came })
 }
-fn reach(c: Call, p: FunctionPolicy?): Came {
-  const sets = p.then(p => p.allowed_effects).or([])
+fn reached(c: Call, p: FunctionPolicy?): Json = p.then(p => p.allowed_effects) ?> {
+  None => call(c.function_id, c.arguments) with { namespace: c.namespace.or("default"), timeout: config.function_timeout_ms }
   // The engine holds the call to the limits, with every call that comes from it.
-  const answer = if sets.is_empty() {
-    call(c.function_id, c.arguments) with { timeout: config.function_timeout_ms } ?> { Ok(v) => came_of(v), Err(e) => went_wrong(e.code, e.message) }
-  } else {
-    call("engine::fx::call", { function_id: c.function_id, data: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms } ?> { Ok(v) => came_of(v), Err(e) => went_wrong(e.code, e.message) }
-  }
-  return answer
+  Some(sets) => call("engine::fx::call", { function_id: c.function_id, namespace: c.namespace, payload: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms }
 }
-fn went_wrong(code: String, message: String): Came {
+fn went_wrong(c: Call, t: Talk, code: String, message: String): Came {
   if code == "engine_lost" { return failed("execution interrupted by engine restart; it may have run", { code: "engine_restart", message }) }
-  return failed("${code}: ${message}", { code, message })
+  const hint = if code == "FX_DENIED" { beyond(c, t.options.functions) } else { misfit(c, t.session_id) }
+  return failed([Some("${code}: ${message}"), hint].compact().join("\n\n"), { code, message })
+}
+/// A function can also answer with an error.
+fn with_reason(came: Came, c: Call, t: Talk): Came {
+  const why = (if came.is_error { misfit(c, t.session_id) } else { None }) ?> { Some(w) => w, None => { return came } }
+  return { ..came, content: came.content.items().concat(said(why).items()) }
 }
 /// An answer that is made for a model has `content`. Any other is shown as it is.
 fn came_of(v: Json): Came {
@@ -38,6 +39,23 @@ fn came_of(v: Json): Came {
   if !made.is_empty() && made.all(b => b.text_at("type") != None) { return { content: made, is_error: v.bool_at("is_error").or(false), details: v } }
   return { content: said(v.string() ?> { Some(s) => s, None => v.text() }), is_error: false, details: v }
 }
+
+/// After a refusal: what the limits lack, and which functions do work on the same things within them.
+fn beyond(c: Call, p: FunctionPolicy?): String? {
+  const ask: Json = { function_id: c.function_id, namespace: c.namespace, input: c.arguments, allowed_effects: p.then(p => p.allowed_effects), most: 20 }
+  const other: Json = call("effects::instead", ask) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => { return None } }
+  // The call itself was within the limits, and something that it reached was not.
+  if other.bool_at("allowed") != Some(false) { return Some("The call began, and was stopped where it went beyond what it may touch.") }
+  const lacks = other.items_at("missing").map(m => "${m.text_at("kind").or("")} ${m.text_at("name").or("")}".trim())
+  const near = other.items_at("instead").filter(o => may_call(p, o.text_at("function_id").or(""))).take(5)
+  return Some([
+    "The limits of this conversation refused it, and nothing ran. ${if lacks.is_empty() { "Nobody says what this function touches." } else { "They do not grant: ${lacks.join(", ")}." }}",
+    if near.is_empty() { "No function that you may call does this within the limits. Go on without it, or say what you need and why." } else {
+      "These work on the same things within the limits:\n${near.map(o => "- ${o.text_at("function_id").or("")}: ${o.text_at("description").or("")} (${o.items_at("touches").map(t => t.text_at("text")).compact().take(4).join(", ")})").join("\n")}"
+    },
+  ].join("\n"))
+}
+
 fn closed(how: How): Came = how ?> {
   Interrupted => failed("interrupted: executed at most once, result unknown (restart during execution)", "interrupted")
   Stopped => failed("cancelled: stopped by the user; the call may have run", "cancelled")

@@ -5,22 +5,22 @@ fn some_arrival(id: String): Arrival = Arrival { id, entry_id: id, session_id: "
 test "a turn asks the model, runs its calls in order, and goes on with another step" {
   expect next(some_talk()) == Generate
   const one = some_call("1", Done)
-  const two = some_call("2", New)
-  expect next({ ..some_talk(), replied: true, calls: [one, two] }) == Run(two)
+  const two = { ..some_call("2", New), group: 1 }
+  expect next({ ..some_talk(), replied: true, calls: [one, two] }) == Run([two])
   expect next({ ..some_talk(), replied: true, calls: [one] }) == Advance
   expect next({ ..some_talk(), replied: true, answered: true }) == End(Completed)
 }
 test "what arrives is taken between two calls of the model, and not in the middle of the calls" {
   const t = { ..some_talk(), replied: true, answered: true, inbox: [some_arrival("a")] }
   expect next(t) == Take
-  expect next({ ..t, calls: [some_call("1", New)] }) == Run(some_call("1", New))
+  expect next({ ..t, calls: [some_call("1", New)] }) == Run([some_call("1", New)])
   expect next({ ..t, failure: Some({ code: "x", message: "y" }) }) == End(Failed)
 }
 test "a call that may have run does not run again, unless it may" {
   const c = some_call("1", Began)
   expect next({ ..some_talk(), calls: [c] }) == Close { call: c, how: Interrupted }
   const safe = { ..c, again: true }
-  expect next({ ..some_talk(), calls: [safe] }) == Run(safe)
+  expect next({ ..some_talk(), calls: [safe] }) == Run([safe])
 }
 test "a stop closes what is open, takes what came before it, and leaves what came after" {
   const c = some_call("1", Held)
@@ -34,4 +34,13 @@ test "a turn that failed closes what is open before it ends" {
   const t = { ..some_talk(), failure: Some({ code: "x", message: "y" }), calls: [c] }
   expect next(t) == Close { call: c, how: Interrupted }
   expect next({ ..t, calls: [] }) == End(Failed)
+}
+test "calls of one group start together, and what came of them is written in their order" {
+  const a = some_call("1", New)
+  const b = some_call("2", New)
+  const c = { ..some_call("3", New), group: 1 }
+  expect next({ ..some_talk(), calls: [a, b, c] }) == Run([a, b])
+  const came = Came { content: [], is_error: false, details: {} }
+  const second = { ..b, stage: Began, came: Some(came) }
+  expect next({ ..some_talk(), calls: [{ ..a, stage: Done }, second, c] }) == Note { call: second, came }
 }

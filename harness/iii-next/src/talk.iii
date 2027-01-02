@@ -3,7 +3,23 @@
 enum Status { Running "running", Waiting "awaiting_functions", Completed "completed", Cancelled "cancelled", Failed "failed" }
 /// How far a call is. `Began` is written before it runs, so that whoever comes after a crash knows that it may have.
 enum Stage { New, Began, Held, Done }
-type Call = { id: String, function_id: String, arguments: Json, stage: Stage = New, again: Bool = false }
+/// A function that the model wants called. `function_id` is the function itself, also when the model went through `agent_call`.
+type Call = {
+  id: String,
+  function_id: String,
+  namespace: String?,
+  arguments: Json,
+  stage: Stage = New,
+  /// It may run twice, so a crash in the middle does no harm.
+  again: Bool = false,
+  /// Calls of one group run side by side.
+  group: Int = 0,
+  /// What came of it, until it is written in its turn.
+  came: Came?,
+  /// Why it can not run as it was written.
+  broken: String?,
+}
+type Came = { content: Json, is_error: Bool, details: Json }
 
 /// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
 type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, .. }

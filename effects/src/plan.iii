@@ -1,0 +1,79 @@
+// Which calls of one step can run side by side, and which may run twice.
+
+export type Planned = {
+  function_id: String,
+  namespace: String,
+  allowed: Bool,
+  touches: Touch[],
+  /// A second run leaves what one run leaves. So after a crash it may run again.
+  repeatable: Bool,
+  /// Why the limits refuse it.
+  refused: Fault?,
+}
+export type Plan = {
+  calls: Planned[],
+  /// The places of the calls. Those of one group can run side by side, and a group starts when the one before it is over.
+  groups: Int[][],
+}
+type Wanted = { function_id: String, namespace: String?, input: Json? }
+
+/// Says for some calls what each can touch, whether it may run twice, and which of them can run side by side. Calls that could clash, or that nobody can answer for, keep their order. Nothing runs.
+export fn plan(
+  calls: Wanted[],
+  /// The limits, as `allowed_effects` of `engine::fx::call`.
+  allowed_effects: Json[]?,
+): Plan {
+  const said = decided(calls.map(c => Ask { function_id: c.function_id, namespace: c.namespace, payload: c.input }), allowed_effects)
+  const safe = idempotent(calls.map(c => c.function_id).unique())
+  return {
+    calls: said.map(d => Planned {
+      function_id: d.function_id, namespace: d.namespace, allowed: d.allowed, touches: d.touches.or([]),
+      repeatable: !is_unknown(d) && (d.touches.or([]).all(t => t.kind == "read") || safe.contains(d.function_id)),
+      refused: d.error,
+    }),
+    groups: groups_of(said.map(d => if is_unknown(d) { None } else { d.touches })),
+  }
+}
+fn idempotent(ids: String[]): String[] = ids.chunks(32).flat_map(some => {
+  const info: Json = call("engine::functions::info", { function_ids: some })
+  return info.items_at("functions").filter(f => f.items_at("effects.laws").any(l => l.string() == Some("idempotent"))).map(f => f.text_at("function_id")).compact()
+})
+/// None is a call that nobody can answer for. It runs alone.
+fn groups_of(all: Touch[]?[]): Int[][] {
+  let groups: Int[][] = []
+  for c in all.indexed() {
+    const last = groups.pop().or([])
+    if last.is_empty() {
+      groups.push([c.index])
+    } else {
+      if last.any(i => clash(all.get(i).then(x => x), c.value)) {
+        groups.push(last)
+        groups.push([c.index])
+      } else { groups.push(last.concat([c.index])) }
+    }
+  }
+  return groups
+}
+fn clash(a: Touch[]?, b: Touch[]?): Bool = a ?> {
+  None => true
+  Some(a) => b ?> { None => true, Some(b) => a.any(x => b.any(y => meet(x, y))) }
+}
+/// Two that only look never meet. What goes outside can meet all else that goes outside.
+fn meet(x: Touch, y: Touch): Bool = goes_out(x) && goes_out(y) || (changes(x) || changes(y)) && x.name != None && x.name == y.name
+fn goes_out(t: Touch): Bool = t.kind == "io" || t.kind == "connect"
+
+fn reads(name: String): Touch = { kind: "read", name: Some(name), text: "" }
+fn writes(name: String): Touch = { kind: "write", name: Some(name), text: "" }
+test "calls that only look run together" {
+  expect groups_of([Some([reads("a")]), Some([reads("a")]), Some([])]) == [[0, 1, 2]]
+}
+test "a change waits for what came before it on the same thing, and what comes after waits for it" {
+  expect groups_of([Some([reads("a")]), Some([writes("a")]), Some([reads("b")]), Some([reads("a")])]) == [[0], [1, 2], [3]]
+}
+test "what nobody can answer for runs alone" {
+  expect groups_of([Some([reads("a")]), None, Some([reads("a")])]) == [[0], [1], [2]]
+}
+test "two calls that go outside keep their order" {
+  const out = Touch { kind: "io", name: None, text: "" }
+  expect groups_of([Some([out]), Some([out]), Some([reads("a")])]) == [[0], [1, 2]]
+}

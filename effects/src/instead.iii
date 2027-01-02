@@ -1,0 +1,49 @@
+// What to do when a call is refused.
+
+export type Other = { function_id: String, namespace: String, worker: String?, description: String?, touches: Touch[] }
+export type Instead = {
+  /// Whether the limits allow the call as it is.
+  allowed: Bool,
+  /// What the limits do not grant.
+  missing: Json[],
+  /// Functions within the limits that touch the same things, the closest first.
+  instead: Other[],
+  unknown: Named[],
+}
+
+/// Finds functions that work on the same things as a call and stay within the limits, for whoever was refused. Nothing runs, and nothing is granted. `unknown` lists the functions that nobody can answer for.
+export fn instead(
+  function_id: String,
+  /// Omit for `default`.
+  namespace: String?,
+  input: Json?,
+  /// The limits, as `allowed_effects` of `engine::fx::call`. Omit for those that hold for this call anyway.
+  allowed_effects: Json[]?,
+  /// How many to give.
+  most: Int = 5,
+): Instead {
+  const self = decided([{ function_id, namespace, payload: input }], allowed_effects).get(0).or(Decision { function_id })
+  const same = names_of(self.touches.or([]))
+  const missing = self.error.then(e => e.details).map(d => d.items_at("missing")).or([])
+  const wanted = missing.map(m => m.text_at("name")).compact()
+  const all = others().filter(f => f.function_id != function_id)
+  const both = all.zip(decided(all.map(f => ask_of(f)), allowed_effects))
+  const near = both.filter(p => p.right.allowed && !is_unknown(p.right) && closeness(p.right, same, wanted) > 0)
+  const best = near.sorted_by(p => 0 - closeness(p.right, same, wanted))
+  return {
+    allowed: self.allowed,
+    missing,
+    instead: best.take(most).map(p => Other { function_id: p.left.function_id, namespace: p.left.namespace, worker: p.left.worker_name, description: p.left.description, touches: p.right.touches.or([]) }),
+    unknown: both.filter(p => is_unknown(p.right)).map(p => Named { function_id: p.left.function_id, namespace: p.left.namespace }),
+  }
+}
+fn on(t: Touch, names: String[]): Bool = t.name.map(n => names.contains(n)).or(false)
+/// A function that changes what the refused call would change is closer than one that only looks at it, and one that touches much else
+/// is farther.
+fn closeness(d: Decision, same: String[], wanted: String[]): Int {
+  const touches = d.touches.or([])
+  const hits = touches.filter(t => on(t, same) || on(t, wanted))
+  if hits.is_empty() { return 0 }
+  const points = hits.map(t => (if on(t, wanted) { 40 } else { 10 }) + (if changes(t) { 20 } else { 0 })).sum()
+  return max(1, points - touches.len())
+}

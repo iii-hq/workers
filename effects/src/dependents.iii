@@ -1,0 +1,38 @@
+// Who would notice.
+
+export enum How { Reads "reads", Changes "changes", Observes "observes" }
+export type Dependent = { function_id: String, namespace: String, worker: String?, how: How, effect: Touch? }
+export type Dependents = { touches: Touch[], dependents: Dependent[], unknown: Named[] }
+
+/// Tells who else depends on what a call touches: the functions that read or change what it changes, and those that observe it. Nothing runs. `unknown` lists the functions that nobody can answer for, so a short list is not "nobody else".
+export fn dependents(
+  function_id: String,
+  /// Omit for `default`.
+  namespace: String?,
+  /// The input of the call, when it is known. Functions that it names count too.
+  input: Json?,
+): Dependents {
+  const space = namespace.or("default")
+  const self = decided([{ function_id, namespace, payload: input }], None).get(0).or(Decision { function_id })
+  const touches = self.touches.or([])
+  const changed = touches.filter(t => changes(t)).map(t => t.name).compact()
+  const all = others().filter(f => f.function_id != function_id || f.namespace != space)
+  let found: Dependent[] = []
+  let unknown: Named[] = []
+  for p in all.zip(decided(all.map(f => ask_of(f)), None)) {
+    const name = { function_id: p.left.function_id, namespace: p.left.namespace }
+    if is_unknown(p.right) { unknown.push(name) }
+    for t in p.right.touches.or([]) {
+      if (t.kind == "read" || changes(t)) && t.name.map(n => changed.contains(n)).or(false) {
+        found.push({ ..name, worker: p.left.worker_name, how: if changes(t) { Changes } else { Reads }, effect: Some(t) })
+      }
+    }
+  }
+  return { touches, dependents: observers_of(function_id, space).concat(found), unknown }
+}
+fn observers_of(function_id: String, namespace: String): Dependent[] {
+  const all: Json = call("engine::observers::list", {})
+  return all.items_at("observers")
+    .filter(o => o.text_at("function_id") == Some(function_id) && o.text_at("namespace").or("default") == namespace)
+    .map(o => Dependent { function_id: o.text_at("target.function_id").or(""), namespace: o.text_at("target.namespace").or("default"), worker: o.text_at("worker.worker_name"), how: Observes, effect: None })
+}

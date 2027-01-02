@@ -1,0 +1,16 @@
+// The list of steps that the model keeps. The list itself is in the conversation, as the arguments of the last call.
+
+enum TodoStatus { Pending "pending", InProgress "in_progress", Ready "completed" }
+type TodoItem = { label: String, status: TodoStatus, detail: String?, group: String? }
+
+/// Replace the list of the steps of the work, and say where it stands.
+export fn todo(
+  /// The whole list, in order, up to 50 items; it replaces the previous one.
+  items: TodoItem[],
+): { ok: Bool, total: Int, completed: Int, in_progress: String[] } throws SendError {
+  if items.len() > 50 { throw InvalidRequest { why: "a list has up to 50 items" } }
+  return {
+    ok: true, total: items.len(), completed: items.filter(i => i.status == Ready).len(),
+    in_progress: items.filter(i => i.status == InProgress).map(i => i.label),
+  }
+}

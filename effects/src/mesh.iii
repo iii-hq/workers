@@ -1,0 +1,29 @@
+// What the engine knows of each function: what a call of it can touch, and whether given limits allow it.
+
+/// One thing that a call can touch, in the words of the engine. `kind` is read, write, delete, observe, connect, io, or unknown.
+export type Touch = { kind: String, name: String?, text: String, .. }
+export type Named = { function_id: String, namespace: String = "default" }
+export type Fault = { code: String, message: String, details: Json?, .. }
+type Decision = { function_id: String, namespace: String = "default", allowed: Bool = false, touches: Touch[]?, error: Fault?, .. }
+type Entry = { function_id: String, namespace: String = "default", worker_name: String?, description: String?, .. }
+type Ask = { function_id: String, namespace: String?, payload: Json? }
+
+/// The engine checks so many calls at once.
+const MOST = 256
+
+fn decided(calls: Ask[], limits: Json[]?): Decision[] = calls.chunks(MOST).flat_map(some => {
+  const ask: Json = { calls: some, touches: true, allowed_effects: limits }
+  const said: Json = call("engine::fx::check", ask)
+  return some.zip(said.items_at("decisions")).map(p => p.right.read<Decision>().or(Decision { function_id: p.left.function_id }))
+})
+/// The functions of all workers, without those of the engine itself and of this worker.
+fn others(): Entry[] {
+  const all: Json = call("engine::functions::list", {})
+  return all.items_at("functions").map(f => f.read<Entry>()).compact().filter(f => !f.function_id.starts_with("engine::") && !f.function_id.starts_with("effects::"))
+}
+fn ask_of(f: Entry): Ask = { function_id: f.function_id, namespace: Some(f.namespace) }
+
+/// Nobody says what the call does, or not for all of it.
+fn is_unknown(d: Decision): Bool = d.touches.map(all => all.any(t => t.kind == "unknown")).or(true)
+fn changes(t: Touch): Bool = t.kind == "write" || t.kind == "delete"
+fn names_of(touches: Touch[]): String[] = touches.filter(t => t.kind == "read" || changes(t)).map(t => t.name).compact().unique()
