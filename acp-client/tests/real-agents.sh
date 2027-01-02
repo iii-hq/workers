@@ -87,6 +87,7 @@ JSON
   XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" \
     XDG_STATE_HOME="$home/.local/state" XDG_CACHE_HOME="$home/.cache" \
     HOME="$home" TMPDIR="$home/tmp" PATH="$home/npm/node_modules/.bin:$PATH" \
+    REAL_CASE="$name" TOLD_GATEWAY_KEY="test-gateway-only" \
     REAL_AGENT="$agent" REAL_GENERATION="$generation" ACP_TEST_PATIENCE_S=90 \
     cargo test --locked --all-features --test real_agents -- --ignored --nocapture --test-threads 1 || failed+=("$name")
   echo "::endgroup::"

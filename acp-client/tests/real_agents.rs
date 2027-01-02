@@ -3,6 +3,8 @@
 //! who is asked before something runs, and what runs. `real-agents.sh`
 //! installs the programs and starts this.
 
+#[path = "real_agents/fx_gateway.rs"]
+mod fx_gateway;
 mod support;
 
 use std::path::{Path, PathBuf};
