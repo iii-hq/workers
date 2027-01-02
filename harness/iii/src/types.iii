@@ -32,13 +32,6 @@ fn rejected(code: String, message: String, extra: Json = {}): HarnessError {
   const body = extra.over({ code, message })
   return Rejected { why: body.text() }
 }
-/// The code that a client sees in a `Rejected` (`name_taken`, ..).
-fn rejected_code(e: HarnessError): String? = e ?> {
-  Rejected { why } => why.json().then(j => j.get("code")).then(c => c.string())
-  _ => None
-}
-/// The code of a failure: what is in front of the `:` on the wire.
-fn code_of(e: HarnessError): String = e ?> { Rejected => "harness/rejected", _ => e.words().before(":") }
 /// The failure of a text on the wire, for one that is passed on later than it was caught.
 fn failure_from(message: String): HarnessError {
   const why = message.after(": ")
@@ -216,8 +209,6 @@ fn empty_assistant(provider: String, model: String): Message =
   Message { role: Assistant, content: [], stop_reason: Some(End), model: Some(model), provider: Some(provider), timestamp: now() }
 fn result_message(call_id: String, function_id: String, content: ContentBlock[], details: Json, is_error: Bool): Message =
   Message { role: FunctionResult, content, function_call_id: Some(call_id), function_id: Some(function_id), details: Some(Some(details)), is_error: Some(is_error), timestamp: now() }
-fn custom_message(custom_type: String, content: ContentBlock[], display: String?, details: Json?): Message =
-  Message { role: Custom, content, custom_type: Some(custom_type), display, details: details.map(d => Some(d)), timestamp: now() }
 
 fn is_blank(b: ContentBlock): Bool = b ?> { Text { text } => text.trim() == "", _ => false }
 fn is_call(b: ContentBlock): Bool = b ?> { FunctionCall => true, _ => false }
@@ -282,4 +273,3 @@ enum OutputContract by "type" {
   FreeText "text",
   JsonValue "json" { schema: Json?, .. }
 }
-fn is_json(o: OutputContract): Bool = o != FreeText

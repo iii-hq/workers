@@ -151,9 +151,6 @@ fn settle_lost(running: String[]) {
 
 // ── for `harness::status`
 
-/// The words of Claude Code's own sign-in reach no agent.
-fn shown_words(r: ExternalRecord, text: String?): String? = text.map(t => if ran_claude_code(r) { without_claude_code_sign_in(t, r.status == TurnStatus::Failed) } else { t })
-
 test "a worker may be away for a while" {
   expect note_away(["a", "b"], ["a"], 1000) == { gone: [], wait: 30000 }
   expect note_away(["a", "b"], ["a"], 21000) == { gone: [], wait: 10000 }

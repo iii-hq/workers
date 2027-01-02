@@ -24,12 +24,12 @@ fn file_function(id: String): FileFunction? = id ?> {
   _ => None
 }
 fn touched(path: String, action: FileAction): FileTouch = { path, action, writes: action != FileRead }
-fn named_at(j: Json, key: String): String? = filled(j.text_at(key))
+fn filled_at(j: Json, key: String): String? = filled(j.text_at(key))
 
 /// The names that agents give a file in their input, without case and underscores.
 const AGENT_PATH_KEYS = ["filepath", "path", "absolutepath", "targetfile", "notebookpath"]
 fn agent_touches(action: FileAction, args: Json): FileTouch[] {
-  const paths = args.items_at("locations").map(l => named_at(l, "path")).compact().unique()
+  const paths = args.items_at("locations").map(l => filled_at(l, "path")).compact().unique()
   if action == FileMoved {
     // Where it went is the last one.
     return paths.last() ?> { Some(to) => [{ ..touched(to, action), from: if paths.len() > 1 { paths.first() } else { None } }], None => [] }
@@ -47,22 +47,22 @@ fn named_touches(f: FileFunction, args: Json): FileTouch[] {
   const files = args.items_at("files")
   return f ?> {
     ReadsFiles => {
-      const one = if args.bool_at("stat") == Some(true) { None } else { named_at(args, "path") }
+      const one = if args.bool_at("stat") == Some(true) { None } else { filled_at(args, "path") }
       const more = args.items_at("paths").map(p => filled(p.string()) ?> {
         Some(t) => Some(t)
-        None => if p.bool_at("stat") == Some(true) { None } else { named_at(p, "path") }
+        None => if p.bool_at("stat") == Some(true) { None } else { filled_at(p, "path") }
       })
       [one].concat(more).compact().map(p => touched(p, FileRead))
     }
-    CreatesFiles => files.map(x => named_at(x, "path")).compact().map(p => touched(p, FileCreated))
-    UpdatesFiles => files.map(x => named_at(x, "path")).compact().map(p => touched(p, FileEdited))
-    DeletesFiles => args.items_at("paths").map(p => filled(p.string())).concat([named_at(args, "path")]).compact().map(p => touched(p, FileDeleted))
+    CreatesFiles => files.map(x => filled_at(x, "path")).compact().map(p => touched(p, FileCreated))
+    UpdatesFiles => files.map(x => filled_at(x, "path")).compact().map(p => touched(p, FileEdited))
+    DeletesFiles => args.items_at("paths").map(p => filled(p.string())).concat([filled_at(args, "path")]).compact().map(p => touched(p, FileDeleted))
     MovesFiles => moves_in(if args.get("to") == None { files } else { files.concat([args]) })
-    WritesHost => (if files.is_empty() { [args] } else { files }).map(x => named_at(x, "path")).compact().map(p => touched(p, FileEdited))
+    WritesHost => (if files.is_empty() { [args] } else { files }).map(x => filled_at(x, "path")).compact().map(p => touched(p, FileEdited))
     ByAgent { action } => agent_touches(action, args)
   }
 }
-fn moves_in(rows: Json[]): FileTouch[] = rows.map(x => named_at(x, "to").map(to => FileTouch { ..touched(to, FileMoved), from: named_at(x, "from") })).compact()
+fn moves_in(rows: Json[]): FileTouch[] = rows.map(x => filled_at(x, "to").map(to => FileTouch { ..touched(to, FileMoved), from: filled_at(x, "from") })).compact()
 
 /// None when the result has no rows of its own, as one that was cut, or a write on the host.
 fn reported_touches(f: FileFunction, details: Json): FileTouch[]? {
@@ -70,7 +70,7 @@ fn reported_touches(f: FileFunction, details: Json): FileTouch[]? {
   return f ?> {
     ReadsFiles => rows ?> {
       Some(l) => Some(l.map(r => read_row(r)).compact())
-      None => named_at(details, "path").map(_ => [read_row(details)].compact())
+      None => filled_at(details, "path").map(_ => [read_row(details)].compact())
     }
     CreatesFiles => rows.map(l => changed_rows(l, FileCreated))
     UpdatesFiles => rows.map(l => changed_rows(l, FileEdited))
@@ -81,9 +81,9 @@ fn reported_touches(f: FileFunction, details: Json): FileTouch[]? {
   }
 }
 /// Without `content` it was only asked about.
-fn read_row(r: Json): FileTouch? = if r.text_at("content") == None { None } else { named_at(r, "path").map(p => FileTouch { ..touched(p, FileRead), mtime_ms: r.int_at("mtime").map(s => s * 1000) }) }
+fn read_row(r: Json): FileTouch? = if r.text_at("content") == None { None } else { filled_at(r, "path").map(p => FileTouch { ..touched(p, FileRead), mtime_ms: r.int_at("mtime").map(s => s * 1000) }) }
 fn changed_rows(rows: Json[], action: FileAction): FileTouch[] =
-  rows.filter(r => r.bool_at("removed") != Some(false)).map(r => named_at(r, "path").map(p => FileTouch { ..touched(p, action), change_id: named_at(r, "change_id") })).compact()
+  rows.filter(r => r.bool_at("removed") != Some(false)).map(r => filled_at(r, "path").map(p => FileTouch { ..touched(p, action), change_id: filled_at(r, "change_id") })).compact()
 
 /// The files that a finished call touched. None for one that failed.
 fn file_touches(function_id: String, arguments: Json, details: Json, is_error: Bool): FileTouch[] {

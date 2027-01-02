@@ -10,10 +10,6 @@ const OWN_TOOLS = ["harness::set-description", "harness::todo", "harness::side-c
 /// What a sub-agent loses unless it was spawned as an orchestrator. `harness::observe` is not among them: a sub-agent must be able to
 /// wait for its own work. That it can't have another function called that way is refused where it observes.
 const CONTROL_PLANE_DENY = ["harness::spawn", "harness::send", "harness::unobserve", "engine::observers::*"]
-/// What a sub-agent keeps when it may call anything: it must look up a contract before its first call.
-const CHILD_DISCOVERY_ALLOW = ["engine::functions::list", "engine::functions::info"]
-/// Without it a turn has no list of skills.
-const CHILD_SKILLS_ALLOW = ["directory::skills::get"]
 
 // ── the names of one function
 
@@ -152,8 +148,6 @@ fn permits_own(p: FunctionPolicy?, id: String): Bool {
   const c = compiled(p)
   return !(c.allow.is_empty() && c.ask.is_empty()) && !takes_away(c.deny, resolve_namespace(id), id)
 }
-/// Whether a session was spawned for a job and does not spawn itself. Both count: an orchestrator has a parent too, and a policy that never names `harness::spawn` makes nobody a sub-agent.
-fn is_leaf(p: FunctionPolicy?, has_parent: Bool): Bool = has_parent && !policy_offers(p, "harness::spawn")
 /// Only these functions of `allow` and `ask`, each in the namespaces that its globs name. The lists that take away stay.
 fn restricted(p: FunctionPolicy, ids: String[]): FunctionPolicy {
   const c = compiled(Some(p))

@@ -97,9 +97,8 @@ type StartOutcome = { session_id: String, turn_id: String, merged: Bool, queued:
 fn started_turn(session_id: String, turn_id: String): StartOutcome = { session_id, turn_id, merged: false, queued: false, deduplicated: false }
 fn merged_turn(session_id: String, turn_id: String, queued: Bool): StartOutcome = { session_id, turn_id, merged: true, queued, deduplicated: false }
 fn sent_before(first: IdemRecord): StartOutcome = { session_id: first.session_id, turn_id: first.turn_id, merged: false, queued: false, deduplicated: true }
-fn only_true(b: Bool): Bool? = if b { Some(true) } else { None }
 fn response_of(o: StartOutcome): SendResponse = {
-  session_id: o.session_id, turn_id: o.turn_id, accepted: true, merged: only_true(o.merged), queued: only_true(o.queued), deduplicated: only_true(o.deduplicated), reasoning: o.reasoning,
+  session_id: o.session_id, turn_id: o.turn_id, accepted: true, merged: flag(o.merged), queued: flag(o.queued), deduplicated: flag(o.deduplicated), reasoning: o.reasoning,
 }
 
 // ── the message

@@ -91,7 +91,7 @@ type NamedCall = { function_id: String, arguments: Json }
 /// open. An announcement beside a description never ends a turn early.
 fn ends_on_reply(calls: NamedCall[], has_text: Bool, submits: Bool): Bool =
   has_text && !submits && !calls.is_empty() && calls.all(c =>
-      c.function_id == TODO_ID && todo_closes(c.arguments) || c.function_id == SET_DESCRIPTION_ID && !is_cut_short(c.arguments) && c.arguments.bool_at("work_remains") == Some(false))
+      c.function_id == TODO_ID && todo_closes(c.arguments) || c.function_id == SET_DESCRIPTION_ID && !arguments_degraded(c.arguments) && c.arguments.bool_at("work_remains") == Some(false))
 /// The model need not read the result of such a call.
 fn is_bookkeeping(function_id: String): Bool = function_id == SET_DESCRIPTION_ID || function_id == TODO_ID
 

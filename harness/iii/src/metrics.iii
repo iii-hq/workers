@@ -314,12 +314,6 @@ fn traces_told(nodes: SessionNode[], groups: TraceGroup[]): TreeTraces {
   }
 }
 
-/// The usage that a forked session copied from its source. None for a session that is no fork.
-fn forked_spent(session_id: String): SessionSpent? throws HarnessError {
-  const at = session_summary(session_id).filter(s => s.forked_from != None).map(s => s.created_at.or(0))?
-  return Some(session_told({ session_id, depth: 0 }, spent_in(nothing_spent(), messages_from(session_id, None, true).filter(e => is_copied(e, at))), None, None))
-}
-
 // ── the card of a conversation
 
 /// Link the calling session tree's root to a kanban card without replacing other session metadata.

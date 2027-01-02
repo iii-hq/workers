@@ -52,8 +52,7 @@ type UnobserveResponse = { removed: Bool }
 const OBSERVE_TOOL_DESC = "Observe a function for the current harness session: each time it runs, omit `target` to be notified in this session with what it returned, or name a non-harness `target.function_id` to call with it. Pass the function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a timer) to how long the work should take; a one-shot observer without it expires after 10 minutes with a notice. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was created either way. Call-target results are discarded and do not return to this session."
 const UNOBSERVE_TOOL_DESC = "Remove an observer the current harness session created (`id` is the observer_id harness::observe returned)."
 
-fn refuse(why: String): HarnessError = InvalidRequest { why }
-fn must_not(why: String?) throws HarnessError { why ?> { Some(w) => throw refuse(w), None => {} } }
+fn must_not(why: String?) throws HarnessError { why ?> { Some(w) => throw invalid(w), None => {} } }
 
 /// Observe a function for the harness session named in `session_id` (required outside a turn: an existing session of this harness). Each time the function runs, omit `target` to notify that session with what it returned (a session another harness runs gets it as a new turn there), or name a non-harness `target.function_id` to call with it. Pass the function's `args` when it takes them and `filters` on its `input.<field>` to choose calls. Without a `target`, set `lifecycle.expires_in_ms` (except on a timer); a one-shot observer without it expires after 10 minutes with a notice. The session's last turn policy, or `default_functions` when it ran none, decides what may be observed and called. Returns `{ observer_id, once }`; a `note` is advice about the observer, which was created either way.
 export fn observe_call as "observe"(
@@ -85,10 +84,10 @@ export fn observe_call as "observe"(
   const turn_now = get_turn(session.id)
   const foreign = session.harness.map(h => h != "" && h != "iii").or(false)
   if foreign && function_id == ON_POST_TURN_FN {
-    throw refuse("session `${session.id}` runs on another harness, whose turns never run a post-turn validator: `${ON_POST_TURN_FN}` cannot gate them")
+    throw invalid("session `${session.id}` runs on another harness, whose turns never run a post-turn validator: `${ON_POST_TURN_FN}` cannot gate them")
   }
   if turn_now == None && !foreign && target == None {
-    throw refuse("session `${session.id}` has never run a turn, so an observer that notifies it has no model to run on: send it a first message, or name a `target` to call instead")
+    throw invalid("session `${session.id}` has never run a turn, so an observer that notifies it has no model to run on: send it a first message, or name a `target` to call instead")
   }
   const policy = turn_now ?> { Some(t) => t.options.functions, None => config.default_functions }
   return observe_for(session.id, { function_id, namespace, args: args.there(), filters: filters.there(), label, action, once, target, conditions, lifecycle }, policy)
@@ -102,8 +101,8 @@ export fn unobserve_call as "unobserve"(
 }
 /// The session that a call outside of a turn names, when this harness has it.
 fn direct_session(function_id: String, session_id: String?): { id: String, harness: String? } throws HarnessError {
-  const id = session_id.filter(s => s != "") ?> { Some(id) => id, None => throw refuse("${function_id} outside a turn needs `session_id`: pass the session it acts for") }
-  const stored = session_summary(id)? ?> { Some(s) => s, None => throw refuse("session `${id}` does not exist") }
+  const id = session_id.filter(s => s != "") ?> { Some(id) => id, None => throw invalid("${function_id} outside a turn needs `session_id`: pass the session it acts for") }
+  const stored = session_summary(id)? ?> { Some(s) => s, None => throw invalid("session `${id}` does not exist") }
   return { id, harness: stored.harness }
 }
 
@@ -114,7 +113,7 @@ fn unobserve_for(session_id: String, id: String): UnobserveResponse throws Harne
     return { removed: true }
   }
   const b = get_binding(id)? ?> { Some(b) => b, None => return { removed: false } }
-  if b.owner.session_id != session_id { throw refuse("observer belongs to a different session") }
+  if b.owner.session_id != session_id { throw invalid("observer belongs to a different session") }
   if b.observer_id != None { dispose_observer(id) }
   delete_binding(id)
   return { removed: true }
@@ -126,7 +125,7 @@ fn observe_for(session_id: String, asked: ObserveRequest, policy: FunctionPolicy
   if asked.function_id == ON_POST_TURN_FN { return observe_post_turn(session_id, asked, policy) }
   check_source(asked, policy)
   check_lifecycle(asked.lifecycle)
-  if asked.action.map(a => a.trim() == "").or(false) { throw refuse("`action` must be a non-empty string describing the event") }
+  if asked.action.map(a => a.trim() == "").or(false) { throw invalid("`action` must be a non-empty string describing the event") }
   const once = effective_once(asked)
   // Before a deadline becomes a moment: otherwise the same request asked twice would be two.
   const key = request_key(asked, once)
@@ -139,7 +138,7 @@ fn observe_for(session_id: String, asked: ObserveRequest, policy: FunctionPolicy
   const has_parent = turn_now.map(t => t.parent != None || t.display_parent_session_id != None).or(false)
   const leaf = has_parent && !policy_offers(policy, "harness::spawn")
   if leaf && req.target != None {
-    throw refuse("a sub-agent cannot bind a mechanical call to `${req.target.map(t => t.function_id).or("")}`: that installs durable machinery it does not own and cannot remove. Omit `target` to be notified in your own session instead — the event comes back to you as a message and you make the call yourself.")
+    throw invalid("a sub-agent cannot bind a mechanical call to `${req.target.map(t => t.function_id).or("")}`: that installs durable machinery it does not own and cannot remove. Omit `target` to be notified in your own session instead — the event comes back to you as a message and you make the call yourself.")
   }
   const deadline = wanted ?> { Some(ms) => Some(ms), None => by_default }
   // A sub-agent can not take its observers away, and one that waits for ever holds the whole run.
@@ -157,7 +156,7 @@ fn observe_for(session_id: String, asked: ObserveRequest, policy: FunctionPolicy
     const why = "${standing.code}: ${standing.message}"
     dispose_observer(b.id)
     delete_binding(b.id) ?> { Ok(_) => {}, Err(_) => {} }
-    throw refuse("observing `${req.function_id}` failed: ${why}${no_args_hint(why)}")
+    throw invalid("observing `${req.function_id}` failed: ${why}${no_args_hint(why)}")
   }
   // The parent waits for this one now, so a child that did well does not tell it too.
   if is_active_observer(b) && is_own_observer(b) { turn_now ?> { Some(t) => report_failures_only(session_id, t.created_at), None => {} } }
@@ -192,8 +191,8 @@ fn make_observer(session_id: String, req: ObserveRequest, m: Making): { binding:
   find_duplicate(session_id, m.key)? ?> { Some(id) => return { binding: Binding { ..draft, id }, fresh: false }, None => {} }
   reserve(draft) ?> {
     Ok(Reserved) => {}
-    Ok(Capacity) => throw refuse("observer cap reached (${MAX_BINDINGS_PER_SESSION} active for this session); unobserve first")
-    Ok(Exhausted) => throw refuse("observer lifecycle expired before it could be reserved")
+    Ok(Capacity) => throw invalid("observer cap reached (${MAX_BINDINGS_PER_SESSION} active for this session); unobserve first")
+    Ok(Exhausted) => throw invalid("observer lifecycle expired before it could be reserved")
     Err(e) => throw e
   }
   schedule_deadline(draft)
@@ -227,7 +226,6 @@ fn effective_once(r: ObserveRequest): Bool {
     None => r.function_id == ON_TIMER_FN || r.function_id != CRON_ON_TICK_FN && is_notify_shape(r)
   }
 }
-fn or_null_json(v: Json?): Json = v.or(null)
 /// The request in one form, as it is kept to find it again.
 fn request_key(r: ObserveRequest, once: Bool): Json {
   const target: Json = r.target ?> { Some(t) => t, None => null }
@@ -244,22 +242,22 @@ fn number_or_null(n: Int?): Json = n ?> { Some(n) => n, None => null }
 
 /// A text with JSON in it would be refused only after the answer, and then no event ever came.
 fn must_be_object(field: String, v: Json?) throws HarnessError {
-  if v.map(v => !v.is_object()).or(false) { throw refuse("`${field}` must be a JSON object such as {\"input.scope\": {\"$eq\": \"run\"}}, not a JSON-encoded string or any other type") }
+  if v.map(v => !v.is_object()).or(false) { throw invalid("`${field}` must be a JSON object such as {\"input.scope\": {\"$eq\": \"run\"}}, not a JSON-encoded string or any other type") }
 }
 fn check_lifecycle(l: LifecycleRequest?) throws HarnessError {
-  if l.then(l => l.max_fires).map(n => n < 1).or(false) { throw refuse("`lifecycle.max_fires` must be at least 1") }
+  if l.then(l => l.max_fires).map(n => n < 1).or(false) { throw invalid("`lifecycle.max_fires` must be at least 1") }
   l.then(l => l.expires_in_ms) ?> {
-    Some(ms) if ms <= 0 => throw refuse("`lifecycle.expires_in_ms` must be positive, got ${ms}")
+    Some(ms) if ms <= 0 => throw invalid("`lifecycle.expires_in_ms` must be positive, got ${ms}")
     _ => {}
   }
 }
 /// A timer's `in_ms` becomes its `at`: it would start anew after each restart otherwise.
 fn with_moment(r: ObserveRequest, once: Bool): ObserveRequest throws HarnessError {
   if r.function_id != ON_TIMER_FN { return r }
-  if !once { throw refuse("a timer fires exactly once — for recurrence observe `cron::on-tick` (with a lifecycle bound)") }
+  if !once { throw invalid("a timer fires exactly once — for recurrence observe `cron::on-tick` (with a lifecycle bound)") }
   const at = moment_of(r.args.or(null))
-  if at <= now() { throw refuse("timer `at` (${at}) is in the past — pass epoch MILLISECONDS, or use `in_ms` for a relative deadline") }
-  if at - now() > MAX_TIMER_MS { throw refuse("timer deadline is more than 7 days out (${at}) — a deadline that far away is usually an epoch mix-up; use `in_ms` for a relative deadline") }
+  if at <= now() { throw invalid("timer `at` (${at}) is in the past — pass epoch MILLISECONDS, or use `in_ms` for a relative deadline") }
+  if at - now() > MAX_TIMER_MS { throw invalid("timer deadline is more than 7 days out (${at}) — a deadline that far away is usually an epoch mix-up; use `in_ms` for a relative deadline") }
   return ObserveRequest { ..r, args: Some({ at }) }
 }
 /// "Once" limits how often and not how long: without an end, a session waits for ever for what never comes.
@@ -271,15 +269,15 @@ fn default_deadline(r: ObserveRequest, once: Bool, at: Int): Int? =
 fn named_namespace(r: ObserveRequest): String? = filled(r.namespace)
 fn check_source(r: ObserveRequest, policy: FunctionPolicy?) throws HarnessError {
   const id = r.function_id
-  if is_forbidden_source(id) { throw refuse(forbidden_source_text(id)) }
-  if agent_call_forbidden(id) { throw refuse("`${id}` is not available to agents, including as an observed function") }
-  if is_unobservable_source(id) { throw refuse("`${id}` is not observable: the router relays every session's model call to it") }
+  if is_forbidden_source(id) { throw invalid(forbidden_source_text(id)) }
+  if agent_call_forbidden(id) { throw invalid("`${id}` is not available to agents, including as an observed function") }
+  if is_unobservable_source(id) { throw invalid("`${id}` is not observable: the router relays every session's model call to it") }
   must_allow_source(policy, named_namespace(r), id)
 }
 /// An observer reads the calls of its function, so its owner must be allowed to call it there.
 fn must_allow_source(policy: FunctionPolicy?, namespace: String?, id: String) throws HarnessError {
   const may = namespace ?> { Some(ns) => policy_allows_in(policy, ns, id), None => policy_allows(policy, id) }
-  if !may { throw refuse("observing `${id}` is not permitted by this session's dispatch policy: an observer reads the calls of the function it observes, so the policy must allow `${id}`") }
+  if !may { throw invalid("observing `${id}` is not permitted by this session's dispatch policy: an observer reads the calls of the function it observes, so the policy must allow `${id}`") }
 }
 fn forbidden_source_text(id: String): String =
   "cannot observe harness function `${id}`: turn events are not agent-observable. Observe what the work WRITES instead: the state keys or database rows the tasks update (omit `target` to be notified). A spawned child's end already notifies you, except a success when its spawn result said only a failed end notifies you, or at all when it said no report will come; to wait on what a child writes, observe this BEFORE `harness::spawn`: `harness::observe { \"function_id\": \"state::on-changed\", \"filters\": { \"input.scope\": { \"$eq\": \"<scope>\" }, \"input.key\": { \"$eq\": \"<key the child writes>\" } } }`. To be notified when another iii session's turn ends (success or error; not a child you spawn, whose report notifies you), observe `session::on-status-changed` with `\"filters\": { \"input.session_id\": { \"$eq\": \"<session>\" }, \"input.previous_status\": { \"$eq\": \"working\" }, \"input.status\": { \"$in\": [\"done\", \"error\"] } }`, then read its reply with `harness::status` and `verbose: true` (a failed turn's reason is in `result_error` and `failure`); it is final only when its `status` is terminal and `observing` is false, else observe again; when the read right after observing is already final, `harness::unobserve` that observer. Of harness functions, an agent observes only `${ON_TIMER_FN}`, and `${ON_POST_TURN_FN}` with a validator `target` scoped to its own session or to the children it names under the `<session_id>-` prefix."
@@ -288,7 +286,7 @@ fn forbidden_source_text(id: String): String =
 fn target_for(r: ObserveRequest, session_id: String, policy: FunctionPolicy?): BindingTarget throws HarnessError {
   const t = r.target ?> { Some(t) => t, None => return notify_target_of({ session_id, label: or_null(r.label) }) }
   must_not(call_target_refused(t.function_id, policy))
-  if t.event_into.map(p => p != "" && !p.starts_with("/")).or(false) { throw refuse("`event_into` must be a JSON pointer starting with `/`, got `${t.event_into.or("")}`") }
+  if t.event_into.map(p => p != "" && !p.starts_with("/")).or(false) { throw invalid("`event_into` must be a JSON pointer starting with `/`, got `${t.event_into.or("")}`") }
   const limited = policy.map(p => p.asks()).or(false)
   must_not(approval_refuses(t.function_id, session_id, t.payload.or({}), limited))
   if t.function_id == SCAFFOLD_WORKER { must_not(approval_refuses(COMPOSE_ADD_ID, session_id, {}, limited)) }
@@ -299,7 +297,7 @@ fn check_conditions(all: ConditionSpec[], session_id: String, policy: FunctionPo
     must_not(call_target_refused(c.function_id, policy))
     const fields = fields_of(c.config.or(null))
     if fields.len() == 1 && fields.has("condition_config") {
-      throw refuse("conditions[].config is the condition's condition_config itself; pass its fields (e.g. id, expect) directly, not wrapped in condition_config")
+      throw invalid("conditions[].config is the condition's condition_config itself; pass its fields (e.g. id, expect) directly, not wrapped in condition_config")
     }
     const probe: Json = { event: null, condition_config: c.config.or(null), binding: { id: null, fires: 0 }, context: { owner_session_id: session_id } }
     must_not(approval_refuses(c.function_id, session_id, probe, policy.map(p => p.asks()).or(false)))
@@ -312,7 +310,7 @@ fn refuse_settled_operation(r: ObserveRequest) throws HarnessError {
   const snapshot = dispatch_plain("compose::operation", { operation_id: id }, int(config.dispatch_timeout_ms)) ?> { Ok(v) => v, Err(_) => return }
   const status = snapshot.text_at("status").or("")
   if ["succeeded", "failed", "cancelled"].contains(status) {
-    throw refuse("operation `${id}` already reached `${status}`. If you started it, read the result with `compose::operation` now instead of observing it, and observe it BEFORE starting the operation next time, in the same message. If you have NOT started it yet, the id belongs to an earlier operation: pick a fresh id that starts with your session id and observe again.")
+    throw invalid("operation `${id}` already reached `${status}`. If you started it, read the result with `compose::operation` now instead of observing it, and observe it BEFORE starting the operation next time, in the same message. If you have NOT started it yet, the id belongs to an earlier operation: pick a fresh id that starts with your session id and observe again.")
   }
 }
 
@@ -406,11 +404,11 @@ resource Validators = memory<Validator>() aside
 fn observe_post_turn(session_id: String, r: ObserveRequest, policy: FunctionPolicy?): ObserveResponse throws HarnessError {
   const validator = r.target ?> {
     Some(t) => t.function_id
-    None => throw refuse("${ON_POST_TURN_FN} needs `target.function_id` — the validator function (e.g. fp::pipe); an observer that notifies is meaningless for a hook")
+    None => throw invalid("${ON_POST_TURN_FN} needs `target.function_id` — the validator function (e.g. fp::pipe); an observer that notifies is meaningless for a hook")
   }
   must_not(call_target_refused(validator, policy))
   const given_args = r.args.or({})
-  hook_args_misread(given_args) ?> { Some(why) => throw refuse("invalid post-turn hook args: ${why}"), None => {} }
+  hook_args_misread(given_args) ?> { Some(why) => throw invalid("invalid post-turn hook args: ${why}"), None => {} }
   const sessions = own_sessions(session_id, given_args.items_at("sessions").map(s => s.string()).compact())
   const id = uuid()
   bind_validator(id, { session_id, function_id: validator, args: given_args.and("sessions", sessions) })
@@ -418,7 +416,7 @@ fn observe_post_turn(session_id: String, r: ObserveRequest, policy: FunctionPoli
   if standing.state == Unobservable || standing.state == Disposed {
     Validators.delete(id)
     dispose_observer(id)
-    throw refuse("post-turn validator observer failed: ${standing.code}: ${standing.message}")
+    throw invalid("post-turn validator observer failed: ${standing.code}: ${standing.message}")
   }
   return { observer_id: id, once: false, note: Some("post-turn validator bound to THIS session only (${session_id}); unobserve it with this id when the goal is met.") }
 }
@@ -455,7 +453,7 @@ fn own_sessions(session_id: String, asked: String[]): String[] throws HarnessErr
   for p in asked {
     if p == session_id || p.starts_with(prefix) { continue }
     const hint = p.split_once("-child-").map(s => ". This pattern names another session's child — for a child of THIS session use `${prefix}child-${s.after}` (and spawn it under that id)").or("")
-    throw refuse("post-turn hook sessions pattern `${p}` is out of scope: an agent may gate itself (`${session_id}`) or children it spawns under its own prefix (`${prefix}*`) only${hint}")
+    throw invalid("post-turn hook sessions pattern `${p}` is out of scope: an agent may gate itself (`${session_id}`) or children it spawns under its own prefix (`${prefix}*`) only${hint}")
   }
   return asked
 }

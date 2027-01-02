@@ -1,7 +1,6 @@
 // A session that runs as an agent profile takes the prompt of a second one into its own, for good.
 
 const AGENT_EXTEND_ID = "harness::agent::extend"
-const EXTEND_TOOL_DESC = "Add another agent profile's prompt to this session's system prompt for the rest of the session: the profile's text, with the function contracts it preloads, is in your system prompt from your next reply. Only for a session that runs as an agent profile; at most 4 profiles per session, and a profile already added changes nothing. Call it only when your instructions name the profile to add."
 const MAX_EXTENSIONS = 4
 
 type ExtendRequest = {
@@ -70,7 +69,7 @@ fn extend_result(a: ExtendResponse): ResultData {
   const details: Json = a
   return { content: [said(details.text())], is_error: false, details }
 }
-fn extend_refused(why: String): ResultData = { content: [said(why)], is_error: true, details: null }
+fn refused_plainly(why: String): ResultData = { content: [said(why)], is_error: true, details: null }
 
 test "only an agent's session takes another profile, and each once" {
   const o = TurnOptions { model: "m", max_turns: 1, output: FreeText, agent_extensions: ["b"], max_validation_retries: 2, max_transient_resumes: 3, agent: Some({ id: "a" }) }

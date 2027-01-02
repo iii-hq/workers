@@ -6,8 +6,6 @@ const ACCOUNT_KEY = "claude_account"
 const ACCOUNTS_KEY = "accounts"
 /// Session metadata: what the conversation's agent runs on now. A fork, and the conversation on another harness, drop it.
 const IN_USE_KEY = "account_in_use"
-/// Follows the default account, also in a project that is pinned.
-const GLOBAL = "global"
 const UNKNOWN_ACCOUNT_CODE = "harness.unknown_account"
 /// tmux, or the projects that a pin may come from, could not be read: another try can go well.
 const ACCOUNTS_UNAVAILABLE_CODE = "harness.accounts_unavailable"

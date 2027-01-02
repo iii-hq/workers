@@ -69,7 +69,6 @@ fn item_id(prefix: String, session_id: String, ref: String): String = "${prefix}
 fn ask_item_id(session_id: String, question_id: String): String = item_id(ASK_PREFIX, session_id, question_id)
 fn approval_item_id(session_id: String, call_id: String): String = item_id(APPROVAL_PREFIX, session_id, call_id)
 fn is_approval_id(id: String): Bool = id.starts_with(APPROVAL_PREFIX)
-fn words_at(j: Json, path: String): String? = filled(j.text_at(path))
 
 // ── from a card or a held call to a draft
 
@@ -79,7 +78,7 @@ fn permission_risk(permission: Json): Risk {
     const mark = m.string() ?> { Some(s) => Some(s), None => m.text_at("mark") }
     return mark.map(s => HIGH_RISK_MARKS.contains(s)).or(false)
   })
-  return if permission.words_at("risk.level") == Some("normal") && !marked { NormalRisk } else { HighRisk }
+  return if permission.filled_at("risk.level") == Some("normal") && !marked { NormalRisk } else { HighRisk }
 }
 /// The quick answers of an open, normal-risk permission card with one single-select question that offers both labels.
 fn permission_quick(e: AskEntry, permission: Json): Quick? {
@@ -110,17 +109,17 @@ fn ask_draft(e: AskEntry, agent: String?): Draft? {
   if !holds_session(e) { return None }
   if e.terminal != None { return Some({ ..base, kind: NeedsTerminal, summary: "Needs you in the terminal" }) }
   e.trust ?> {
-    Some(t) => { return Some({ ..base, kind: NeedsTrust, summary: "Trust ${t.words_at("display").or(t.words_at("path").or("this folder"))}", risk: HighRisk }) }
+    Some(t) => { return Some({ ..base, kind: NeedsTrust, summary: "Trust ${t.filled_at("display").or(t.filled_at("path").or("this folder"))}", risk: HighRisk }) }
     None => {}
   }
   e.held_message ?> {
-    Some(h) => { return Some({ ..base, kind: NeedsReading, summary: "Message from ${h.words_at("sender.name").or("another conversation")}", risk: HighRisk }) }
+    Some(h) => { return Some({ ..base, kind: NeedsReading, summary: "Message from ${h.filled_at("sender.name").or("another conversation")}", risk: HighRisk }) }
     None => {}
   }
   const lead = e.questions.first().map(q => question_lead(q.question)).or("")
   return e.permission ?> {
     Some(p) => Some({
-      ..base, kind: NeedsPermission, summary: p.words_at("plain").or(lead), risk: permission_risk(p),
+      ..base, kind: NeedsPermission, summary: p.filled_at("plain").or(lead), risk: permission_risk(p),
       subagent: p.get("subagent").then(s => s.read<Subagent>()), quick: permission_quick(e, p),
     })
     None => Some({ ..base, summary: lead })
@@ -173,7 +172,7 @@ fn session_facts(session_id: String): SessionFacts? throws HarnessError {
     Err(e) => throw Dependency { why: "session::get: ${e.message}" }
   }
   if answer == null { return None }
-  return Some({ title: answer.words_at("meta.title"), harness: answer.words_at("meta.harness"), parent: answer.words_at("meta.metadata.parent_session_id") })
+  return Some({ title: answer.filled_at("meta.title"), harness: answer.filled_at("meta.harness"), parent: answer.filled_at("meta.metadata.parent_session_id") })
 }
 /// As far as it can be found. `known` only when the walk reached a session that exists and has no parent. Otherwise the root is the last
 /// one that it got to.

@@ -108,14 +108,14 @@ fn describe_session(session_id: String, arguments: Json): ResultData {
 fn keep_or_drop_todo(session_id: String, l: TodoList?) throws HarnessError { l ?> { Some(row) => put_todo(session_id, row), None => drop_todo(session_id) } }
 /// The finished lists of the session stay. Every failure is the model's to read, and never one of the step.
 fn keep_todo(session_id: String, arguments: Json): ResultData {
-  const list = decide_todo(arguments, now()) ?> { Listed { list } => list, TodoRefused { why } => { return todo_refused(why) } }
+  const list = decide_todo(arguments, now()) ?> { Listed { list } => list, TodoRefused { why } => { return refused_plainly(why) } }
   const before = get_todo(session_id) ?> { Ok(l) => l, Err(e) => { return todo_not_saved(e.message) } }
   const stored = keep_or_drop_todo(session_id, carried(before, list)) ?> { Ok(_) => None, Err(e) => Some(e.message) }
   return stored ?> { Some(why) => todo_not_saved(why), None => todo_result(list) }
 }
 fn extend_answer(r: TurnRecord, x: RunningCall): OwnAnswer {
   const profile = decide_extend(r.options, x.call.arguments) ?> {
-    ExtendRefused { why } => { return noting_failures(r, x, extend_refused(why)) }
+    ExtendRefused { why } => { return noting_failures(r, x, refused_plainly(why)) }
     ExtendedBefore { answer } => { return noting_failures(r, x, extend_result(answer)) }
     ExtendWith { profile } => profile
   }
@@ -124,7 +124,7 @@ fn extend_answer(r: TurnRecord, x: RunningCall): OwnAnswer {
       const e = extended_by(r.options, a)
       noting_failures({ ..r, options: e.options }, x, extend_result(e.answer))
     }
-    Err(e) => noting_failures(r, x, extend_refused(e.message))
+    Err(e) => noting_failures(r, x, refused_plainly(e.message))
   }
 }
 

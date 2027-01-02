@@ -6,7 +6,6 @@ const MAX_BINDINGS_PER_SESSION = 64
 /// How often a change is tried again when another one came first.
 const SWAP_TRIES = 8
 const STATE_ON_CHANGED_FN = "state::on-changed"
-const OBSERVERS_DISPOSE_ID = "engine::observers::dispose"
 const DEFAULT_EVENT_INTO = "/event"
 
 /// What a binding observes: the source half of its observer.

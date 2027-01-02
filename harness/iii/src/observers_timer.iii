@@ -25,7 +25,7 @@ joins (id, asked) => {
   if asked.at - now() > MAX_TIMER_MS { throw BadTimer { at: asked.at } }
   const key = "timer ${asked.at}"
   TimerObservers.set(key, TimerObservers.get(key).or(0) + 1)
-  if Timers.get(key) == None { tell_time(asked.at, set_timer(key)) with { wait: false, trace: trace_of_its_own() } }
+  if Timers.get(key) == None { tell_time(asked.at, set_timer(key)) with { wait: false, trace: short_uuid() } }
 }
 leaves (id, asked) => {
   const key = "timer ${asked.at}"

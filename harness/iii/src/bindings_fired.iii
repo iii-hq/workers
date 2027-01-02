@@ -1,9 +1,6 @@
 // What became of a binding's event, in the transcript of its owner. The model does not see these entries.
 
 const FIRED_TYPE = "observer_fired"
-/// The name of the same entry in transcripts from before 0.26.
-const STORED_FIRED_TYPE = "trigger_fired"
-fn is_fired_record(custom_type: String): Bool = custom_type == FIRED_TYPE || custom_type == STORED_FIRED_TYPE
 
 enum FireOutcome {
   Delivered "delivered"

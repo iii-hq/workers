@@ -94,8 +94,7 @@ fn carried(was: TodoList?, next: TodoList): TodoList? {
   return if next.items.is_empty() && kept.is_empty() { None } else { Some({ ..next, finished: some_of(kept) }) }
 }
 /// Whether a call would store a list with nothing open. Arguments that were cut never count.
-fn todo_closes(arguments: Json): Bool = !is_cut_short(arguments) && (decide_todo(arguments, 0) ?> { Listed { list } => all_done(list.items), TodoRefused => false })
-fn is_cut_short(arguments: Json): Bool = !is_object(arguments) || arguments.get("_partial") != None || arguments.get("_raw") != None
+fn todo_closes(arguments: Json): Bool = !arguments_degraded(arguments) && (decide_todo(arguments, 0) ?> { Listed { list } => all_done(list.items), TodoRefused => false })
 
 /// What the model reads: numbers, and not the list that it just sent.
 fn todo_result(l: TodoList): ResultData {
@@ -105,7 +104,6 @@ fn todo_result(l: TodoList): ResultData {
   const response = TodoResponse { ok: true, total: Whole(l.items.len()), completed: Whole(done), in_progress: some_of(doing) }
   return { content: [said(text)], is_error: false, details: response }
 }
-fn todo_refused(why: String): ResultData = { content: [said(why)], is_error: true, details: null }
 fn todo_not_saved(why: String): ResultData = { content: [said("The list was not saved: ${why}")], is_error: true, details: { ok: false, reason: "write_failed" } }
 /// Carries an open list across a compaction, as the agent's own data. None when nothing is open.
 fn todo_notice(l: TodoList): String? {

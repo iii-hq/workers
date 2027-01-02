@@ -1,9 +1,7 @@
 // The ids of what the harness writes. Most are made from the turn and the step, so that the same work done twice writes one entry.
 
 fn short_uuid(): String = uuid().replace("-", "")
-fn new_session_id(): String = "s_${short_uuid()}"
 fn new_turn_id(): String = "t_${short_uuid()}"
-fn new_call_id(): String = "fc_${short_uuid()}"
 fn new_queued_id(): String = "q_${short_uuid()}"
 /// The opening task of a sub-agent. The console knows by the id that no person typed it.
 fn spawn_entry_id(): String = "e_spawn_${short_uuid()}"

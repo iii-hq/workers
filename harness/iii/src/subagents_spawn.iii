@@ -1,8 +1,6 @@
 // Starting a sub-agent: a session of its own with a turn of its own. A spawn answers with its ids at once. Before the sub-agent starts,
 // its parent observes its end (`subagents_report.iii`).
 
-enum SubagentIcon { Agent "agent", Code "code", Search "search", Terminal "terminal", Database "database", Test "test", Review "review", Docs "docs", Design "design" }
-enum SubagentColor { Neutral "neutral", Blue "blue", Purple "purple", Teal "teal", Green "green", Amber "amber", Rose "rose" }
 /// Only for showing. An icon that is not known is left out, and a colour that is not known is `neutral`: neither is worth refusing a spawn.
 type SubagentDisplay = {
   /// Short functional name such as `Frontend`; trimmed, and cut to its first 48 characters when longer.

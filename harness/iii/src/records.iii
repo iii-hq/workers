@@ -85,11 +85,6 @@ fn both_effects(a: Json?, b: Json?): Json? {
   for sets in effect_lists(b).or([]) { if !all.contains(sets) { all.push(sets) } }
   return effects_out(all)
 }
-/// Whether whoever is within `a` is within `b` too, because its sets are among them.
-fn effects_include(a: Json?, b: Json?): Bool {
-  const own = effect_lists(a).or([])
-  return effect_lists(b).or([]).all(sets => own.contains(sets))
-}
 const CALL_WITHIN = "engine::fx::call"
 type Aimed = { id: String, payload: Json }
 /// The call to make for a function: itself without limits, else through the engine's own function, which refuses it (`FX_DENIED`)
@@ -525,14 +520,11 @@ fn created_child_count(r: TurnRecord): Int = r.calls.values().count(c => c.is_ch
 fn slim(r: TurnRecord): TurnRecord = {
   ..r, calls: r.calls.filter((id, c) => c.state != Done || c.child_session_id != None || c.child_turn_id != None), failed_calls: map(), watermark_entry_id: None, stream_request_id: None,
 }
-fn checkpoint(state: CallState, function_id: String?): CallCheckpoint = { state, function_id, child_session_reused: false }
 
 // ── the folder that a turn is held to
 
 const FS_SCOPE = "fs_scope"
 enum FilesystemBoundary { Workspace "workspace", ConfiguredRoots "configured_roots" }
-/// `{ fs_scope: { root } }`, as the metadata of a send has it.
-fn fs_scope_metadata(root: String): Json = { fs_scope: { root } }
 /// The folder that the turn works in: `metadata.fs_scope.root`.
 fn filesystem_root(o: TurnOptions): String? = o.metadata.then(m => m.get(FS_SCOPE)).filter(s => is_object(s)).then(s => s.text_at("root"))
 /// Whether the send asked for the narrow boundary: calls then reach the folder and the session's grants only, and the session keeps
