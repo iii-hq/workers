@@ -19,6 +19,8 @@ export event on_turn_completed as "on-turn-completed"(
   timestamp: Int,
   result: Json?,
   reason: String?,
+  parent: ParentLink?,
+  parent_session_id: String?,
 )
 
 /// A message waits in the queue of a conversation while its turn runs.

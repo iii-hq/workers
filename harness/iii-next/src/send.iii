@@ -36,7 +36,7 @@ export fn send(
   const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
-  const sent = arrive(id, arrival, said, model, provider, session, options)?
+  const sent = arrive(id, arrival, said, model, provider, session, options, None)?
   idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
   return sent
 }
@@ -63,7 +63,8 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
 }
 fn preview_of(content: Json): String = content.items().map(b => b.text_at("text").or("")).join(" ").trim().take(200)
 
-fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?): Sent throws SendError {
+type Parentage = { link: ParentLink?, depth: Int, leaf: Bool }
+fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, child: Parentage?): Sent throws SendError {
   const before = load(id)
   const old = before.map(t => t.options)
   const named = model ?> { Some(m) => m, None => old.map(o => o.model) ?> { Some(m) => m, None => throw InvalidRequest { why: "a new conversation needs a `model`" } } }
@@ -75,11 +76,10 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
-    if waits { return now_there.map(t => { ..t, inbox: t.inbox.concat([{ ..a, after_stop: t.stopped }]) }) }
     const o = over(options, now_there.map(t => t.options), named, group)
     const t = now_there ?> {
-      Some(t) => fresh(t, o, [a])
-      None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt: Some(new_prompt(id, o, preview)), inbox: [a], created_at: now(), updated_at: now() }
+      Some(t) => { return Some(came_in(as_child(t, child), { ..a, after_stop: waits && t.stopped }, o, preview)) }
+      None => as_child(Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt: Some(new_prompt(id, o, preview)), inbox: [a], created_at: now(), updated_at: now() }, child)
     }
     go_on(t, Some(preview))
     return Some(t)
@@ -89,6 +89,15 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   on_message_queued(id, a.entry_id, a.queued_at, now())
   return { session_id: id, turn_id, queued: true, merged: true }
 }
+
+/// A message joins the turn that runs. When none does, it begins the next one.
+fn came_in(t: Talk, a: Arrival, o: Options, preview: String): Talk {
+  if is_running(t) || t.owed { return { ..t, inbox: t.inbox.concat([a]) } }
+  const after = fresh(t, o, [a])
+  go_on(after, Some(preview))
+  return after
+}
+fn as_child(t: Talk, c: Parentage?): Talk = c ?> { Some(c) => { ..t, parent: c.link, depth: c.depth, leaf: c.leaf }, None => t }
 
 fn waits_still(a: Arrival, entry_id: String): Bool = a.entry_id == entry_id && a.written_at == None
 /// Edit a message that still waits, in its place.
@@ -113,34 +122,47 @@ export fn unqueue(session_id: String, entry_id: String): { removed: Bool } {
 
 export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
-  pending_function_calls: String[], children: Json[] = [], observing: Bool = false, expects_wake: Bool = false, open_asks: Int = 0,
+  pending_function_calls: String[], children: Child[], observing: Bool, observers: Observing_[], expects_wake: Bool, armed_wakes: Observing_[], open_asks: Int = 0,
   queued: Arrival[], result: Json?, reason: String?, todo: TodoList?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
 export fn status(session_id: String, verbose: Bool = false): Standing? = load(session_id).map(t => Standing {
   session_id, turn_id: t.turn_id, status: t.status, step: t.step, turn_count: t.turn_count, depth: t.depth,
+  children: t.children, observing: is_parked(t), observers: parking(t), expects_wake: is_parked(t), armed_wakes: parking(t),
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
   queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, reason: t.failure.map(f => f.message), todo: t.todo,
   created_at: t.created_at, updated_at: t.updated_at,
 })
+fn parking(t: Talk): Observing_[] = t.watches.filter(w => holds(w)).map(w => shown(w))
 fn shortened(r: Json): Json = r ?> { Text(s) => s.take(2000), _ => r }
 
-/// Ask the running turn to end. What runs is not waited for.
-export fn stop_turn as "stop"(session_id: String, turn_id: String?): { stopping: Bool } {
-  let stopping = false
+/// Request cancellation of an in-flight turn (cascades to spawned children).
+export fn stop_turn as "stop"(
+  session_id: String,
+  /// Omit to stop the current turn.
+  turn_id: String?,
+  /// For a stop that means no more turns: a session parked while observing has no turn to cancel, so also record the stop on it. Its observer's deadline then retires it without starting a turn, and the last one ends the session as cancelled; a delivery still notifies it. Omit to leave a parked session to end on its observer's next notification, its deadline included.
+  quiet_deadlines: Bool = false,
+): { stopping: Bool } throws Never {
+  let runs = false
+  let heard = false
+  let reports: Watch[] = []
   const t = change(session_id, t => {
-    stopping = is_running(t) && turn_id.or(t.turn_id) == t.turn_id
-    if !stopping { return None }
-    return Some({ ..t, stopped: true, inbox: t.inbox.map(a => { ..a, after_stop: false }) })
-  })
-  t.filter(_ => stopping) ?> {
-    Some(t) => {
-      words_for(t.turn_id).put(Halt)
-      // No step runs while a call is held, so a new one ends the turn.
-      if t.calls.any(c => c.stage == Held) { go_on(t, None) }
-      call("router::abort", { request_id: "${t.turn_id}:${t.step}" }) ?> { Ok(_) => {}, Err(_) => {} }
-    }
-    None => {}
+    runs = is_running(t)
+    heard = turn_id.or(t.turn_id) == t.turn_id && (runs || quiet_deadlines && t.parked)
+    if !heard { return None }
+    // The sub-agents are stopped too, so nobody waits for them.
+    reports = t.watches.filter(w => w.report != None)
+    const left = { ..t, quiet: true, watches: t.watches.filter(w => w.report == None) }
+    return Some(if runs { { ..left, stopped: true, inbox: t.inbox.map(a => { ..a, after_stop: false }) } } else { at_rest(left) })
+  }).filter(_ => heard) ?> { Some(t) => t, None => { return { stopping: false } } }
+  if runs {
+    words_for(t.turn_id).put(Halt)
+    // No step runs while a call is held, so a new one ends the turn.
+    if t.calls.any(c => c.stage == Held) { go_on(t, None) }
+    call("router::abort", { request_id: "${t.turn_id}:${t.step}" }) ?> { Ok(_) => {}, Err(_) => {} }
   }
-  return { stopping }
+  for w in reports { release(w.id) }
+  for c in t.children { stop_turn(c.session_id, None, quiet_deadlines: true) }
+  return { stopping: true }
 }

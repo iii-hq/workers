@@ -7,9 +7,12 @@ export type FunctionPolicy = {
   ask_each: String[] = [],
   allowed_effects: Json[]?,
   /// How allowed functions reach the model: each as a tool of its own, or all through `agent_call`.
-  expose: String = "agent_call",
+  expose: String?,
   rev: Int?,
   unheld: Bool = false,
+  /// What its parent may call, for a sub-agent: it never goes beyond that.
+  within: FunctionPolicy[] = [],
+  looks_up: Bool = false,
   ..
 }
 export type SendOptions = {

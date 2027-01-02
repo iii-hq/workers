@@ -85,7 +85,7 @@ fn begin(t: Talk, preview: String?): Talk throws Lost {
 /// What arrived goes into the conversation in its order, and the model is asked again. It is marked first: from then on nobody takes it back.
 fn take(t: Talk): Talk throws Lost {
   const marked = now_as(t, n => Some({ ..n, inbox: n.inbox.map(a => if n.stopped && a.after_stop { a } else { { ..a, written_at: Some(a.written_at.or(now())) } }) }))?
-  for a in marked.inbox { if a.written_at != None { add_message(t.session_id, a.entry_id, a.message, { turn_id: t.turn_id }) } }
+  for a in marked.inbox { if a.written_at != None { add_message(t.session_id, a.entry_id, a.message, a.origin.or({}).and("turn_id", t.turn_id)) } }
   return now_as(t, n => Some({ ..n, inbox: n.inbox.filter(a => a.written_at == None), answered: false }))
 }
 fn think(t: Talk): Talk throws Lost {
@@ -135,7 +135,7 @@ fn with_calls(t: Talk, ids: String[], by: (Call) => Call): Talk = { ..t, calls: 
 
 /// The end is written first and told after that. So a crash in between tells it again, and never not at all. The turn is not over when
 /// something came at the last moment.
-fn ended(t: Talk, status: Status): Talk throws Lost = now_as(t, n => if status == Completed && (n.stopped || !n.inbox.is_empty()) { Some(n) } else { Some({ ..n, status, owed: true }) })
+fn ended(t: Talk, status: Status): Talk throws Lost = now_as(t, n => if status == Completed && (n.stopped || !n.inbox.is_empty()) { Some(n) } else { Some({ ..n, status, owed: true, quiet: n.quiet || status == Cancelled }) })
 fn tell_end(t: Talk) throws Lost {
   const more = !t.inbox.is_empty()
   if t.status == Cancelled { add_custom(t.session_id, "e_${t.turn_id}_stopped", "notice", { kind: "stopped", text: "stopped by user" }) }
@@ -144,9 +144,15 @@ fn tell_end(t: Talk) throws Lost {
     _ => {}
   }
   if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, t.failure.map(f => f.message)) }
-  on_turn_completed(t.session_id, t.turn_id, t.status, !more, 0, t.updated_at, if t.status == Completed { t.result } else { None }, t.failure.map(f => f.message))
+  const waits = is_parked(t)
+  trace_note({ "iii.turn.status": t.status })
+  on_turn_completed(t.session_id, t.turn_id, t.status, !more && !waits, 0, t.updated_at, if t.status == Completed { t.result } else { None }, t.failure.map(f => f.message), t.parent, t.parent.map(p => p.session_id))
+  if !more && !waits { tell_parent(t) }
   now_as(t, n => {
-    if n.inbox.is_empty() { return Some({ ..n, owed: false }) }
+    if n.inbox.is_empty() {
+      const told = { ..n, owed: false, parked: waits }
+      return Some(at_rest(told))
+    }
     const after = fresh(n, n.options, n.inbox)
     go_on(after, None)
     return Some(after)
@@ -156,6 +162,6 @@ fn tell_end(t: Talk) throws Lost {
 fn fresh(t: Talk, options: Options, inbox: Arrival[]): Talk = {
   ..t,
   turn_id: new_turn_id(), status: Running, step: 0, tries: 0, turn_count: t.turn_count + 1, options, calls: [],
-  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, owed: false, started: false, result: None,
+  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, owed: false, started: false, result: None, observed: false, parked: false, quiet: false,
 }
 fn new_turn_id(): String = "t_${uuid().replace("-", "")}"

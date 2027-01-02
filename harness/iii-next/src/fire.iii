@@ -1,0 +1,149 @@
+// What an observer brings: is it meant for this conversation, do its conditions let it through, and who is told.
+
+/// Internal target of every observer an agent created with harness::observe: evaluates the observer's conditions and delivers the event: a notification into the owner session, or a plain function call. Receives the Observed envelope from iii's delivery, or the payload as sent from a call through the observer; never called directly.
+export fn deliver as "observer::deliver"(all input: Json) metadata { internal: true } {
+  const id = metadata().then(m => m.text_at("__binding")).or(observer().or(""))
+  const o = owner_of(id) ?> { Some(o) => o, None => { return } }
+  const t = load(o.session_id) ?> { Some(t) => t, None => { return } }
+  const w = t.watches.find(w => w.id == id) ?> { Some(w) => w, None => { return } }
+  const seen = input.read<Observed>().filter(c => c.function_id == w.function_id)
+  if !seen.map(c => is_for(c, t)).or(true) { return }
+  w.report ?> { Some(r) => { return report_end(t, w, r) }, None => {} }
+  const event = seen ?> { Some(c) => event_of(c), None => input.without("_caller_worker_id") }
+  passed(w, t, event) ?> {
+    Goes { event } => fire(t.session_id, w, event, None, None)
+    Skips { why, broken } => {
+      record(t.session_id, "e_obsskip_${id}_${seen.then(c => c.activation_id).or(uuid())}", w, { delivered: false, retired: false, note: why })
+      if broken && !w.noticed { condition_failed(t.session_id, w, why, event) }
+    }
+  }
+}
+fn owner_of(id: String): Owner? = Owners.get(id) ?> { Some(o) => Some(o), None => ask("state::get", { scope: WATCHED, key: id }).read<Owner>() }
+fn without(j: Json, key: String): Json = j ?> {
+  Object(all) => {
+    let left: Json = {}
+    for e in all.entries() { if e.key != key { left = left.and(e.key, e.value) } }
+    return left
+  }
+  _ => j
+}
+/// Puts a value into an object at a JSON pointer.
+fn put_at(j: Json, pointer: String, v: Json): Json = put_in(j, pointer.split("/").skip(1).map(p => p.replace("~1", "/").replace("~0", "~")), v)
+fn put_in(j: Json, path: String[], v: Json): Json throws Never = path.get(0) ?> { None => v, Some(key) => j.and(key, put_in(j.get(key).or({}), path.skip(1), v)) }
+fn event_of(c: Observed): Json = c.error ?> { Some(e) => { error: e, input: c.input }, None => c.output.or(c.input.or(null)) }
+
+/// All conversations call through one worker, so an observer could hear what other conversations do. It hears its own, those of its
+/// sub-agents, and what other workers do by themselves.
+fn is_for(c: Observed, t: Talk): Bool {
+  if c.function_id == "publish" || c.function_id == "harness::on-timer" { return true }
+  return c.metadata.then(m => m.text_at("__harness_session")) ?> {
+    Some(from) => is_under(from, t.session_id)
+    None => c.caller.then(c => c.worker_name) != Some(env("III_WORKER_NAME").or("harness"))
+  }
+}
+fn is_under(session_id: String, top: String): Bool {
+  let at = session_id
+  for _ in 0..64 {
+    if at == top { return true }
+    at = load(at).then(t => t.parent).map(p => p.session_id) ?> { Some(p) => p, None => { return false } }
+  }
+  return false
+}
+
+enum Passed { Goes { event: Json }, Skips { why: String, broken: Bool } }
+fn passed(w: Watch, t: Talk, event: Json): Passed {
+  let now_ = event
+  for c in w.conditions {
+    const ask: Json = { event: now_, condition_config: c.config.or({}), binding: { id: w.id, fires: w.fires }, context: { session_id: t.session_id } }
+    const said = call(c.function_id, ask) with { metadata: { __harness_session: t.session_id }, timeout: 30000 } ?> {
+      Ok(v) => v
+      Err(e) => { return Skips { why: "condition `${c.function_id}` failed: ${e.code}: ${e.message}", broken: true } }
+    }
+    const goes = said.bool() ?> {
+      Some(b) => b
+      None => said.text_at("decision") ?> {
+        Some("allow") => true
+        Some("skip") => false
+        _ => { return Skips { why: "undecipherable condition result of `${c.function_id}`: ${said.text().take(200)}", broken: true } }
+      }
+    }
+    if !goes { return Skips { why: said.text_at("reason").or("`${c.function_id}` said skip"), broken: false } }
+    now_ = said.get("payload").or(now_)
+  }
+  return Goes { event: now_ }
+}
+
+/// Counts the event and hands it on, in one write: two that come at once can not both be the last, and what was counted is not lost.
+fn fire(session_id: String, w: Watch, event: Json, words_: String?, origin: Json?) {
+  let fired: Watch? = None
+  let over = false
+  change(session_id, t => {
+    fired = t.watches.find(o => o.id == w.id).map(o => { ..o, fires: o.fires + 1 })
+    const f = fired ?> { Some(f) => f, None => { return None } }
+    over = f.once || f.max_fires.map(most => f.fires >= most).or(false)
+    const left = { ..t, watches: if over { t.watches.filter(o => o.id != f.id) } else { t.watches.map(o => if o.id == f.id { f } else { o }) } }
+    if f.target != None { return Some(left) }
+    return Some(hears(left, "e_fire_${f.id}_${f.fires}", words_.or("[notification] ${name_of(f)}: ${event.text()}"), origin.or({ notification: true, binding: f.id })))
+  })
+  const f = fired ?> { Some(f) => f, None => { return } }
+  let note: String? = None
+  f.target ?> {
+    Some(to) => {
+      const c = call_of("${f.id}_${f.fires}", to.function_id, to.payload.or({}).put_at(to.event_into.or("/event"), event))
+      reached(c, session_id, f.policy) ?> { Ok(_) => {}, Err(e) => { note = Some("delivery_failed: ${e.code}: ${e.message}") } }
+    }
+    None => {}
+  }
+  if over { release(f.id) }
+  record(session_id, "e_obsfired_${f.id}_${f.fires}", f, { delivered: note == None, retired: over, note })
+  on_observers_changed(session_id, now())
+}
+fn name_of(w: Watch): String = w.label.or(w.function_id)
+/// A message from an observer joins the turn that runs, or begins one.
+fn hears(t: Talk, entry_id: String, text: String, origin: Json): Talk {
+  const a = Arrival { id: entry_id, entry_id, session_id: t.session_id, message: { role: "user", content: said(text), timestamp: now() }, queued_at: now(), channel: "observer", origin: Some(origin) }
+  return came_in(t, a, t.options, text.take(200))
+}
+
+fn watched(w: Watch, field: String): Json? = w.filters.then(f => f.get("input.${field}")).then(f => f.get("$eq"))
+/// What the page shows of an observer: each time that it fired, was held back, or ended.
+fn record(session_id: String, entry_id: String, w: Watch, how: Json) {
+  const what: Json = {
+    observer_id: w.id, function_id: w.function_id, namespace: w.namespace, args: w.args, filters: w.filters, scope: watched(w, "scope"), key: watched(w, "key"),
+    target: w.target.map(t => t.function_id).or("harness::send"), label: w.label, action: w.action, once: w.once, max_fires: w.max_fires, fires: w.fires, at: now(),
+  }
+  add_custom(session_id, entry_id, "observer_fired", what.over(how))
+}
+
+/// A condition that fails holds its event back. Its conversation is told once, for it may wait for something that never comes.
+fn condition_failed(session_id: String, w: Watch, why: String, event: Json) {
+  change(session_id, t => {
+    if !t.watches.any(o => o.id == w.id && !o.noticed) { return None }
+    const marked = { ..t, watches: t.watches.map(o => if o.id == w.id { { ..o, noticed: true } } else { o }) }
+    return Some(hears(marked, "e_condfail_${w.id}", "[notification] observer ${name_of(w)}: an event of `${w.function_id}` was NOT delivered: ${why}. The observer stays active, and later events meet the same condition. Correct the condition (harness::unobserve { \"id\": \"${w.id}\" }, then observe again), and read the observed state once, because this event will not come again. The event was: ${event.text().take(2000)}", { notification: true, binding: w.id }))
+  })
+}
+
+/// The time of an observer is over.
+export fn expire as "observer::expire"(session_id: String, id: String) metadata { internal: true } {
+  const w = load(session_id).then(t => t.watches.find(w => w.id == id)) ?> { Some(w) => w, None => { return release(id) } }
+  lost(session_id, w, "expired")
+}
+/// An observer ends before it ever fired. Who waits for it is told, unless the person stopped the conversation: then it only ends.
+fn lost(session_id: String, w: Watch, how: String): Bool {
+  let was = false
+  const silent = w.fires > 0 || !holds(w)
+  const text = "[notification] observer ${if how == "expired" { "expired without firing" } else { how }}: ${name_of(w)}: `${w.function_id}` ${[w.args, w.filters].compact().map(j => j.text()).join(" ")} (${w.fires} fires). Nothing else will notify this session about it: read the observed state once, then go on, observe again or say what is missing."
+  change(session_id, t => {
+    was = t.watches.any(o => o.id == w.id)
+    if !was { return None }
+    const left = { ..t, watches: t.watches.filter(o => o.id != w.id) }
+    return Some(if silent || t.quiet || t.stopped { at_rest(left) } else { hears(left, "e_expire_${w.id}", text, { notification: true, binding: w.id }) })
+  })
+  release(w.id)
+  if was {
+    record(session_id, "e_obsexpired_${w.id}", w, { delivered: false, retired: true, note: if how == "expired" { if w.fires == 0 { "expired without firing" } else { "expired" } } else { how } })
+    on_observers_changed(session_id, now())
+  }
+  return was
+}

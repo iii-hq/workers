@@ -17,22 +17,35 @@ fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
     Goes if c.function_id == TODO => keep_todo(c, t)
     Goes => {
       const m = mended(c)
-      const came = reached(m.call, p) ?> { Ok(v) => with_reason(came_of(v), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) }
+      const came = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(m.call, t) } else { reached(m.call, t.session_id, p) ?> { Ok(v) => with_reason(came_of(v), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) } }
       if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") }
     }
   }
   to.put(Answered { id: c.id, came })
 }
-fn reached(c: Call, p: FunctionPolicy?): Json = p.then(p => p.allowed_effects) ?> {
-  None => call(c.function_id, c.arguments) with { namespace: c.namespace.or("default"), timeout: config.function_timeout_ms }
+/// Every call says for which conversation it is made. So the harness's own functions know who asks, and an observer whose calls it hears.
+fn reached(c: Call, session_id: String, p: FunctionPolicy?): Json {
+  const stamp: Json = { __harness_session: session_id }
+  const own = c.function_id.starts_with("harness::")
+  return (if own { None } else { p.then(p => p.allowed_effects) }) ?> {
+  None => call(c.function_id, c.arguments) with { namespace: c.namespace.or("default"), timeout: config.function_timeout_ms, metadata: stamp }
   // The engine holds the call to the limits, with every call that comes from it.
-  Some(sets) => call("engine::fx::call", { function_id: c.function_id, namespace: c.namespace, payload: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms }
+  Some(sets) => call("engine::fx::call", { function_id: c.function_id, namespace: c.namespace, payload: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms, metadata: stamp }
+  }
 }
 fn went_wrong(c: Call, t: Talk, code: String, message: String): Came {
   if code == "engine_lost" { return failed("execution interrupted by engine restart; it may have run", { code: "engine_restart", message }) }
   const hint = if code == "FX_DENIED" { beyond(c, t.options.functions) } else { misfit(c, t) }
   return failed([Some("${code}: ${message}"), hint].compact().join("\n\n"), { code, message })
 }
+/// What a conversation asks of the harness for itself. A refusal is an answer here, and no call that failed.
+fn of_harness(c: Call, t: Talk): Came {
+  if c.function_id == SPAWN {
+    return begin_child(c.arguments.read<SpawnAsk>() ?> { Some(a) => a, None => { return no_such(c, t) } }, Some(t.session_id), c.id) ?> { Ok(s) => with_note(came_of(s), about_spawn(s)), Err(e) => failed(e.message, e.code) }
+  }
+  return begin_to_observe(c.arguments.read<ObserveAsk>() ?> { Some(a) => a, None => { return no_such(c, t) } }, t.session_id) ?> { Ok(o) => came_of(o), Err(e) => failed(e.message, e.code) }
+}
+fn no_such(c: Call, t: Talk): Came = failed([Some("`${c.function_id}` does not take these arguments. Nothing ran."), misfit(c, t)].compact().join("\n\n"), "invalid_arguments")
 /// A function can also answer with an error.
 fn with_reason(came: Came, c: Call, t: Talk): Came {
   const why = (if came.is_error { misfit(c, t) } else { None }) ?> { Some(w) => w, None => { return came } }

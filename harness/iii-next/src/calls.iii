@@ -2,7 +2,7 @@
 
 /// The one tool through which the model reaches every function it may call.
 const AGENT_CALL = "agent_call"
-fn exposes_one(p: FunctionPolicy?): Bool = p.map(p => p.expose != "native").or(true)
+fn exposes_one(p: FunctionPolicy?): Bool = p.map(p => p.expose != Some("native")).or(true)
 
 fn is_call(b: Json): Bool = b.text_at("type") == Some("function_call")
 /// A model that names the function itself meant `agent_call`, and the conversation shows it like that.

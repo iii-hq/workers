@@ -22,7 +22,7 @@ type Call = {
 type Came = { content: Json, is_error: Bool, details: Json }
 
 /// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
-type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, .. }
+type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, origin: Json?, .. }
 
 type TurnFailure = { code: String, message: String, retryable: Bool = false }
 /// What the model is told in its system prompt. It stays as it is for the whole conversation, so that the provider's cache holds:
@@ -57,6 +57,18 @@ type Talk = {
   started: Bool = false,
   result: Json?,
   todo: TodoList?,
+  /// Who started this conversation, and the sub-agents that it started.
+  parent: ParentLink?,
+  children: Child[] = [],
+  /// A sub-agent that leads no others.
+  leaf: Bool = false,
+  watches: Watch[] = [],
+  /// In this turn it began to observe for itself, so its sub-agents only report when they fail.
+  observed: Bool = false,
+  /// Its turn is over and told so, and an observer will wake it.
+  parked: Bool = false,
+  /// The person stopped it: the end of an observer does not wake it.
+  quiet: Bool = false,
   created_at: Int,
   updated_at: Int,
   ..

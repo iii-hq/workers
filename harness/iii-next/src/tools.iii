@@ -6,7 +6,7 @@ fn tools_of(p: FunctionPolicy?): Json[] {
   const todo_ = if may_call(p, TODO) { [tool(TODO, "Keep the list of the steps of your work. Send the whole list each time; it replaces the one before.", todo_shape())] } else { [] }
   if exposes_one(p) { return [agent_call()].concat(todo_) }
   const all: Json = ask("engine::functions::list", {})
-  const ids = all.items_at("functions").map(f => f.text_at("function_id")).compact().filter(id => id != TODO && may_call(p, id)).unique()
+  const ids = all.items_at("functions").filter(f => f.bool_at("private") != Some(true)).map(f => f.text_at("function_id")).compact().filter(id => id != TODO && may_call(p, id) && may_call(Some({ ..p.or(FunctionPolicy {}), looks_up: false }), id)).unique()
   let tools: Json[] = []
   for some in ids.chunks(32) {
     const found: Json = ask("engine::functions::info", { function_ids: some })
@@ -14,8 +14,9 @@ fn tools_of(p: FunctionPolicy?): Json[] {
       if f.get("error") == None { tools.push(tool(f.text_at("function_id").or(""), f.text_at("description").or(""), f.get("request_schema").or({ "type": "object" }))) }
     }
   }
-  return todo_.concat(tools.sorted_by(t => t.text_at("name").or("")))
+  return tools.filter(t => is_own(t)).concat(todo_).concat(tools.filter(t => !is_own(t)).sorted_by(t => t.text_at("name").or("")))
 }
+fn is_own(t: Json): Bool = t.text_at("name").or("").starts_with("harness::")
 fn tool(name: String, description: String, parameters: Json): Json = { name, description, parameters, execution_mode: "sequential" }
 
 /// One tool for every function that the model may call. It finds them with `directory::search_functions`.

@@ -17,8 +17,10 @@ fn fits(pattern: String, id: String): Bool {
   return true
 }
 fn named(list: String[], id: String): Bool = list.any(p => fits(p, id))
-fn may_call(p: FunctionPolicy?, id: String): Bool = p ?> {
-  Some(p) => !named(PEOPLES, id) && !named(p.deny, id) && (named(p.allow, id) || id == TODO && !p.allow.is_empty())
+/// With these a sub-agent looks up the functions that it is given.
+const LOOKS_UP = ["directory::search_functions", "engine::functions::info"]
+fn may_call(p: FunctionPolicy?, id: String): Bool throws Never = p ?> {
+  Some(p) => !named(PEOPLES, id) && !named(p.deny, id) && (named(p.allow, id) && p.within.all(w => may_call(Some(w), id)) || !p.allow.is_empty() && (id == TODO || p.looks_up && LOOKS_UP.contains(id)))
   None => false
 }
 /// The list of what may be called, as the prompt names it.
