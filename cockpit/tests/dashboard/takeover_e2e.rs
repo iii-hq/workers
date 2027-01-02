@@ -19,13 +19,13 @@ const APPLY: &str = "home::apply";
 const GET: &str = "home::get";
 const ON_CHANGED: &str = "home::on-changed";
 
-struct Older {
+pub struct Older {
     iii: Arc<IIIClient>,
 }
 
 impl Older {
     /// Connects, and serves once it has its scopes, as 0.2 does.
-    async fn start(live: &Live) -> Self {
+    pub async fn start(live: &Live) -> Self {
         Self::start_slowly(live, Duration::ZERO).await
     }
 
@@ -49,7 +49,7 @@ impl Older {
         Self { iii }
     }
 
-    async fn keeps(&self, records: &Records) {
+    pub async fn keeps(&self, records: &Records) {
         for (at, value) in records {
             let (scope, key) = at.split_once('/').unwrap();
             let put = json!({ "scope": scope, "key": key, "value": value, "durable": true });
@@ -58,12 +58,12 @@ impl Older {
         }
     }
 
-    async fn leaves(self) {
+    pub async fn leaves(self) {
         self.iii.shutdown_async().await;
     }
 }
 
-async fn serves(iii: &IIIClient, function_id: &str) -> Option<String> {
+pub async fn serves(iii: &IIIClient, function_id: &str) -> Option<String> {
     let ask = json!({ "prefix": function_id, "include_internal": true });
     let list = call(iii, "engine::functions::list", ask).await.unwrap();
     let mut functions = list["functions"].as_array().unwrap().iter();
@@ -71,7 +71,7 @@ async fn serves(iii: &IIIClient, function_id: &str) -> Option<String> {
     one["worker_name"].as_str().map(str::to_string)
 }
 
-async fn named(iii: &IIIClient, function_id: &str) -> Value {
+pub async fn named(iii: &IIIClient, function_id: &str) -> Value {
     let board = call(iii, function_id, json!({})).await.unwrap();
     board["views"][0]["name"].clone()
 }
