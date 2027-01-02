@@ -78,7 +78,9 @@ Listening and reading aloud are two choices. Each is one of:
 Whoever listens, the text of a dictation then goes to the chat model of the
 clean-up while that is on, which is the default. `cleanup` beside the options
 that listen says so and names the provider, and **Setup** draws it with its
-switch right under "Where it goes".
+switch right under "Where it goes". Setup and `voice::doctor` say when the
+chosen provider is missing, is not configured or is unavailable, whether
+you chose the model in Voice or in llm-router.
 
 `voice::choices::list` answers all of it, in sentences ready for a screen: what
 each option still `needs`, in order, its size on disk and in memory, and
@@ -136,8 +138,8 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
 options changed because a provider came, went, or got its key, or because a model
 was removed. It also says `options` when llm-router's settings change, so the
 page can show who tidies a dictation now. A provider that restarts goes and
-comes: `needs` says so in between,
-and `options` comes again when it is back or gives up.
+comes: `needs` says so in between, and `options` comes again when it is back
+or gives up.
 
 ### The country of the voice
 

@@ -687,6 +687,59 @@ pub struct Pinned {
 /// An error when one may be chosen and nobody can tell which: the text goes to
 /// no other in its place.
 pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, String> {
+    let pinned = setting(iii, cfg).await?;
+    if pinned.local_only {
+        let listed = router::providers(iii).await;
+        pinned.ready(iii, listed.as_deref()).await?;
+    }
+    Ok(pinned)
+}
+
+impl Pinned {
+    /// Who can tidy now, for Setup and the doctor. A missing provider has no substitute.
+    pub(crate) async fn ready(
+        &self,
+        iii: &IIIClient,
+        listed: Option<&[RouterProvider]>,
+    ) -> Result<Tidier, String> {
+        let listed = listed.ok_or("llm-router could not list the clean-up providers.")?;
+        let who = Tidier::among(iii, listed, &self.model)
+            .await
+            .ok_or(NOBODY_TIDIES)?;
+        if who.id.is_empty() {
+            return Err("Save the clean-up model with its provider as provider::model.".into());
+        }
+        let Some(provider) = listed.iter().find(|it| it.id == who.id) else {
+            return Err(format!(
+                "The clean-up provider {} is missing from llm-router.",
+                who.id
+            ));
+        };
+        if self.local_only && !who.local {
+            return Err(
+                "Save the model for texts with its provider as provider::model, \
+                        or choose a clean-up model in Voice."
+                    .into(),
+            );
+        }
+        if !provider.configured {
+            return Err(format!(
+                "The clean-up provider {} is not configured.",
+                who.name
+            ));
+        }
+        if !provider.available {
+            return Err(format!(
+                "The clean-up provider {} is unavailable.",
+                who.name
+            ));
+        }
+        Ok(who)
+    }
+}
+
+/// Read alongside the provider list when showing the choices.
+pub(crate) async fn setting(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, String> {
     let own = cfg.stt.cleanup.model.trim();
     if !own.is_empty() {
         // `::` may be a part of a model's own name here: the router looks.
@@ -715,17 +768,10 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, Strin
                         return Err(UNSAID.into());
                     }
                     // Older routers also write out short names, without saying so.
-                    let local_only = reply["provider_chosen"] != true;
-                    if local_only {
-                        let listed = router::providers(iii).await.unwrap_or_default();
-                        if !listed.iter().any(|it| it.id == id && it.is_local()) {
-                            return Err("Save the model for texts with its provider as provider::model, or choose a clean-up model in Voice.".into());
-                        }
-                    }
                     Ok(Pinned {
                         model: model.to_string(),
                         provider: Some(id.to_string()),
-                        local_only,
+                        local_only: reply["provider_chosen"] != true,
                     })
                 }
                 // It says one was chosen but won't name it: the text goes to no

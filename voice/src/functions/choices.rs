@@ -23,7 +23,7 @@ use crate::choices::{
     self, Choice, Facts, Getting, Manner, MemoryReport, Named, Pick, Provider, Removal,
     SideChoices, SummaryWish, Voices, Wish,
 };
-use crate::cleanup::Tidier;
+use crate::cleanup::{self, Tidier};
 use crate::compose::{self, Added, Project};
 use crate::config::{MAX_UNLOAD_MINUTES, WorkerConfig};
 use crate::events::{ChoiceEvent, ChoiceState, Emitter, EventKind, now_ms};
@@ -281,7 +281,7 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         faster
     };
     let speech = async |modality| in_time(async { router::models(iii, modality).await.ok() }).await;
-    let pinned = in_time(async { crate::cleanup::chosen(iii, cfg).await.ok() });
+    let pinned = tokio::time::timeout(LOOK, cleanup::setting(iii, cfg));
     let (listed, functions, listens, reads, workers, store, host_voices, faster, in_memory, pinned) = tokio::join!(
         in_time(router::providers(iii)),
         in_time(router::speech_functions(iii)),
@@ -295,9 +295,8 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         pinned,
     );
     let tidies = async {
-        // One is chosen and can't be told: nobody tidies then, so nobody is named.
-        let pinned = &pinned.as_ref()?.model;
-        Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned).await
+        let pinned = pinned.map_err(|_| cleanup::UNSAID)??;
+        pinned.ready(iii, listed.as_deref()).await
     };
     let summarizes = summarizes(state, cfg, listed.as_deref());
     let accents = in_time(accents(
@@ -305,7 +304,15 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         &functions,
         reads.as_deref().unwrap_or_default(),
     ));
-    let (tidies, summarizes, accents) = tokio::join!(in_time(tidies), in_time(summarizes), accents);
+    let (tidies, summarizes, accents) = tokio::join!(
+        tokio::time::timeout(LOOK, tidies),
+        in_time(summarizes),
+        accents
+    );
+    let (tidies, tidier_problem) = match tidies.unwrap_or_else(|_| Err(cleanup::UNSAID.into())) {
+        Ok(who) => (Some(who), None),
+        Err(why) => (None, Some(why)),
+    };
     let whisper = cfg.stt.whisper_cpp.clone();
     let custom_whisper = tokio::task::spawn_blocking(move || {
         whisper_cpp::custom_model_size(whisper.model.trim()).is_ok()
@@ -332,7 +339,7 @@ async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
         reads: reads.unwrap_or_default(),
         chats: None,
         tidies,
-        tidier_unsaid: pinned.is_none(),
+        tidier_problem,
         summarizes,
         accents,
         host: tts::host_command().is_some(),

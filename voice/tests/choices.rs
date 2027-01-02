@@ -1883,7 +1883,13 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         settings["stt"]["cleanup"]["model"] = json!(setting);
         world.wrote(settings).await;
         let list = world.list().await;
-        assert_eq!(list["listening"]["cleanup"]["provider"]["id"], of);
+        let cleanup = &list["listening"]["cleanup"];
+        if of == "demoai" {
+            assert_eq!(cleanup["provider"]["id"], of);
+        } else {
+            assert!(cleanup["provider"].is_null(), "{cleanup}");
+            assert!(cleanup["says"].as_str().unwrap().contains(of), "{cleanup}");
+        }
         let yes = json!({ "agreed": [of] });
         dictates(&world, phone, json!({}), yes).await;
         assert_eq!(named(), (json!(of), Value::Null), "{setting}");
@@ -2385,6 +2391,64 @@ fn chat_provider(world: &World, locality: &str) {
         json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
             "available": true, "default_model": "small-1", "locality": locality }] }),
     );
+}
+
+#[tokio::test]
+async fn setup_and_the_doctor_only_name_a_provider_that_can_tidy() {
+    for own in ["", "demoai::small-1", "small-1"] {
+        let world = World::new(json!({ "stt": { "cleanup": { "model": own } } })).await;
+        world.bus.answer(
+            "router::kinds",
+            json!({
+                "model_chosen": true, "chosen_model": "demoai::small-1", "provider_chosen": true
+            }),
+        );
+        world.bus.answer(
+            "router::models::list",
+            json!({
+                "models": [{ "id": "small-1", "provider": "demoai" }]
+            }),
+        );
+        let report = async || {
+            let answer = functions::doctor::handle(&world.state, Default::default())
+                .await
+                .unwrap();
+            answer.cleanup
+        };
+        for (id, configured, available, why) in [
+            ("other", true, true, "missing"),
+            ("demoai", false, true, "not configured"),
+            ("demoai", true, false, "unavailable"),
+        ] {
+            let provider = json!({
+                "id": id, "configured": configured, "available": available, "default_model": "other"
+            });
+            world
+                .bus
+                .answer("router::provider::list", json!({ "providers": [provider] }));
+            let doctor = report().await;
+            assert!(doctor.model.is_empty(), "{own}: {doctor:?}");
+            let problem = doctor.problem.unwrap();
+            assert!(
+                problem.contains("demoai") && problem.contains(why),
+                "{own}: {problem}"
+            );
+            let list = world.list().await;
+            let cleanup = &list["listening"]["cleanup"];
+            assert!(
+                cleanup["provider"].is_null() && cleanup["model"].is_null(),
+                "{cleanup}"
+            );
+            assert_eq!(cleanup["says"], problem, "{own}");
+        }
+        chat_provider(&world, "remote");
+        let doctor = report().await;
+        assert_eq!(doctor.model, "demoai::small-1", "{own}");
+        assert!(doctor.problem.is_none());
+        let list = world.list().await;
+        assert_eq!(list["listening"]["cleanup"]["provider"]["id"], "demoai");
+        assert!(world.bus.asked("router::complete").is_empty());
+    }
 }
 
 /// Its model answers `text`, whatever it is asked.
