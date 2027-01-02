@@ -1414,7 +1414,8 @@ fn within(a: &[char], b: &[char], budget: usize) -> bool {
 /// `word` in lower case, as it is when nothing changes: most words are.
 fn lowercase(word: &str) -> Cow<'_, str> {
     let is_lower = |ch: char| {
-        if has_one_way(ch) {
+        // Most letters of most texts, `ß` to `ÿ` among them, need no table.
+        if has_one_way(ch) || matches!(ch, 'ß'..='ÿ') {
             return !ch.is_ascii_uppercase();
         }
         let mut lower = ch.to_lowercase();
@@ -1448,19 +1449,26 @@ fn words(text: &str) -> Vec<(usize, usize)> {
     // Where it began, and whether its script is one without spaces.
     let mut word: Option<(usize, bool)> = None;
     for (at, ch) in text.char_indices() {
-        if word.is_some() && is_mark(ch) {
+        let (goes_on, is_unspaced) = if ch.is_ascii() {
+            (ch.is_ascii_alphanumeric(), false)
+        } else if matches!(ch, 'à'..='ö' | 'ø'..='ÿ') {
+            (true, false)
+        } else if !is_mark(ch) {
+            (ch.is_alphanumeric(), is_unspaced(ch))
+        } else if word.is_some() {
             continue;
-        }
-        // A mark alone is no word: without accents, nothing is left of it.
-        let goes_on = ch.is_alphanumeric() && !is_mark(ch);
+        } else {
+            // A mark alone is no word: without accents, nothing is left of it.
+            (false, false)
+        };
         if let Some((start, unspaced)) = word
-            && (!goes_on || is_unspaced(ch) != unspaced)
+            && (!goes_on || is_unspaced != unspaced)
         {
             spans.push((start, at));
             word = None;
         }
         if goes_on {
-            word.get_or_insert((at, is_unspaced(ch)));
+            word.get_or_insert((at, is_unspaced));
         }
     }
     if let Some((start, _)) = word {
