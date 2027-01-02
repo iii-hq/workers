@@ -282,6 +282,39 @@ async fn a_clone_is_what_plain_git_writes() {
 }
 
 #[tokio::test]
+async fn moving_a_kept_checkout_does_not_run_the_start_branchs_index_hook() {
+    let f = Fixture::new();
+    if !f.can_clone() {
+        return;
+    }
+    git(&f.repo, &["switch", "-qc", "topic"]);
+    let hook = "hooks/post-index-change";
+    write(&f.repo.join(hook), "#!/bin/sh\ntouch ran\n", 0o755);
+    f.commit();
+    git(&f.repo, &["switch", "-q", "main"]);
+    git(&f.repo, &["config", "core.hooksPath", "hooks"]);
+    f.remember_main().await;
+    assert_eq!(f.entries().len(), 1);
+    let path = f.top.join("fast");
+    git(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--no-checkout",
+            path.to_str().unwrap(),
+            "topic",
+        ],
+    );
+    // Only the move from main to topic writes the hook.
+    let filled = f.cache.fill(&path, &cfg()).await;
+    assert_eq!(filled, Filled::Yes { own: 4096 });
+    assert!(path.join(hook).is_file());
+    assert!(!path.join("ran").exists());
+}
+
+#[tokio::test]
 async fn an_older_checkout_is_moved_to_the_new_tree() {
     let f = Fixture::new();
     f.remember_main().await;
