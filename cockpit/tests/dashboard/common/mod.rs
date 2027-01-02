@@ -20,6 +20,7 @@ pub async fn every_function() -> iii_function_titles::Functions {
         let mut functions = register(&iii, &home, Names::Now);
         functions.extend(register(&iii, &home, Names::Before));
         functions.extend(register_internal(&iii, &home, &Wakes::default()));
+        functions.extend(cockpit::open::register(&iii, &home));
         functions
     })
     .await

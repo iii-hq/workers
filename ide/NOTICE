@@ -1,8 +1,20 @@
 Third-party notices of the ide worker
 
+src/worktree/fast_checkout.rs, src/worktree/index_stat.rs and
+src/worktree/clone_dir.rs are ported from T3 Code
+(https://github.com/pingdotgg/t3code): worktreeCheckoutCache.ts,
+gitIndexStat.ts and CheckoutCloner.ts. The checks in src/worktree/losses.rs
+and src/worktree/ignored.rs follow its storageCleanup.ts. The steps of a
+worktree that is being made, and their states (src/worktree/setup.rs), are
+adapted from it, at commit 78d78dc924
+(apps/server/src/project/WorktreeSetupTracker.ts and
+packages/contracts/src/worktreeSetup.ts).
+
 The rules for a branch's name and the clean-up of that name
 (src/functions/texts.rs) are adapted from T3 Code,
 https://github.com/pingdotgg/t3code, at commit 80e9d12fb79.
+
+T3 Code is under this license:
 
 MIT License
 

@@ -39,6 +39,7 @@ use crate::functions::{
     stop::{StopRequest, StopResponse},
     system_prompt::{SystemPromptPreview, SystemPromptRequest},
 };
+use crate::linked_items;
 use crate::titles::regenerate;
 use crate::turn_loop::{TurnStepPayload, TurnStepResult};
 
@@ -112,6 +113,12 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::functions::move_to_worktree::MoveRequest,
             crate::functions::move_to_worktree::MoveResponse,
         >(crate::functions::move_to_worktree::ID),
+        spec::<linked_items::LinkRequest, linked_items::LinkResponse>(linked_items::LINK_ID),
+        spec::<linked_items::UnlinkRequest, linked_items::LinksResponse>(linked_items::UNLINK_ID),
+        spec::<linked_items::LinksRequest, linked_items::LinksResponse>(linked_items::LINKS_ID),
+        spec::<linked_items::LinkedChatsRequest, linked_items::LinkedChatsResponse>(
+            linked_items::LINKED_CHATS_ID,
+        ),
         spec::<crate::tell::TellRequest, crate::tell::TellResponse>(crate::tell::TELL_ID),
         spec::<crate::tell::peers::PeersRequest, crate::tell::peers::PeersResponse>(
             crate::tell::peers::PEERS_ID,

@@ -50,9 +50,10 @@ rules:
   - '!router::talk'
   - '!router::abort'
   - '!router::route'
-  # Both spend like router::complete. Workers ask for a text when the person
-  # wants it; an agent writes its texts itself.
+  # They spend like router::complete. Workers ask for a text when the person
+  # wants it; an agent writes its texts itself and does not judge its own work.
   - '!router::draft'
+  - '!router::goal-check'
   - '!router::title'
   # The console's window asks it: the names can be accounts and private repositories.
   - '!router::writing-places'
@@ -225,6 +226,8 @@ rules:
   # that name a branch or a stash. All of them are console plumbing a page calls
   # on the person's behalf.
   - '!shell::scm::*'
+  # The console makes a new chat's worktree; an agent runs `git worktree add`.
+  - '!shell::worktree::*'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
@@ -763,6 +766,12 @@ rules:
   # (without it, the D26 shim answers the saved folders).
   - harness::todo
   - harness::projects::list
+  # The pull requests and issues linked to the caller's own chat: the harness
+  # fills in the session of its own agents, and a link is metadata, never a
+  # write to the service. harness::linked-chats names other chats and is asked.
+  - harness::link
+  - harness::unlink
+  - harness::links
   # Writing to another chat's agent, and which chats there are. The harness asks
   # the person itself before the first message between two projects, and before
   # one to a chat that runs without asking (harness/README.md, "Agents that write
@@ -908,6 +917,12 @@ rules:
   - '!cockpit::dashboard::here'
   - '!cockpit::dashboard::on-engine-change'
   - '!cockpit::dashboard::on-session-deleted'
+  # To have the iii app in front open something changes nothing, and the person
+  # sees who asks. Which device that is, is the device's to say, and what it is
+  # asked to open is told to it alone.
+  - '!cockpit::here'
+  - '!cockpit::on-open'
+  - cockpit::open
   # The Dashboard's own chat: which it is, who runs it and what it may do is the
   # person's, and what it tells its apps is theirs.
   - '!cockpit::dashboard::chat::*'
@@ -1227,6 +1242,7 @@ rules:
   - '!mesh::configuration-id'
   - '!*::shell::pty::*'
   - '!*::shell::scm::*'
+  - '!*::shell::worktree::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'
