@@ -22,6 +22,8 @@ What differs:
 - Wrong arguments of `iii_observe` are told in the words of iii, after `invalid observe arguments: `.
 - In `--restricted`, a body that takes longer than 10 seconds ends the connection without a `408`, and a skill whose front
   matter is more than plain YAML is hidden. The bundle is in `MCP_BUNDLE_DIR` and the port in `MCP_RESTRICTED_PORT` (8082).
+- Without rbac-proxy, but with limits in the compose file (`fx.allowed_effects`), the log, the instructions and `iii_status`
+  say which limits the engine holds clients to, and not that every client can call every function.
 
 What is NOT there yet:
 

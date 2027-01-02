@@ -14,12 +14,10 @@ fn is_over(s: TurnStatus): Bool = s == Completed || s == Cancelled || s == Faile
 
 /// How allowed functions reach the model.
 enum ExposeMode {
-  /// Through the one function `agent_call`.
-  AgentCall "agent_call",
+  /// Through the one function `agent_call`. Older records and installed apps say `agent_trigger`.
+  AgentCall "agent_call" also "agent_trigger",
   /// Each as a tool of its own.
   Native "native",
-  /// What a harness from before 0.26 calls `agent_call`.
-  AgentTrigger "agent_trigger",
 }
 
 /// Which functions a turn may call. Without one, none. A call is judged in this order: `deny` refuses it, `ask_each` asks for it, `allow` runs it, `ask` asks for it, and a function no list reaches is refused.
@@ -46,7 +44,7 @@ fn asked(p: FunctionPolicy): String[] = p.ask.or([])
 fn asked_each(p: FunctionPolicy): String[] = p.ask_each.or([])
 /// Every glob that a call may match, whether it runs or asks.
 fn reach(p: FunctionPolicy): String[] = p.allowed().concat(p.asked())
-fn exposed(p: FunctionPolicy): ExposeMode = if p.expose == Some(Native) { Native } else { AgentCall }
+fn exposed(p: FunctionPolicy): ExposeMode = p.expose.or(AgentCall)
 /// Whether some call waits for the person: it is then the conversation's own.
 fn asks(p: FunctionPolicy): Bool = p.ask != None || !p.asked_each().is_empty()
 fn has_effects(p: FunctionPolicy): Bool = !effect_lists(p.allowed_effects).or([]).is_empty()

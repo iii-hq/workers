@@ -134,7 +134,7 @@ fn tool_status(sid: String?): Json {
   const base: Json = { server: "mcp-server", version: VERSION, session_id: Some(sid), active_profile: sid.map(id => s.then(s => s.active_profile).or("default")) }
   const more: Json = mode() ?> {
     Proxied { policy } => { access_control: "rbac-proxy", policy: Some(policy), warning: None }
-    Dangerous => { access_control: "disabled", policy: None, warning: Some(WITHOUT_RBAC) }
+    Dangerous | Limited { limits: _ } => { access_control: "disabled", policy: None, warning: without_proxy() }
     InterfaceOnly => { access_control: "interface-only", policy: None, warning: None }
   }
   return shown(more.over(base))

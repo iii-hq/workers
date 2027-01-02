@@ -19,6 +19,10 @@ resource Revision = memory<Int>() aside
 /// Since when each one that was handed out runs. None for one that waits all the same.
 resource Running = groups<Int ?> () aside
 
+/// How many of each group are in line, by queue. ONES are those of no group.
+resource Lined = groups<Int>() aside
+const ONES = ""
+
 type LineEnds = { first: Int, last: Int }
 type Total = { delivered: Int, failed: Int }
 
@@ -38,6 +42,8 @@ type Job = {
   tries: Try[]?,
   /// None only in a file of a version that didn't keep it.
   written_by: WrittenBy?,
+  /// Of one group, the next runs when the one before it in line is done or gave up. Older versions know no groups and run them in any order.
+  group: String?,
   ..
 }
 fn due(j: Job): Int = j.ready_at_ms.or(0)
@@ -84,12 +90,19 @@ const SNAPSHOT = "queue_store.json"
 const JOURNAL = "queue_store.journal"
 const ROUTES = "queue_routes.json"
 
+fn lined(queue: String, job: Job, more: Int) {
+  const g = job.group.or(ONES)
+  const n = Lined.get(queue, g).or(0) + more
+  if n > 0 { Lined.set(queue, g, n) } else { Lined.delete(queue, g) }
+}
 fn push_back(queue: String, job: Job) {
+  lined(queue, job, 1)
   const e = Ends.get(queue).or(LineEnds { first: 0, last: -1 })
   Lines.set(queue, "${e.last + 1}", job)
   Ends.set(queue, LineEnds { ..e, last: e.last + 1 })
 }
 fn push_front(queue: String, job: Job) {
+  lined(queue, job, 1)
   const e = Ends.get(queue).or(LineEnds { first: 0, last: -1 })
   Lines.set(queue, "${e.first - 1}", job)
   Ends.set(queue, LineEnds { ..e, first: e.first - 1 })
@@ -135,6 +148,7 @@ fn apply(m: Mutation) {
       const at = find_place(topic, j => j.id == job_id) ?> { Some(at) => at, None => { return } }
       const job = Lines.get(topic, "${at}") ?> { Some(j) => j, None => { return } }
       Lines.delete(topic, "${at}")
+      lined(topic, job, -1)
       Flying.set(topic, job_id, job)
     }
     Ack { topic, job_id } => {
@@ -144,7 +158,7 @@ fn apply(m: Mutation) {
     }
     Nack { topic, job, retrying } => {
       Flying.delete(topic, job.id)
-      if retrying { push_back(topic, job) } else {
+      if retrying && job.group != None { push_front(topic, job) } else if retrying { push_back(topic, job) } else {
         Dead.set(topic, job.id, job)
         const t = total(topic)
         Totals.set(topic, Total { ..t, failed: t.failed + 1 })
@@ -184,18 +198,28 @@ fn append_line(line: Bytes) throws FileError {
   }
 }
 
-fn store(queue: String, payload: Json, written_by: WrittenBy): String throws FileError {
+fn store(queue: String, payload: Json, written_by: WrittenBy, group: String? = None, after_ms: Int = 0): String throws FileError {
   const at = now()
-  const job = Job { id: uuid(), payload, attempts: 0, enqueued_at_ms: at, ready_at_ms: Some(at), tries: None, written_by: Some(written_by) }
+  const job = Job { id: uuid(), payload, attempts: 0, enqueued_at_ms: at, ready_at_ms: Some(at + after_ms), tries: None, written_by: Some(written_by), group }
   using t = store_turn() then t.give()
   commit(Enqueue { topic: queue, job })
   return job.id
+}
+/// Waits until the disk itself has every change up to now, which also outlives a power cut. Who comes meanwhile shares the wait.
+fn sync_store() throws FileError {
+  if !open_as().on_disk { return }
+  const wanted = Revision.get("now").or(0)
+  sleep(0)
+  if Revision.get("synced").or(0) >= wanted { return }
+  const upto = Revision.get("now").or(0)
+  Files.at(JOURNAL).sync()
+  Revision.set("synced", upto)
 }
 /// Hands out the first that is ready. An error says that it still waits.
 fn hand_out(queue: String): Job? throws FileError {
   using t = store_turn() then t.give()
   const at = now()
-  const place = find_place(queue, j => j.due() <= at) ?> { Some(p) => p, None => { return None } }
+  const place = next_place(queue, at) ?> { Some(p) => p, None => { return None } }
   const job = Lines.get(queue, "${place}") ?> { Some(j) => j, None => { return None } }
   commit(Dequeue { topic: queue, job_id: job.id })
   Running.set(queue, job.id, Some(at))
@@ -230,7 +254,37 @@ fn backoff_after(backoff: Int, attempts: Int): Int {
   return min(wait, LONGEST_WAIT)
 }
 /// How long until one that waits is ready. None when none waits.
-fn next_due(queue: String): Int? = line_of(queue).map(j => j.due()).min().map(at => max(at - now(), 0))
+fn next_due(queue: String): Int? = if all_wait(queue) { None } else { free_to_go(queue, line_of(queue)).map(j => j.due()).min().map(at => max(at - now(), 0)) }
+/// Leaves out those that wait for another one of their group.
+fn free_to_go(queue: String, line: Job[]): Job[] {
+  let busy: Map<String, Bool> = busy_groups(queue)
+  let out: Job[] = []
+  for j in line {
+    const g = j.group ?> { Some(g) => g, None => { out.push(j); continue } }
+    if busy.has(g) { continue }
+    busy.set(g, true)
+    out.push(j)
+  }
+  return out
+}
+fn busy_groups(queue: String): Map<String, Bool> {
+  let busy: Map<String, Bool> = map()
+  for j in flying(queue) { j.group ?> { Some(g) => { busy.set(g, true) }, None => {} } }
+  return busy
+}
+/// Whether everything in line waits for one of its group that runs. A long line of one group is not looked through for each of them.
+fn all_wait(queue: String): Bool = Lined.get(queue, ONES) == None && busy_groups(queue).keys().count(g => Lined.get(queue, g) != None) == Lined.len(queue)
+/// The place of the first that may run now. The first of a group stands for all of it, also when it is not due yet.
+fn next_place(queue: String, at: Int): Int? {
+  if all_wait(queue) { return None }
+  let busy = busy_groups(queue)
+  return find_place(queue, j => {
+    const g = j.group ?> { Some(g) => g, None => { return j.due() <= at } }
+    if busy.has(g) { return false }
+    busy.set(g, true)
+    return j.due() <= at
+  })
+}
 
 /// Whether one that was handed out runs, or waits all the same.
 fn mark_running(queue: String, id: String, runs: Bool) {
@@ -333,7 +387,9 @@ fn tell_who_wrote(): Bool {
   return told
 }
 fn replay(f: File): Unit throws FileError | StoreError {
-  for line in f.read_text().split("\n") {
+  for said in f.read().lossy().split("\n") {
+    // A power cut leaves zeros where the disk did not get to write. They end a line, because the line break of the next one is lost with it.
+    const line = said.before("\u{0}")
     if line == "" { continue }
     const json = line.json() ?> {
       Some(j) => j
@@ -424,6 +480,8 @@ fn put_aside(): { revision: Int, text: String }? throws FileError {
   if revision == Revision.get("kept").or(0) { return None }
   const segment = Files.at("${JOURNAL}.${revision}")
   // After a try that failed the segment has the entries, and the journal at most what a refused change left.
+  if !segment.exists() && Revision.get("synced").or(0) < revision && Files.at(JOURNAL).exists() { Files.at(JOURNAL).sync() }
+  Revision.set("synced", revision)
   if !segment.exists() { Files.at(JOURNAL).move(segment) ?> { Ok(_) => {}, Err(NoFile { path }) => {}, Err(e) => throw e } }
   return Some({ revision, text: written_store() })
 }
@@ -439,6 +497,7 @@ fn forget_all() {
   for q in Flying.groups() { for k in Flying.keys(q) { Flying.delete(q, k) } }
   for q in Dead.groups() { for k in Dead.keys(q) { Dead.delete(q, k) } }
   for q in Ends.keys() { Ends.delete(q) }
+  for q in Lined.groups() { for g in Lined.keys(q) { Lined.delete(q, g) } }
   for q in Totals.keys() { Totals.delete(q) }
   Revision.set("now", 0)
   Revision.set("kept", 0)
@@ -485,4 +544,35 @@ test "a line cut short, and a damaged one" {
 test "waits" {
   expect [1, 2, 3, 80].map(n => backoff_after(1000, n)) == [1000, 2000, 4000, LONGEST_WAIT]
   expect cut_error("x".repeat(501)).char_count() == 500
+}
+test "of a group one runs at a time, in the order in which they came" {
+  Open.set("", Opened { transport: Builtin, on_disk: false, every: 5000 })
+  for n in [1, 2] { store("g", n, ThisWorker, Some("a"))? }
+  store("g", 3, ThisWorker, Some("b"), 60000)?
+  store("g", 4, ThisWorker, Some("b"))?
+  store("g", 5, ThisWorker)?
+  const a = hand_out("g")??
+  const c = hand_out("g")??
+  expect a.payload == 1 && c.payload == 5 && hand_out("g")? == None
+  // The others wait for their turn, and nothing but the one with a time of its own is ever due by itself.
+  expect next_due("g").or(0) > 50000
+  failed("g", a, 3, 40)?
+  expect hand_out("g")? == None && next_due("g").or(0) <= 40
+  sleep(60)
+  const again = hand_out("g")??
+  expect again.payload == 1 && again.attempts == 1
+  failed("g", again, 2, 0)?
+  expect hand_out("g")?.map(j => j.payload) == Some(2)
+}
+test "what a power cut left" {
+  Open.set("", Opened { transport: Builtin, on_disk: true, every: 60000 })
+  load_store()
+  store("q", "sure", ThisWorker)?
+  // The disk never wrote what came next, and has what came after that.
+  Files.at(JOURNAL).append("\u{0}\u{0}\u{0}\n{\"revision\":".bytes())
+  store("q", "later", ThisWorker)?
+  Files.at(JOURNAL).append("\n{\"revision\":9,\"muta\u{0}\u{0}".bytes())
+  forget_all()
+  load_store()
+  expect line_of("q").map(j => j.payload) == ["sure", "later"]
 }

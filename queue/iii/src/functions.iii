@@ -37,11 +37,13 @@ fn durable_publish(topic: String also "queue", data: Json) { publish_to(topic, d
 
 /// What the engine sends for a call through a queue.
 type Receipt = { messageReceiptId: String }
-fn enqueue(queue: String, function_id: String, data: Json, messageReceiptId: String, namespace: String?, traceparent: String?, baggage: String?): Receipt throws QueueError {
+fn enqueue(queue: String, function_id: String, data: Json, messageReceiptId: String, namespace: String?, traceparent: String?, baggage: String?, group: String?, after_ms: Int?, durable: Bool?): Receipt throws QueueError {
   const name = queue.trim()
   must(name != "", "queue is required")
   must(function_id.trim() != "", "function_id is required")
   must(messageReceiptId.trim() != "", "messageReceiptId is required")
+  must(group != Some(""), "group must not be empty")
+  must(after_ms.or(0) >= 0, "after_ms must not be below 0")
   check_depth(data.depth())
   const r = rules_of(name) ?> { Some(r) => r, None => throw handler_error("queue '${name}' is not defined; call queue::define before enqueueing") }
   const priority = r.priority_field.then(f => data.get(f)).then(p => p.int()).filter(p => p >= 0 && p <= 255)
@@ -50,7 +52,8 @@ fn enqueue(queue: String, function_id: String, data: Json, messageReceiptId: Str
     traceparent: traceparent.map(t => json_text(t)).or(null), baggage: baggage.map(t => json_text(t)).or(null),
     namespace: namespace.map(t => json_text(t)).or(null), priority: priority.map(p => json_int(p)).or(null),
   }
-  store(name, envelope, ThisWorker) ?> { Ok(_) => {}, Err(e) => throw handler_error("enqueue to '${name}' failed: ${e.message}") }
+  store(name, envelope, ThisWorker, group, after_ms.or(0)) ?> { Ok(_) => {}, Err(e) => throw handler_error("enqueue to '${name}' failed: ${e.message}") }
+  if durable == Some(true) { sync_store() ?> { Ok(_) => {}, Err(e) => throw handler_error("enqueue to '${name}' is not sure to last: ${e.message}") } }
   note_asked(name, function_id)
   serve(name) with { wait: false }
   return Receipt { messageReceiptId }
@@ -569,7 +572,7 @@ export fn replace(
 
 // The same functions under the ids that the engine and older callers know.
 fn offer_older_ids() {
-  offer(enqueue, "engine::queue::enqueue", about: "Internal provider for CallAction::Enqueue. Data is nested at most 122 levels", metadata: { title: "Call a function through a queue" })
+  offer(enqueue, "engine::queue::enqueue", about: "Internal provider for CallAction::Enqueue. Data is nested at most 122 levels", metadata: { title: "Call a function through a queue", takes: ["group", "after_ms", "durable"] })
   offer(durable_publish, "iii::durable::publish", about: "Enqueue a message onto a queue topic. Data is nested at most 122 levels", metadata: { title: "Send a message to a topic" })
   offer(old_redrive, "iii::queue::redrive", about: "Redrive all DLQ messages back to the main queue", metadata: { title: "Put back all that gave up in a queue" })
   offer(old_redrive_message, "iii::queue::redrive_message", about: "Redrive a single DLQ message by ID back to the main queue", metadata: { title: "Put back one message that gave up" })
