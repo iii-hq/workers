@@ -4530,9 +4530,9 @@ export function useConversations(
   )
 
   /** Sessions with a write queued for this tick: the title it carries, and
-   *  the non-console metadata keys it touched (a patch-meta write names them). */
+   *  the non-console metadata it set (a patch-meta write names those keys). */
   const metaWriteQueueRef = useRef(
-    new Map<string, { title?: string; keys: Set<string> }>(),
+    new Map<string, { title?: string; patch: Record<string, unknown> }>(),
   )
   /** Each session's last metadata write, so the next one waits for it. */
   const metaWriteChainRef = useRef(new Map<string, Promise<void>>())
@@ -4544,21 +4544,24 @@ export function useConversations(
      goes, from the live mirror: set-meta replaces the stored metadata
      wholesale, so an automatic heading that was still in flight can never
      land after (and undo) a rename, and a write that waited carries the
-     latest title and `title_manual`, not the ones of its own tick. */
+     latest title and `title_manual`, not the ones of its own tick. What it set
+     besides comes along: the event of the write before it replaces the mirror's
+     metadata, and there it would be missing. */
   const writeMeta = useCallback(
-    (id: string, title?: string, keys: readonly string[] = []) => {
+    (id: string, title?: string, patch: Record<string, unknown> = {}) => {
       const queue = metaWriteQueueRef.current
       const queued = queue.get(id)
       if (queued) {
         if (title) queued.title = title
-        for (const key of keys) queued.keys.add(key)
+        Object.assign(queued.patch, patch)
         return
       }
-      queue.set(id, { title, keys: new Set(keys) })
+      queue.set(id, { title, patch: { ...patch } })
       queueMicrotask(() => {
         const entry = queue.get(id)
         queue.delete(id)
         const queuedTitle = entry?.title
+        const own = entry?.patch ?? {}
         if (!serverEnabled) return
         const chains = metaWriteChainRef.current
         const write = (chains.get(id) ?? Promise.resolve()).then(async () => {
@@ -4568,14 +4571,17 @@ export function useConversations(
           if (conv.sessionMetadata?.read_only === true && !queuedTitle) return
           // A write that waited carries the latest title, not its tick's.
           const title = queuedTitle ? conv.title || queuedTitle : undefined
-          const full = metadataForWrite(conv)
+          const full = metadataForWrite({
+            ...conv,
+            sessionMetadata: patchSessionMetadata(conv.sessionMetadata, own),
+          })
           const written = getChatCapabilities().patchMeta
             ? patchSessionMeta({
                 session_id: id,
                 ...(title ? { title } : {}),
                 ...(conv.sessionMetadata?.read_only === true
                   ? {}
-                  : consoleMetadataPatch(full, entry?.keys)),
+                  : consoleMetadataPatch(full, Object.keys(own))),
               })
             : setSessionMeta({
                 session_id: id,
@@ -4605,13 +4611,13 @@ export function useConversations(
       id: string,
       edit: (c: Conversation) => Conversation,
       title?: string,
-      keys?: readonly string[],
+      patch?: Record<string, unknown>,
     ) => {
       conversationsRef.current = conversationsRef.current.map((c) =>
         c.id === id ? edit(c) : c,
       )
       patchConversation(id, edit)
-      writeMeta(id, title, keys)
+      writeMeta(id, title, patch)
     },
     [patchConversation, writeMeta],
   )
@@ -4856,7 +4862,7 @@ export function useConversations(
           updatedAt: Date.now(),
         }),
         undefined,
-        Object.keys(patch),
+        patch,
       ),
     [editMeta],
   )

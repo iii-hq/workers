@@ -872,19 +872,40 @@
   container-type: inline-size;
 }
 
+/* The harness in the composer's own line is its mark, at any width: its
+   name took the room of the model's. In the tray above it keeps both. */
+:is(.composer-desktop-toolbar, .composer-mobile-toolbar)
+  [data-harness-trigger]
+  :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+  display: none;
+}
+
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory and the ACP
-   agent's mode first, then the judge (the judge worker folds its own picker
-   at the same width, judge/ui/styles.css), then the agent and the harness.
-   The permission mode drops its chevron, then its shield and Auto's gear (the
-   allowlist stays in Settings), never its word:
-   Manual, Auto or Full decides whether the agent asks, so it reads at a
-   glance at any width. */
-@container (max-width: 40rem) {
+   choice stays in each trigger's accessible name. The widths are the row's
+   own, 20px less than the composer's 760 at most. Order: the judge and memory
+   (from the start: unfolded they leave the name nothing at 760), the ACP
+   agent's mode, the agent, then the effort. The judge worker's own rule folds
+   its picker at 36rem, too late for a row that holds the harness as well.
+   The permission mode drops its chevron and its shield, then Auto's gear (the
+   allowlist stays in Settings), never its word: Manual, Auto or Full decides
+   whether the agent asks, so it reads at a glance at any width. */
+@container (max-width: 48rem) {
+  .composer-fold[data-fold="controls"]
+    :is(
+      .composer-fold-label,
+      .judge-ui-session-trigger-label,
+      .judge-ui-session-trigger > svg:last-child
+    ),
   .composer-fold[data-fold="memory"]
-    :is([data-slot="select-label"], [data-slot="select-chevron"]),
-  .composer-fold[data-fold="permissions"] [data-slot="select-chevron"] {
+    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+}
+
+@container (max-width: 44rem) {
+  .composer-fold[data-fold="permissions"]
+    :is([data-slot="select-leading"], [data-slot="select-chevron"]) {
     display: none;
   }
 
@@ -894,27 +915,7 @@
   }
 }
 
-@container (max-width: 36rem) {
-  .composer-fold[data-fold="controls"] .composer-fold-label {
-    display: none;
-  }
-}
-
-@container (max-width: 30rem) {
-  /* The effort gives way before the model's name: a squeezed row read
-     "S.. H", and picking an agent with its own effort shifted the row. */
-  .composer-desktop-toolbar .composer-model-effort {
-    display: none;
-  }
-
-  .composer-fold[data-fold="permissions"]
-    :is([data-slot="select-leading"], .composer-fold-extra),
-  .composer-desktop-toolbar
-    [data-model-trigger]
-    > [data-iii-icon="chevron-down"] {
-    display: none;
-  }
-
+@container (max-width: 40rem) {
   .composer-fold[data-fold="agent"]
     :is(
       .composer-agent-label,
@@ -927,10 +928,27 @@
     justify-content: center;
     min-width: 32px;
   }
+}
 
-  /* The harness keeps its mark: its name took the room of the model's. */
-  .composer-desktop-toolbar [data-harness-trigger]
-    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+@container (max-width: 36rem) {
+  /* The effort gives way before the model's name: a squeezed row read
+     "S.. H", and picking an agent with its own effort shifted the row. */
+  .composer-desktop-toolbar .composer-model-effort,
+  .composer-fold[data-fold="permissions"] .composer-fold-extra {
+    display: none;
+  }
+}
+
+/* Two chats side by side: only icons are left, so they close up, and the
+   model gives its chevron for its name. */
+@container (max-width: 30rem) {
+  .composer-shell .composer-desktop-toolbar > * {
+    gap: 0;
+  }
+
+  .composer-desktop-toolbar
+    [data-model-trigger]
+    > [data-iii-icon="chevron-down"] {
     display: none;
   }
 }
@@ -939,6 +957,14 @@
    dictate; the toolbar is its containing block, inset by its padding. */
 .composer-shell .composer-mobile-toolbar {
   position: relative;
+}
+
+/* What holds for permissions, where iii's mode does not decide, keeps its word
+   longer than the pickers; its icon tells "asks nothing" from the rest. */
+@container (max-width: 30rem) {
+  .composer-fold[data-fold="permission-note"] .composer-fold-label {
+    display: none;
+  }
 }
 
 .composer-shell

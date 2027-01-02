@@ -129,7 +129,23 @@ interface DirectoryPickerProps {
    * the trigger then reads the row's label.
    */
   noProject?: { selected: boolean; onSelect: () => void }
+  /** The row it stands in is hidden: what it has open closes. Its trigger stays
+   *  mounted, and what it has begun goes on. */
+  hidden?: boolean
+  /** Increment to open the picker from outside (the palette). */
+  openRequest?: number
 }
+
+/** What a chat's folder choice needs, wherever it is offered. */
+export type FolderPickerProps = Pick<
+  DirectoryPickerProps,
+  | 'value'
+  | 'onChange'
+  | 'externalError'
+  | 'defaultDir'
+  | 'worktrees'
+  | 'noProject'
+>
 
 /** The "No project" row: no folder, so no rename or forget. */
 function NoProjectRow({
@@ -360,6 +376,8 @@ export function DirectoryPicker({
   onSelect,
   popoverAlign = 'end',
   noProject,
+  hidden = false,
+  openRequest,
 }: DirectoryPickerProps) {
   const embedded = presentation === 'embedded'
   const [open, setOpen] = useState(false)
@@ -402,6 +420,20 @@ export function DirectoryPicker({
     setOpen(true)
     void refreshProjects()
   }, [externalError, refreshProjects])
+
+  // Drawn elsewhere, it would stay where the row is gone.
+  useEffect(() => {
+    if (!hidden) return
+    setOpen(false)
+    setBrowseOpen(false)
+  }, [hidden])
+
+  const handledOpenRequest = useRef(openRequest)
+  useEffect(() => {
+    if (handledOpenRequest.current === openRequest) return
+    handledOpenRequest.current = openRequest
+    if (openRequest !== undefined && !disabled) openPanel()
+  }, [openRequest, disabled, openPanel])
 
   useEffect(() => {
     void refreshProjects()
