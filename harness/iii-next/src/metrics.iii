@@ -1,0 +1,115 @@
+// What a conversation and its sub-agents used, and what came of their calls. Every number is read from what the replies say.
+
+/// One generation: what the provider says of it, if it says anything. One that a later try replaced was billed, and is no step.
+type Spent = { provider: String, model: String, calls: Int = 0, usage: Json?, is_step: Bool = true }
+type Ledger = { spent: Spent[] = [], errors: Int = 0 }
+/// The counters of a model, a conversation or all of them. A counter is missing when no generation has it, or more than one lacks it: a sum without them would say too little.
+export type Usage = {
+  provider: String?, model: String?,
+  session_id: String?, parent_session_id: String?, depth: Int?,
+  sessions: Int?,
+  turns: Int, function_calls: Int, function_call_errors: Int?,
+  input_tokens: Int?, output_tokens: Int?, cache_read_tokens: Int?, cache_write_tokens: Int?, reasoning_tokens: Int?, cost_usd: Float?,
+  /// Generations of which the provider said nothing. With any, every counter is a lower bound.
+  unreported_generations: Int?,
+  by_model: Usage[]?,
+  /// How full the context was at the last reply.
+  context: Snapshot?,
+  /// What a copy of another conversation took over from it. That one counts it, so it is in no other number here.
+  forked: CopiedUsage?,
+}
+export type CopiedUsage = { turns: Int, function_calls: Int, input_tokens: Int, output_tokens: Int, cache_read_tokens: Int, cache_write_tokens: Int, cost_usd: Float }
+fn counter(all: Spent[], key: String): Float? {
+  const told = all.map(s => s.usage).compact().map(u => u.get(key).then(n => n.float()))
+  const there = told.compact()
+  return if there.is_empty() || told.len() - there.len() > 1 { None } else { Some(there.fold(0.0, (a, b) => a + b)) }
+}
+fn tokens(l: Ledger, key: String): Int? = counter(l.spent, key).map(n => int(n.round()))
+fn usage_in(l: Ledger): Usage {
+  const unreported = l.spent.filter(s => s.usage == None).len()
+  return {
+    turns: l.spent.filter(s => s.is_step).len(), function_calls: l.spent.map(s => s.calls).sum(), function_call_errors: l.errors,
+    input_tokens: tokens(l, "input"), output_tokens: tokens(l, "output"), cache_read_tokens: tokens(l, "cache_read"), cache_write_tokens: tokens(l, "cache_write"), reasoning_tokens: tokens(l, "reasoning"),
+    cost_usd: counter(l.spent, "cost_usd"), unreported_generations: if unreported > 0 { Some(unreported) } else { None },
+  }
+}
+fn with_models(l: Ledger): Usage {
+  const keys = l.spent.map(s => "${s.provider}\n${s.model}").unique().sorted()
+  const each = keys.map(k => l.spent.filter(s => "${s.provider}\n${s.model}" == k)).map(of_it => { ..usage_in({ spent: of_it }), provider: of_it[0].provider, model: of_it[0].model, function_call_errors: None })
+  return { ..usage_in(l), by_model: if each.is_empty() { None } else { Some(each) } }
+}
+
+const REPLACED = "superseded_generation"
+fn ledger_of(rows: Row[]): Ledger {
+  let l = Ledger {}
+  for r in rows {
+    const m = either(r.message, r.custom.filter(c => c.text_at("custom_type") == Some(REPLACED)).then(c => c.get("data"))) ?> { Some(m) => m, None => { continue } }
+    if m.text_at("role") == Some("function_result") { if m.bool_at("is_error") == Some(true) { l.errors += 1 }; continue }
+    if r.message != None && m.text_at("role") != Some("assistant") { continue }
+    const calls = m.items_at("content").filter(b => b.text_at("type") == Some("function_call")).len()
+    l.spent.push({ provider: m.text_at("provider").or(""), model: m.text_at("model").or(""), calls, usage: m.get("usage").filter(u => u != null && u != {}), is_step: r.message != None })
+  }
+  return l
+}
+fn said_at(r: Row): Int = either(r.message.then(m => m.int_at("timestamp")), r.custom.then(c => c.int_at("data.timestamp"))).or(0)
+
+type Read = { own: Ledger, copied: Ledger?, context: Snapshot?, is_over: Bool }
+/// None when the conversation is gone.
+fn read_usage(session_id: String): Read? {
+  const meta = ask("session::get", { session_id }).get("meta").filter(m => m != null)?
+  const t = load(session_id)
+  const rows = pages_of({ session_id, limit: 500, include_custom: true, content: "usage", custom_types: [REPLACED] })
+  const copied_until = if meta.text_at("forked_from.session_id") == None && meta.text_at("forked_from") == None { 0 } else { meta.int_at("created_at").or(0) }
+  return Some({
+    own: ledger_of(rows.filter(r => said_at(r) >= copied_until)),
+    copied: if copied_until == 0 { None } else { Some(ledger_of(rows.filter(r => said_at(r) < copied_until))) },
+    context: t.then(t => t.context),
+    is_over: t.map(t => !is_running(t) && !t.owed && t.watches.is_empty()).or(["done", "error"].contains(meta.text_at("status").or(""))),
+  })
+}
+
+export type TraceUsage = { session_id: String?, parent_session_id: String?, depth: Int?, trace_count: Int, span_count: Int, error_span_count: Int, duration_ms: Int, by_session: TraceUsage[] = [] }
+export type Metrics = { root_session_id: String, complete: Bool, totals: Usage, by_session: Usage[], traces: TraceUsage? }
+/// Aggregate durable model usage, function outcomes and traces over a session and its sub-agents. `complete: false` says that some of them still work.
+export fn metrics(
+  /// Any session in the tree: the answer is for the whole tree, unless `subtree` is set. One of both names.
+  root_session_id: String?, session_id: String?,
+  /// Leave out how full each context is.
+  omit_context: Bool = false,
+  /// Only this session and those below it.
+  subtree: Bool = false,
+  /// Leave out the traces, which take the longest.
+  omit_traces: Bool = false,
+): Metrics throws SendError {
+  const asked = either(root_session_id, session_id).filter(_ => root_session_id == None || session_id == None) ?> { Some(id) => id, None => throw InvalidRequest { why: "one of `root_session_id` and `session_id` says which session" } }
+  const root = if subtree { asked } else { topmost(asked) }
+  const tree = session_tree(root)
+  const nodes = tree.sessions.map(n => if n.depth == 0 { { ..n, parent_session_id: metadata_of(root).text_at("parent_session_id") } } else { n })
+  const read = nodes.at_once(n => read_usage(n.session_id))
+  let by_session: Usage[] = []
+  let all = Ledger {}
+  for i in 0..nodes.len() {
+    const n = nodes[i]
+    const r = read[i] ?> { Some(r) => r, None => { continue } }
+    all = { spent: all.spent.concat(r.own.spent), errors: all.errors + r.own.errors }
+    by_session.push({ ..with_models(r.own), session_id: n.session_id, parent_session_id: n.parent_session_id, depth: n.depth, context: if omit_context { None } else { r.context }, forked: r.copied.map(l => taken_over(l)) })
+  }
+  const complete = tree.complete && read.all(r => r.map(r => r.is_over).or(false))
+  return { root_session_id: root, complete, totals: { ..with_models(all), sessions: nodes.len() }, by_session, traces: if complete && !omit_traces { traces_of(nodes) } else { None } }
+}
+fn taken_over(l: Ledger): CopiedUsage {
+  const u = usage_in(l)
+  return { turns: u.turns, function_calls: u.function_calls, input_tokens: u.input_tokens.or(0), output_tokens: u.output_tokens.or(0), cache_read_tokens: u.cache_read_tokens.or(0), cache_write_tokens: u.cache_write_tokens.or(0), cost_usd: u.cost_usd.or(0.0) }
+}
+/// None when the engine keeps no traces.
+fn traces_of(nodes: TreeNode[]): TraceUsage? {
+  const said = call("engine::traces::group_by", { attribute: "iii.session.id", limit: 1000000, include_internal: true }) with { timeout: 30000 } ?> { Ok(s) => s, Err(_) => { return None } }
+  const groups = said.items_at("groups").filter(g => nodes.any(n => Some(n.session_id) == g.text_at("value")))
+  const each = nodes.map(n => { ..sum_of(groups.filter(g => Some(n.session_id) == g.text_at("value"))), session_id: n.session_id, parent_session_id: n.parent_session_id, depth: n.depth })
+  return Some({ ..sum_of(groups), by_session: each })
+}
+fn sum_of(gs: Json[]): TraceUsage = {
+  trace_count: gs.map(g => g.items_at("trace_ids").map(i => i.text())).flat().unique().len(),
+  span_count: gs.map(g => number_at(g, "span_count")).sum(), error_span_count: gs.map(g => number_at(g, "error_count")).sum(),
+  duration_ms: gs.map(g => number_at(g, "last_seen_ms")).fold(0, (a, b) => max(a, b)) - gs.map(g => number_at(g, "first_seen_ms")).min().or(0),
+}

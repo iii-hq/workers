@@ -224,26 +224,6 @@ fn report_end(t: Talk, w: Watch, r: Report) {
   fire(t.session_id, w, {}, Some("${text}${rest}"), Some(mark))
 }
 
-type SessionNode = { session_id: String, parent_session_id: String?, parent_turn_id: String?, depth: Int }
-/// Read the durable root-and-descendant session tree for one harness run.
-export fn session_tree as "session-tree"(root_session_id: String): { root_session_id: String, sessions: SessionNode[], complete: Bool } {
-  let complete = true
-  let sessions: SessionNode[] = []
-  let next_: SessionNode[] = [{ session_id: root_session_id, depth: 0 }]
-  while !next_.is_empty() {
-    let below: SessionNode[] = []
-    for n in next_ {
-      if sessions.any(s => s.session_id == n.session_id) { continue }
-      sessions.push(n)
-      load(n.session_id) ?> {
-        Some(t) => { for c in t.children { below.push({ session_id: c.session_id, parent_session_id: n.session_id, parent_turn_id: load(c.session_id).then(c => c.parent).map(p => p.turn_id), depth: n.depth + 1 }) } }
-        None => { complete = false }
-      }
-    }
-    next_ = below
-  }
-  return { root_session_id, sessions, complete }
-}
 
 test "how a child is shown" {
   const a = Agent { id: "a", name: "Ann", icon: Some("rocket"), color: Some("teal") }

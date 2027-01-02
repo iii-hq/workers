@@ -93,6 +93,7 @@ type Parentage = { link: ParentLink?, depth: Int, leaf: Bool, who: Self?, task: 
 /// `person`: a person wrote it, so it answers an open question.
 fn entry_of_key(key: String): String = "e_idem_${key.url_encode()}"
 fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool, child: Parentage?, harness: String?): Sent throws SendError | Refusal {
+  if is_gone(id) || child.then(c => c.link).map(p => is_gone(p.session_id)).or(false) { throw InvalidRequest { why: "this conversation was deleted" } }
   const runner = runner_for(id, harness, preview)?
   const before = load(id)
   before.filter(t => t.side != None) ?> { Some(t) => locked_to(t, model, provider, options, if a.entry_id.starts_with("e_idem_") { Some(a.entry_id) } else { None })?, None => {} }
@@ -194,6 +195,29 @@ export fn edit_queued(session_id: String, entry_id: String, message: Json): { up
     return if updated { Some({ ..t, inbox: t.inbox.map(a => if a.entry_id == entry_id { { ..a, message: a.message.and("content", text) } } else { a }) }) } else { None }
   })
   return { updated }
+}
+/// Move a message that still waits before another one, or to the end.
+export fn move_queued(session_id: String, entry_id: String, before_entry_id: String?): { moved: Bool } {
+  let moved = false
+  change(session_id, t => {
+    const order = reordered(t.inbox, entry_id, before_entry_id)
+    moved = order != None
+    return order.filter(o => o != t.inbox).map(inbox => { ..t, inbox })
+  })
+  return { moved }
+}
+/// None when one of them does not wait any more. The messages swap their times too, because clients sort by them.
+fn reordered(inbox: Arrival[], entry_id: String, before: String?): Arrival[]? {
+  const it = inbox.find(a => waits_still(a, entry_id))?
+  if before == Some(entry_id) { return Some(inbox) }
+  const rest = inbox.filter(a => a.entry_id != entry_id)
+  const at = before ?> { Some(b) => rest.find_index(a => waits_still(a, b))?, None => rest.len() }
+  const times = inbox.map(a => a.queued_at).sorted()
+  let last = 0
+  return Some(rest.take(at).concat([it]).concat(rest.skip(at)).indexed().map(a => {
+    last = max(last + 1, times[a.index])
+    return { ..a.value, queued_at: last }
+  }))
 }
 /// Take back a message that still waits.
 export fn unqueue(session_id: String, entry_id: String): { removed: Bool } {

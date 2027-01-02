@@ -239,6 +239,16 @@ fn shown(w: Watch): Observing_ = {
 }
 /// List the observers a session created with harness::observe: observer id, observed function with its args and filters, target (absent = notifies the owner), label, conditions, lifecycle, and fire count. In-turn calls may omit `session_id`.
 export fn list_observers as "observers::list"(session_id: String?): { observers: Observing_[] } = { observers: load(asking().or(session_id.or(""))).map(t => t.watches.map(w => shown(w))).or([]) }
+export type WaitingConversation = { session_id: String, observers: Int, labels: String[] }
+/// Every session that a live observer will notify, with how many and what they are called. A chat list shows such a chat as waiting.
+export fn who_waits as "observers::waiting"(): { sessions: WaitingConversation[] } {
+  const owners = all_owned(WATCHED).map(v => v.read<WatchOwner>()).compact().map(o => o.session_id).unique()
+  const all = owners.map(id => load(id)).compact().map(t => {
+    const own_ = t.watches.filter(w => w.target == None).sorted_by(w => w.created_at)
+    return WaitingConversation { session_id: t.session_id, observers: own_.len(), labels: own_.map(w => either(w.action, w.label)).compact() }
+  })
+  return { sessions: all.filter(w => w.observers > 0) }
+}
 /// Remove one observer a session created, by observer id; removing an active observer that notifies its parked owner tells it so.
 export fn dispose_observer as "observers::dispose"(observer_id: String, session_id: String?): { removed: Bool } {
   const own = asking()

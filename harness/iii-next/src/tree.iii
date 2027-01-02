@@ -1,0 +1,128 @@
+// A conversation with its sub-agents: who they are, what all of them used, and how they are deleted together.
+
+export type TreeNode = { session_id: String, parent_session_id: String?, parent_turn_id: String?, depth: Int }
+/// Resolve the durable root-and-descendant session membership recorded by the harness in session metadata.
+export fn session_tree as "session-tree"(root_session_id: String): { root_session_id: String, sessions: TreeNode[], complete: Bool } {
+  const there = metadata_at(root_session_id) != None
+  return { root_session_id, sessions: if there { nodes_below(root_session_id) } else { [] }, complete: there }
+}
+/// Parents come before their children.
+fn nodes_below(root: String): TreeNode[] {
+  let all = [TreeNode { session_id: root, depth: 0 }]
+  let level = all
+  while !level.is_empty() {
+    const depth = level[0].depth + 1
+    const below = level.at_once(n => conversations(Some({ parent_session_id: n.session_id })).map(c => TreeNode { session_id: c.session_id, parent_session_id: n.session_id, parent_turn_id: meta_of(c, "parent_turn_id"), depth })).flat()
+    level = below.filter(n => !all.any(a => a.session_id == n.session_id))
+    all = all.concat(level)
+  }
+  return all
+}
+fn topmost(session_id: String): String {
+  let at = session_id
+  let seen = [at]
+  while true {
+    at = metadata_of(at).text_at("parent_session_id").filter(p => p != "" && !seen.contains(p) && metadata_at(p) != None) ?> { Some(p) => p, None => { return at } }
+    seen.push(at)
+  }
+}
+
+// ── deleting
+
+export enum DeletionStatus { Deleting "deleting", Deleted "completed", NotDeleted "failed" }
+/// `attempt` is higher after each one that failed and was asked for again.
+export type Deletion = { operation_id: String, attempt: Int = 1, session_id: String, status: DeletionStatus = Deleting, deleted_session_ids: String[] = [], error: String? }
+/// A deletion is over: everything is gone, or `error` says what is in the way.
+export event on_tree_deletion as "on-session-tree-deletion"(operation_id: String, attempt: Int, session_id: String, status: DeletionStatus, deleted_session_ids: String[], error: String?)
+
+const DELETIONS = "harness_deletion"
+/// A conversation that is deleted, or is about to be. Nothing is sent to it any more, and it starts nobody.
+const GONE = "harness_deletion_guard"
+fn is_gone(session_id: String): Bool = owned(GONE, session_id) != null
+const TO_END = 120000
+
+/// Stop a conversation, its sub-agents and its side chats, and delete them. It answers at once; `harness::on-session-tree-deletion` tells how it ended.
+export fn delete_tree as "delete-session-tree"(session_id: String, ..): Deletion throws SendError metadata { internal: true } {
+  if asking() != None { throw Forbidden { code: "not_for_agents", why: "only a person deletes a conversation" } }
+  const id = "delete_${session_id.sha256().hex()}"
+  let begun = false
+  rewrite(DELETIONS, id, was => {
+    begun = false
+    const d = was.read<Deletion>() ?> { Some(d) => d, None => { begun = true; return Deletion { operation_id: id, session_id } } }
+    if d.status != NotDeleted { return was }
+    begun = true
+    return { ..d, attempt: d.attempt + 1, status: Deleting, error: None }
+  })
+  if begun { delete_all(id) with { wait: false } }
+  return deletion(id).or({ operation_id: id, session_id })
+}
+/// How a deletion stands.
+export fn deletion_status as "delete-session-tree-status"(operation_id: String, ..): Deletion? metadata { internal: true } = deletion(operation_id)
+fn deletion(id: String): Deletion? = owned(DELETIONS, id).read<Deletion>()
+
+/// What was not finished when the harness ended goes on from where it was.
+fn delete_on() { for d in all_owned(DELETIONS).map(d => d.read<Deletion>()).compact() { if d.status == Deleting { delete_all(d.operation_id) with { wait: false } } } }
+
+fn delete_all(id: String) {
+  const mine = free_turn(id) ?> { Some(t) => t, None => { return } }
+  using mine_ = mine then mine_.give()
+  const d = deletion(id).filter(d => d.status == Deleting) ?> { Some(d) => d, None => { return } }
+  const why = delete_members(d) ?> { Ok(_) => None, Err(e) => Some(e.message) }
+  rewrite(DELETIONS, id, was => was.and("status", if why == None { Deleted } else { NotDeleted }).also("error", why))
+  deletion(id) ?> { Some(d) => on_tree_deletion(id, d.attempt, d.session_id, d.status, d.deleted_session_ids, d.error), None => {} }
+}
+enum DeletionError { StillBusy { ids: String[] } says "${ids.len()} conversations did not stop, so nothing more was deleted: ${ids.join(", ")}" }
+fn delete_members(d: Deletion) throws DeletionError {
+  const above = metadata_of(d.session_id).text_at("parent_session_id").filter(p => !is_gone(p)).then(p => load(p))
+  const name = ask("session::get", { session_id: d.session_id }).text_at("meta.title").or(d.session_id)
+  const until = uptime() + TO_END
+  let members: String[] = []
+  // A sub-agent can begin until the one that starts it is marked, so those that are there are looked for again.
+  while true {
+    const there = with_side_chats(d.session_id)
+    const late = there.filter(id => !members.contains(id))
+    for id in late { put(GONE, id, { operation_id: d.operation_id }) }
+    members = there
+    if above != None { above.map(p => p.watches.filter(w => w.report.map(r => r.session_id) == Some(d.session_id)).map(w => drop_watch(p.session_id, w.id))) }
+    for id in late { stop_turn(id, None, quiet_deadlines: true) }
+    if late.is_empty() { break }
+  }
+  while true {
+    const busy = members.filter(id => load(id).map(t => is_running(t) || t.owed).or(false))
+    if busy.is_empty() { break }
+    if uptime() > until { throw StillBusy { ids: busy } }
+    sleep(100)
+  }
+  above ?> { Some(p) => tell_of_deletion(p, d, name, members.len()), None => {} }
+  // The last ones first, so that what is left can still be found from above.
+  for id in members.reverse() {
+    forget(id)
+    rewrite(DELETIONS, d.operation_id, was => was.and("deleted_session_ids", was.items_at("deleted_session_ids").map(i => i.string()).compact().concat([id]).unique()))
+  }
+}
+fn with_side_chats(root: String): String[] throws Never {
+  const all = nodes_below(root).map(n => n.session_id)
+  const beside = all.at_once(id => conversations(Some({ side_chat_of: id }), side_chats: true).map(c => c.session_id)).flat()
+  return all.concat(beside.map(id => with_side_chats(id)).flat()).unique()
+}
+/// The one that started it goes on without it.
+fn tell_of_deletion(p: Talk, d: Deletion, name: String, members: Int) {
+  const id = "e_${d.operation_id}"
+  const others = if members > 1 { ", and the ${members - 1} conversations below it" } else { "" }
+  const text = "The person stopped and deleted your sub-agent \"${name}\" (session ${d.session_id})${others}. No result comes from it. Do not wait for it, and do not start the same work again unless you are asked to."
+  const a = Arrival { id, entry_id: id, session_id: p.session_id, message: { role: "user", content: said(text), timestamp: now() }, queued_at: now() }
+  change(p.session_id, t => if t.inbox.any(x => x.id == id) { None } else { Some(came_in({ ..t, children: t.children.filter(c => c.session_id != d.session_id) }, a, t.options, name)) })
+}
+
+/// Everything that the harness keeps of a conversation.
+fn clear_kept(session_id: String) {
+  load(session_id) ?> { Some(t) => { for w in t.watches { release(w.id) } }, None => {} }
+  for q in ids_of(session_id) { ask_withdraw(q, session_id, None, None) ?> { Ok(_) => {}, Err(_) => {} } }
+  for q in ids_of(session_id) { put(ASKS, "${session_id}/${q}", null) }
+  for scope in [ASKS, GRANTS, SETTLED, RAN, TALKS] { put(scope, session_id, null) }
+}
+/// Whoever deletes a conversation: what the harness has of it goes, and its side chats too.
+session::on-deleted ~> (gone: Gone) => {
+  clear_kept(gone.session_id)
+  for c in conversations(Some({ side_chat_of: gone.session_id }), side_chats: true) { forget(c.session_id) }
+}

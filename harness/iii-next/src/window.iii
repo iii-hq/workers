@@ -30,11 +30,17 @@ fn cut_at(w: Window, from: String?, summary: String, head_tokens: Int?): Window 
   return { rows: w.rows.skip(at), summary: Some(summary), head_tokens, files: w.rows.take(at).fold(w.files, (files, r) => r.message ?> { Some(m) => with_files(files, m), None => files }) }
 }
 
+/// These models drop their reasoning when anything before it changed, so old results are not shortened for them.
+const BINDING = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]
+fn binds_thinking(model: String): Bool = BINDING.any(m => model.contains(m))
+/// Whether old function results may be shortened for a model. Previews of a context use it.
+export fn context_policy as "context-policy"(model: String, ..): { allow_prune: Bool } = { allow_prune: !binds_thinking(model) }
+
 /// What `context-manager` makes of it: what is sent, and what it did so that it fits.
 fn fitted(t: Talk, w: Window, lines: Line[], tools: Json[], more: Json): Json {
   const p = prompt_of(t).or({ text: "", context: "", told: "" })
   const notices = lines.indexed().filter(l => l.value.notice).map(l => l.index)
-  const options: Json = more.and("lease_key", t.session_id).and("notice_indices", notices).also("previous_summary", w.summary).also("provider_options", t.options.provider_options)
+  const options: Json = more.and("lease_key", t.session_id).and("notice_indices", notices).also("previous_summary", w.summary).also("provider_options", t.options.provider_options).also("allow_prune", if binds_thinking(t.options.model) { Some(false) } else { None })
   return ask("context::assemble", {
     messages: lines.map(l => l.message),
     model: { id: t.options.model, provider: t.options.provider },
