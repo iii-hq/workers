@@ -1,6 +1,6 @@
 {
   "function_id": "browser::network::read",
-  "description": "Read the session's captured network requests (method, URL, status, failures). failed_only=true is the fast path for 'what broke'.",
+  "description": "Read the session's captured network requests (method, URL, status, failures). failed_only=true is the fast path for 'what broke'. Passwords and tokens in an address read REDACTED; whole=true gives it as it was asked for.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "NetworkReadInput",
@@ -47,6 +47,14 @@
         ],
         "format": "uint64",
         "minimum": 0.0
+      },
+      "whole": {
+        "description": "Addresses as the page asked for them. Without it the values of names that are always secrets, such as `password` and `client_secret`, read REDACTED. For one entry, give the `seq` before it as `since_seq`, and a `pattern`.",
+        "default": null,
+        "type": [
+          "boolean",
+          "null"
+        ]
       }
     }
   },

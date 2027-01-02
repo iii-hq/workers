@@ -24,6 +24,7 @@ pub mod pdf_render;
 pub mod preview;
 pub mod pull;
 pub mod recorder;
+pub mod request_address;
 pub mod scrapling;
 pub mod session;
 pub mod sharp;

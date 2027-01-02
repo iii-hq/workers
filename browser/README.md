@@ -523,7 +523,8 @@ cache), `browser::clear-browser-data` (the whole profile), `browser::resize`
 (live viewport size / device presets; `mobile: true` emulates a phone),
 `browser::cookies::list` / `set` /
 `clear` (read, import or delete cookies), `browser::network::read`
-(requests + failures), `browser::dom::read` (DOM tree with refs),
+(requests + failures; passwords and tokens in an address read REDACTED
+unless `whole: true`), `browser::dom::read` (DOM tree with refs),
 `browser::styles::read` / `browser::styles::write` (computed styles + live
 inline edits, the design panel backing), and `browser::sessions::list` /
 `browser::sessions::stop`. Function ids and schemas live in the code and

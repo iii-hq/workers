@@ -562,7 +562,7 @@ export const browser = {
   networkRead: (session: string, opts: { failedOnly?: boolean; pattern?: string; sinceSeq?: number; limit: number }) =>
     call<LogRead<NetworkEntry>>(
       'network::read',
-      compact({ session_id: session, ...readOpts(opts), failed_only: opts.failedOnly || undefined }),
+      compact({ session_id: session, ...readOpts(opts), failed_only: opts.failedOnly || undefined, whole: true }),
     ),
   find: (session: string, query: string, action: 'search' | 'next' | 'previous' | 'close') =>
     call<FindResult>('find-in-page', { session_id: session, query, action }),

@@ -5166,3 +5166,76 @@ async fn a_tab_whose_recording_broke_makes_room() {
     assert!(error.contains("signal: 9"), "{error}");
     client.shutdown_async().await;
 }
+
+/// The list hides the secrets in two addresses, one that is answered and one that
+/// can't be reached, and leaves a link's signature. Both can be read whole, and
+/// the page's own request goes out unchanged.
+#[tokio::test]
+async fn request_addresses_are_listed_without_secrets_and_can_be_read_whole() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = client.clone();
+        async move {
+            client
+                .call(CallRequest {
+                    function_id: function_id.to_string(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(30_000),
+                })
+                .await
+                .unwrap_or_else(|e| panic!("{function_id}: {e}"))
+        }
+    };
+    let (site, seen) = serve_bytes(b"ok".to_vec());
+    let page = serve_html("<title>sign-in</title>");
+    let started = call("browser::sessions::start", json!({ "url": page })).await;
+    let id = started["session_id"].as_str().expect("session").to_string();
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener.local_addr().expect("local addr")
+    };
+    let script = format!(
+        "fetch('{site}?password=made-up-1&signature=ab&next=home', {{ mode: 'no-cors' }}).catch(() => 0); \
+         fetch('http://{closed}/ping?access_token=made-up-2&n=1').catch(() => 0); 1"
+    );
+    call(
+        "browser::evaluate",
+        json!({ "session_id": id, "expression": script }),
+    )
+    .await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let addresses = loop {
+        let read = call(
+            "browser::network::read",
+            json!({ "session_id": id, "pattern": "build|ping" }),
+        )
+        .await;
+        let entries = read["entries"].as_array().cloned().unwrap_or_default();
+        if entries.len() >= 2 || std::time::Instant::now() > deadline {
+            break json!(entries).to_string();
+        }
+        sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        addresses.contains("build.tar.gz?password=REDACTED&signature=ab&next=home"),
+        "{addresses}"
+    );
+    assert!(
+        addresses.contains("ping?access_token=REDACTED&n=1"),
+        "{addresses}"
+    );
+    assert!(!addresses.contains("made-up"), "{addresses}");
+    let whole = json!({ "session_id": id, "pattern": "build|ping", "whole": true });
+    let whole = call("browser::network::read", whole).await.to_string();
+    assert!(
+        whole.contains("password=made-up-1") && whole.contains("access_token=made-up-2"),
+        "{whole}"
+    );
+    let seen = seen.lock().unwrap().join("\n");
+    assert!(seen.contains("password=made-up-1"), "{seen}");
+}

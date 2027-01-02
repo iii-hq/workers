@@ -20,6 +20,12 @@ pub struct NetworkReadInput {
     /// Maximum entries returned, newest kept (default 100).
     #[serde(default)]
     pub limit: Option<u64>,
+    /// Addresses as the page asked for them. Without it the values of names that
+    /// are always secrets, such as `password` and `client_secret`, read
+    /// REDACTED. For one entry, give the `seq` before it as `since_seq`, and a
+    /// `pattern`.
+    #[serde(default)]
+    pub whole: Option<bool>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

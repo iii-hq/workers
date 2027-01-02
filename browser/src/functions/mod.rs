@@ -308,7 +308,8 @@ pub const CONSOLE_READ_DESC: &str = "Read the session's captured console: consol
      dumping everything.";
 pub const NETWORK_READ_ID: &str = "browser::network::read";
 pub const NETWORK_READ_DESC: &str = "Read the session's captured network requests (method, URL, status, failures). \
-     failed_only=true is the fast path for 'what broke'.";
+     failed_only=true is the fast path for 'what broke'. Passwords and tokens in an address read REDACTED; whole=true \
+     gives it as it was asked for.";
 pub const HISTORY_ID: &str = "browser::history";
 pub const HISTORY_DESC: &str = "Go back, go forward, or reload the tab's page. History survives the tab sleeping and the \
      worker restarting. Back/forward at the history edge is a no-op with moved=false.";
@@ -2959,7 +2960,7 @@ fn register_network_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let limit = req.limit.unwrap_or(console::DEFAULT_LIMIT as u64) as usize;
                 let failed_only = req.failed_only.unwrap_or(false);
 
-                let (entries, last_seq, dropped) = crate::session::read_ring(
+                let (mut entries, last_seq, dropped) = crate::session::read_ring(
                     &session.network,
                     since,
                     limit,
@@ -2969,6 +2970,11 @@ fn register_network_read(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     },
                     |e| e.seq,
                 );
+                if req.whole != Some(true) {
+                    for entry in &mut entries {
+                        entry.url = crate::request_address::without_secrets(&entry.url);
+                    }
+                }
                 Ok::<_, Error>(network::NetworkReadOutput {
                     entries,
                     last_seq,

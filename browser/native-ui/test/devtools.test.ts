@@ -222,7 +222,12 @@ describe('the network', () => {
       { key: '4', kind: 3, method: 'GET', status: '404', url: 'https://example.com/r4', type: 'text/html' },
     ])
     await host.toggle('failed-only')
-    expect(callsOf(host, 'browser::network::read').at(-1)).toEqual({ session_id: 't1', limit: 200, failed_only: true })
+    expect(callsOf(host, 'browser::network::read').at(-1)).toEqual({
+      session_id: 't1',
+      limit: 200,
+      failed_only: true,
+      whole: true,
+    })
     expect(keys(host, 'network-list')).toEqual(['2'])
     await host.emitObserved('browser::on-network-event', { session_id: 't1', entry: req(5) })
     await host.emitObserved('browser::on-network-event', { session_id: 't1', entry: req(6, { failed: true }) })

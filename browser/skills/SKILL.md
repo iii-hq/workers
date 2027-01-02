@@ -177,7 +177,8 @@ on navigation; re-snapshot before acting after any page change.
 - `browser::console::read` — captured console entries; filter with
   pattern/level and page with since_seq.
 - `browser::network::read` — captured requests; failed_only=true is the fast
-  path for what broke.
+  path for what broke. Passwords and tokens in an address read REDACTED;
+  whole=true gives the address as it was asked for.
 - `browser::history` — back, forward, or reload; the tab's history survives
   it sleeping and the worker restarting.
 - `browser::clear-data` — clear the cookies, storage and cache of the site the
