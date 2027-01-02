@@ -13,7 +13,7 @@ use crate::widgets::caller::Caller;
 use crate::widgets::error::{Res, bad, codes, refuse};
 use crate::widgets::guide;
 use crate::widgets::pushed::{Progress, Push, State, Told};
-use crate::widgets::shelf::{Place, Trouble, Widget, now_ms};
+use crate::widgets::shelf::{Chosen, Place, Trouble, Widget, now_ms};
 use crate::widgets::worker::{Can, Counted, Worker, Writing};
 
 pub const WRITE: &str = "cockpit::widgets::write";
@@ -295,6 +295,9 @@ pub struct ReadResponse {
     pub source: String,
     /// This worker's clock, for the age of what was pushed.
     pub now_ms: i64,
+    /// It was written for the Context and isn't there: why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub out_of_context: Option<&'static str>,
 }
 
 /// A widget, without its source.
@@ -315,6 +318,8 @@ pub struct Row {
     /// What went wrong with this version on the person's screen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
+    /// What the person chose of it in the Context.
+    pub context: Chosen,
     /// The last of all that was pushed to it, once something was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pushed: Option<Told>,
@@ -323,6 +328,7 @@ pub struct Row {
 impl Row {
     pub fn of(widget: Widget, pushed: Option<Told>) -> Self {
         Self {
+            context: widget.context,
             pushed,
             version: widget.version(),
             written_ms: widget.now().written_ms,
@@ -361,6 +367,7 @@ async fn read(worker: Arc<Worker>, caller: Caller, req: ReadRequest) -> Res<Read
         })
         .await?;
     Ok(ReadResponse {
+        out_of_context: widget.out_of_context(),
         widget: Row::of(widget, pushed.map(|pushed| pushed.whole())),
         of_version: version,
         source,

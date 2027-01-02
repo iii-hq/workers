@@ -195,6 +195,8 @@ pub struct App {
     pub draws: u32,
     /// It opens a widget as a page too.
     pub pages: bool,
+    /// It has widgets in the Context.
+    pub context: bool,
 }
 
 impl Worker {
@@ -290,6 +292,15 @@ which takes no touch. Unless they asked for a page, write it again with `places:
         })
     }
 
+    /// The same, when it is in the Context and none of them has widgets there.
+    fn no_context(&self, widget: &Widget) -> Option<&'static str> {
+        let apps = self.apps();
+        let none = !apps.is_empty() && !apps.values().any(|app| app.context);
+        (widget.in_context() && none).then_some(
+            "the iii app that is connected has no widgets in the Context: the person sees this one in the conversation.",
+        )
+    }
+
     pub fn changes(&self) -> broadcast::Receiver<Changed> {
         self.changes.subscribe()
     }
@@ -320,13 +331,33 @@ which takes no touch. Unless they asked for a page, write it again with `places:
     }
 
     fn tell_change(&self, widget: &Widget, removed: bool) {
+        self.tell(widget, removed, false);
+    }
+
+    fn tell(&self, widget: &Widget, removed: bool, context: bool) {
         // Nobody may be listening.
         let _ = self.changes.send(Changed {
             widget_id: widget.id.clone(),
             session_id: widget.session_id.clone(),
             version: widget.version(),
             removed,
+            context,
         });
+    }
+
+    /// What the person chose of a widget in the Context of its conversation.
+    pub async fn choose(
+        &self,
+        id: String,
+        shown: Option<Option<bool>>,
+        open: Option<Option<bool>>,
+    ) -> Res<Widget> {
+        let chosen = self.shelf(move |shelf| shelf.choose(&id, shown, open));
+        let (widget, out) = chosen.await?;
+        for widget in [&widget].into_iter().chain(&out) {
+            self.tell(widget, false, true);
+        }
+        Ok(widget)
     }
 
     pub async fn write(&self, writing: Writing) -> Res<Written> {
@@ -362,9 +393,18 @@ which takes no touch. Unless they asked for a page, write it again with `places:
         };
         warnings.extend(self.too_new(catalog).or_else(|| self.no_page(&draft)));
         let wrote = self.shelf(move |shelf| shelf.write(draft)).await?;
-        let Wrote { widget, gone } = wrote;
+        let Wrote { widget, gone, out } = wrote;
         self.went(&gone);
         self.tell_change(&widget, false);
+        if let Some(out) = &out {
+            self.tell(out, false, true);
+            warnings.push(format!(
+                "the Context has eight widgets at most: {:?} ({}) made way for this one, and is in the conversation.",
+                out.title, out.id
+            ));
+        }
+        let why = widget.out_of_context().or_else(|| self.no_context(&widget));
+        warnings.extend(why.map(str::to_string));
         Ok(Written {
             can: self.can(&widget, At::Chat).await,
             widget,

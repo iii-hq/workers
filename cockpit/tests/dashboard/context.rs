@@ -99,6 +99,9 @@ async fn what_is_no_choice_is_refused() {
         json!({ "widget": format!("kanban/{}", "a".repeat(100)), "shown": true }),
         json!({ "shown": true }),
         json!({ "order": ["kanban"] }),
+        // An agent's is of one conversation, and is chosen by another function.
+        json!({ "widget": "widget/w_ad793fb6ec81457b", "shown": true }),
+        json!({ "order": ["kanban/project", "widget/w_ad793fb6ec81457b"] }),
         json!({ "order": (0..201).map(|n| format!("a/{n}")).collect::<Vec<_>>() }),
     ] {
         let refused = set(&contexts, wrong.clone()).await.unwrap_err();

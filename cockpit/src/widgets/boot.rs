@@ -141,6 +141,7 @@ async fn end_old_feeds(worker: Arc<Worker>, feeds: Feeds) {
     let mut changes = worker.changes();
     loop {
         match changes.recv().await {
+            Ok(changed) if changed.context => {}
             Ok(changed) => feeds.end_all(&changed.widget_id).await,
             Err(RecvError::Lagged(_)) => {}
             Err(RecvError::Closed) => return,

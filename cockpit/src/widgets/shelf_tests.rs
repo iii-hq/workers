@@ -385,3 +385,179 @@ fn each_version_keeps_the_catalogue_it_was_written_with() {
     let each: Vec<_> = widget.versions.iter().map(|one| one.catalog).collect();
     assert_eq!(each, [10, 11]);
 }
+
+/// Writes a widget of `session_id` for the Context, a moment after the last one.
+fn for_context(shelf: &Shelf, session_id: &str) -> Wrote {
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let draft = Draft {
+        places: vec![Place::Message, Place::Context],
+        ..draft(session_id, "one()")
+    };
+    shelf.write(draft).unwrap()
+}
+
+/// The ids of those in the Context of `s1`, the newest first.
+fn there(shelf: &Shelf) -> Vec<String> {
+    let all = shelf.list(Some("s1")).into_iter();
+    let there = all.filter(Widget::in_context);
+    there.map(|widget| widget.id).collect()
+}
+
+fn put_there(shelf: &Shelf, id: &str) -> Option<String> {
+    let (widget, out) = shelf.choose(id, Some(Some(true)), None).unwrap();
+    assert_eq!(widget.context.shown, Some(true));
+    out.map(|out| out.id)
+}
+
+/// Prevents: a ninth that takes away what the person put there.
+#[test]
+fn eight_are_in_the_context_and_the_persons_stay() {
+    let (_folder, shelf) = shelf();
+    // Another conversation has its own eight.
+    (0..IN_CONTEXT).for_each(|_| drop(for_context(&shelf, "s2")));
+    let mut its: Vec<String> = Vec::new();
+    for _ in 0..IN_CONTEXT {
+        let wrote = for_context(&shelf, "s1");
+        assert!(wrote.out.is_none() && wrote.widget.out_of_context().is_none());
+        its.insert(0, wrote.widget.id);
+    }
+    assert_eq!(there(&shelf), its);
+    // The person keeps the oldest: the agent's next takes the place of the one
+    // before it.
+    let kept = its[7].clone();
+    assert_eq!(put_there(&shelf, &kept), None);
+    let ninth = for_context(&shelf, "s1");
+    assert_eq!(ninth.out.as_ref().unwrap().id, its[6]);
+    let made_way = shelf.get(&its[6]).unwrap();
+    assert_eq!(made_way.places, [Place::Message]);
+    assert!(
+        made_way
+            .out_of_context()
+            .unwrap()
+            .contains("a newer one took the place")
+    );
+    assert!(there(&shelf).contains(&kept));
+    // They keep all eight: nothing of the agent's gets there.
+    for id in there(&shelf) {
+        assert_eq!(put_there(&shelf, &id), None);
+    }
+    let before = there(&shelf);
+    let tenth = for_context(&shelf, "s1");
+    assert!(tenth.out.is_none());
+    assert!(
+        tenth
+            .widget
+            .out_of_context()
+            .unwrap()
+            .contains("the eight widgets that the person keeps")
+    );
+    assert_eq!(there(&shelf), before);
+    // But a ninth of theirs does, in the place of their own oldest.
+    assert_eq!(put_there(&shelf, &tenth.widget.id), Some(kept.clone()));
+    assert!(tenth.widget.id == there(&shelf)[0] && !there(&shelf).contains(&kept));
+    assert_eq!(shelf.get(&kept).unwrap().context.shown, None);
+    // And all of it is so after the worker started again.
+    let again = Shelf::open(shelf.folder().to_path_buf()).unwrap();
+    assert_eq!(there(&again), there(&shelf));
+    assert_eq!(
+        again
+            .list(None)
+            .iter()
+            .filter(|one| one.in_context())
+            .count(),
+        2 * IN_CONTEXT
+    );
+}
+
+/// Prevents: a new version, or an undo, that brings back what has no place there.
+#[test]
+fn a_new_version_of_what_made_way_goes_by_the_eight_as_a_new_one() {
+    let (_folder, shelf) = shelf();
+    let first = for_context(&shelf, "s1").widget;
+    let second = for_context(&shelf, "s1").widget;
+    (0..IN_CONTEXT - 1).for_each(|_| drop(for_context(&shelf, "s1")));
+    let first = shelf.get(&first.id).unwrap();
+    assert!(!first.in_context());
+    // `places` left out, as they are.
+    let quiet = Draft {
+        places: first.places.clone(),
+        ..again(&first, "two()")
+    };
+    let wrote = shelf.write(quiet).unwrap();
+    assert!(wrote.out.is_none() && !wrote.widget.in_context());
+    assert!(wrote.widget.out_of_context().is_some());
+    // Written for the Context once more: the agent's oldest makes way.
+    let loud = Draft {
+        places: vec![Place::Context],
+        ..again(&wrote.widget, "three()")
+    };
+    let wrote = shelf.write(loud).unwrap();
+    assert!(wrote.widget.in_context() && wrote.widget.out_of_context().is_none());
+    assert_eq!(wrote.out.unwrap().id, second.id);
+    assert_eq!(there(&shelf).len(), IN_CONTEXT);
+    // One that was for the Context alone is in the conversation.
+    shelf.choose(&second.id, Some(Some(true)), None).unwrap();
+    for _ in 0..IN_CONTEXT - 1 {
+        for_context(&shelf, "s1");
+    }
+    assert_eq!(
+        shelf.get(&wrote.widget.id).unwrap().places,
+        [Place::Message]
+    );
+}
+
+/// Prevents: a push or a new version that brings back what the person took out.
+#[test]
+fn what_the_person_took_out_stays_out() {
+    let (_folder, shelf) = shelf();
+    let widget = for_context(&shelf, "s1").widget;
+    let (out, _) = shelf
+        .choose(&widget.id, Some(Some(false)), Some(Some(true)))
+        .unwrap();
+    assert!(!out.in_context() && out.places.contains(&Place::Context));
+    let new = Draft {
+        places: vec![Place::Context],
+        ..again(&out, "two()")
+    };
+    let new = shelf.write(new).unwrap();
+    assert!(!new.widget.in_context());
+    assert!(
+        new.widget
+            .out_of_context()
+            .unwrap()
+            .contains("it stays out")
+    );
+    // It takes nobody's place.
+    (0..IN_CONTEXT).for_each(|_| drop(for_context(&shelf, "s1")));
+    assert!(for_context(&shelf, "s1").out.unwrap().id != widget.id);
+    let (_, made_way) = shelf.choose(&widget.id, Some(None), None).unwrap();
+    assert!(
+        made_way.is_some(),
+        "it is the agent's again, and one of them makes way"
+    );
+    let back = shelf.get(&widget.id).unwrap();
+    assert!(back.in_context() && back.context.open == Some(true) && back.context.shown.is_none());
+    // One that its agent never wrote for the Context has nothing to say of it,
+    // neither when it made way for another.
+    let plain = shelf.write(draft("s1", "one()")).unwrap().widget;
+    put_there(&shelf, &plain.id);
+    let others: Vec<_> = there(&shelf)
+        .into_iter()
+        .filter(|id| *id != plain.id)
+        .collect();
+    others.iter().for_each(|id| drop(put_there(&shelf, id)));
+    let last = for_context(&shelf, "s1").widget;
+    assert!(!last.in_context());
+    while there(&shelf).contains(&plain.id) {
+        let next = shelf.write(draft("s1", "one()")).unwrap().widget;
+        put_there(&shelf, &next.id);
+    }
+    assert_eq!(shelf.get(&plain.id).unwrap().out_of_context(), None);
+    let (plain, _) = shelf.choose(&plain.id, Some(Some(false)), None).unwrap();
+    assert_eq!(plain.out_of_context(), None);
+    assert!(
+        shelf
+            .choose("w_0000000000000000", Some(None), None)
+            .is_err()
+    );
+}

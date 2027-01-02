@@ -28,8 +28,9 @@ const ABOUT: About = About {
     id: ON_CHANGE,
     title: "A widget changed",
     says: "One call each time a widget is written or removed. Observe it and filter on input.widget_id or \
-input.session_id, then open the widget again. An app that draws widgets observes it for as long as it is connected, \
-with args { draws, pages }. Private: only the cockpit worker calls it.",
+input.session_id, then open the widget again; with `context: true` read the list again instead. An app that draws \
+widgets observes it for as long as it is connected, with args { draws, pages, context }. Private: only the cockpit \
+worker calls it.",
     agents: false,
 };
 
@@ -60,6 +61,10 @@ pub struct Changed {
     pub version: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// Only what the list says of it in the Context is another: what is drawn goes
+    /// on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context: bool,
 }
 
 /// What an app that draws widgets says of itself as it observes this.
@@ -71,6 +76,9 @@ pub struct Watching {
     /// It opens a widget as a page, beside its conversation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pages: bool,
+    /// It has widgets in the Context, drawn or in words.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context: bool,
 }
 
 /// The harness observes for an agent, and for what an agent wrote. Neither has
@@ -100,8 +108,12 @@ impl AddedHook for Apps {
         not_for_an_agent(&observer)?;
         let watching = observer.args::<Option<Watching>>()?.unwrap_or_default();
         if let Some(draws) = watching.draws {
-            let pages = watching.pages;
-            self.0.app_came(observer.id(), App { draws, pages });
+            let app = App {
+                draws,
+                pages: watching.pages,
+                context: watching.context,
+            };
+            self.0.app_came(observer.id(), app);
         }
         Ok(())
     }

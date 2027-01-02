@@ -297,6 +297,7 @@ pub fn draws(draws: u32) -> App {
     App {
         draws,
         pages: false,
+        context: true,
     }
 }
 
