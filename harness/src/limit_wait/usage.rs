@@ -15,7 +15,8 @@ const MINUTE: i64 = 60_000;
 
 #[derive(Default)]
 pub(super) struct Readings {
-    next: HashMap<String, i64>,
+    // By who runs the chats and their account: two agents can both call one "default".
+    next: HashMap<(String, String), i64>,
     // Only model or group windows were available for this failed turn.
     scoped: HashMap<String, String>,
 }
@@ -28,7 +29,7 @@ pub(super) fn schedule(deps: &Deps, waits: &[Wait], now: i64) -> Option<i64> {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let mut scoped = std::mem::take(&mut readings.scoped);
-    let mut accounts = HashMap::<&str, Vec<&Wait>>::new();
+    let mut accounts = HashMap::<(&str, &str), Vec<&Wait>>::new();
     for wait in waits {
         let Some(id) = decide::reading_for(wait, now) else {
             continue;
@@ -40,16 +41,18 @@ pub(super) fn schedule(deps: &Deps, waits: &[Wait], now: i64) -> Option<i64> {
             readings.scoped.insert(session, turn);
             continue;
         }
-        accounts.entry(id).or_default().push(wait);
+        let agent = shown.harness.as_deref().or(shown.provider.as_deref());
+        let key = (agent.unwrap_or_default(), id);
+        accounts.entry(key).or_default().push(wait);
     }
     let times = &mut readings.next;
-    times.retain(|id, _| accounts.contains_key(id.as_str()));
+    times.retain(|(agent, id), _| accounts.contains_key(&(agent.as_str(), id.as_str())));
     let mut next = None;
     let mut due = Vec::new();
-    for (id, chats) in accounts {
+    for ((agent, id), chats) in accounts {
         let first = chats.iter().map(|wait| wait.met_at_ms()).min()?;
         let at = times
-            .entry(id.into())
+            .entry((agent.into(), id.into()))
             .or_insert(first.saturating_add(2 * MINUTE));
         if *at <= now {
             let minutes = if now.saturating_sub(first) < 60 * MINUTE {

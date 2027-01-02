@@ -2492,3 +2492,22 @@ async fn windows_only_for_groups_or_models_are_read_once_for_the_same_wait() {
         Some(now + 120_000)
     );
 }
+
+// Prevents: one agent's old wait that delays the first reading for another agent's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_agents_whose_accounts_share_a_name_are_read_each_in_its_own_time() {
+    let windows = json!([{"kind":"five_hour","used_percent":100}]);
+    let (stack, _dir, old) = demo_wait(true, windows).await;
+    let now = AgentMessage::now_ms();
+    let mut new = old.clone();
+    new.shown.session_id = "s2".into();
+    new.shown.harness = Some("other".into());
+    new.met_at_ms = Some(now);
+    assert_eq!(new.shown.account, old.shown.account);
+    let both = [old, new];
+    // The old one is read now and then in five minutes, the new one in two.
+    assert_eq!(
+        usage::schedule(&stack.deps, &both, now),
+        Some(now + 120_000)
+    );
+}
