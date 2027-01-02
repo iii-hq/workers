@@ -5,12 +5,14 @@
     {"original": "serialization error: invalid type: integer `5`, expected a string", "iii": "`prompt`: a value of the type String is needed, and this is 5"},
     {"original": "a�b\r\nc", "iii": "a�b\nc"},
     {"original": "m", "iii": "none", "why": "A model that pi does not know: the original takes pi's own choice and says so only in its log, and pi as a program tries the one that was asked for."},
-    {"original": "Cursor SDK Bridge process failed: spawn nobody ENOENT", "iii": "Could not launch Cursor SDK Bridge binary \"nobody\": spawn \"nobody\": No such file or directory (os error 2)"}
+    {"original": "Cursor SDK Bridge process failed: spawn nobody ENOENT", "iii": "Could not launch Cursor SDK Bridge binary \"nobody\": spawn \"nobody\": No such file or directory (os error 2)"},
+    {"original": "invocation_failed", "iii": "trouble"}
   ],
   "settings": {
     "devin": {"api_key": "k", "base_url": "SERVICE/v1"},
     "pi": {"defaults": {"model": "fake/m"}, "iii_context": false, "terminal": {"auto_install": false, "setup_workspace": false}},
-    "cursor": {"local_backend": "cli-acp", "agent_binary": "", "api_key": "key_x", "bridge_binary": "cursor-sdk-bridge", "workspace": ".", "startup_timeout_ms": 5000, "shutdown_timeout_ms": 3000, "rpc_timeout_ms": 5000, "max_frame_bytes": 200000}
+    "cursor": {"local_backend": "cli-acp", "agent_binary": "", "api_key": "key_x", "bridge_binary": "cursor-sdk-bridge", "workspace": ".", "startup_timeout_ms": 5000, "shutdown_timeout_ms": 3000, "rpc_timeout_ms": 5000, "max_frame_bytes": 200000},
+    "claude-code": {"defaults": {"model": "", "permission_mode": "acceptEdits", "max_turns": 50, "cwd": "", "append_system_prompt": "be brief", "allowed_tools": ["Read"], "disallowed_tools": []}, "approval_gate": false, "iii_context": false, "claude_executable": "", "external_sessions": false, "terminal": {"executable": "", "args": [], "workspace_dir": "", "auto_install": false, "setup_workspace": false}}
   },
   "files": {
     "pi": {".pi/agent/models.json": {"providers": {"fake": {"baseUrl": "SERVICE/v1", "api": "openai-completions", "apiKey": "k", "models": [{"id": "m", "name": "M", "reasoning": false, "input": ["text"], "contextWindow": 100000, "maxTokens": 1000, "cost": {"input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0}}]}}}}
@@ -107,5 +109,22 @@
     "bridge here breaks": [{"request": {"prompt": "breaks", "runtime": "local", "cwd": "/tmp", "model": "m1", "tools": ["read"]}}],
     "bad key": [{"with": {"api_key": "key_bad"}}, {"request": {"prompt": "hi", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}}],
     "no bridge": [{"with": {"bridge_binary": "nobody"}}, {"request": {"prompt": "hi", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}}]
+  },
+  "claude-code": {
+    "goes on": [{"request": {"prompt": "hi"}}, {"request": {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}], "model": "opus", "cwd": "/tmp", "max_turns": 3}}],
+    "options": [{"request": {"prompt": "hi", "system_prompt": "you are", "permission_mode": "plan", "disallowed_tools": ["Bash"], "options": {"effort": "high", "additionalDirectories": ["/x"], "maxThinkingTokens": 100}}}],
+    "broken": [{"request": {"prompt": "broken"}}],
+    "tool fails": [{"request": {"prompt": "tool fails"}}],
+    "fails": [{"request": {"prompt": "fails"}}],
+    "refuses": [{"request": {"prompt": "refuses"}}],
+    "dies": [{"request": {"prompt": "dies"}}],
+    "killed": [{"request": {"prompt": "killed"}}],
+    "late": [{"request": {"prompt": "late"}}],
+    "asks": [{"request": {"prompt": "asks"}}],
+    "stopped": [{"request": {"prompt": "waits"}, "stop_after": 1500}],
+    "started": [{"request": {"prompt": "hi"}, "do": "start"}, {"do": "task", "request": {"task": "do it"}}],
+    "nobody there": [{"do": "stop", "request": {}}, {"do": "status", "request": {}}],
+    "no prompt": [{"request": {}}],
+    "gate": [{"with": {"approval_gate": true}}, {"request": {"prompt": "asks"}}]
   }
 }

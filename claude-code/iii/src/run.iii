@@ -1,3 +1,5 @@
+import { Said } from programs
+
 // One headless turn, from its place to its settle.
 
 /// What a caller asks for. Each field is described at claude::run.
@@ -227,25 +229,29 @@ fn converse(r: Request, run: String, prompt: String): RunAnswer throws Trouble {
   const gated = config.approval_gate
   const o = options_for(r, record, prior.then(p => claude_id(p)), context, host, is_live(run))
 
-  const stopped_early = is_stopped(r.session_id)
-  const talk = if stopped_early { None } else { Some(start_claude(o, host.env, gated, prompt)) }
-  talk ?> { Some(t) => place_talk(r.session_id, run, t), None => {} }
   record = { ..record, status: Working, turn_id: r.turn_id, updated_at_ms: now() }
   let p = Progress { session_id: r.session_id, run, record, calls: map(), messages: [], results: [], outcome: { text: "", stop: "end", failed: false }, stopped_at_end: false }
-  save_session(record) ?> { Ok(_) => {}, Err(e) => { talk ?> { Some(t) => end_talk(t), None => {} }; throw Trouble { why: e.message } } }
-  talk ?> {
-    Some(t) => {
-      follow(mut p, t, gated) ?> {
-        Ok(_) => {}
-        Err(e) => { p.stopped_at_end = is_stopped(r.session_id); p.outcome = { text: "Error: ${e.message}", stop: "error", failed: true } }
-      }
-      end_talk(t)
-      // The program that was stopped answers with a failure. That is how it was stopped.
-      if p.stopped_at_end && (p.outcome.failed || p.outcome.stop != "end") { p.outcome = { text: "Stopped by claude::stop.", stop: "interrupted", failed: false } }
-    }
-    None => { p.outcome = { text: "Stopped before the turn started.", stop: "interrupted", failed: false } }
-  }
+  if is_stopped(r.session_id) {
+    save_session(record)
+    p.outcome = { text: "Stopped before the turn started.", stop: "interrupted", failed: false }
+  } else { talk_with_claude(mut p, o, host.env, gated, prompt) }
   return close_turn(mut p)
+}
+fn talk_with_claude(mut p: Progress, o: Json, own_env: Map<String, String>, gated: Bool, prompt: String) throws Trouble {
+  using talk = uuid() then end_talk(talk)
+  const said = start_claude(talk, o, own_env)
+  say_prompt(talk, o, prompt)
+  place_talk(p.session_id, p.run, talk)
+  save_session(p.record)
+  follow(said, mut p, talk, gated) ?> {
+    Ok(_) => {}
+    Err(e) => {
+      p.stopped_at_end = is_stopped(p.session_id)
+      p.outcome = { text: "Error: ${e.message}", stop: "error", failed: true }
+    }
+  }
+  // The program that was stopped answers with a failure. That is how it was stopped.
+  if p.stopped_at_end && (p.outcome.failed || p.outcome.stop != "end") { p.outcome = { text: "Stopped by claude::stop.", stop: "interrupted", failed: false } }
 }
 fn place_talk(session_id: String, run: String, talk: String) {
   Live.get(session_id) ?> {
@@ -281,17 +287,16 @@ fn close_turn(mut p: Progress): RunAnswer throws Trouble {
   }
 }
 
-/// Starts the program and says the prompt to it.
-fn start_claude(o: Json, own_env: Map<String, String>, gated: Bool, prompt: String): String throws Trouble {
-  const c = command_of(o, arguments_for(o, gated))
-  const extra = given(o, "env").or({}).read<Map<String, String>>().or(map())
-  const env_ = if given(o, "env") == None { own_env } else { extra }
-  const talk = open_talk(c.program, c.args, o.text_at("cwd").or(""), env_)
+fn start_claude(talk: String, o: Json, own_env: Map<String, String>): Stream<Said> throws Trouble {
+  const c = command_of(o, arguments_for(o, config.approval_gate))
+  const env_ = if given(o, "env") == None { own_env } else { given(o, "env").or({}).read<Map<String, String>>().or(map()) }
+  return open_talk(talk, c.program, c.args, o.text_at("cwd").or(""), env_)
+}
+fn say_prompt(talk: String, o: Json, prompt: String) {
   const first: Json = { request_id: uuid(), type: "control_request", request: first_message(o) }
   const said: Json = { type: "user", session_id: "", message: { role: "user", content: [{ type: "text", text: prompt }] }, parent_tool_use_id: null }
   // When it ended already, what it said tells more than the write that failed.
-  (write_both(talk, first, said)) ?> { Ok(_) => {}, Err(e) => log.warn("claude-code: claude did not take its prompt: ${e.message}") }
-  return talk
+  write_both(talk, first, said) ?> { Ok(_) => {}, Err(e) => log.warn("claude-code: claude did not take its prompt: ${e.message}") }
 }
 fn write_both(talk: String, a: Json, b: Json): Unit throws Trouble { write_line(talk, a); write_line(talk, b) }
 fn interrupt(talk: String) {

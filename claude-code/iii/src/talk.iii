@@ -1,176 +1,18 @@
 // A conversation with the program `claude` over its standard input and output: one JSON message on a line, each way.
-//
-// `shell::program` runs it. What it writes comes to a function of its own for each program, under an id that nobody can guess,
-// and waits here until the turn reads it.
+// `programs` runs it, under a name that nobody can guess: the talk.
 
-/// What one program said and was not read yet, and how it ended.
-type Talk = {
-  program_id: String,
-  access_key: String,
-  /// Pieces that came before their turn.
-  early: Map<Int, Piece>,
-  next: Int,
-  /// The start of a line whose end did not come yet.
-  rest: Bytes,
-  lines: String[],
-  errors: Bytes,
-  ended: Ending?,
-  heard_at: Int,
-  closed: Bool,
-}
-type Piece = { stream: String, data: Bytes, ending: Ending? }
-type Ending = { code: Int?, signal: String? }
-resource Talks = memory<Talk>() aside
+import { Said } from programs
 
-const OPEN_MS = 30000
-const WRITE_MS = 30000
-/// How often a turn looks whether something came.
-const LOOK_MS = 10
-/// After so much silence the program is asked for, as the `shell` worker may be gone and its programs with it.
-const SILENT_MS = 30000
-/// After its input is closed, a program may still wait for its background work: 10 minutes, and one more.
-const AFTER_CLOSE_MS = 660000
 /// The end of what it wrote to its error output, for who reads why it failed.
 const ERRORS_KEPT = 2048
 
-fn output_id(talk: String): String = "claude::program-output::${talk}"
-
-/// What a program of this worker wrote.
-fn program_output(talk: String, program_id: String, sequence: Int, stream: String?, data: String?, exit_code: Int??, signal: Json??) {
-  let t = Talks.get(talk) ?> { Some(t) => t, None => { return } }
-  const ending = if stream == None { Some(Ending { code: exit_code.or(None), signal: signal.or(None).then(s => s.string()) }) } else { None }
-  t.early.set(sequence, { stream: stream.or(""), data: data.or("").from_base64().or("".bytes()), ending })
-  t.heard_at = uptime()
-  take_pieces(mut t)
-  Talks.set(talk, t)
-}
-/// The pieces that are next, in their order. The first one has the number 0 or 1.
-fn take_pieces(mut t: Talk) {
-  if t.next == 0 && !t.early.has(0) && t.early.has(1) { t.next = 1 }
-  while t.early.has(t.next) {
-    const p = t.early.get(t.next) ?> { Some(p) => p, None => { return } }
-    t.early.delete(t.next)
-    t.next += 1
-    if p.ending != None {
-      if t.rest.len() > 0 { take_lines(mut t, "\n".bytes()) }
-      t.ended = p.ending
-    } else if p.stream == "stderr" {
-      const all = t.errors.concat(p.data)
-      t.errors = all.slice(max(all.len() - ERRORS_KEPT, 0), all.len())
-    } else {
-      take_lines(mut t, p.data)
-    }
-  }
-}
-/// A character can be cut in two at the end of a piece, and a line never is at its own end.
-fn take_lines(mut t: Talk, data: Bytes) {
-  let end = data.len()
-  while end > 0 && data.at(end - 1) != 10 { end -= 1 }
-  if end == 0 { t.rest = t.rest.concat(data); return }
-  const whole = t.rest.concat(data.slice(0, end))
-  t.rest = data.slice(end, data.len())
-  whole.text() ?> {
-    Some(text) => { for l in text.split("\n") { if l.trim() != "" { t.lines.push(l) } } }
-    None => log.warn("claude-code: claude wrote a line that is not UTF-8")
-  }
-}
-fn error_tail(t: Talk): String {
-  // The first character can be cut.
-  let b = t.errors
-  while b.len() > 0 && b.at(0) >= 128 && b.at(0) < 192 { b = b.slice(1, b.len()) }
-  const text = b.text().or("").trim()
-  return if text == "" { "" } else { ". stderr: ${text}" }
-}
-
-/// Starts a program, and answers the name of its talk.
-fn open_talk(program: String, args: String[], cwd: String, env: Map<String, String>): String throws Trouble {
-  const talk = uuid()
-  Talks.set(talk, { program_id: "", access_key: "", early: map(), next: 0, rest: "".bytes(), lines: [], errors: "".bytes(), ended: None, heard_at: uptime(), closed: false })
-  offer(program_output, output_id(talk), given: { talk }, about: "Internal: what a claude process of this worker writes.", metadata: { internal: true, trace_hidden: true })
-  let input: Json = { program, args, env, output_function_id: output_id(talk) }
-  if cwd != "" { input = input.and("cwd", cwd) }
-  const made = ask("shell::program::open", input, OPEN_MS) ?> {
-    Ok(v) => v
-    Err(e) => { drop_talk(talk); throw Trouble { why: "Failed to spawn Claude Code process: ${e.message}" } }
-  }
-  Talks.get(talk) ?> {
-    Some(t) => Talks.set(talk, { ..t, program_id: made.text_at("program_id").or(""), access_key: made.text_at("access_key").or("") })
-    None => {}
-  }
-  return talk
-}
-fn drop_talk(talk: String) {
-  const _gone = withdraw(output_id(talk))
-  Talks.delete(talk)
-}
-fn write_line(talk: String, message: Json): Unit throws Trouble {
-  const t = Talks.get(talk) ?> { Some(t) => t, None => throw Trouble { why: "Cannot write to terminated process" } }
-  if t.ended != None || t.closed { throw Trouble { why: "Cannot write to terminated process" } }
-  ask("shell::program::write", { program_id: t.program_id, access_key: t.access_key, data: "${message.text()}\n".bytes().base64() }, WRITE_MS)
+fn open_talk(talk: String, program: String, args: String[], cwd: String, env: Map<String, String>): Stream<Said> throws Trouble =
+  programs::open({ name: talk, program, args, cwd: if cwd == "" { None } else { Some(cwd) }, env, errors_kept: ERRORS_KEPT }) ?> { Ok(said) => said, Err(e) => throw Trouble { why: "Failed to spawn Claude Code process: ${e.message}" } }
+fn write_line(talk: String, message: Json) throws Trouble {
+  const w = programs::write({ name: talk, text: "${message.text()}\n" }) ?> { Ok(w) => w, Err(e) => throw Trouble { why: e.message } }
+  if !w.taken { throw Trouble { why: "Cannot write to terminated process" } }
 }
 /// Nothing more comes from here, so the program ends when it is done.
-fn close_input(talk: String) {
-  const t = Talks.get(talk) ?> { Some(t) => t, None => { return } }
-  if t.closed || t.ended != None { return }
-  Talks.set(talk, { ..t, closed: true })
-  ask("shell::program::write", { program_id: t.program_id, access_key: t.access_key, data: "", end: true }, WRITE_MS) ?> {
-    Ok(_) => {}
-    Err(e) => log.warn("claude-code: the input of claude could not be closed: ${e.message}")
-  }
-}
-/// Ends it if it still runs, and forgets it.
-fn end_talk(talk: String) {
-  const t = Talks.get(talk) ?> { Some(t) => t, None => { return } }
-  if t.ended == None && t.program_id != "" {
-    ask("shell::program::stop", { program_id: t.program_id, access_key: t.access_key }, WRITE_MS) ?> {
-      Ok(_) => {}
-      Err(e) => log.warn("claude-code: claude could not be stopped: ${e.message}")
-    }
-  }
-  drop_talk(talk)
-}
-fn end_all_talks() { for talk in Talks.keys() { end_talk(talk) } }
-
-enum Heard { Line { text: String }, Nothing, Over { ending: Ending, errors: String } }
-/// The next line, or how the program ended after all of them. `Nothing` when none came until this moment.
-fn hear(talk: String, until: Int?): Heard {
-  let asked_at = uptime()
-  let misses = 0
-  while true {
-    const t = Talks.get(talk) ?> { Some(t) => t, None => { return Over { ending: { code: None, signal: None }, errors: "" } } }
-    if !t.lines.is_empty() {
-      Talks.set(talk, { ..t, lines: t.lines.skip(1) })
-      return Line { text: t.lines[0] }
-    }
-    t.ended ?> { Some(ending) => { return Over { ending, errors: error_tail(t) } }, None => {} }
-    if until.map(u => uptime() >= u).or(false) { return Nothing }
-    const silent = uptime() - max(t.heard_at, asked_at)
-    if t.closed && silent > AFTER_CLOSE_MS { return Over { ending: { code: None, signal: "SIGKILL" }, errors: error_tail(t) } }
-    if !t.closed && silent > SILENT_MS {
-      asked_at = uptime()
-      // Once can be a worker that comes back. Twice, and the program is gone.
-      misses = if is_running(t) { 0 } else { misses + 1 }
-      if misses >= 2 { return Over { ending: { code: None, signal: "SIGHUP" }, errors: ". The shell worker does not know the process any more" } }
-    }
-    pause(LOOK_MS)
-  }
-}
-/// Whether the shell still takes something for it: nothing, here.
-fn is_running(t: Talk): Bool = ask("shell::program::status", { program_id: t.program_id, access_key: t.access_key }, WRITE_MS) ?> { Ok(s) => s.get("running") != Some(false), Err(e) => !e.message.lower().contains("not_found") }
-fn pause(ms: Int) { sleep(ms) }
-
-fn empty_talk(): Talk = { program_id: "p", access_key: "k", early: map(), next: 0, rest: "".bytes(), lines: [], errors: "".bytes(), ended: None, heard_at: 0, closed: false }
-
-test "lines come whole and in their order" {
-  Talks.set("t", empty_talk())
-  const a = "{\"a\":\"é\"}\n{\"b\"".bytes()
-  // The second piece starts in the middle of a character, and comes first.
-  program_output("t", "p", 2, Some("stdout"), Some(a.slice(7, a.len()).base64()), None, None)
-  expect Talks.get("t").map(t => t.lines) == Some([])
-  program_output("t", "p", 1, Some("stdout"), Some(a.slice(0, 7).base64()), None, None)
-  expect hear("t", Some(0)) == Line { text: "{\"a\":\"é\"}" }
-  program_output("t", "p", 3, Some("stderr"), Some("bad\n".bytes().base64()), None, None)
-  program_output("t", "p", 4, None, None, Some(Some(1)), Some(None))
-  expect hear("t", None) == Line { text: "{\"b\"" }
-  expect hear("t", None) == Over { ending: { code: 1, signal: None }, errors: ". stderr: bad" }
-}
+fn close_input(talk: String) { programs::write({ name: talk, last: true }) ?> { Ok(_) => {}, Err(e) => log.warn("claude-code: the input of claude could not be closed: ${e.message}") } }
+/// Ends it if it still runs.
+fn end_talk(talk: String) { programs::stop({ name: talk }) ?> { Ok(_) => {}, Err(e) => log.warn("claude-code: claude could not be stopped: ${e.message}") } }

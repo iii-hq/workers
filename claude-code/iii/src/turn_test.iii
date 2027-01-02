@@ -1,33 +1,33 @@
+import { Said } from programs
+
 // The message loop against a program that is none.
 
 /// Says these lines as the program of a talk, and ends with this code.
-fn plays(talk: String, lines: Json[], code: Int) {
-  Talks.set(talk, empty_talk())
-  for l in lines.indexed() { program_output(talk, "p", l.index, Some("stdout"), Some("${l.value.text()}\n".bytes().base64()), None, None) }
-  program_output(talk, "p", lines.len(), None, None, Some(Some(code)), Some(None))
+fn plays(lines: Json[], code: Int): Stream<Said> {
+  for l in lines { yield Line { text: l.text() } }
+  yield Ended { well: code == 0, code, signal: None, how: "exit status: ${code}", lost: false, errors: "", missing: false }
 }
 fn no_progress(): Progress {
   const record = SessionRecord { session_id: "s", claude_session_id: Some(None), cwd: "", model: "", status: Working, turns: 1, total_cost_usd: 0.5, usage: Some(None), updated_at_ms: 0 }
   return { session_id: "s", run: "r", record, calls: map(), messages: [], results: [], outcome: { text: "", stop: "end", failed: false }, stopped_at_end: false }
 }
 test "what a turn says" {
+  with programs::write = (name) => { taken: true }
   const said: Json = { type: "assistant", message: { model: "m", content: [{ type: "text", text: "running ls" }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] } }
   const answered: Json = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "files" }] } }
   const ended: Json = { type: "result", subtype: "success", session_id: "cs-1", num_turns: 2, total_cost_usd: 0.25, result: "done", is_error: false }
-  plays("t", [{ type: "keep_alive" }, said, answered, ended], 0)
   let p = no_progress()
-  follow(mut p, "t", false)
+  follow(plays([{ type: "keep_alive" }, said, answered, ended], 0), mut p, "t", false)
   expect p.outcome == { text: "done", stop: "end", failed: false }
   expect p.messages.len() == 2 && p.results.len() == 1 && p.record.turns == 3 && p.record.total_cost_usd == 0.75
   expect claude_id(p.record) == Some("cs-1")
 }
 test "a program that fails" {
+  with programs::write = (name) => { taken: true }
   let p = no_progress()
-  plays("t", [{ type: "result", subtype: "error_during_execution", errors: ["no login"], is_error: true }], 1)
-  const told = follow(mut p, "t", false) ?> { Ok(_) => "", Err(e) => e.message }
+  const told = follow(plays([{ type: "result", subtype: "error_during_execution", errors: ["no login"], is_error: true }], 1), mut p, "t", false) ?> { Ok(_) => "", Err(e) => e.message }
   expect told == "Claude Code returned an error result: no login" && p.outcome == { text: "no login", stop: "error_during_execution", failed: true }
-  plays("t", [], 3)
-  const died = follow(mut p, "t", false) ?> { Ok(_) => "", Err(e) => e.message }
+  const died = follow(plays([], 3), mut p, "t", false) ?> { Ok(_) => "", Err(e) => e.message }
   expect died == "Claude Code process exited with code 3"
 }
 test "nobody uses a tool past a gate that is gone" {

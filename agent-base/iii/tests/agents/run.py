@@ -62,7 +62,7 @@ class Mesh:
             s.start(agent, [f"{workers}/{agent}/iii/build/{agent}"])
         else: s.start(agent, ORIGINALS.get(agent, [bins + "/" + agent, "--url", s.url]))
         end = time.time() + 15
-        while "function_not_found" in json.dumps(s.call("probe::turn", {"agent": agent, "request": {"session_id": "none"}, "do": "status"})):
+        while "function_not_found" in json.dumps(s.call("probe::turn", {"agent": CALLED.get(agent, agent), "request": {"session_id": "none"}, "do": "status"})):
             if time.time() > end: print(f"{agent} ({kind}) is not there:", open(f"{s.d}/{agent}.log").read()[-600:]); break
             time.sleep(.3)
         if agent in SETTINGS: s.settings(agent, {})
@@ -85,13 +85,15 @@ class Mesh:
         for p in s.ps:
             try: p.wait(5)
             except subprocess.TimeoutExpired: p.kill()
+# Where the functions have another name than the worker.
+CALLED = {"claude-code": "claude"}
 ORIGINALS = {"hermes": ["sh", "-c", f"PYTHONPATH={workers}/hermes exec ${{PYTHON:-python3}} -m src.main"], **{w: ["node", f"{bins}/{w}.mjs"] for w in ("opencode", "pi", "cursor", "claude-code")}}
 def play(kind, agent, cases, out):
     m = Mesh(kind, agent)
     try:
         for name, c in cases:
             if agent in SETTINGS and c[0].get("with"): m.settings(agent, c[0]["with"])
-            out[name] = [plain(m.call("probe::turn", {"agent": agent, **turn, "request": {"session_id": name, **turn["request"]}})) for turn in c if "request" in turn]
+            out[name] = [plain(m.call("probe::turn", {"agent": CALLED.get(agent, agent), **turn, "request": {"session_id": name, **turn["request"]}})) for turn in c if "request" in turn]
     finally:
         m.end(); out["(logs)"] = {n: open(f"{m.d}/{n}").read()[-3000:] for n in os.listdir(m.d) if n.endswith(".log")} if os.environ.get("LOGS") else None; shutil.rmtree(m.d)
 def differ(a, b, at=""):

@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""`claude` over JSON lines, as far as its worker asks it. Does what the end of a prompt asks for, and says with which arguments it runs."""
+import json, os, signal, sys, time
+a = sys.argv[1:]
+if "--version" in a: print("2.1.0 (Claude Code)"); sys.exit()
+if "--input-format" not in a: sys.exit()
+resumed = next((x.split("=")[-1] for x in a if x.startswith("--resume")), None); sid = resumed or "c1a0de00-0000-4000-8000-000000000001"
+def say(**m): print(json.dumps(m, ensure_ascii=False), flush=True)
+def says(*blocks): say(type="assistant", session_id=sid, parent_tool_use_id=None, uuid="u", message={"id": "m", "role": "assistant", "model": "claude-x", "content": list(blocks), "usage": {"input_tokens": 3, "output_tokens": 2, "cache_read_input_tokens": 1}})
+def ends(text="", why="success", bad=False, **more): say(type="result", subtype=why, session_id=sid, uuid="r", is_error=bad, num_turns=2, duration_ms=1, duration_api_ms=1, total_cost_usd=.25, usage={"input_tokens": 5, "output_tokens": 4}, **({"result": text} if why == "success" else {"errors": [text]}), **more)
+def next_line(): l = sys.stdin.readline(); return json.loads(l) if l else None
+while (m := next_line()):
+    r = m.get("request", {})
+    if m["type"] == "control_request":
+        say(type="control_response", response={"subtype": "success", "request_id": m["request_id"], "response": {"commands": [], "models": [], "account": {}}}); first = r if r["subtype"] == "initialize" else None; continue
+    if m["type"] != "user": continue
+    asked = m["message"]["content"]; asked = asked if isinstance(asked, str) else asked[-1]["text"]
+    say(type="system", subtype="init", session_id=sid, uuid="i", model="claude-x", cwd=os.getcwd(), tools=[], mcp_servers=[], permissionMode="default", slash_commands=[], apiKeySource="none", output_style="default")
+    if asked.endswith("dies"): print("no login", file=sys.stderr); sys.exit(3)
+    if asked.endswith("killed"): os.kill(os.getpid(), signal.SIGKILL)
+    if asked.endswith("broken"): sys.stdout.buffer.write(b'no json\n\n'); sys.stdout.flush()
+    says({"type": "thinking", "thinking": "hm", "signature": "s"}, {"type": "text", "text": "args " + " ".join(x.replace("\n", " ")[:80] for x in a)})
+    says({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}})
+    say(type="user", session_id=sid, parent_tool_use_id=None, uuid="v", message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "é"}], "is_error": asked.endswith("tool fails")}]})
+    if asked.endswith("waits"):
+        while (m := next_line()) and m["type"] != "control_request": pass
+        if m: say(type="control_response", response={"subtype": "success", "request_id": m["request_id"]})
+        ends("stopped", "error_during_execution", True); continue
+    if asked.endswith("asks"):
+        say(type="control_request", request_id="q1", request={"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "rm"}, "tool_use_id": "t2"}); m = next_line(); says({"type": "text", "text": json.dumps(m["response"], sort_keys=True)})
+    if asked.endswith("fails"): ends("over the limit", "error_max_turns", True); sys.exit(1)
+    if asked.endswith("refuses"): ends("bad key", "success", True); sys.exit(1)
+    says({"type": "text", "text": "you said " + asked}); ends("you said " + asked)
+    if asked.endswith("late"): print("oh no", file=sys.stderr); sys.exit(4)

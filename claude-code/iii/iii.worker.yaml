@@ -12,7 +12,9 @@ scripts:
 dependencies:
   state: "latest"
   configuration: "latest"
-  # shell::program runs the headless turns, shell::pty the terminal, shell::exec installs the CLI and equips the
+  # Runs the headless turns.
+  programs: "latest"
+  # shell::pty runs the terminal, shell::exec installs the CLI and equips the
   # workspace, coder::read-file reads the files back.
   ide: "latest"
   # The page this worker injects.

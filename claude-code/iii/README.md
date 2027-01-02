@@ -12,8 +12,7 @@ What differs:
 
 - **No Agent SDK.** `src/talk.iii` and `src/follow.iii` speak with `claude` themselves: JSON lines over its input and output.
   `options` of a caller become the same arguments and the same first message (`src/options.iii`).
-- **Headless turns run on the machine of the `shell` functions** (the `ide` worker), through `shell::program::*`, and no longer
-  on the machine of this worker. So `cwd` has to be inside the folders that `ide` allows, `claude_executable` is a path there, and
+- **Headless turns run where the worker `ide` is**, which `programs` starts them through, and no longer on the machine of this worker. So `cwd` has to be inside the folders that `ide` allows, `claude_executable` is a path there, and
   the login is the one there. An `ANTHROPIC_API_KEY` in the environment of this worker reaches no turn: set it for `ide`.
 - A turn has the environment that `shell` gives a program, and `III_URL`, `III_MCP_URL`, `III_PLUGIN_MCP_URL` and `III_CLI`.
   The original gives its own whole environment. `options.env` takes the place of these, as in the original.
@@ -32,4 +31,5 @@ What is NOT there yet:
 - Options that need JavaScript (`canUseTool`, `hooks`, `onElicitation`, `sessionStore` ..), MCP servers of the type `sdk`, and
   these: `enableFileCheckpointing`, `toolConfig`, `workload` and the `..Delivery` options. They
   are left out without an error.
-- It was never run against a real `claude`: `shell::program::*` was not there when it was written.
+- It ran against a stand-in for `claude`, and not yet against the real one: `../../agent-base/iii/tests/agents` gives the same turns to this
+  worker and to the released one.

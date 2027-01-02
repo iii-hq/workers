@@ -1,24 +1,45 @@
+import { Said } from programs
+
 // Reading what the program says, message by message, until it ends.
 
 /// When nothing more will be asked of us, its input is closed, and then it ends. With the gate that is when it says that it
 /// rests: until then a question can still come.
-type Rest = { state: String?, answered: Bool, until: Int?, error: String?, before_empty: String?, was_empty: Bool }
+/// `until`: when to close it all the same. `closed`: since when it is.
+type Rest = { state: String?, answered: Bool, until: Int?, closed: Int?, error: String?, before_empty: String?, was_empty: Bool }
 const REST_MS = 600000
+/// After its input is closed, a program may still wait for its background work: 10 minutes, and one more.
+const AFTER_CLOSE_MS = 660000
 
-fn follow(mut p: Progress, talk: String, gated: Bool): Unit throws Trouble {
-  let rest = Rest { state: None, answered: false, until: None, error: None, before_empty: None, was_empty: false }
+fn follow(said: Stream<Said>, mut p: Progress, talk: String, gated: Bool) throws Trouble {
+  let rest = Rest { state: None, answered: false, until: None, closed: None, error: None, before_empty: None, was_empty: false }
   while true {
-    hear(talk, rest.until) ?> {
-      Line { text } => {
+    const until = rest.closed.map(c => c + AFTER_CLOSE_MS) ?> { Some(u) => Some(u), None => rest.until }
+    said.next(within: until.map(u => max(u - uptime(), 1)).or(REST_MS)) ?> {
+      Ok(Some(Line { text })) => {
         const m = text.json().filter(j => j.is_object()) ?> { Some(m) => m, None => continue }
         if is_control(talk, m, p.session_id, gated) { continue }
         const hidden = watch_rest(mut rest, m, talk, gated)
         if !hidden { take_message(mut p, m) }
       }
-      Nothing => { rest.until = None; close_input(talk) }
-      Over { ending, errors } => { return how_it_ended(ending, errors, rest)? }
+      Ok(Some(Broken { text })) => log.warn("claude-code: claude wrote a line that is not UTF-8")
+      Ok(Some(Ended { code, signal, lost, errors })) => {
+        if lost { return how_it_ended(None, Some("SIGHUP"), ". The shell worker does not know the process any more", rest)? }
+        return how_it_ended(code, signal.or(null) ?> { Null => None, Text(s) => Some(s), n => Some(n.text()) }, if errors == "" { "" } else { ". stderr: ${errors}" }, rest)?
+      }
+      Ok(Some(_)) => {}
+      Ok(None) | Err(StreamBroke) => { return how_it_ended(None, Some("SIGHUP"), ". The worker that ran the process is gone", rest)? }
+      Err(NothingYet) => {
+        if rest.closed != None { return how_it_ended(None, Some("SIGKILL"), "", rest)? }
+        if rest.until != None { let_end(mut rest, talk) }
+      }
     }
   }
+}
+fn let_end(mut s: Rest, talk: String) {
+  s.until = None
+  if s.closed != None { return }
+  s.closed = Some(uptime())
+  close_input(talk)
 }
 /// Requests and answers between the two programs. They are for nobody else.
 fn is_control(talk: String, m: Json, session_id: String, gated: Bool): Bool {
@@ -35,13 +56,13 @@ fn watch_rest(mut s: Rest, m: Json, talk: String, gated: Bool): Bool {
     s.was_empty = is(m, "subtype", "success") && m.get("is_error") != Some(true) && m.get("num_turns") == Some(0) && is(m, "result", "")
     if !s.was_empty { s.before_empty = s.error }
     s.answered = true
-    if !gated || s.state.or("idle") == "idle" { close_input(talk) } else { s.until = uptime() + REST_MS }
+    if !gated || s.state.or("idle") == "idle" { let_end(mut s, talk) } else { s.until = uptime() + REST_MS }
     return false
   }
   if about == "session_state_changed" {
     const state = m.text_at("state").or("")
     s.state = state
-    if state == "idle" { if s.answered { close_input(talk) } } else if state == "requires_action" { s.until = None } else if s.answered { s.until = uptime() + REST_MS }
+    if state == "idle" { if s.answered { let_end(mut s, talk) } } else if state == "requires_action" { s.until = None } else if s.answered { s.until = uptime() + REST_MS }
     return m.get("sdk_host_only") == Some(true)
   }
   if ["post_turn_summary", "task_summary", "session_metadata", "session_writes_lost", "plugin_install"].contains(about) || kind == "active_goal" || kind == "autocompact_state" { return false }
@@ -56,12 +77,12 @@ fn error_of(m: Json): String? {
   return Some(text).filter(t => t != "")
 }
 /// A program that fails after it told of a failure failed because of that one.
-fn how_it_ended(e: Ending, errors: String, s: Rest): Unit throws Trouble {
-  if e.code == Some(0) { return }
+fn how_it_ended(code: Int?, signal: String?, errors: String, s: Rest) throws Trouble {
+  if code == Some(0) { return }
   const told = if s.error == None && s.was_empty { s.before_empty } else { s.error }
   told ?> { Some(t) => throw Trouble { why: "Claude Code returned an error result: ${t}" }, None => {} }
-  e.code ?> { Some(c) => throw Trouble { why: "Claude Code process exited with code ${c}${errors}" }, None => {} }
-  e.signal ?> { Some(s) => throw Trouble { why: "Claude Code process terminated by signal ${s}${errors}" }, None => {} }
+  code ?> { Some(c) => throw Trouble { why: "Claude Code process exited with code ${c}${errors}" }, None => {} }
+  signal ?> { Some(s) => throw Trouble { why: "Claude Code process terminated by signal ${s}${errors}" }, None => {} }
 }
 
 /// One message of Claude Code. The transcript gets it first, so neither a feed nor a record that fails can lose it.
