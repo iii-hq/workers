@@ -223,6 +223,9 @@ export function windowedRowIndexes(
   // The tail is always there: a row appended live decides its entry animation
   // in the one commit it first appears.
   const indexes = new Set<number>([...base, count - 1, ...pinned])
+  // And so is the first one, for a screen reader's way to the top. Not in the
+  // two moments when a row that is new would be measured into the position.
+  if (!opening && !frozen) indexes.add(0)
   return [...indexes]
     .filter((index) => index >= 0 && index < count)
     .sort((a, b) => a - b)

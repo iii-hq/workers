@@ -312,9 +312,9 @@ describe('windowedRowIndexes', () => {
     )
   })
 
-  it('mounts the viewport, its overscan and the tail of a long one', () => {
+  it('mounts the viewport, its overscan and both ends of a long one', () => {
     expect(windowedRowIndexes(range(100, 50, 51), none)).toEqual([
-      49, 50, 51, 52, 99,
+      0, 49, 50, 51, 52, 99,
     ])
   })
 
@@ -324,7 +324,7 @@ describe('windowedRowIndexes', () => {
         ...none,
         pinned: [3, 51, 500, -1],
       }),
-    ).toEqual([3, 49, 50, 51, 52, 99])
+    ).toEqual([0, 3, 49, 50, 51, 52, 99])
   })
 
   it('holds the tail while opening, whatever the offset says', () => {

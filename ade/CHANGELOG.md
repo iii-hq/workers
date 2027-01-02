@@ -132,6 +132,10 @@
 
 ### Added
 
+- **A chat can be read by ear.** Who speaks is a heading for every message, so a screen reader can go
+  through the chat from one to the next, and the first message is always there to go to. A finished
+  answer is said once, up to about 600 characters of it; the headings inside a reply come below its
+  speaker's.
 - **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
   end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
   about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list
