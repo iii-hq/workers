@@ -557,6 +557,11 @@
   { session_ids }` kills the running jobs those sessions own; `harness::stop`
   calls it for the whole stopped tree. Jobs of other sessions, and jobs
   started outside a harness session, are untouched. Models cannot call it.
+- **A merge, a pull or a checkout no longer replaces your `.env` without a
+  word.** Where the commits of a merge, a rebase, a pull, a checkout or a revert
+  bring a file of the name of one that git ignores, git puts theirs in its place
+  and keeps no copy. The IDE looks first now, refuses and names the file. Force
+  Checkout still replaces it, after its dialog named it.
 - **No branch switch under a chat that is working.** Checkout, rebase, merge,
   pull, update and removing a worktree only looked at the chat beside the
   IDE, and Revert commit and Unstash to a new branch at none. Another chat at

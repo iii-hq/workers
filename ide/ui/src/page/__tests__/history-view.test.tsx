@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest'
 import { gitRevert } from '../git-actions'
 import { type GitLogCommit, gitLog } from '../git-log'
 import { HistoryView } from '../HistoryView'
+import { refuseRevertOverIgnored } from '../ignored-files'
 import { refuseUnderAgents } from '../working-chats'
 import { mount } from './bare-hooks'
 
@@ -28,7 +29,9 @@ vi.mock('@iii-dev/console-ui', () => {
 vi.mock('../TextDialog', () => ({ TextDialog: () => null }))
 vi.mock('../git-log', async (original) => ({
   ...(await original<typeof import('../git-log')>()),
-  gitLog: vi.fn(async () => [{ sha: 'abc1234def', short: 'abc1234', subject: 'one', author: 'a', time: 0, parents: [], refs: [] }]),
+  gitLog: vi.fn(async () => [
+    { sha: 'abc1234def', short: 'abc1234', subject: 'one', author: 'a', time: 0, parents: ['p1'], refs: [] },
+  ]),
   gitCommitDetails: vi.fn(async () => ({ files: [], message: 'one' })),
 }))
 vi.mock('../git-actions', async (original) => ({
@@ -36,6 +39,7 @@ vi.mock('../git-actions', async (original) => ({
   gitRevert: vi.fn(async () => {}),
 }))
 vi.mock('../working-chats', () => ({ refuseUnderAgents: vi.fn() }))
+vi.mock('../ignored-files', () => ({ refuseRevertOverIgnored: vi.fn() }))
 
 type Element = { props?: Record<string, unknown> } | null
 /** The first element in `node` that `test` accepts. */
@@ -78,6 +82,12 @@ it('reverts a commit only when no chat is at work in the checkout', async () => 
   vi.mocked(refuseUnderAgents).mockRejectedValueOnce(new Error('“Fix the login” is working in shop'))
   await revert()
   expect(refuseUnderAgents).toHaveBeenCalledWith(props.host, '/repo')
+  expect(gitRevert).not.toHaveBeenCalled()
+
+  // Nor when a file it brings back is one that git ignores here.
+  vi.mocked(refuseRevertOverIgnored).mockRejectedValueOnce(new Error('git would replace .env'))
+  await revert()
+  expect(refuseRevertOverIgnored).toHaveBeenCalledWith(props.host, '/repo', 'abc1234def', 'p1')
   expect(gitRevert).not.toHaveBeenCalled()
 
   await revert()

@@ -16,6 +16,7 @@ import { parseRecentBranches, readRecentReflog, readRemoteBranches, readTags } f
 import { coderReadFiles, joinPath, workspaceValidate } from './coder'
 import { READ_ONLY } from './git'
 import { git, gitAttribute, run, settleFiltered } from './git-actions'
+import { refuseRebaseOverIgnored } from './ignored-files'
 import { basename } from './paths'
 import { type PushTarget, pushArgs, pushTargetIn, upstreamOf } from './push'
 
@@ -660,6 +661,11 @@ export async function mergeWorktree(
     const ahead = await run(host, cwd, ['rev-list', '--count', `${onto}..HEAD`], 'git rev-list')
     if (ahead.stdout.trim() === '0') throw new Error(`nothing to merge: ${branch} adds nothing to ${target}`)
   }
+  try {
+    await refuseRebaseOverIgnored(host, cwd, onto)
+  } catch (err) {
+    throw options.squash ? new Error(`${errorMessage(err)}, then merge again (${branch} is one commit now)`) : err
+  }
   const rebase = await git(host, cwd, ['rebase', onto], TREE_TIMEOUT_MS)
   if (rebase.exit_code !== 0) {
     const conflicts = await git(host, cwd, ['diff', '--name-only', '--diff-filter=U'])
@@ -691,7 +697,13 @@ async function fastForward(host: Host, cwd: string, target: string, sha: string)
     if (now.stdout.trim() !== onto) {
       throw new Error(`${target} is no longer checked out in ${basename(holder.path)}; merge again`)
     }
-    await run(host, holder.path, ['merge', '--ff-only', '-q', sha], 'git merge --ff-only', TREE_TIMEOUT_MS)
+    await run(
+      host,
+      holder.path,
+      ['merge', '--ff-only', '--no-overwrite-ignore', '-q', sha],
+      'git merge --ff-only',
+      TREE_TIMEOUT_MS,
+    )
   } else {
     // Checked out nowhere: fetch moves the ref, only as a fast-forward, and
     // refuses a branch that is checked out, or being rebased, anywhere.

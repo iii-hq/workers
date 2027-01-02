@@ -532,7 +532,7 @@ export async function gitStashBranch(host: Host, root: string, name: string, ref
 
 /** The repository's top level: `git apply` below it skips the paths
     outside the folder it runs in. */
-async function topOf(host: Host, cwd: string): Promise<string> {
+export async function topOf(host: Host, cwd: string): Promise<string> {
   return (await run(host, cwd, ['rev-parse', '--show-toplevel'], 'git rev-parse')).stdout.trim()
 }
 
