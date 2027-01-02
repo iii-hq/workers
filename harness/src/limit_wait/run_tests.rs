@@ -2216,3 +2216,55 @@ async fn a_send_behind_news_in_the_queue_outlasts_the_setting() {
     let wait = stored(&stack, "s1").await.unwrap().shown;
     assert_eq!((wait.state, wait.by), (WaitState::Waiting, AskedBy::Send));
 }
+
+// Prevents: every chat waiting until tomorrow because none can answer first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waiting_chats_notice_room_again_without_another_answer() {
+    let (stack, _dir) = rule_chat().await;
+    let stack = stack
+        .with_registry(&[
+            "agent::harness::describe",
+            TURN,
+            "tmux::accounts::list",
+            "tmux::usage::read",
+        ])
+        .await;
+    let now = AgentMessage::now_ms();
+    let resets = now + 4 * HOUR;
+    for id in ["s1", "s2"] {
+        let sent = json!({ "session_id": id, "message": "hello" });
+        let sent = crate::functions::send::handle(&stack.deps, request(sent))
+            .await
+            .unwrap();
+        end(&stack, id, &sent.turn_id, at_limit(resets)).await;
+        store::update(&stack.deps, id, |wait| {
+            let mut wait = wait.cloned().unwrap();
+            assert_eq!(wait.shown.account.as_deref(), Some("main"));
+            assert_eq!(wait.shown.due_at_ms, Some(resets));
+            wait.shown.since_ms = now - 3 * 60_000;
+            wait.met_at_ms = Some(wait.shown.since_ms);
+            Ok(Some(wait))
+        })
+        .await
+        .unwrap();
+    }
+    stack.data.lock().unwrap().tmux["accounts"][0]["usage"] = json!({
+        "as_of_ms": now, "five_hour": { "used_percent": 12, "resets_at_ms": resets }
+    });
+    let looping = tokio::spawn(run(Arc::new(stack.deps.clone())));
+    let resumed = tokio::time::timeout(Duration::from_secs(5), async {
+        while stack.calls(TURN).len() < 4 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    looping.abort();
+    resumed.expect("both chats should look before their old time");
+    assert_eq!(stack.calls("tmux::usage::read"), [json!({"refresh": true})]);
+    for id in ["s1", "s2"] {
+        assert_eq!(
+            stored(&stack, id).await.unwrap().early.unwrap().due_at_ms,
+            resets
+        );
+    }
+}
