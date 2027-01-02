@@ -275,8 +275,10 @@ fn a_person_s_token_and_the_app_s_own_have_two_keys() {
 #[test]
 fn with_id_tokens_only_a_token_without_one_is_refused_by_name() {
     let live = Live::new(HandsOut::IdTokens);
-    let team = json!({ "provider": "google", "scopes": ["openid", "offline_access"], "readers": ["identity-oidc"] });
+    let team = json!({ "provider": "work", "scopes": ["openid", "offline_access"], "readers": ["identity-oidc"] });
     let mut settings = both();
+    settings["providers"]["work"] =
+        json!({ "issuer": "https://login.example", "client_id": "iii-team" });
     settings["tokens"] = json!({ "team": team });
     live.apply(&settings);
     assert_eq!(live.problem(), None);
