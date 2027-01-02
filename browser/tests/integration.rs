@@ -286,6 +286,80 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
     })
 }
 
+/// Chrome's default limits how often a page may navigate by itself. Many quick
+/// navigations arrive all the same, the worker's own are not counted, and a
+/// page that goes on without end is held back while its tab answers.
+#[tokio::test]
+async fn quick_navigations_arrive_and_endless_ones_are_held_back() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value| {
+        let client = &client;
+        let function_id = function_id.to_string();
+        async move {
+            timeout(
+                Duration::from_secs(30),
+                client.call(CallRequest {
+                    function_id,
+                    payload,
+                    action: None,
+                    timeout_ms: Some(25_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+            .expect("call failed")
+        }
+    };
+    let url = serve_html("<h1>quick</h1>");
+    let started = call("browser::sessions::start", json!({})).await;
+    let session_id = started["session_id"].as_str().expect("session_id");
+    let push = |times: u32| {
+        format!(
+            "for (let i = 1; i <= {times}; i++) history.pushState(0, '', '#' + i); location.hash"
+        )
+    };
+
+    for i in 0..30 {
+        let to = format!("{url}?{i}");
+        call(
+            "browser::navigate",
+            json!({ "session_id": session_id, "url": to }),
+        )
+        .await;
+        let at = call(
+            "browser::evaluate",
+            json!({ "session_id": session_id, "expression": "location.href" }),
+        )
+        .await;
+        assert_eq!(at["value"], to, "{at}");
+    }
+
+    let many = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": push(100) }),
+    )
+    .await;
+    assert_eq!(many["value"], "#100", "{many}");
+
+    let endless = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": push(5_000) }),
+    )
+    .await;
+    assert_ne!(endless["value"], "#5000", "{endless}");
+    let after = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "1 + 2" }),
+    )
+    .await;
+    assert_eq!(after["value"], 3, "{after}");
+}
+
 #[tokio::test]
 async fn session_lifecycle_console_and_snapshot() {
     let Some(h) = boot().await else {
