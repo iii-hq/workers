@@ -295,6 +295,21 @@ function loadListView(): ConversationListView {
   }
 }
 
+/** Where each row stands, in the list's own coordinates: scrolling is no move. */
+function readRowPlaces(list: HTMLElement): Map<string, number> {
+  const origin = list.getBoundingClientRect().top - list.scrollTop
+  return new Map(
+    Array.from(
+      list.querySelectorAll<HTMLElement>('[data-flip-key]'),
+      (el) =>
+        [
+          el.dataset.flipKey ?? '',
+          el.getBoundingClientRect().top - origin,
+        ] as const,
+    ),
+  )
+}
+
 export function ConversationSidebar({
   conversations,
   activeId,
@@ -440,8 +455,12 @@ export function ConversationSidebar({
   const [moveAnnouncement, setMoveAnnouncement] = useState('')
   /* Moves glide for a moment after they land (FLIP, below). */
   const animateMovesUntil = useRef(0)
+  const listRef = useRef<HTMLDivElement>(null)
+  const rowPlaces = useRef<Map<string, number> | null>(null)
   const glide = useCallback(() => {
     animateMovesUntil.current = performance.now() + 400
+    const list = listRef.current
+    rowPlaces.current = list && readRowPlaces(list)
   }, [])
 
   /* While a drag hovers a target, the list already shows the order it would
@@ -942,7 +961,6 @@ export function ConversationSidebar({
     })
     return held
   }, [items, focusedKey, activeId, drag])
-  const listRef = useRef<HTMLDivElement>(null)
   const getItemKey = useCallback(
     (index: number) => items[index]?.key ?? index,
     [items],
@@ -1229,34 +1247,40 @@ export function ConversationSidebar({
   }
 
   /* FLIP: a row that moved (a drag parting the list, a drop, Move up/down)
- glides from where it was instead of jumping. Offsets are read in the list's
- own coordinates, so scrolling never counts as a move; only moves during a
- drag or just after one animate. */
-  const flipOffsets = useRef(new Map<string, number>())
+ glides from where it was instead of jumping. Only moves during a drag or just
+ after one animate, and only then are the rows' places read: reading them makes
+ the browser lay the page out, which a list that stands still must not cost. */
+  const wasDragging = useRef(false)
   useLayoutEffect(() => {
     const list = listRef.current
-    if (!list) return
-    const origin = list.getBoundingClientRect().top - list.scrollTop
-    const animate =
-      (drag !== null || performance.now() < animateMovesUntil.current) &&
-      !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const next = new Map<string, number>()
+    const starts = drag !== null && !wasDragging.current
+    wasDragging.current = drag !== null
+    const moving =
+      drag !== null || performance.now() < animateMovesUntil.current
+    if (!list || !moving) {
+      rowPlaces.current = null
+      return
+    }
+    // A drag starts from where the rows are now, not from an earlier move.
+    const before = starts ? null : rowPlaces.current
+    const after = readRowPlaces(list)
+    rowPlaces.current = after
+    if (
+      !before ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+      return
     for (const el of list.querySelectorAll<HTMLElement>('[data-flip-key]')) {
       const key = el.dataset.flipKey ?? ''
-      const top = el.getBoundingClientRect().top - origin
-      next.set(key, top)
-      const before = flipOffsets.current.get(key)
-      if (animate && before !== undefined && Math.abs(before - top) > 1) {
-        el.animate(
-          [
-            { transform: `translateY(${before - top}px)` },
-            { transform: 'none' },
-          ],
-          { duration: 200, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
-        )
-      }
+      const from = before.get(key)
+      const to = after.get(key)
+      if (from === undefined || to === undefined) continue
+      if (Math.abs(from - to) <= 1) continue
+      el.animate(
+        [{ transform: `translateY(${from - to}px)` }, { transform: 'none' }],
+        { duration: 200, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+      )
     }
-    flipOffsets.current = next
   })
 
   const renderItem = (item: (typeof items)[number], index: number) => (
