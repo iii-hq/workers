@@ -175,6 +175,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   The project's own Cursor settings are left out. The agent cannot switch
   itself into or out of Plan mode. When model options conflict, the one
   just picked stays and the others move to the nearest available values.
+  Pictures Grok Build generates appear on the tool card for PNG, JPEG,
+  WebP and GIF files up to 11 MiB in Cursor's project assets folder.
 - **What to know before the first message.** An agent the worker knows can
   describe a `notice`, such as whose account pays for it, and `full_only`,
   for one that can't ask before a step. The console shows both before

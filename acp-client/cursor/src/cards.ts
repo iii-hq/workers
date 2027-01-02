@@ -1,5 +1,6 @@
 import { resolve } from 'node:path'
 import type { ToolCallContent, ToolCallUpdate, ToolKind } from '@agentclientprotocol/sdk'
+import { generatedImage } from './generated-image.ts'
 import { cut, oneLine, plain } from './plain.ts'
 
 /** A title is one line; the whole input is in the card too. */
@@ -44,6 +45,7 @@ function firstText(from: Fields, keys: string[]): string | undefined {
 }
 
 function titleOf(tool: string, args: Fields): string {
+  if (tool === 'generateImage') return 'Generate image'
   if (tool === 'shell') return text(args.command) ?? 'Command'
   if (tool === 'mcp') {
     const server = text(args.providerIdentifier)
@@ -59,7 +61,7 @@ export function cardOf(toolCall: unknown, cwd: string): Omit<ToolCallUpdate, 'to
   const call = fields(toolCall)
   const tool = text(call.type) ?? 'Tool'
   const args = fields(call.args)
-  const path = text(args.path)
+  const path = tool === 'generateImage' ? undefined : text(args.path)
   return {
     title: oneLine(titleOf(tool, args), MAX_TITLE),
     kind: TOOLS.get(tool)?.[0] ?? 'other',
@@ -93,14 +95,20 @@ function errorText(error: unknown): string {
   return text(error) ?? firstText(fields(error), ['message', 'error']) ?? json(error)
 }
 
-/** How a call ended, and what it gave as text. */
+/** How a call ended, and what it gave back. */
 export function resultOf(toolCall: unknown): { status: 'completed' | 'failed'; content?: ToolCallContent[] } {
-  const { result } = fields(toolCall)
+  const { type, result } = fields(toolCall)
   if (result === undefined || result === null) return { status: 'completed' }
   const { status, value, error } = fields(result)
   const inner = fields(value)
   const wrong = typeof status === 'string' && status !== 'success'
   const exit = typeof inner.exitCode === 'number' && inner.exitCode !== 0
+  // T3 Code's cursorGeneratedImagePath, Copyright (c) 2026 T3 Tools Inc. MIT License, see README.md.
+  // Only the result names the saved file. Cursor can change both the name and the extension.
+  if (type === 'generateImage' && status === 'success' && error === undefined && !exit && inner.isError !== true) {
+    const picture = generatedImage(inner.filePath)
+    if (picture) return { status: 'completed', content: [{ type: 'content', content: { type: 'image', ...picture } }] }
+  }
   let said: string
   if (error !== undefined) said = errorText(error)
   else if ('stdout' in inner || 'stderr' in inner) said = commandText(inner)

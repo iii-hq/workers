@@ -33,6 +33,8 @@ A new chat waits up to 4 s for the list. A later one comes as `config_option_upd
 
 **Pictures.** Up to 5 in a message, PNG, JPEG, GIF or WebP, up to 15 MB each, as Cursor documents them for [its cloud agents](https://cursor.com/docs/cloud-agent/api/endpoints.md); its page for the library names none. Others are refused before anything is sent.
 
+Grok Build's **Generate image** card shows the saved picture. Only a successful result naming a regular file directly in `~/.cursor/projects/<project>/assets/` qualifies. The adapter checks the real path and the file signature (PNG, JPEG, WebP or GIF), and reads up to 11 MiB. Links, larger files and other results keep their text card.
+
 | Code | When |
 |---|---|
 | `-32000` | No key yet, or Cursor no longer takes it |
