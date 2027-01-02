@@ -10,7 +10,7 @@
 //! * Claude Code: `claude_skills_folder` (default `~/.claude/skills`), with
 //!   the logical install paths `claude-skills/<name>/<rest>`;
 //! * every agent that reads the `~/.agents/skills` convention (Codex,
-//!   OpenCode, Gemini CLI, …): `kit_agents_skills_folder` (default
+//!   OpenCode, Gemini CLI, Antigravity, …): `kit_agents_skills_folder` (default
 //!   `~/.agents/skills`), as `agents-skills/<name>/<rest>`.
 //!
 //! A default folder is a target only when an agent that reads it was found
@@ -205,13 +205,16 @@ pub fn claude_code_found(home: &Path) -> bool {
 
 /// The agents on this machine that load `~/.agents/skills` for the user, by
 /// the folder each one keeps under the home. Their documentation says so:
-/// Codex, OpenCode, Gemini CLI, GitHub Copilot CLI and pi. `~/.agents` itself
-/// counts too (`Some` of an empty list): whoever made it uses the convention.
+/// Codex, OpenCode, Gemini CLI, Antigravity, GitHub Copilot CLI and pi.
+/// `~/.agents` itself counts too (`Some` of an empty list): whoever made it
+/// uses the convention.
 pub fn agents_found(home: &Path) -> Option<Vec<String>> {
-    const READERS: [(&str, &str); 5] = [
+    const READERS: [(&str, &str); 6] = [
         ("Codex", ".codex"),
         ("OpenCode", ".config/opencode"),
         ("Gemini CLI", ".gemini"),
+        // Its command line tool, `agy`, reads it since 1.5.16.
+        ("Antigravity", ".gemini/antigravity-cli"),
         ("GitHub Copilot CLI", ".copilot"),
         ("pi", ".pi"),
     ];

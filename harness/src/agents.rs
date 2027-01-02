@@ -134,8 +134,9 @@ pub struct ResolvedAgent {
     /// The profile's resolved system prompt, verbatim — the whole identity
     /// of a session running as this agent (nothing built-in underneath).
     pub prompt: String,
-    /// The prompt is iii's own words, to which the harness may add
-    /// ([`crate::prompt::with_lines`]). What a person wrote or edited is not.
+    /// The prompt is iii's own words, to which the harness adds all that it
+    /// says of the functions that are there ([`crate::prompt::with_lines`]).
+    /// Under what a person wrote or edited goes only what is for every profile.
     pub iiis_words: bool,
     /// The profile's preloaded skill ids, in declaration order (the
     /// directory's root-first union through `extends`) — the bodies rendered

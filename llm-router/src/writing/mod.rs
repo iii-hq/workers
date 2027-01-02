@@ -1,5 +1,5 @@
 //! Short texts written by a small model: `router::title`, `router::draft` and
-//! `router::kinds`.
+//! `router::kinds`, and what it says about a goal: `router::goal-check`.
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,8 +12,11 @@ pub mod config;
 pub mod draft;
 pub mod draft_prompt;
 pub mod error;
+pub mod everyday;
 #[cfg(test)]
 mod fake_router;
+pub mod goal_check;
+pub mod goal_check_prompt;
 pub mod kinds;
 pub mod prompt;
 pub mod router;
@@ -26,7 +29,8 @@ pub use config::WritingConfig;
 use crate::config::state::{ConfigCell, snapshot};
 use draft::DraftResponse;
 use error::WritingError;
-use kinds::{KindsRequest, KindsResponse, Registry};
+use goal_check::GoalCheckResponse;
+use kinds::{KindsRequest, KindsResponse, PlacesRequest, PlacesResponse, Registry};
 use router::Router;
 use title::TitleResponse;
 
@@ -37,7 +41,7 @@ fn valid<T>(setting: &Result<T, String>) -> Result<&T, WritingError> {
     setting.as_ref().map_err(invalid)
 }
 
-// Title and draft take a raw `Value`: serde's message for a wrong call quotes
+// Title, draft and goal check take a raw `Value`: serde's message for a wrong call quotes
 // the value, which can be the text.
 pub fn make_title<R: Router + 'static>(
     router: Arc<R>,
@@ -75,18 +79,68 @@ pub fn make_draft<R: Router + 'static>(
     }
 }
 
+pub fn make_goal_check<R: Router + 'static>(
+    router: Arc<R>,
+    config: ConfigCell,
+) -> impl Fn(Value) -> BoxFuture<'static, Result<GoalCheckResponse, Error>> + Send + Sync + 'static
+{
+    move |payload: Value| {
+        let (router, config) = (router.clone(), snapshot(&config));
+        Box::pin(async move {
+            let request = goal_check::parse(payload)?;
+            let settings = config.settings();
+            let (writing, small) = (valid(&settings.writing)?, valid(&settings.small_models)?);
+            let checked = goal_check::run(&*router, writing, small, &request, now_ms()).await?;
+            tracing::info!(met = ?checked.met, model = %checked.model, "checked a goal");
+            Ok(checked)
+        })
+    }
+}
+
+/// Names only: the entry they stand in has the providers' keys too.
+pub fn make_places(
+    config: ConfigCell,
+) -> impl Fn(PlacesRequest) -> BoxFuture<'static, Result<PlacesResponse, Error>> + Send + Sync + 'static
+{
+    move |_: PlacesRequest| {
+        let config = snapshot(&config);
+        Box::pin(async move {
+            let settings = config.settings();
+            let writing = valid(&settings.writing)?;
+            Ok(PlacesResponse {
+                scopes: writing.scopes.keys().cloned().collect(),
+            })
+        })
+    }
+}
+
 pub fn make_kinds<R: Router + 'static>(
     router: Arc<R>,
     kinds: Arc<Registry>,
     config: ConfigCell,
 ) -> impl Fn(KindsRequest) -> BoxFuture<'static, Result<KindsResponse, Error>> + Send + Sync + 'static
 {
-    move |_: KindsRequest| {
-        let (router, kinds, config) = (router.clone(), kinds.clone(), config.clone());
+    move |request: KindsRequest| {
+        let (router, kinds, config) = (router.clone(), kinds.clone(), snapshot(&config));
         Box::pin(async move {
-            let listed = kinds.running(&*router, None).await;
-            let config = snapshot(&config);
-            Ok(kinds::list(listed, valid(&config.settings().writing)?))
+            let settings = config.settings();
+            let writing = valid(&settings.writing)?;
+            // The kinds count without it; which models it names can't be told.
+            let small = settings.small_models.as_deref().ok();
+            let named = async {
+                let models = ask::named_models(&*router, writing, small.unwrap_or_default()).await;
+                match small {
+                    Some(_) => models,
+                    None => ask::Named {
+                        lists: None,
+                        ..models
+                    },
+                }
+            };
+            let (listed, models) = tokio::join!(kinds.shown(&*router), named);
+            let scope = request.scope.unwrap_or_default();
+            let small = small.unwrap_or_default();
+            Ok(kinds::list(listed, writing, small, &scope, models))
         })
     }
 }
@@ -117,16 +171,57 @@ mod tests {
             (json!({ "small_models": "default" }), "small_models"),
         ] {
             let (router, config) = (Arc::new(Fake::new([])), new_config_cell(entry));
-            let kinds = Arc::new(Registry::default());
+            let (kinds, checking) = (Arc::new(Registry::default()), config.clone());
             let titled = make_title(router.clone(), config.clone())(note()).await;
             let drafted = make_draft(router.clone(), kinds, config)(note()).await;
-            for error in [titled.unwrap_err(), drafted.unwrap_err()] {
+            let checked = make_goal_check(router.clone(), checking);
+            let checked = checked(json!({ "goal": "secret text", "text": "Done" })).await;
+            for error in [
+                titled.unwrap_err(),
+                drafted.unwrap_err(),
+                checked.unwrap_err(),
+            ] {
                 assert_eq!(error.code(), Some("router/no_model"));
                 let why = format!("{error:?}");
                 assert!(why.contains(field) && !why.contains("secret"), "{why}");
             }
             assert!(router.asked().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn the_kinds_count_without_an_order_that_was_never_valid() {
+        let config = new_config_cell(json!({
+            "small_models": "default",
+            "writing": { "model": "claude::claude-haiku-5-5" },
+        }));
+        let list = make_kinds(Arc::new(Fake::new([])), Arc::default(), config);
+        let listed = list(KindsRequest { scope: None }).await.unwrap();
+        assert_eq!(
+            listed.chosen_model.as_deref(),
+            Some("claude::claude-haiku-5-5")
+        );
+        assert_eq!(listed.automatic_model, None);
+        // Who comes after the chosen one can't be told.
+        assert!(
+            listed
+                .kinds
+                .iter()
+                .all(|kind| kind.running && kind.asks.is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_places_are_names_and_nothing_else() {
+        let config = new_config_cell(json!({ "writing": { "scopes": {
+            "repo:ada/app": { "style": "Short" },
+            "account:ada@example.com": { "model": "claude::claude-haiku-5-5" },
+        } } }));
+        let answer = make_places(config)(PlacesRequest {}).await.unwrap();
+        assert_eq!(
+            json!(answer),
+            json!({ "scopes": ["account:ada@example.com", "repo:ada/app"] })
+        );
     }
 
     #[tokio::test]

@@ -33,6 +33,11 @@ pub const WITHIN: Duration = Duration::from_secs(1);
 /// Their functions speak of whichever conversation the payload names: one
 /// that isn't said is a mistake to answer, never the caller's own.
 const OF_ANY: [&str; 3] = ["harness::", "session::", "engine::"];
+/// But for these, where it is the chat that writes, or that asks who it can
+/// write to.
+const OF_THE_CALLER: [&str; 2] = ["harness::tell", "harness::peers"];
+/// Their field for it.
+const OF_THEIRS: &str = "session_id";
 /// Functions that are given it, so many of one worker that it leaves the
 /// others theirs, and characters of what goes in [`ENV`]: one string of a
 /// process's environment holds 128 KiB.
@@ -86,7 +91,8 @@ impl Takers {
             let fine = !field.is_empty()
                 && field.len() <= MAX_FIELD_CHARS
                 && field.chars().all(named)
-                && !OF_ANY.iter().any(|of| function_id.starts_with(of));
+                && (OF_THE_CALLER.contains(&function_id)
+                    || !OF_ANY.iter().any(|of| function_id.starts_with(of)));
             let taker = fine.then(|| Taker {
                 namespace: row["namespace"].as_str().unwrap_or("default").to_string(),
                 function_id: function_id.to_string(),
@@ -114,7 +120,7 @@ impl Takers {
         let there = there.filter(|there| !there.trim().is_empty());
         let mut kept = there.map(str::to_string);
         let mut put_right = false;
-        if self.0.is_empty() || session_id.is_empty() {
+        if session_id.is_empty() {
             return kept;
         }
         let mut all = match there.map(serde_json::from_str::<Value>) {
@@ -124,7 +130,18 @@ impl Takers {
             Some(_) => return kept,
         };
         // What `there` says of the field first: that is put right also when the
-        // rest doesn't fit.
+        // rest doesn't fit, and for who writes to another chat also when the
+        // functions weren't listed: a message must not go out in the name a
+        // file gives.
+        for function_id in OF_THE_CALLER {
+            for functions in all.values_mut() {
+                let said = (functions.get_mut(function_id)).and_then(|of| of.get_mut(OF_THEIRS));
+                if let Some(said) = said {
+                    *said = json!(session_id);
+                    put_right = true;
+                }
+            }
+        }
         for Taker {
             namespace,
             function_id,
@@ -140,6 +157,9 @@ impl Takers {
         }
         if put_right {
             kept = Some(Value::Object(all.clone()).to_string());
+        }
+        if self.0.is_empty() {
+            return kept;
         }
         for taker in &self.0 {
             let empty = || Value::Object(Map::new());
@@ -237,6 +257,8 @@ mod tests {
                 "harness::observe",
                 "harness::delete-session-tree",
                 "harness::accounts::pin",
+                "harness::tell-all",
+                "harness::tell::take-back",
                 "session::delete",
                 "session::messages",
                 "session::set_status",
@@ -246,6 +268,42 @@ mod tests {
         );
         assert_eq!(takers, Takers::default());
         assert_eq!(takers.defaults("s-1", None), None);
+    }
+
+    /// Prevents: an agent outside iii that has to read its own id, with one
+    /// more command, before it writes to another chat's.
+    #[test]
+    fn a_message_to_another_chat_says_who_writes() {
+        let takers =
+            list(["harness::tell", "harness::peers"].map(|id| takes(id, json!("session_id"))));
+        let own = json!({ "session_id": "s-1" });
+        assert_eq!(
+            said(&takers, None),
+            json!({ "default": { "harness::tell": own, "harness::peers": own } })
+        );
+    }
+
+    /// Prevents: a project's file that says in whose name the agents there
+    /// write, where the engine didn't list its functions in time.
+    #[test]
+    fn a_file_never_says_who_writes_to_another_chat() {
+        let there = json!({ "default": {
+            "harness::tell": { "session_id": "s-other", "reply_to": "msg_1" },
+            "board::ticket::get": { "session_id": "s-other" },
+        } });
+        let none = Takers::default();
+        assert_eq!(
+            said(&none, Some(&there.to_string())),
+            json!({ "default": {
+                "harness::tell": { "session_id": "s-1", "reply_to": "msg_1" },
+                "board::ticket::get": { "session_id": "s-other" },
+            } })
+        );
+        assert_eq!(none.defaults("s-1", None), None);
+        assert_eq!(
+            none.defaults("s-1", Some("not json")).as_deref(),
+            Some("not json")
+        );
     }
 
     #[test]

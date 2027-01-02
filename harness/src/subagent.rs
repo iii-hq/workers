@@ -236,7 +236,7 @@ pub async fn spawn_child(
         return Err(crate::delegation::outside_turn(harness));
     }
     let cfg = deps.cfg().await;
-    seed_child(deps, &cfg, req, parent, None, false).await
+    boxed(|| seed_child(deps, &cfg, req, parent, None, false)).await
 }
 
 /// Resolve a child's dispatch policy. An in-turn child starts from the
@@ -629,7 +629,7 @@ async fn seed_child(
     // unknown id must not leave a session behind. It clamps `functions` to the
     // profile's `functions_policy` AFTER the discovery grants were unioned in,
     // so those survive only where the profile allows them.
-    let agent = match agent_id {
+    let mut agent = match agent_id {
         Some(id) => Some(
             crate::agents::resolve(deps, cfg, id, &mut functions)
                 .await
@@ -680,10 +680,22 @@ async fn seed_child(
     // needs a different identity; an `agent` profile IS a different identity
     // — its resolved prompt replaces the default outright, so the default is
     // only fetched when no profile is set.
-    let identity = if agent.is_some() {
-        String::new()
-    } else {
-        prompt::effective_default(deps).await.identity
+    let identity = match parent_record {
+        Some(_) if agent.is_some() => String::new(),
+        Some(_) => prompt::effective_default(deps).await.identity,
+        // No turn starts it: it is a conversation at the top, which may ask a
+        // person, and it is told what such a one is told (`send`).
+        None => {
+            let had = match req.session_id.as_deref() {
+                Some(id) => crate::state::get_turn(&deps.iii, id, cfg.session_timeout_ms).await?,
+                None => None,
+            };
+            let had = had.as_ref().map(|turn| &turn.options);
+            let json = (req.options.as_ref())
+                .and_then(|options| options.output.as_ref())
+                .is_some_and(crate::types::output::OutputContract::is_json);
+            send::identity(deps, functions.as_ref(), had, json, agent.as_mut()).await
+        }
     };
     let identity = identity.as_str();
 
@@ -814,6 +826,9 @@ async fn seed_child(
         // Composer args are the person's picks for their own chat: never
         // inherited, so a child's runtime context has no Composer line.
         composer_args: None,
+        carry_on: false,
+        news: false,
+        carry_on_at: None,
         max_validation_retries: req
             .options
             .as_ref()
@@ -991,6 +1006,13 @@ async fn seed_child(
     } else {
         None
     };
+    // No turn starts it, and the parent it names is only the word of who calls: a worker for a
+    // conversation, or nobody that can be named.
+    if parent.is_none() && previous_child.is_none() {
+        let by = send::sent_for();
+        let by = by.as_deref().unwrap_or(crate::private_form::NOBODY);
+        crate::private_form::opened(deps, &child_session_id, by).await?;
+    }
     // A re-tasked child keeps its own working directory (it may have moved
     // into a worktree it created): `send` inherits it from the child's turn.
     if keeps_own_root(explicit_root, previous_child.as_ref()) {
@@ -1101,27 +1123,31 @@ async fn seed_child(
         _ => None,
     };
     let mut report = added.as_ref().map_or(Report::Off, AddedReport::report);
-    let delivered = send::deliver(
-        deps,
-        cfg,
-        &child_session_id,
-        options,
-        send::Delivery {
-            channel: send::DeliveryChannel::InvokedAgent,
-            continuation_entry_id: None,
-            message: &task,
-            entry_id: entry_id.as_deref(),
-            origin: origin.as_ref(),
-            lineage: &lineage,
-            caller_holds_session_lock: false,
-            skills_explicit: requested_skills.is_some(),
-            written_at: None,
-            keyed: false,
-            inherits_prompt: false,
-            budget_ledger: None,
-            voice: None,
-        },
-    )
+    // Boxed: what seeds a child is deep enough by itself.
+    let delivered = boxed(|| {
+        send::deliver(
+            deps,
+            cfg,
+            &child_session_id,
+            options,
+            send::Delivery {
+                channel: send::DeliveryChannel::InvokedAgent,
+                continuation_entry_id: None,
+                message: &task,
+                entry_id: entry_id.as_deref(),
+                origin: origin.as_ref(),
+                sender: None,
+                lineage: &lineage,
+                caller_holds_session_lock: false,
+                skills_explicit: requested_skills.is_some(),
+                written_at: None,
+                keyed: false,
+                inherits_prompt: false,
+                budget_ledger: None,
+                voice: None,
+            },
+        )
+    })
     .await;
     let (outcome, _) = match delivered {
         Ok(delivered) => delivered,
@@ -1181,9 +1207,9 @@ async fn seed_child(
                 None
             }
         };
-        if let Some(merged) =
-            stored.and_then(|stored| rescoped_session_metadata(stored, child_scope.as_ref()))
-            && let Err(error) = session.set_metadata(&child_session_id, merged).await
+        if let Some(patch) =
+            stored.and_then(|stored| rescoped_session_metadata(&stored, child_scope.as_ref()))
+            && let Err(error) = session.patch_meta(&child_session_id, &patch).await
         {
             tracing::warn!(
                 child_session_id = %child_session_id,
@@ -1344,9 +1370,9 @@ pub(crate) fn session_metadata_with_scope(
 /// this spawn runs it in, or `None` when it already matches (or the spawn has
 /// no root): `session::ensure` never rewrites a reused session's metadata.
 fn rescoped_session_metadata(
-    stored: serde_json::Map<String, Value>,
+    stored: &serde_json::Map<String, Value>,
     scope: Option<&Value>,
-) -> Option<serde_json::Map<String, Value>> {
+) -> Option<crate::clients::session::MetaPatch> {
     let scope = scope?.as_object()?;
     if scope
         .iter()
@@ -1354,9 +1380,10 @@ fn rescoped_session_metadata(
     {
         return None;
     }
-    let mut merged = stored;
-    merged.extend(scope.clone());
-    Some(merged)
+    Some(crate::clients::session::MetaPatch {
+        set: scope.clone(),
+        ..Default::default()
+    })
 }
 
 /// `judge_provider` is the spawning turn's (its baggage): a sub-agent keeps
@@ -1641,6 +1668,9 @@ mod tests {
                 system_prompt_ref: None,
                 response_language: None,
                 composer_args: None,
+                carry_on: false,
+                news: false,
+                carry_on_at: None,
             },
             calls: Default::default(),
             parent: None,
@@ -1661,8 +1691,10 @@ mod tests {
             compacting: None,
             compaction_stopped: false,
             stopped_at: None,
+            stopped_by: None,
             written_at: None,
             opened_at: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
@@ -2121,22 +2153,27 @@ mod tests {
                 .unwrap()
         };
         let scope = fs_scope_metadata("/work/wt_2");
-        assert_eq!(
-            rescoped_session_metadata(stored("/work/wt_1"), Some(&scope)),
-            Some(stored("/work/wt_2"))
+        // Its folder alone: what else the session has stays as it is.
+        let moved = crate::clients::session::MetaPatch::set(
+            crate::types::turn::FS_SCOPE_KEY,
+            json!({ "root": "/work/wt_2" }),
         );
         assert_eq!(
-            rescoped_session_metadata(stored("/work/wt_2"), Some(&scope)),
+            rescoped_session_metadata(&stored("/work/wt_1"), Some(&scope)),
+            Some(moved.clone())
+        );
+        assert_eq!(
+            rescoped_session_metadata(&stored("/work/wt_2"), Some(&scope)),
             None
         );
-        assert_eq!(rescoped_session_metadata(stored("/work/wt_1"), None), None);
+        assert_eq!(rescoped_session_metadata(&stored("/work/wt_1"), None), None);
         let unscoped = json!({ "parent_session_id": "s_parent" })
             .as_object()
             .cloned()
             .unwrap();
         assert_eq!(
-            rescoped_session_metadata(unscoped, Some(&scope)),
-            Some(stored("/work/wt_2"))
+            rescoped_session_metadata(&unscoped, Some(&scope)),
+            Some(moved)
         );
     }
 
