@@ -204,8 +204,9 @@ An app that draws widgets observes it for as long as it is connected, with args 
 draws, pages? }`: the catalogue it draws, and whether it opens pages. When the only
 ones connected are of before the widget's catalogue, the `warnings` of
 `cockpit::widgets::write` tell the agent that the person reads its `text`, and when
-none of them opens pages, that nothing is seen of the page it wrote. With none
-connected they say nothing: the widget is drawn when an app opens.
+none of them opens pages, that the person sees the page it wrote as a card, which
+takes no touch. With none connected they say nothing: the widget is drawn when an
+app opens.
 
 ## Limits
 
