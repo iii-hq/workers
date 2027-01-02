@@ -81,7 +81,12 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
     }
     // Each with a group of its own, so what it started can end with it.
     const start = (...args: string[]) => {
-      const options = { cwd: home, env, stdio: 'ignore', detached: true } as const
+      const options = {
+        cwd: home,
+        env,
+        stdio: 'ignore',
+        detached: true,
+      } as const
       const child = spawn(III_BIN, args, options)
       started.push(child)
       return child
@@ -175,10 +180,10 @@ describe.runIf(III_BIN && III_IDE_BIN)('the IDE, with a real Compose', () => {
 
   it('starts the one that was stopped', async () => {
     await call('compose::down', { container: 'ide' })
-    await vi.waitFor(
-      async () => expect(await readIdeState()).toBe('stopped'),
-      { timeout: 30_000, interval: 300 },
-    )
+    await vi.waitFor(async () => expect(await readIdeState()).toBe('stopped'), {
+      timeout: 30_000,
+      interval: 300,
+    })
     await expect(answers()).rejects.toThrow()
     await bringIde('stopped')
     await answers()

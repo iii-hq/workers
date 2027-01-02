@@ -99,10 +99,7 @@ describe('foldersOfCall', () => {
     ],
     // A `cd` is taken to work, and what stands behind an `||` not to run.
     [{ command: 'cd /b || exit 1; cd src' }, ['/b', '/b/src']],
-    [
-      { command: 'cd /b || { echo no; exit 1; }\ncd src' },
-      ['/b', '/b/src'],
-    ],
+    [{ command: 'cd /b || { echo no; exit 1; }\ncd src' }, ['/b', '/b/src']],
     [{ command: 'cd /a && cd /b; cd src', cwd: '/a' }, ['/a', '/b', '/b/src']],
     [
       { command: 'if x; then :; elif cd /b; then cd src; fi', cwd: '/a' },
@@ -225,11 +222,11 @@ describe('foldersOfCall', () => {
       ['/a', '/b'],
     ],
     [{ command: 'for x in 1; do cd /b; done; cd src' }, ['/b']],
+    [{ command: 'false && cd /b || true && cd src', cwd: '/a' }, ['/a', '/b']],
     [
-      { command: 'false && cd /b || true && cd src', cwd: '/a' },
-      ['/a', '/b'],
+      { command: 'function f { cd /b; }; f; cd src', cwd: '/a' },
+      ['/a', '/b', '/b/src'],
     ],
-    [{ command: 'function f { cd /b; }; f; cd src', cwd: '/a' }, ['/a', '/b', '/b/src']],
     [{ command: 'cat <<E\ntext\nE\nenv -C /b pwd', cwd: '/a' }, ['/a']],
     // The second round begins in `src`.
     [
