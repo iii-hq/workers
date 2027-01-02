@@ -19,6 +19,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import esbuild from 'esbuild'
 import { formatLint, lintWorkerUi } from './lint-worker-ui.mjs'
+import { workerUiReactCompiler } from './react-compiler.mjs'
 import { tokenNames } from './token-names.mjs'
 
 const ASSET_CAP = 8 * 1024 * 1024
@@ -166,11 +167,15 @@ export async function buildWorkerUi({
   strictTokens = true,
   // `false` skips the design-rule lint; `{ strict, disable, allow }` tunes it.
   lint = {},
+  // `true`, or `{ files, leftOut }`: the paths to compile, and the number of
+  // places the compiler is known to leave out. Off by default: see the README.
+  reactCompiler = false,
   plugins = [],
   extraExternal = [],
   define,
 } = {}) {
   if (!scope) throw new Error('[worker-ui] `scope` is required: the data-iii-ui value, normally the worker name')
+  const compiler = reactCompiler ? await workerUiReactCompiler({ root, files: reactCompiler.files, sourcemap: watch }) : null
   const checks = {
     name: 'worker-ui-checks',
     setup(build) {
@@ -183,6 +188,7 @@ export async function buildWorkerUi({
             if (file.endsWith('.css')) assertScoped(text, { scope, keyframePrefixes, allowUnscopedSelectors, file })
           }
           checkTokens(files, { strict: strictTokens })
+          compiler?.report({ known: reactCompiler.leftOut })
           if (!watch && lint !== false) {
             const result = lintWorkerUi({ root, scope, ...lint })
             console.warn(formatLint(result, { strict: lint.strict }))
@@ -206,7 +212,9 @@ export async function buildWorkerUi({
     minify,
     metafile: true,
     define,
-    plugins: [workerUiExternalsPlugin(extraExternal), ...plugins, checks],
+    // Compiled code is hard to read, so a watch maps it back to the source.
+    ...(compiler && watch ? { sourcemap: 'inline' } : {}),
+    plugins: [workerUiExternalsPlugin(extraExternal), ...plugins, ...(compiler ? [compiler.plugin] : []), checks],
   }
   if (!watch) return esbuild.build(options)
   const ctx = await esbuild.context(options)

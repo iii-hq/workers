@@ -18,12 +18,11 @@
  */
 
 import { Button, CodeEditor, type Host, JsonHighlight, StatusDot, StatusPanel } from '@iii-dev/console-ui'
-import { formatDateTime } from '@iii-dev/console-ui/format'
-import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Play, Square } from '@iii-workers/icons'
 import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { formatDuration } from './ActivityFeed'
 import { asCliCommand } from './cli-command'
+import { ClockTime } from './clock'
 import { type InvokeOutcome, invoke } from './engine'
 import { schemaFieldNames } from './SchemaTable'
 import { pretty, schemaProblems, templateFromSchema } from './schema'
@@ -67,7 +66,6 @@ export function InvokePanel({
       Mod+Enter command can reach it without lifting this form up. */
   runRef?: MutableRefObject<(() => void) | null>
 }) {
-  useDateTimeFormat()
   const [body, setBody] = useState('{}')
   const [running, setRunning] = useState(false)
   const [attempts, setAttempts] = useState<Attempt[]>([])
@@ -234,7 +232,7 @@ export function InvokePanel({
           {outcome.ok ? 'Success' : 'Error'}
         </span>
         <span className="result-meta">
-          {latest ? clockTime(latest.atMs) : null}
+          {latest ? <ClockTime ms={latest.atMs} /> : null}
           <span>{formatDuration(outcome.durationMs)}</span>
           {outcome.ok ? <CopyIconButton value={pretty(outcome.data) || 'null'} label="Copy response" /> : null}
         </span>
@@ -261,7 +259,9 @@ export function InvokePanel({
             title="Put this body back in the editor"
           >
             <StatusDot tone={attempt.outcome.ok ? 'ok' : 'alert'} />
-            <span className="time">{clockTime(attempt.atMs)}</span>
+            <span className="time">
+              <ClockTime ms={attempt.atMs} />
+            </span>
             <span className="body">{oneLine(attempt.body)}</span>
             <span className="duration">{formatDuration(attempt.outcome.durationMs)}</span>
           </button>
@@ -289,10 +289,6 @@ export function InvokePanel({
       </section>
     </div>
   )
-}
-
-function clockTime(ms: number): string {
-  return formatDateTime(ms, { date: false, time: { hour12: false } })
 }
 
 function safeJson(text: string): unknown {

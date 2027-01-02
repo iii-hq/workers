@@ -37,11 +37,12 @@ import {
   ShadcnTabsList,
   ShadcnTabsTrigger,
 } from '@iii-dev/console-ui'
-import { formatDateTime } from '@iii-dev/console-ui/format'
-import { useCopyFlash, useDateTimeFormat } from '@iii-dev/console-ui/hooks'
+import { type DateTimePreferences, formatDateTime } from '@iii-dev/console-ui/format'
+import { LiveText, useCopyFlash, useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import { Check, Copy, CornerDownRight, Filter, Radio, RefreshCw, Trash2, Zap } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { describeCron, nextCronRun, untilLabel } from './cron'
+import { hasNextRun, NextRun } from './clock'
+import { describeCron } from './cron'
 import {
   disposeObserver,
   type FunctionSummary,
@@ -138,12 +139,13 @@ export function ObserversPage({
     return { observers, functions }
   }, [host])
   const catalog = useResource(loadCatalog)
+  const { reload } = catalog
   // Observers change state on their own; sources come and go with their
   // worker's function surface.
   useLiveSignals(
     host,
     ['engine::on-observers-changed', 'engine::on-functions-changed', 'engine::on-workers-changed'],
-    catalog.reload,
+    reload,
   )
 
   // By `functionKey`: the same id in two namespaces is two functions.
@@ -185,8 +187,9 @@ export function ObserversPage({
     // An observed function the list does not carry (another namespace, or
     // hidden from this session) still needs a home: synthesize a heading
     // rather than dropping its rows.
-    for (const [key, [first]] of bySource) {
+    for (const [key, observers] of bySource) {
       if (!sources.has(key)) {
+        const [first] = observers
         sources.set(
           key,
           functionsById.get(key) ?? {
@@ -260,7 +263,8 @@ export function ObserversPage({
   )
   const groupState = useGroupToggle((key) => (observerCounts.get(key) ?? 0) > 0)
   const anyOpen = groups.some((g) => groupState.isOpen(functionKey(g.source)))
-  const foldAll = () => groupState.setAll(!anyOpen)
+  const { setAll } = groupState
+  const foldAll = useCallback(() => setAll(!anyOpen), [setAll, anyOpen])
 
   const selectFunction = (fn: FunctionRef) =>
     setSelected((prev) =>
@@ -307,7 +311,7 @@ export function ObserversPage({
           title: 'Refresh observers',
           detail: 'Reload the observers and their sources',
           keywords: ['reload'],
-          run: () => catalog.reload(),
+          run: reload,
         },
         {
           id: 'fold-all',
@@ -317,8 +321,7 @@ export function ObserversPage({
           run: foldAll,
         },
       ]),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [commands, catalog.reload, anyOpen],
+    [commands, reload, anyOpen, foldAll],
   )
 
   const filtered = Boolean(search.trim() || worker !== null)
@@ -431,7 +434,7 @@ export function ObserversPage({
                   />
                   {open
                     ? group.observers.map((observer) => {
-                        const text = observerRowText(observer, describeFunction)
+                        const text = observerRowText(observer, describeFunction, format)
                         return (
                           <CatalogRow
                             key={observer.id}
@@ -468,7 +471,7 @@ export function ObserversPage({
                       <CatalogRow
                         key={observer.id}
                         icon={<FamilyIcon family={familyOf(observer.function_id).family} tone="ink" />}
-                        primary={<IdText id={observer.target.function_id || summarize(observer)} />}
+                        primary={<IdText id={observer.target.function_id || summarize(observer, format)} />}
                         tooltip={`${observer.target.function_id} on ${observer.function_id}`}
                         selected={isSelectedObserver(observer)}
                         onClick={() => selectObserver(observer)}
@@ -547,10 +550,11 @@ function isInternalSource(fn: FunctionSummary): boolean {
 function observerRowText(
   observer: ObserverInfo,
   describe: (fn: FunctionRef) => string | undefined,
+  format: DateTimePreferences,
 ): { primary: ReactNode; tooltip: string } {
   const target = observer.target.function_id
   const state = observer.state === 'active' ? '' : ` (${observer.state})`
-  const name = summarize(observer)
+  const name = summarize(observer, format)
   if (name !== observer.function_id) {
     return {
       primary: name,
@@ -698,6 +702,7 @@ function ObserverDocument({
   )
   const source = useResource(load)
   const [confirming, setConfirming] = useState(false)
+  const format = useDateTimeFormat()
   const { state: copyState, copy } = useCopyFlash(observer.id, 2000)
 
   const spec = familyOf(observer.function_id)
@@ -732,7 +737,7 @@ function ObserverDocument({
   // A family that names the observer (a route, a schedule, a topic) titles
   // the document with that name; otherwise the target is the useful name,
   // since the observed function is already in the fact line.
-  const named = summarize(observer)
+  const named = summarize(observer, format)
   const title = named !== observer.function_id || !target ? named : target
 
   return (
@@ -857,6 +862,7 @@ function ObserverOverview({ observer, description }: { observer: ObserverInfo; d
   const dropped = Object.entries(observer.dropped)
   const failures = Object.entries(observer.activation_failures)
   const chips = observerChips(observer)
+  const createdAt = observer.created_at_ms
   return (
     <div className="console-catalog-stack">
       <section className="console-catalog-target">
@@ -924,7 +930,7 @@ function ObserverOverview({ observer, description }: { observer: ObserverInfo; d
           { label: 'Namespace', value: observer.namespace, mono: true },
           {
             label: 'Created',
-            value: observer.created_at_ms ? formatDateTime(observer.created_at_ms) : '—',
+            value: createdAt ? <LiveText read={() => formatDateTime(createdAt)} /> : '—',
           },
         ]}
       />
@@ -936,8 +942,6 @@ function ObserverOverview({ observer, description }: { observer: ObserverInfo; d
 function FamilyFacts({ observer }: { observer: ObserverInfo }) {
   const expression = cronExpression(observer)
   if (expression) {
-    const now = new Date()
-    const next = nextCronRun(expression, now)
     return (
       <Facts
         wide
@@ -950,9 +954,11 @@ function FamilyFacts({ observer }: { observer: ObserverInfo }) {
           { label: 'Expression', value: expression, mono: true },
           {
             label: 'Next run',
-            value: next
-              ? `${untilLabel(next, now)} · ${formatDateTime(next, { date: false })}`
-              : 'Not derivable: the expression restricts dates or weekdays',
+            value: hasNextRun(expression) ? (
+              <NextRun expressions={[expression]} withTime />
+            ) : (
+              'Not derivable: the expression restricts dates or weekdays'
+            ),
           },
         ]}
       />

@@ -63,7 +63,8 @@ type Figure =
 const LIMITS: Record<Visit, Record<Figure, number>> = {
   first: {
     files: 155,
-    appKilobytes: 6_700,
+    // 570 of these are the React Compiler's: every screen draws less for it.
+    appKilobytes: 7_350,
     workerFiles: 129,
     workerKilobytes: 16_500,
     workerFilesInARow: 50,

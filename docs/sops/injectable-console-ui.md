@@ -175,7 +175,17 @@ script: `w` on the container, or `--ui-watch` for every one
 watcher a UI change needs a `cargo build`, which `build.rs` turns into a
 `pnpm build`.
 
-## 5. Tests
+## 5. React Compiler (optional)
+
+`buildWorkerUi({ reactCompiler: { leftOut: <n> } })` in `ui/build.mjs` makes a
+page draw less, for up to a third more code. Off by default. Before turning it
+on, every text that depends on the clock, the date format, the address or
+`localStorage` has to go through `useLive`/`LiveText` or another hook, or it
+stands still, and renderer hooks have to return `<Card … />` instead of calling
+`Card(…)`. The check, and what `leftOut` counts, are in
+`packages/console-ui/README.md` › React Compiler; `ade/ui` is the example.
+
+## 6. Tests
 
 The registration machinery is tested once, in the crate: path validation,
 dispatch, content types, byte swapping, watch-target parsing. A worker asserts

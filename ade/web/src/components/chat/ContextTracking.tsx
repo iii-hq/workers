@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { LiveText } from '@/hooks/use-live-text'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 
 export interface ContextTrackingItem {
@@ -116,6 +117,7 @@ export function ContextTrackingBody({
   retry: () => void
   onAskAgent?: (text: string, send: boolean) => void
 }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   if (loading && items.length === 0)
     return (
@@ -234,7 +236,8 @@ export function ContextTrackingBody({
                 dateTime={new Date(item.updated_at).toISOString()}
                 title={formatDateTime(item.updated_at)}
               >
-                Updated {formatRelative(item.updated_at)}
+                Updated{' '}
+                <LiveText read={() => formatRelative(item.updated_at)} />
               </time>
             </p>
             {onAskAgent ? (

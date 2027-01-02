@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switching a conversation to a model the router no longer lists is refused while
+  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **A story preview has an origin of its own**, as has every page a worker serves under `/ui-files`.
   It is no longer a page of the console, so `localStorage`, `sessionStorage`, cookies and IndexedDB
   are not available inside a story; one that uses them without a guard shows an error or stays
@@ -27,8 +29,6 @@
   an ADE page and the ADE doesn't draw a native screen, and the skills said neither. When the person
   didn't say, the agent looks at where the conversation comes from: in the iii app it makes the native
   screen, and in the ADE it lets the person choose.
-- Switching a conversation to a model the router no longer lists is refused while
-  `context-manager` only remembers its limits, as it is for one it knows nothing about.
 - **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
   on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
   itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.
@@ -91,6 +91,8 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **Functions and Observers draw less, and their ages keep counting.** A call on the bus draws the row
+  it belongs to, not the whole list, and "12s ago" or "in 4 min" moves on by itself.
 - **What you attached stays in your sentence.** In a sent message a picture's or file's chip stands
   where you put it, with its name and the picture itself, small. One tap opens it. Before, all chips
   moved to a row above the words. The same after a reload and in a fork, and in the message box.
@@ -122,6 +124,8 @@
   heading. It shows the first words, marked as provisional (`title_by: "client"`), until the
   harness names the chat with a small model. With an older harness a new chat is named after its
   first turn.
+- **The console draws less.** It is built with the React Compiler, so most parts draw again only when
+  something they show has changed.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
@@ -282,6 +286,9 @@
 - **A double click on Send no longer stops the agent it has just started.** Stop takes Send's place
   as soon as the message is out, and got the second click. For half a second after a click on Send it
   now ignores the mouse; a key always stops.
+- **A jump far back in a long chat costs less.** Finding old text or following a link to an old
+  message loads everything in between. Putting 1,000 turns together took 11 seconds of computing,
+  and takes a tenth of one now.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only

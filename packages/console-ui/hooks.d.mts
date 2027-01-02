@@ -80,3 +80,13 @@ export declare function useWorkerLive<T>(options: WorkerLiveOptions<T>): WorkerL
 
 /** Subscribe to the console's date and clock choices. Older hosts return System. */
 export declare function useDateTimeFormat(): import('./format.mjs').DateTimePreferences
+
+/**
+ * A value that depends on the clock or on the date format setting ("5m ago"):
+ * read again every `everyMs` (default 30 seconds; pass less for text that
+ * counts seconds) and when the setting changes. Needed wherever the React
+ * Compiler runs, where text read while drawing stands still.
+ */
+export declare function useLive<T extends string | number>(read: () => T, everyMs?: number): T
+/** `useLive` as an element, for lists and callbacks. */
+export declare function LiveText(props: { read: () => string; everyMs?: number }): string

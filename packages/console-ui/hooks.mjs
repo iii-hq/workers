@@ -237,3 +237,43 @@ export function useWorkerLive({ iii, sources, fetch, handlerId }) {
 export function useDateTimeFormat() {
   return useSyncExternalStore(subscribeDateTimeFormat, getDateTimeFormat, getDateTimeFormat)
 }
+
+const clocks = new Map()
+
+/** One timer per interval, running only while something listens. */
+function clock(everyMs) {
+  const known = clocks.get(everyMs)
+  if (known) return known
+  const listeners = new Set()
+  let timer
+  const subscribe = (listener) => {
+    listeners.add(listener)
+    timer ??= setInterval(() => {
+      for (const notify of listeners) notify()
+    }, everyMs)
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size > 0) return
+      clearInterval(timer)
+      timer = undefined
+    }
+  }
+  clocks.set(everyMs, subscribe)
+  return subscribe
+}
+
+/**
+ * A value that depends on the clock or on the date format setting, such as
+ * "5m ago". The React Compiler keeps what a component drew until something it
+ * was given changes, and neither of those is given: read while drawing, the
+ * text would stand still. This draws again when `read` returns something else.
+ */
+export function useLive(read, everyMs = 30_000) {
+  useDateTimeFormat()
+  return useSyncExternalStore(clock(everyMs), read, read)
+}
+
+/** `useLive` as an element, for lists and callbacks. */
+export function LiveText({ read, everyMs }) {
+  return useLive(read, everyMs)
+}

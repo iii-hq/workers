@@ -54,9 +54,12 @@ import {
   SquareFunction,
 } from '@iii-workers/icons'
 import {
+  type Dispatch,
   Fragment,
   type MutableRefObject,
   type ReactNode,
+  type SetStateAction,
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -64,9 +67,9 @@ import {
   useRef,
   useState,
 } from 'react'
-import { ActivityFeed, agoLabel, formatDuration } from './ActivityFeed'
+import { ActivityFeed, formatDuration } from './ActivityFeed'
 import { asCliCommand, cliArgs, cliNamespace } from './cli-command'
-import { nextCronRun, untilLabel } from './cron'
+import { Ago, hasNextRun, NextRun } from './clock'
 import {
   type FunctionDetail,
   type FunctionSummary,
@@ -85,7 +88,7 @@ import {
 import { InvokePanel } from './InvokePanel'
 import { LastCallMeta, useLiveActivity } from './live'
 import { familyName } from './names'
-import { CRON_FN, cronExpression, familyOf, summarize } from './observer-kinds'
+import { cronExpression, familyOf, summarize } from './observer-kinds'
 import { SchemaTable } from './SchemaTable'
 import { pretty, templateFromSchema } from './schema'
 import {
@@ -148,7 +151,8 @@ export function FunctionsPage({
     return { functions, workers }
   }, [host, showInternal])
   const catalog = useResource(load)
-  useLiveSignals(host, ['engine::on-functions-changed', 'engine::on-workers-changed'], catalog.reload)
+  const { reload } = catalog
+  useLiveSignals(host, ['engine::on-functions-changed', 'engine::on-workers-changed'], reload)
   const activity = useLiveActivity(host)
 
   const functions = catalog.data?.functions ?? null
@@ -213,7 +217,8 @@ export function FunctionsPage({
   const total = functions?.length ?? 0
   const shown = groups.reduce((n, g) => n + g.items.length, 0)
   const anyOpen = groups.some((g) => groupState.isOpen(g.label))
-  const foldAll = () => groupState.setAll(!anyOpen)
+  const { setAll } = groupState
+  const foldAll = useCallback(() => setAll(!anyOpen), [setAll, anyOpen])
 
   // A live catalogue can remove the selected row while its document is open.
   // Returning to the list is less surprising than leaving a stale document
@@ -248,7 +253,7 @@ export function FunctionsPage({
           title: 'Refresh functions',
           detail: 'Reload the function catalog',
           keywords: ['reload'],
-          run: () => catalog.reload(),
+          run: reload,
         },
         {
           id: 'run-function',
@@ -275,8 +280,7 @@ export function FunctionsPage({
           run: foldAll,
         },
       ]),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [commands, catalog.reload, anyOpen],
+    [commands, reload, anyOpen, foldAll],
   )
 
   const workerTotal = groups.length
@@ -381,18 +385,18 @@ export function FunctionsPage({
                 ? null
                 : group.items.map((fn) => {
                     const key = functionKey(fn)
-                    const label = manyNamespaces ? key : fn.function_id
                     return (
-                      <CatalogRow
+                      <FunctionRow
                         key={key}
-                        primary={<IdText id={label} />}
-                        tooltip={fn.description ? `${label}\n${fn.description}` : label}
+                        id={key}
+                        label={manyNamespaces ? key : fn.function_id}
+                        description={fn.description}
                         // shortcut: spans name the function id only, so two copies of an id share one activity dot; key them by namespace when spans carry it.
-                        meta={<LastCallMeta span={activity.lastCall.get(fn.function_id)} />}
-                        dot={activity.pulsing.has(fn.function_id) ? 'live' : 'idle'}
+                        lastCall={activity.lastCall.get(fn.function_id)}
+                        live={activity.pulsing.has(fn.function_id)}
                         arrived={arrived.has(key)}
                         selected={selected === key}
-                        onClick={() => setSelected((prev) => (prev === key ? null : key))}
+                        onSelect={setSelected}
                       />
                     )
                   })}
@@ -441,6 +445,44 @@ export function FunctionsPage({
 }
 
 /**
+ * One function in the list. With `memo`, a call on the bus draws that
+ * function's row again and not all of them: the React Compiler keeps a list
+ * as a whole, not its single rows.
+ */
+const FunctionRow = memo(function FunctionRow({
+  id,
+  label,
+  description,
+  lastCall,
+  live,
+  arrived,
+  selected,
+  onSelect,
+}: {
+  /** A `functionKey`. */
+  id: string
+  label: string
+  description?: string | null
+  lastCall?: SpanEvent
+  live: boolean
+  arrived: boolean
+  selected: boolean
+  onSelect: Dispatch<SetStateAction<string | null>>
+}) {
+  return (
+    <CatalogRow
+      primary={<IdText id={label} />}
+      tooltip={description ? `${label}\n${description}` : label}
+      meta={<LastCallMeta span={lastCall} />}
+      dot={live ? 'live' : 'idle'}
+      arrived={arrived}
+      selected={selected}
+      onClick={() => onSelect((prev) => (prev === id ? null : id))}
+    />
+  )
+})
+
+/**
  * The workspace before a selection: what the bus is doing right now (the
  * live call feed every row's pulse already reads from) and which workers
  * serve the catalogue. Both are entry points into the sidebar.
@@ -461,7 +503,6 @@ function FunctionsOverview({
   onWorker: (worker: string) => void
 }) {
   const known = useMemo(() => new Set((listed ?? []).map((fn) => fn.function_id)), [listed])
-  const now = Date.now()
   return (
     <div className="console-catalog-doc console-fn-overview">
       <div className="console-catalog-column">
@@ -475,7 +516,7 @@ function FunctionsOverview({
           items={[
             { label: 'Functions', value: String(listed?.length ?? 0), mono: true },
             { label: 'Workers', value: String(workers.length), mono: true },
-            { label: 'Last call', value: feed[0] ? agoLabel(feed[0].atMs, now) : 'None yet' },
+            { label: 'Last call', value: feed[0] ? <Ago atMs={feed[0].atMs} /> : 'None yet' },
             { label: 'Recent failures', value: String(feed.filter((span) => !span.ok).length), mono: true },
           ]}
         />
@@ -557,7 +598,6 @@ function RecentCalls({
   const shown = (held ?? feed).filter(
     (span) => !needle || span.functionId.toLowerCase().includes(needle) || span.worker.toLowerCase().includes(needle),
   )
-  const now = Date.now()
 
   return (
     <section className="console-fn-section" aria-label="Recent calls">
@@ -621,7 +661,9 @@ function RecentCalls({
                 <span className="fn">{span.functionId}</span>
                 <span className="worker">{span.worker}</span>
                 <span className="duration">{span.durationMs > 0 ? formatDuration(span.durationMs) : 'running'}</span>
-                <span className="ago">{agoLabel(span.atMs, now)}</span>
+                <span className="ago">
+                  <Ago atMs={span.atMs} />
+                </span>
               </button>
             </li>
           ))}
@@ -857,17 +899,14 @@ function functionStats({
   lastCall?: SpanEvent
   onWorker: (worker: string) => void
 }): Stat[] {
-  const now = new Date()
   const bySource = new Map<string, number>()
   for (const observer of related.into) {
     bySource.set(observer.function_id, (bySource.get(observer.function_id) ?? 0) + 1)
   }
-  const nextRun = related.into
-    .filter((observer) => observer.function_id === CRON_FN)
+  const schedules = related.into
     .map(cronExpression)
-    .map((expression) => (expression ? nextCronRun(expression, now) : null))
-    .filter((d): d is Date => d !== null)
-    .sort((a, b) => a.getTime() - b.getTime())[0]
+    .filter((expression) => expression !== undefined)
+    .filter(hasNextRun)
 
   const items: Stat[] = namespace ? [{ label: 'Namespace', value: namespace, mono: true }] : []
   items.push(
@@ -898,8 +937,8 @@ function functionStats({
       value: `${related.of.length}${detail.private ? ' · private source' : ''}`,
     })
   }
-  if (nextRun) {
-    items.push({ label: 'Next run', value: untilLabel(nextRun, now), mono: true })
+  if (schedules.length > 0) {
+    items.push({ label: 'Next run', value: <NextRun expressions={schedules} />, mono: true })
   }
   items.push({
     label: 'Last call',
@@ -907,7 +946,7 @@ function functionStats({
       <span className="last-call">
         <StatusDot tone={lastCall.ok ? 'ok' : 'alert'} />
         {lastCall.ok ? '' : 'Failed · '}
-        {agoLabel(lastCall.atMs, Date.now())} ·{' '}
+        <Ago atMs={lastCall.atMs} /> ·{' '}
         {lastCall.durationMs > 0 ? formatDuration(lastCall.durationMs) : 'running'}
       </span>
     ) : (
@@ -1032,13 +1071,11 @@ function ObserverCards({
   side: 'source' | 'target'
 }) {
   const format = useDateTimeFormat()
-  const now = new Date()
   return (
     <ul className="console-catalog-obscards">
       {observers.map((observer) => {
         const spec = familyOf(observer.function_id)
         const expression = cronExpression(observer)
-        const next = expression ? nextCronRun(expression, now) : null
         const args = pretty(observer.args)
         const filters = pretty(observer.filters)
         return (
@@ -1053,7 +1090,11 @@ function ObserverCards({
                 {side === 'source' ? observer.function_id : `→ ${observer.target.function_id}`}
                 {observer.state === 'active' ? '' : ` · ${observer.state}`}
               </span>
-              {next ? <span className="fine">Next run {untilLabel(next, now)}</span> : null}
+              {expression && hasNextRun(expression) ? (
+                <span className="fine">
+                  Next run <NextRun expressions={[expression]} />
+                </span>
+              ) : null}
               {args !== '{}' ? <JsonHighlight code={args} className="console-catalog-json" wrap /> : null}
               {filters !== '{}' ? <JsonHighlight code={filters} className="console-catalog-json" wrap /> : null}
             </div>
