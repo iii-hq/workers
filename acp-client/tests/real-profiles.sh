@@ -6,6 +6,7 @@ export III_URL=ws://127.0.0.1:9 III_ENGINE_WS_URL=ws://127.0.0.1:9 III_ENGINE_UR
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 case "$2" in
   copilot) package=@github/copilot version=1.0.129 ;;
+  omp) package=@oh-my-pi/pi-coding-agent version=19.9.2 ;;
   *) exit 2 ;;
 esac
 case "$1" in

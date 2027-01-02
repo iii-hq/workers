@@ -13,7 +13,7 @@ pub(super) use pinned::Pinned;
 pub(super) use pinned::example;
 use sha2::{Digest, Sha256};
 
-use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, copilot, fx, goose};
+use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, copilot, fx, goose, omp};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::manager::ManagerOptions;
@@ -63,7 +63,7 @@ pub(crate) struct Kind {
 }
 
 const PROFILES: &[&Kind] = &[&fx::PROFILE, &goose::PROFILE];
-const PINNED: &[&Pinned] = &[&copilot::START];
+const PINNED: &[&Pinned] = &[&copilot::START, &omp::START];
 
 fn profiles() -> impl Iterator<Item = &'static Kind> {
     PROFILES

@@ -7,6 +7,7 @@ const PIXEL: &str =
 pub(super) fn entry(agent: &str) -> Option<Value> {
     Some(match agent {
         "copilot" => json!({"command":"copilot","args":["--acp"]}),
+        "omp" => json!({"command":"omp","args":["acp"]}),
         _ => return None,
     })
 }

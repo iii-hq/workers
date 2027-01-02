@@ -302,7 +302,9 @@ async fn talk(
         && spec.env.get("GOOSE_PATH_ROOT") != entry.env.get("GOOSE_PATH_ROOT");
     let separate = spec.env.get(crate::gateway::WORD) != entry.env.get(crate::gateway::WORD)
         && spec.env.contains_key(crate::gateway::WORD)
-        && crate::gateway::profile::program(entry, "copilot");
+        && ["copilot", "omp"]
+            .iter()
+            .any(|name| crate::gateway::profile::program(entry, name));
     open_models(
         agent,
         cache,
