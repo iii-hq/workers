@@ -89,10 +89,44 @@ impl Known {
     }
 }
 
+/// How much was announced when `secrets` was asked ([`Inner::announce`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Asked(u64);
+
+/// Before a question to `secrets`, for what [`learn`] makes of its answer.
+pub(super) fn asked(deps: &Deps) -> Asked {
+    deps.private_forms.with(|inner| inner.announced)
+}
+
 impl Inner {
+    /// What is stored may have changed: a "nothing stored" counts from the next
+    /// question to `secrets` on, and that one is not put off. `kept`: something is.
+    pub(super) fn announce(&mut self, kept: bool) {
+        self.announced.0 += 1;
+        self.silent_until = None;
+        if kept {
+            self.know(Known::Some);
+        } else if !matches!(self.known, Known::Some) {
+            self.know(Known::Unsure);
+        }
+    }
+
+    /// Nothing is stored, as `secrets` said a moment ago. While a form waits it
+    /// is asked each time.
+    fn nothing_stored(&self) -> bool {
+        self.known.none() && self.waiting.is_empty()
+    }
+
+    /// Something was announced that `secrets`, which answered before, was not
+    /// asked about yet.
+    fn outdated(&self) -> bool {
+        self.answered.is_some_and(|last| last < self.announced)
+    }
+
     pub(super) fn know(&mut self, known: Known) {
         self.known = known;
-        let none = matches!(known, Known::None { .. } | Known::Never { .. });
+        let none =
+            matches!(known, Known::None { .. } | Known::Never { .. }) && self.waiting.is_empty();
         MAY_HOLD.store(!none, Ordering::Relaxed);
     }
 
@@ -295,7 +329,7 @@ impl Held {
 /// A form was filled in this conversation.
 pub(super) fn filled(deps: &Deps, session_id: &str) {
     deps.private_forms.with(|inner| {
-        inner.know(Known::Some);
+        inner.announce(true);
         let mut firsts = inner.lists.get(session_id).map(Lists::opened_by).cloned();
         firsts.get_or_insert_default().insert(session_id.to_owned());
         for first in firsts.into_iter().flatten() {
@@ -312,11 +346,7 @@ pub(super) fn filled(deps: &Deps, session_id: &str) {
 /// Something changed in `secrets`, and it holds this now (`kept`). Whether it
 /// holds nothing it says when it is asked: until then what it held is held.
 pub(super) fn changed(deps: &Deps, kept: bool) {
-    deps.private_forms.with(|inner| match inner.known {
-        _ if kept => inner.know(Known::Some),
-        Known::Some => {}
-        _ => inner.know(Known::Unsure),
-    });
+    deps.private_forms.with(|inner| inner.announce(kept));
     away::remember(deps);
 }
 
@@ -342,9 +372,10 @@ pub(super) async fn probe(deps: &Deps) {
     if stored(deps) {
         return;
     }
+    let before = asked(deps);
     let asked = call(deps, SCRUB_ID, json!({ "value": null }));
     match crate::trace_tags::run_hidden("private values", asked).await {
-        Ok(answer) => _ = learn(deps, &answer),
+        Ok(answer) => _ = learn(deps, &answer, before),
         Err(Failed::Absent) => _ = never_had_it(deps).await,
         Err(_) => {}
     }
@@ -364,7 +395,7 @@ async fn never_had_it(deps: &Deps) -> bool {
         waits => waits,
     };
     read && forms.with(|inner| {
-        let never = !matches!(inner.known, Known::Some);
+        let never = !matches!(inner.known, Known::Some) && inner.waiting.is_empty();
         // Else something was said of it meanwhile.
         if let Some(said) = said
             && never
@@ -376,18 +407,20 @@ async fn never_had_it(deps: &Deps) -> bool {
     })
 }
 
-/// What `secrets` said of whether anything is stored. `false`: it said
-/// nothing of it, so that was no answer of its.
-pub(super) fn learn(deps: &Deps, answer: &Value) -> bool {
+/// What `secrets` said of whether anything is stored, asked at `asked`. An
+/// older "nothing stored" replaces nothing that was announced since. `false`:
+/// it said nothing of it, so that was no answer of its.
+pub(super) fn learn(deps: &Deps, answer: &Value, asked: Asked) -> bool {
     let Some(any) = answer["any"].as_bool() else {
         return false;
     };
-    let known = match any {
-        true => Known::Some,
-        false => Known::None { at: Instant::now() },
-    };
     deps.private_forms.with(|inner| {
-        inner.know(known);
+        if any {
+            inner.know(Known::Some);
+        } else if inner.announced == asked {
+            inner.know(Known::None { at: Instant::now() });
+        }
+        inner.answered = inner.answered.max(Some(asked));
         inner.silent_until = None;
     });
     away::remember(deps);
@@ -410,9 +443,14 @@ async fn filled_in(deps: &Deps) -> Option<BTreeSet<String>> {
 /// sub-agent works for, or in the one whose agent opened it. When that cannot
 /// be told, yes.
 pub(super) async fn given_here(deps: &Deps, session_id: &str) -> bool {
-    let Some(filled) = filled_in(deps).await else {
+    let Some(mut filled) = filled_in(deps).await else {
         return true;
     };
+    // One that waits may be filled by now.
+    filled.extend(
+        deps.private_forms
+            .with(|inner| inner.waiting.values().cloned().collect::<Vec<_>>()),
+    );
     if filled.is_empty() {
         return false;
     }
@@ -423,8 +461,13 @@ pub(super) async fn given_here(deps: &Deps, session_id: &str) -> bool {
     place.failed || place.path.iter().any(|id| filled.contains(id))
 }
 
+/// Whether what `secrets` last said is from before something was announced.
+pub(super) fn outdated(deps: &Deps) -> bool {
+    deps.private_forms.with(|inner| inner.outdated())
+}
+
 fn nothing_stored(deps: &Deps) -> bool {
-    deps.private_forms.with(|inner| inner.known.none()) || deps.private_forms.never_here()
+    deps.private_forms.with(|inner| inner.nothing_stored()) || deps.private_forms.never_here()
 }
 
 fn stored(deps: &Deps) -> bool {
@@ -465,6 +508,7 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
         return Ok(value);
     }
     let payload = json!({ "value": value });
+    let mut before = asked(deps);
     let silent = deps.private_forms.with(|inner| {
         inner
             .silent_until
@@ -477,6 +521,7 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
     };
     if !silent && matches!(answer, Err(Failed::Refused { .. } | Failed::Unreachable(_))) {
         tokio::time::sleep(RETRY_AFTER).await;
+        before = asked(deps);
         answer = match call(deps, SCRUB_ID, payload.clone()).await {
             // It was there and did not check this, whatever it is now.
             Err(Failed::Absent) => Err(Failed::Unreachable("it went away".into())),
@@ -486,7 +531,7 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
     let mut payload = payload;
     let error = match answer {
         Ok(mut answer) if answer.get("value").is_some() => {
-            learn(deps, &answer);
+            learn(deps, &answer, before);
             let clean = answer["value"].take();
             let secret = answer["secrets"].as_u64().is_some_and(|n| n > 0);
             let words = secret.then(|| APART.hash_one(payload["value"].to_string()));
@@ -520,7 +565,7 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
         Some(why) => Err(Kept {
             why,
             clean: None,
-            everywhere: !away && stored(deps),
+            everywhere: !away && (stored(deps) || outdated(deps)),
         }),
         None => Ok(payload["value"].take()),
     }
@@ -532,10 +577,11 @@ async fn cut_now(deps: &Deps, reader: Reader<'_>, value: Value) -> Result<Value,
 /// says whether it is there: an answer too long for it is no reason to stop
 /// asking about the others.
 async fn unanswered(deps: &Deps, reader: Reader<'_>, silent: bool) -> Option<Held> {
+    let before = asked(deps);
     let there = match silent {
         true => false,
         false => match call_within(deps, SCRUB_ID, json!({ "value": null }), THERE_IN_MS).await {
-            Ok(answer) if learn(deps, &answer) => true,
+            Ok(answer) if learn(deps, &answer, before) => true,
             // Gone since: there is nobody to wait for.
             Err(Failed::Absent) => false,
             _ => {
@@ -546,8 +592,9 @@ async fn unanswered(deps: &Deps, reader: Reader<'_>, silent: bool) -> Option<Hel
             }
         },
     };
-    // Before a restart it may have said that it holds something.
-    let nobody_knows = !there && !away::read(deps).await;
+    // Before a restart it may have said that it holds something, and what it said
+    // before the last announcement is outdated.
+    let nobody_knows = outdated(deps) || (!there && !away::read(deps).await);
     match (there, stored(deps) || nobody_knows) {
         (true, true) => Some(Held::Late),
         (true, false) => None,
