@@ -413,7 +413,15 @@ pub(super) async fn post_checkout(
     let ran = match &head {
         Ok(head) => {
             let args = [none.as_str(), head.line().unwrap_or(&none), "1"];
-            run_hook(folder, &hook, &args, CHECKOUT_LIMIT, setup).await
+            run_hook(
+                folder,
+                &hook,
+                hooks.relative(),
+                &args,
+                CHECKOUT_LIMIT,
+                setup,
+            )
+            .await
         }
         Err(_) => return Some(HOOK_FAILED.into()),
     };

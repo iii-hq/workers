@@ -84,8 +84,10 @@
   fetched first, where it used to begin at the local branch, however old that
   was. A remote that cannot be fetched, local commits the remote does not
   have, and a failing `post-checkout` hook come back as a note. Hooks are the
-  main checkout's and run once, also when one of them works in submodules or
-  other repositories. A worktree that was never finished, as the worker was
+  main checkout's and run once on Unix, also when one of them works in
+  submodules or other repositories. On Windows, `git hook run` passes on
+  the hooks folder only for a relative `core.hooksPath`.
+  A worktree that was never finished, as the worker was
   stopped, is made again or refused, and never handed out as one that is there.
 - **A new worktree has its packages already.** When its `pnpm-lock.yaml` is
   the one the main checkout's packages were installed from, a worktree gets

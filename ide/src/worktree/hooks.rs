@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 use super::git::git_for;
 use super::git::{At, Output, QUICK, git};
 #[cfg(unix)]
@@ -85,6 +85,7 @@ pub async fn hooks_of(repo: At<'_>) -> Result<Hooks, FsError> {
 pub async fn run_hook(
     at: At<'_>,
     hook: &Path,
+    _relative: bool,
     args: &[&str],
     limit: Duration,
     setup: Option<&Setup>,
@@ -112,11 +113,16 @@ pub async fn run_hook(
     watch(child, limit, setup, None).await.map(Some)
 }
 
-/// Only git knows how to start a script here.
 #[cfg(not(unix))]
-pub async fn run_hook(
+pub use run_with_git as run_hook;
+
+/// Only git knows how to start a script on Windows. Give it the main
+/// checkout's hooks folder only when it would look in the new one.
+#[cfg(any(not(unix), test))]
+pub async fn run_with_git(
     at: At<'_>,
     hook: &Path,
+    relative: bool,
     args: &[&str],
     limit: Duration,
     setup: Option<&Setup>,
@@ -126,15 +132,46 @@ pub async fn run_hook(
     };
     let folder = format!("core.hooksPath={}", folder.display());
     let name = name.to_string_lossy();
-    let run = [
-        "-c",
-        &folder,
-        "hook",
-        "run",
-        "--ignore-missing",
-        &name,
-        "--",
-    ];
-    let all = [&run[..], args].concat();
-    git_for(at, &all, limit, setup, None).await.map(Some)
+    let mut run: Vec<&str> = Vec::new();
+    if relative {
+        run.extend(["-c", folder.as_str()]);
+    }
+    run.extend(["hook", "run", "--ignore-missing", name.as_ref(), "--"]);
+    run.extend_from_slice(args);
+    git_for(at, &run, limit, setup, None).await.map(Some)
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn git_only_passes_on_a_hooks_folder_when_it_needs_one() {
+    use super::testing::{cfg, made, repos, sh, write};
+    use std::os::unix::fs::PermissionsExt;
+
+    let r = repos();
+    let folder = made(&r, "a").await;
+    let config = cfg();
+    let at = |dir| At { dir, cfg: &config };
+    let absolute = r.repo.with_file_name("hooks");
+    for setting in [None, absolute.to_str(), Some(".hooks")] {
+        if let Some(path) = setting {
+            sh(&r.repo, &["config", "core.hooksPath", path]);
+        }
+        let hooks = hooks_of(at(&r.repo)).await.unwrap();
+        let hook = hooks.file("post-checkout").unwrap();
+        write(&hook, "#!/bin/sh\necho \"$GIT_CONFIG_PARAMETERS\" > seen\n");
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = run_with_git(at(&folder), &hook, hooks.relative(), &[], QUICK, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(out.ok(), "{}", out.stderr);
+        let seen = folder.join("seen");
+        let value = std::fs::read_to_string(&seen).unwrap();
+        assert_eq!(
+            value.contains("core.hooksPath"),
+            setting == Some(".hooks"),
+            "{value}"
+        );
+        std::fs::remove_file(seen).unwrap();
+    }
 }
