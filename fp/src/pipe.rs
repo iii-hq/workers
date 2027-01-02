@@ -2093,6 +2093,7 @@ pub(crate) mod tests {
             "router::route",
             "router::count_tokens",
             "router::draft",
+            "router::goal-check",
             "router::title",
             "router::writing-places",
             "router::provider::resolve",

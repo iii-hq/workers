@@ -20,6 +20,9 @@ It was the worker `home` until 0.2: see [coming from `home`](#coming-from-home).
 iii call compose::add worker=cockpit
 ```
 
+In `worker-compose.yaml` its container has to be called `cockpit`, as this calls it: under another name the Dashboard is
+refused, with the name it needs, as State keeps it for a worker of that name alone.
+
 It needs the [`state`](https://github.com/iii-hq/workers/tree/main/state) worker, which comes with it. The first device
 that connects brings the Dashboard it had; the others open the same one, and a layout you had arranged on another device
 becomes a view with that device's name.
@@ -198,19 +201,24 @@ stopped: the log says so once.
 
 **The move goes one way.** Once this worker has taken over what `home` kept, a `home` of before 0.3 can't have it back:
 put in again, it reads and changes nothing and answers `HOME_STATE_UNAVAILABLE`, "a newer home worker wrote the board:
-update this one. Nothing was changed". The Dashboard is still this worker's then, and the old records stay in State,
-with a mark that they moved.
+update this one. Nothing was changed". **The iii app does not say so.** What you change looks done and stays on that
+device alone until this worker is back, and a computer that is new to the engine shows the Dashboard everyone begins
+with. Nothing is lost: the Dashboard is still this worker's, and the old records stay in State, with a mark that they
+moved.
 
 `iii call compose::update worker=home` brings this worker. It takes over the views and their widgets, the chat, what you
 chose for the Context, and the last 200 changes, which can still be undone.
 
-- **While a `home` of before 0.3 runs, it has the Dashboard** and this worker has no function of it. When it has been
-  gone for 10 seconds, this one moves the records and answers. That happens once.
+- **While a `home` of before 0.3 runs, it has the Dashboard** and this worker has no function of it. This one moves the
+  records and answers once `home` 0.3 is there, which that update brings, or the older one has been gone for 10 seconds.
+  It waits those 10 seconds too when the container of `home` has another name. That happens once.
 - **The ids of before still answer**: `home::get`, `home::apply`, `home::chat::*`, `home::context::*` and the others are
   the same functions, and each event is told under both names. They are marked internal, so an agent that looks for what
   it can do finds the new ones alone. A refusal has the code of the id that was called: `HOME_STALE`, `COCKPIT_STALE`.
 - **A rule that refuses `home::apply`, or asks before it, holds for `cockpit::dashboard::apply`** too, and the other way
-  round, in the harness and in the `approval-gate`. One that allows it does not: write the new name.
+  round, in the harness and in the `approval-gate`. One that allows it does not: write the new name. The Dashboard's own
+  chat still calls `home::look`, `home::apply`, `home::undo` and `home::show`, which the published apps know how to
+  show, so what allows those to it names them so.
 
 | Now | Before |
 |---|---|
