@@ -32,6 +32,8 @@ use crate::types::message::AgentMessage;
 pub const ON_RESULT_ID: &str = "harness::links::on-function-result";
 
 mod observer;
+#[cfg(test)]
+mod tests;
 
 /// Released workers may not yet declare `linked_items.creates`.
 const LEGACY: [&str; 5] = [
@@ -176,15 +178,14 @@ fn same_service(one: &str, other: &str) -> bool {
     one == other || (forge(one) && forge(other))
 }
 
-/// The one item that the result of a function that creates one names, as its
-/// `url`, as its `output` or in its text; with several nobody knows which is
-/// new.
+/// The one item named in the result's `url`, `web_url`, `output` or text.
+/// With several addresses nobody knows which item is new.
 fn opened_by(provider: &str, result: &Value) -> Option<LinkedItem> {
     let details = &result["details"];
     if details["unchanged"] == true {
         return None;
     }
-    let said = [&details["url"], &details["output"]];
+    let said = [&details["url"], &details["web_url"], &details["output"]];
     let text = match said.into_iter().find_map(Value::as_str) {
         Some(said) => said.to_string(),
         None => text_of(result),

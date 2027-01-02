@@ -264,6 +264,8 @@
 - **A sign-in's link and code go to the app that asked.** `harness::accounts::sign_in::start`,
   `status`, `input` and `cancel` can no longer be observed (`NOT_OBSERVABLE`), and their input,
   answer and error text are not kept in the harness's traces.
+- **What a worker opened is linked from `web_url` too**, as GitLab's API calls the address of an
+  issue or a merge request. Until now only `url`, `output` and the text of the answer were read.
 - **An agent queues only what it may call itself.** `engine::queue::enqueue` is refused, in
   every conversation of iii's own agent, when a call that it would have made is one that the
   conversation's policy refuses or that approval-gate denies, and so is an observer or a
