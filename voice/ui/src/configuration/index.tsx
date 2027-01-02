@@ -16,6 +16,7 @@ import {
   SettingsField,
   SettingsList,
   SettingsSection,
+  ShadcnTextarea,
   StatusPanel,
   Switch,
 } from '@iii-dev/console-ui'
@@ -28,7 +29,7 @@ import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import { modelOptions } from '../lib/models'
 import { useModelProgress } from '../lib/progress'
 import { VoicePicker } from '../lib/VoicePicker'
-import { booleanAt, DEFAULTS, NONE, numberAt, stringAt } from '../lib/config'
+import { booleanAt, DEFAULTS, folderLines, getPath, NONE, numberAt, stringAt } from '../lib/config'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import { OptionSelect } from '../ui/option-select'
 import type { ModelInfo } from '../lib/types'
@@ -85,6 +86,11 @@ export function createVoiceConfigForm(host: Host) {
     const [invalidWorker, setInvalidWorker] = useState<InvalidWorker | null>(null)
     const draft = { value, onChange, invalid: invalidWorker, onInvalid: setInvalidWorker }
     const set = (path: readonly string[], next: JsonValue | undefined) => editVoiceSetting(draft, path, next)
+    const exclusions = getPath(value, ['stt', 'names_leave_out'])
+    const [editing, setEditing] = useState<{ saved: JsonValue | undefined; raw: string }>()
+    const folderText = editing && editing.saved === exclusions
+      ? editing.raw
+      : Array.isArray(exclusions) ? exclusions.join('\n') : ''
     const setNumber = (path: readonly string[], raw: string, integer: boolean, min = 0) => {
       if (raw.trim() === '') {
         set(path, undefined)
@@ -466,6 +472,26 @@ export function createVoiceConfigForm(host: Host) {
                   id={c.id}
                   checked={booleanAt(value, ['stt', 'names_may_leave'], false)}
                   onChange={(event) => set(['stt', 'names_may_leave'], event.target.checked || undefined)}
+                />
+              )}
+            />
+            <SettingsField
+              label="Leave out projects in these folders"
+              description="Enter one absolute folder per line. If any project folder is here or below it, Voice leaves out the project name everywhere."
+              error={folderLines(folderText)?.some((folder) => !folder.startsWith('/')) ? 'Each folder must start with /.' : undefined}
+              renderControl={(c) => (
+                <ShadcnTextarea
+                  id={c.id}
+                  rows={3}
+                  spellCheck={false}
+                  value={folderText}
+                  onChange={(event) => {
+                    const raw = event.target.value
+                    const saved = folderLines(raw)
+                    setEditing({ saved, raw })
+                    set(['stt', 'names_leave_out'], saved)
+                  }}
+                  onBlur={() => setEditing(undefined)}
                 />
               )}
             />

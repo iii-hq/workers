@@ -47,6 +47,12 @@ export function setPath(
   return root
 }
 
+/** Keep invalid lines visible for validation. An empty list clears the setting. */
+export function folderLines(raw: string): string[] | undefined {
+  const folders = raw.split('\n').map((line) => line.trim()).filter(Boolean)
+  return folders.length ? folders : undefined
+}
+
 /** Blank opts out. Null signals an invalid worker name that must never be saved. */
 export function dictionarySetting(raw: string): { worker: string } | undefined | null {
   const worker = raw.trim()

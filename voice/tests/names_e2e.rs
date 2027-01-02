@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
+const EXCLUDED: &str = "Velvet Comet";
 const FILE: &str = "unfold the moonchart";
 const FIRST: &str = "weave the starloom";
 const NEXT: &str = "turn the cloudwheel";
@@ -105,7 +106,7 @@ fn skills(engine: &Engine) -> Value {
 
 fn voice_config(listen: bool, provider: &str) -> Value {
     json!({"stt": {"backend": "router", "router": {"model": format!("{provider}::drizzle")},
-        "listen_for_names": listen}})
+        "listen_for_names": listen, "names_leave_out":["/sky/hidden"]}})
 }
 
 struct Speech {
@@ -156,6 +157,10 @@ impl Speech {
         assert_eq!(heard["text"], "a pale sky", "{heard}");
         let request = self.requests.try_recv().unwrap();
         assert!(
+            !request.to_string().contains(EXCLUDED),
+            "a provider got an excluded project"
+        );
+        assert!(
             request["audio_base64"]
                 .as_str()
                 .is_some_and(|s| !s.is_empty())
@@ -171,8 +176,10 @@ impl Speech {
                 if request["terms"] == expected {
                     return;
                 }
-                if request.get("terms").is_some() {
-                    assert_eq!(request.get("terms"), previous.as_ref());
+                // During a refresh, only the old phrases may still be available.
+                if let Some(sent) = request.get("terms") {
+                    let refreshing = previous.is_some() && *sent == json!([FIRST, FILE]);
+                    assert!(refreshing || Some(sent) == previous.as_ref());
                 }
                 sleep(Duration::from_millis(100)).await;
             }
@@ -217,7 +224,11 @@ async fn skill_phrases_reach_the_speech_provider() {
         RegisterFunction::new_async(|input: Value| async move {
             assert_eq!(input["version"], 2);
             Ok::<Value, Error>(json!({"version":2,"revision":1,
-            "projects":[{"name":"Lake Ember"},{"name":"Kite Hollow"}]}))
+            "projects":[
+                {"name":"Lake Ember","folders":["/sky/lake"]},
+                {"name":EXCLUDED,"folders":["/sky/comet","/sky/hidden/velvet"]},
+                {"name":"Kite Hollow","folders":["/sky/hidden-beside"]}
+            ]}))
         }),
     );
     for id in [
@@ -323,6 +334,7 @@ async fn skill_phrases_reach_the_speech_provider() {
         REPLACED,
         MUTED,
         REFUSED,
+        EXCLUDED,
         "Lake Ember",
         "Kite Hollow",
     ] {

@@ -122,7 +122,7 @@ pub struct Response {
     pub stt: SttReport,
     /// Where Voice may send hints when Listen for my names is on.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub name_hints: Option<&'static str>,
+    pub name_hints: Option<String>,
     pub tts: TtsReport,
     /// Whether the Voice setup has applied the selected models.
     pub setup_completed: bool,
@@ -319,10 +319,16 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     let cleanup = cleanup_report(state, &cfg).await;
     Ok(Response {
         stt,
-        name_hints: cfg.stt.listen_for_names.then_some(if cfg.stt.names_may_leave {
-            "Remote speech services may receive project names and skill phrases. Remote clean-up models may receive project names. Both may receive dictionary words."
-        } else {
-            "Project names and skill phrases stay on this machine. Dictionary words may go to remote speech and clean-up services."
+        name_hints: cfg.stt.listen_for_names.then(|| {
+            let mut note = String::from(if cfg.stt.names_may_leave {
+                "Remote speech services may receive project names and skill phrases. Remote clean-up models may receive project names. Both may receive dictionary words."
+            } else {
+                "Project names and skill phrases stay on this machine. Dictionary words may go to remote speech and clean-up services."
+            });
+            if !cfg.stt.names_leave_out.is_empty() {
+                note.push_str(" Voice leaves out projects in excluded folders everywhere.");
+            }
+            note
         }),
         tts,
         setup_completed: cfg.setup_completed,

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { type JsonObject, dictionarySetting, patchConfig, readConfig, setPath } from './config'
+import { type JsonObject, dictionarySetting, folderLines, patchConfig, readConfig, setPath } from './config'
 
 describe('voice configuration identity', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -72,4 +72,10 @@ it('only saves a plain dictionary worker name and removes the setting when clear
   for (const name of ['two words', 'words::list', 'iii-cli:123', 'bad\u0000name']) {
     expect(dictionarySetting(name)).toBeNull()
   }
+})
+
+it('keeps folder paths intact and omits a cleared exclusion list', () => {
+  expect(folderLines(' /sky map/ \n\n /cloud,bank\n')).toEqual(['/sky map/', '/cloud,bank'])
+  expect(folderLines('  \n ')).toBeUndefined()
+  expect(folderLines('/sky\nrelative')).toEqual(['/sky', 'relative'])
 })

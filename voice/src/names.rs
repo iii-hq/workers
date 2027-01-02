@@ -5,6 +5,8 @@
 //! and skill phrases stay local unless the person explicitly allows sharing.
 //! Projects and skills are read in the background. Locality is per request.
 
+pub(crate) mod folders;
+
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -12,6 +14,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 
+use self::folders::projects_in;
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
 use crate::dictionary::{self, Dictionary};
@@ -66,13 +69,6 @@ fn sendable<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
         .collect()
 }
 
-/// `None` for an answer of another shape, one without a single name too.
-fn projects_in(reply: &Value) -> Option<Vec<String>> {
-    let rows = reply["projects"].as_array()?;
-    let names: Vec<&str> = rows.iter().filter_map(|row| row["name"].as_str()).collect();
-    (rows.is_empty() || !names.is_empty()).then(|| sendable(names.into_iter()))
-}
-
 /// Only the phrases, the ones the person chose first: a skill's title is a
 /// heading of its text, and every worker brings skills that nobody calls by
 /// name. An iii-directory from before phrases has none.
@@ -105,7 +101,7 @@ enum Trouble {
 /// The names in `reply`, or why there are none.
 fn read_out(
     reply: Result<Value, Error>,
-    names_in: fn(&Value) -> Option<Vec<String>>,
+    names_in: impl FnOnce(&Value) -> Option<Vec<String>>,
 ) -> Result<Vec<String>, Trouble> {
     match reply {
         Ok(reply) => names_in(&reply).ok_or(Trouble::OtherShape),
@@ -156,18 +152,20 @@ fn news(
              {worker} runs in Voice's namespace"
         ),
         Trouble::NoAnswer => format!(
-            "{function_id} failed or didn't answer in time, so Voice goes on with the names it \
-             had: check the log of {worker} and what Voice may call"
+            "{function_id} failed or didn't answer in time. Voice will try again. \
+             Check the log of {worker} and what Voice may call"
         ),
         Trouble::OtherShape => format!(
-            "{function_id} answered in a shape Voice doesn't know, so it goes on with the names \
-             it had: update {worker} and voice"
+            "{function_id} answered in a shape Voice doesn't know. \
+             Update {worker} and voice"
         ),
     })
 }
 
 #[derive(Default)]
 struct State {
+    /// Which exclusions were applied before these projects were cached.
+    excluded: Vec<String>,
     names: Arc<Names>,
     /// Until then nobody reads the lists again.
     fresh_until: Option<Instant>,
@@ -190,12 +188,20 @@ impl Source {
     }
 
     /// The names as they stand; old ones are read again behind the caller.
-    fn current(&'static self) -> Arc<Names> {
+    fn current(&'static self, excluded: &[String]) -> Arc<Names> {
         let mut state = self.state();
-        let fresh = state.fresh_until.is_some_and(|at| Instant::now() < at);
+        let same = state.excluded == excluded;
+        let fresh = same && state.fresh_until.is_some_and(|at| Instant::now() < at);
         if !fresh && !state.reading {
             state.reading = true;
             tokio::spawn(self.read());
+        }
+        // Never use an older folder decision while a new list is in flight.
+        if !same || (!fresh && !excluded.is_empty()) {
+            return Arc::new(Names {
+                projects: Vec::new(),
+                phrases: state.names.phrases.clone(),
+            });
         }
         state.names.clone()
     }
@@ -214,7 +220,8 @@ impl Source {
             // Whole: without the descriptions iii-directory leaves the phrases out too.
             ask(SKILLS_FN, json!({})),
         );
-        let projects = read_out(projects, projects_in);
+        let excluded = self.cfg.read().await.stt.names_leave_out.clone();
+        let projects = read_out(projects, |reply| projects_in(reply, &excluded));
         let skills = read_out(skills, phrases_in);
         let wait = if projects.is_ok() && skills.is_ok() {
             TTL
@@ -222,10 +229,16 @@ impl Source {
             RETRY
         };
         let mut state = self.state();
+        let before = if excluded.is_empty() && state.excluded.is_empty() {
+            state.names.projects.as_slice()
+        } else {
+            &[]
+        };
         state.names = Arc::new(Names {
-            projects: kept(&projects, &state.names.projects),
+            projects: kept(&projects, before),
             phrases: kept(&skills, &state.names.phrases),
         });
+        state.excluded = excluded;
         let (of_projects, of_skills) = &mut state.lately;
         for text in [
             news(PROJECTS_FN, "harness", projects.err(), of_projects),
@@ -251,10 +264,11 @@ pub async fn install(iii: Arc<IIIClient>, cfg: ConfigCell) {
 /// Has the lists read, at start, after a change of the settings and when a
 /// dictation begins, so that they are there with its first sentence.
 pub async fn get_ready() {
-    if let Some(source) = SOURCE.get()
-        && source.cfg.read().await.stt.listen_for_names
-    {
-        source.current();
+    if let Some(source) = SOURCE.get() {
+        let cfg = source.cfg.read().await;
+        if cfg.stt.listen_for_names {
+            source.current(&cfg.stt.names_leave_out);
+        }
     }
 }
 
@@ -292,10 +306,13 @@ pub(crate) struct Terms {
 async fn local_pin(iii: &IIIClient, cfg: &WorkerConfig) -> Option<String> {
     let source = SOURCE.get()?;
     let route = &cfg.stt.router;
-    if !cfg.stt.listen_for_names || !source.cfg.read().await.stt.listen_for_names {
-        return None;
-    }
-    let names = source.current();
+    let names = {
+        let live = source.cfg.read().await;
+        if !cfg.stt.listen_for_names || !live.stt.listen_for_names {
+            return None;
+        }
+        source.current(&live.stt.names_leave_out)
+    };
     if cfg.stt.names_may_leave || (names.projects.is_empty() && names.phrases.is_empty()) {
         return None;
     }
@@ -321,7 +338,7 @@ pub(crate) async fn for_request(
     }
     let share = cfg.stt.names_may_leave && live.stt.names_may_leave;
     let names = if pin.is_some() || share {
-        source.current()
+        source.current(&live.stt.names_leave_out)
     } else {
         Arc::default()
     };
@@ -344,7 +361,7 @@ pub(crate) fn check_clean_up(cfg: &WorkerConfig) -> bool {
         && !cfg.stt.names_may_leave
         && SOURCE
             .get()
-            .is_some_and(|source| !source.current().projects.is_empty())
+            .is_some_and(|source| !source.current(&cfg.stt.names_leave_out).projects.is_empty())
 }
 
 /// Only after the clean-up has chosen its own model.
@@ -364,7 +381,7 @@ pub(crate) async fn for_clean_up(
         return Vec::new();
     }
     let names = if local || (cfg.stt.names_may_leave && live.stt.names_may_leave) {
-        without_phrases(&source.current())
+        without_phrases(&source.current(&live.stt.names_leave_out))
     } else {
         Names::default()
     };
@@ -428,7 +445,7 @@ mod tests {
             { "id": "prj_2", "name": "x".repeat(MAX_CHARS + 1) },
             { "id": "prj_3" }, { "name": "  " }
         ]});
-        assert_eq!(projects_in(&projects).unwrap(), ["Acme Web"]);
+        assert_eq!(projects_in(&projects, &[]).unwrap(), ["Acme Web"]);
         let skills = json!({ "skills": [
             { "id": "voice/index", "title": "Voice" },
             { "id": "ship", "title": "Ship", "phrases": ["ship it", "", 3], "phrases_by": "skill" },
@@ -436,12 +453,15 @@ mod tests {
         ]});
         assert_eq!(phrases_in(&skills).unwrap(), ["clean house", "ship it"]);
         // An answer of another shape is not one without names.
-        assert_eq!(projects_in(&json!({ "projects": "none" })), None);
+        assert_eq!(projects_in(&json!({ "projects": "none" }), &[]), None);
         assert_eq!(
-            projects_in(&json!({ "projects": [{ "title": "Acme" }] })),
+            projects_in(&json!({ "projects": [{ "title": "Acme" }] }), &[]),
             None
         );
-        assert_eq!(projects_in(&json!({ "projects": [] })), Some(Vec::new()));
+        assert_eq!(
+            projects_in(&json!({ "projects": [] }), &[]),
+            Some(Vec::new())
+        );
         assert_eq!(phrases_in(&json!(null)), None);
     }
 
@@ -453,7 +473,7 @@ mod tests {
             message: String::new(),
             stacktrace: None,
         };
-        let after = |reply| kept(&read_out(reply, projects_in), &before);
+        let after = |reply| kept(&read_out(reply, |reply| projects_in(reply, &[])), &before);
         assert_eq!(after(Err(Error::Timeout)), before);
         assert_eq!(after(Ok(json!({ "projects": "none" }))), before);
         assert!(after(Err(gone)).is_empty());

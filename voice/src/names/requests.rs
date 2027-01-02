@@ -65,7 +65,7 @@ async fn each_request_checks_its_own_destination() {
     );
     install(iii.clone(), cell.clone()).await;
     timeout(Duration::from_secs(5), async {
-        while SOURCE.get().unwrap().current().projects.is_empty() {
+        while SOURCE.get().unwrap().current(&[]).projects.is_empty() {
             sleep(Duration::from_millis(10)).await;
         }
     })
@@ -181,6 +181,19 @@ async fn each_request_checks_its_own_destination() {
             .contains(PROJECT)
     );
     assert_eq!(bus.asked(PROVIDERS).len(), before);
+    // Exclusions take effect even with warm lists, an earlier session and
+    // explicit permission to send names off the machine.
+    let mut filtered = cfg.clone();
+    filtered.stt.names_leave_out = vec!["/sky".into()];
+    apply_config(&cell, filtered).await;
+    assert_eq!(record(&bus, &iii, &cfg).await["terms"], json!([PHRASE]));
+    assert!(
+        !tidy(&bus, &iii, &cfg, &leave)
+            .await
+            .to_string()
+            .contains(PROJECT)
+    );
+    assert_eq!(for_live_words(&iii, &cfg, None).await.words, [PHRASE]);
     let mut revoked = cfg.clone();
     revoked.stt.names_may_leave = false;
     apply_config(&cell, revoked).await;

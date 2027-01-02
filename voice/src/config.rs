@@ -213,6 +213,12 @@ pub struct SttConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub names_may_leave: bool,
 
+    /// Leave out a project name everywhere if any of its folders is in or
+    /// under a listed absolute folder. Skip unreadable projects too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(inner(regex(pattern = "^/")))]
+    pub names_leave_out: Vec<String>,
+
     /// Local streaming model id from `voice::models::list`, the one that
     /// produces live partial text.
     #[serde(default = "default_model")]
@@ -804,6 +810,7 @@ impl Default for SttConfig {
             live_words_from: String::new(),
             listen_for_names: false,
             names_may_leave: false,
+            names_leave_out: Vec::new(),
             model: default_model(),
             final_model: default_final_model(),
             num_threads: default_num_threads(),
@@ -919,6 +926,10 @@ impl WorkerConfig {
 
     /// Reject values that parse but cannot mean anything.
     fn validate(mut self) -> Result<Self, String> {
+        for folder in &mut self.stt.names_leave_out {
+            *folder = crate::names::folders::normalized(folder)
+                .ok_or("stt.names_leave_out must contain only absolute folders starting with /")?;
+        }
         if let Some(dictionary) = &self.dictionary {
             let name = &dictionary.worker;
             if name.is_empty()
@@ -1102,6 +1113,27 @@ mod tests {
         let schema = WorkerConfig::json_schema();
         let stt = &schema["definitions"]["SttConfig"]["properties"];
         assert_eq!(stt["names_may_leave"]["type"], "boolean");
+    }
+
+    #[test]
+    fn exclusions_require_absolute_folders_without_repeating_them_in_errors() {
+        let cfg = WorkerConfig::default();
+        assert!(cfg.stt.names_leave_out.is_empty());
+        assert!(cfg.to_json()["stt"].get("names_leave_out").is_none());
+        let cfg = WorkerConfig::from_yaml("stt: { names_leave_out: [/a/c/../b/., /m/] }").unwrap();
+        assert_eq!(cfg.stt.names_leave_out, ["/a/b", "/m"]);
+        let schema = WorkerConfig::json_schema();
+        let field = &schema["definitions"]["SttConfig"]["properties"]["names_leave_out"];
+        assert_eq!(field["items"]["pattern"], "^/");
+        let json = serde_json::json!({"stt":{"names_leave_out":["/a","sky/drafts"]}});
+        for result in [
+            WorkerConfig::from_json(&json),
+            WorkerConfig::from_yaml(&json.to_string()),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.contains("stt.names_leave_out") && error.contains("absolute"));
+            assert!(!error.contains("sky"));
+        }
     }
 
     #[test]

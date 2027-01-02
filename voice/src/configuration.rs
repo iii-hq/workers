@@ -176,7 +176,7 @@ pub async fn stored(iii: &IIIClient) -> Result<Value, String> {
 
 /// What sends a person's own words away, or lets them change a text: the
 /// `dictionary`, and whether their names are listened for.
-const NAME_SETTINGS: [&str; 2] = ["listen_for_names", "names_may_leave"];
+const NAME_SETTINGS: [&str; 3] = ["listen_for_names", "names_may_leave", "names_leave_out"];
 
 type OwnWords = (Option<Value>, [Option<Value>; NAME_SETTINGS.len()]);
 
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn what_somebody_left_is_put_back_and_nothing_else() {
-        let ours = json!({ "stt": { "backend": "router", "listen_for_names": true, "names_may_leave": true }, "dictionary": { "worker": "words" } });
+        let ours = json!({ "stt": { "backend": "router", "listen_for_names": true, "names_may_leave": true, "names_leave_out": ["/sky"] }, "dictionary": { "worker": "words" } });
         let mut value = ours.clone();
         put_back(
             &mut value,

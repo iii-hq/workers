@@ -842,6 +842,13 @@ skill phrases, and remote clean-up models receive project names. Dictionary
 words can go to either service even with this switch off. These settings
 control hints only. They don't remove what you say from the sound or transcript.
 
+**Leave out projects in these folders** (`stt.names_leave_out`) takes absolute
+folders, one per line. For example, `["/sky/drafts"]` leaves out any project
+with a folder at or below `/sky/drafts`, even if its other folders are elsewhere.
+It still allows `/sky/drafts-old`. This applies to local and remote services,
+including clean-up. With exclusions set, Voice skips projects whose folders it
+can't read. It compares path parts without following symbolic links.
+
 Voice sends up to 100 terms, each once: 25 projects, the dictionary's words, the other
 projects, then the phrases. They go as `terms` with each
 recording and sentence, and with the live words, to `router::transcribe` and
@@ -858,9 +865,9 @@ a minute while you dictate.
 A voice call listens for them too. `voice::cleanup` and a
 [talk](#talks-a-side-chat-in-real-time) don't get them.
 
-Before going back to an older version, turn both switches off, save and remove
-`listen_for_names` and `names_may_leave` from any seed file. Older versions
-refuse unknown keys even when set to `false`.
+Before going back to an older version, turn both switches off, clear the
+folder list and save. Remove `listen_for_names`, `names_may_leave` and
+`names_leave_out` from any seed file. Older versions refuse unknown keys.
 
 ## Dictation over the bus
 
@@ -1244,6 +1251,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.live_words_from` | empty | Who shows them: empty for the streaming model, `service:<provider>` for [the service that listens](#live-words), which charges for the sound it hears. |
 | `stt.listen_for_names` | `false` | [Listen for names](#names-to-listen-for) locally. Dictionary words may also go to remote speech and clean-up services. |
 | `stt.names_may_leave` | `false` | Allow remote speech services to receive project names and skill phrases, and remote clean-up models to receive project names. |
+| `stt.names_leave_out` | `[]` | Leave out a project name everywhere if any of its folders is in or under a listed absolute folder. |
 | `stt.chosen`, `tts.chosen` | `false` | Somebody chose this engine. Until then a new engine with no model of its own has [nobody chosen](#who-listens-and-who-reads-aloud). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |
 | `stt.final_model` | `parakeet-tdt-0.6b-v2` | Second-pass model that re-decodes each utterance for the final text. While it is not installed the streaming text stands. Empty disables the second pass. |

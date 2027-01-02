@@ -16,6 +16,7 @@
 - **Listen for my names** (`stt.listen_for_names`) gives local speech services
   project names and skill phrases, and local clean-up models project names.
   Turn on `stt.names_may_leave` to share those hints with remote services too.
+  Use `stt.names_leave_out` to exclude projects by folder everywhere.
   Both switches default to off. Dictionary words can still go to remote services.
   ElevenLabs charges 20 % more for recordings with terms.
 - **`voice::cleanup`: the clean-up of a dictation, for a text an app already
