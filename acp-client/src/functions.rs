@@ -6,7 +6,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use iii_sdk::errors::Error;
-use iii_sdk::{IIIClient, RegisterFunction};
+use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,6 +22,7 @@ use crate::runtime::{AdoptRequest, CancelRequest, ReleaseRequest, SteerRequest, 
 use crate::sessions::SessionsRequest;
 use crate::task::{TaskRequest, TaskResponse};
 
+pub const ON_SESSION_DELETED: &str = "acp-client::on-session-deleted";
 pub const AGENTS_LIST: &str = "acp-client::agents::list";
 pub const AGENTS_PROBE: &str = "acp-client::agents::probe";
 pub const SESSIONS_PREVIEW: &str = "acp-client::sessions::preview";
@@ -330,6 +331,22 @@ fn task(manager: &Arc<Manager>, entry: &AgentEntry) -> (String, Wanted) {
 }
 
 pub fn register_static(iii: &IIIClient, manager: &Arc<Manager>) {
+    let m = manager.clone();
+    iii.register_function(
+        ON_SESSION_DELETED,
+        RegisterFunction::new_async(move |event: crate::runtime::SessionDeleted| {
+            let m = m.clone();
+            async move { m.session_deleted(event).await.map_err(Error::Handler) }
+        })
+        .description("Stop the ACP process of a deleted Chat conversation.")
+        .metadata(internal()),
+    );
+    let observer = iii.observe(
+        Source::function("session::on-deleted").capture([Capture::Input, Capture::Output]),
+        ON_SESSION_DELETED,
+    );
+    tracing::info!(observer = %observer.id(), "observing session::on-deleted");
+
     let m = manager.clone();
     iii.register_function(
         AGENTS_LIST,

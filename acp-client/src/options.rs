@@ -403,6 +403,27 @@ impl Manager {
             .map_or(0, |r| r.rev))
     }
 
+    /// A swap to null removes a key from the claimed scope.
+    pub(crate) async fn forget_options(&self, session_id: &str) -> Result<(), String> {
+        let write = self.writing(session_id).await;
+        let host = self.host().as_ref();
+        let deleted = match private_get(host, SCOPE, session_id).await {
+            Ok(Some(_)) => private_set(host, SCOPE, session_id, Value::Null).await,
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        lock(&self.records.chats).remove(session_id);
+        lock(&self.records.shown).remove(session_id);
+        lock(&self.records.unsettled).remove(session_id);
+        lock(&self.records.tried).remove(session_id);
+        // Leave the lock in place if another writer is waiting for it.
+        let mut writes = lock(&self.records.writes);
+        if Arc::strong_count(tokio::sync::OwnedMutexGuard::mutex(&write)) == 2 {
+            writes.remove(session_id);
+        }
+        deleted
+    }
+
     /// The chat's write lock, held until the guard drops.
     async fn writing(&self, session_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let writes = lock(&self.records.writes)

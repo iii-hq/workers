@@ -300,6 +300,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A command of Codex that does several things shows without its shell.** Its row and card read
   `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
   shell and its script stays whole.
+- **Deleting a chat stops its agent process.** A running turn is cancelled
+  and an open question is withdrawn. Previously the process could stay up
+  until the idle timeout, longer while a sub-agent worked.
 - **A Codex chat follows your trust in its folder.** Codex uses a folder's own
   settings (`.codex`) once you trust the folder there. A chat now looks that
   answer up and gives it to the adapter: in a folder you have not trusted, Codex

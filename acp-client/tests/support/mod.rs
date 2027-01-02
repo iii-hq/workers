@@ -382,7 +382,11 @@ impl Host for FakeHost {
                 // A null `expected` is none: only when the key is absent.
                 let swapped = current.as_ref() == payload.get("expected").filter(|v| !v.is_null());
                 if swapped {
-                    s.store.insert(at, payload["value"].clone());
+                    if payload["value"].is_null() {
+                        s.store.remove(&at);
+                    } else {
+                        s.store.insert(at, payload["value"].clone());
+                    }
                 }
                 if payload["durable"] == true {
                     match s.flushes_left {
