@@ -180,6 +180,7 @@ mod tests {
                     code: code.into(),
                     message: message.into(),
                     stacktrace: None,
+                    details: None,
                 }))),
             })
         }

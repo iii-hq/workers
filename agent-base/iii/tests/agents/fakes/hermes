@@ -10,5 +10,6 @@ case "$prompt" in
   *fails) echo half; echo "no login" >&2; exit 3 ;;
   *errors) echo "said here"; exit 1 ;;
   *waits) sleep 1; echo late ;;
+  *slow) sleep 3; echo done ;;
   *) echo; echo "in $(basename "$PWD") with $* and $HERMES_INFERENCE_MODEL"; echo more ;;
 esac

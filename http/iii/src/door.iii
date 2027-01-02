@@ -12,7 +12,8 @@ enum DoorError {
   NotHere "LISTEN_FAILED" { why: String } says "${why}"
 }
 /// `host` and `port`: what the settings said when it opened.
-type Open = { l: Listener, host: String, port: Int }
+/// `bound` and `at`: the port and the address that it got. They are kept, so that saying them touches no port.
+type Open = { l: Listener, host: String, port: Int, bound: Int, at: String }
 /// `normal` and `webhook`.
 resource Doors = memory<Open>() aside
 resource Reload = memory<String>() aside
@@ -33,7 +34,7 @@ fn open_door(name: String, host: String, number: Int): Open throws DoorError {
   }
   const l = at.listen() ?> { Ok(l) => l, Err(Unreachable { address: _, why }) => throw NotHere { why: "no free port on ${host} in ${number}: ${why}" }, Err(e) => throw NotHere { why: e.message } }
   log.info("iii-http listening", { address: l.address(), listener: name })
-  return { l, host, port: number }
+  return { l, host, port: number, bound: l.port(), at: l.address() }
 }
 fn hook_of(): { host: String, port: Int }? = config.webhook_listener.map(w => { host: w.host.or("127.0.0.1"), port: w.port.map(p => int(p)).or(3112) })
 
@@ -62,7 +63,7 @@ fn close_door(name: String) {
 /// listener is fixed while the worker runs, so another port or host is such a failure, and says so.
 fn reload(): Unit throws DoorError {
   const was = Doors.get("normal") ?> { Some(o) => o, None => { return } }
-  const same_port = config.port != 0 && was.l.port() == config.port
+  const same_port = config.port != 0 && was.bound == config.port
   const normal = if was.host == config.host && (was.port == config.port || same_port) { None } else { Some(open_door("normal", config.host, config.port)?) }
   const want = hook_of()
   const has = Doors.get("webhook").map(o => { host: o.host, port: o.port })
@@ -106,8 +107,8 @@ export fn status(): {
   last_reload_error: String?,
 } {
   using t = turn("reload") then t.give()
-  const at = Doors.get("normal").map(o => o.l.address())
-  return { host: at.map(a => host_in(a)), port: Doors.get("normal").map(o => o.l.port()), url: at.map(a => local_url(a)), last_reload_error: Reload.get("") }
+  const at = Doors.get("normal").map(o => o.at)
+  return { host: at.map(a => host_in(a)), port: Doors.get("normal").map(o => o.bound), url: at.map(a => local_url(a)), last_reload_error: Reload.get("") }
 }
 fn host_in(address: String): String = address.slice(0, address.last_index_of(":").or(address.len())).replace("[", "").replace("]", "")
 /// What somebody on this machine opens for a listener.
@@ -124,7 +125,7 @@ export fn webhook_listener_status as "webhook-listener::status"(): {
 } metadata { internal: true } {
   using t = turn("reload") then t.give()
   const o = Doors.get("webhook")
-  return { applied: o.map(o => { host: Some(o.host), port: PortNumber.of(o.l.port()) }), last_reload_error: Reload.get("") }
+  return { applied: o.map(o => { host: Some(o.host), port: PortNumber.of(o.bound) }), last_reload_error: Reload.get("") }
 }
 
 // ── connections

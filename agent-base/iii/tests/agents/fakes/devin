@@ -9,5 +9,6 @@ case "$prompt" in
   *fails) echo "no login" >&2; exit 3 ;;
   *killed) kill -9 $$ ;;
   *waits) sleep 30 ;;
+  *slow) sleep 3; echo done ;;
   *) echo done ;;
 esac

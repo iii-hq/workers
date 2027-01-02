@@ -750,6 +750,7 @@ fn forbidden_unprefixed_step(
         );
     }
     if function_id.starts_with("shell::scm::")
+        || function_id.starts_with("shell::program::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
         || matches!(
@@ -2022,6 +2023,7 @@ mod tests {
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
+            ("shell::program::open", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),

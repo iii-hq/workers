@@ -9,8 +9,15 @@ iiic test .              # its own tests
 iiic test tests/wires    # those that connect to it
 ```
 
-`src/serve.iii` (HTTP/1.1) and `src/sockets.iii` (WebSocket) are the same files in each worker with a door of its own.
-Change them here and copy them.
+`src/serve.iii` (HTTP/1.1) is the same file in each worker with a door of its own. Change it here and copy it.
+
+It can be replaced while requests come in, and so can the workers behind its routes:
+
+- When it stops, it takes no more connections, and the requests that it has get two seconds to end. Until the next one
+  listens, the system refuses a connection, so a client that tries again loses nothing.
+- When it starts, a request without a route waits until the routes that the engine knows are there, at most 5 seconds.
+- When the worker behind a route is replaced, its requests wait for the next one, at most 5 seconds.
+- An answer that breaks off on its way is cut off for the client too, and does not look whole.
 
 What differs:
 

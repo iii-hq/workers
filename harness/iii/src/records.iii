@@ -14,8 +14,8 @@ fn is_over(s: TurnStatus): Bool = s == Completed || s == Cancelled || s == Faile
 
 /// How allowed functions reach the model.
 enum ExposeMode {
-  /// Through the one function `agent_call`.
-  AgentCall "agent_call",
+  /// Through the one function `agent_call`. Older records and installed apps say `agent_trigger`.
+  AgentCall "agent_call" also "agent_trigger",
   /// Each as a tool of its own.
   Native "native",
 }
@@ -479,11 +479,9 @@ fn refs_out(stored: Json): Json {
   }))
   r = r.with_changed("function_contract_ledger", all => all.each_value(c => c.over({ eligible: false })))
   return r.with_changed("options", o => {
-    const options = own_ref(o.over(option_defaults()), "system_prompt", "system_prompt_ref").with_changed("skill_context", c => own_ref(c, "baseline", "baseline_ref"))
-    return options.with_changed("functions", p => old_expose(p)).with_changed("agent", a => a.with_changed("functions_policy", p => old_expose(p)))
+    return own_ref(o.over(option_defaults()), "system_prompt", "system_prompt_ref").with_changed("skill_context", c => own_ref(c, "baseline", "baseline_ref"))
   })
 }
-fn old_expose(p: Json): Json = if p.get("expose") == Some("agent_trigger") { p.and("expose", "agent_call") } else { p }
 fn own_ref(j: Json, text: String, ref: String): Json = j.get(text).then(t => t.get("$ref")) ?> { Some(digest) => j.without(text).and(ref, digest), None => j }
 fn ref_in_place(j: Json, text: String, ref: String): Json = there(j.get(ref)) ?> { Some(digest) => j.without(ref).and(text, { "$ref": digest }), None => j }
 /// A record as it is stored. Its frozen texts are gone from it by then (`frozen`), and only their references are left: each in the

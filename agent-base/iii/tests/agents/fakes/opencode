@@ -12,6 +12,7 @@ case "$prompt" in
   *fails) echo "no login" >&2; exit 3 ;;
   *errors) say "half"; exit 1 ;;
   *refuses) exit 4 ;;
+  *slow) sleep 3; say done; echo "$end" ;;
   *waits) say "in $(basename "$PWD")"; exec sleep 30 ;;
   *) say "$args in $(basename "$PWD")"; echo "$end"; say more; echo "$end" ;;
 esac

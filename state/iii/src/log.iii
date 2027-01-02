@@ -85,7 +85,9 @@ fn replay(saved: Int) {
         continue
       }
     }
-    for l in text.lines() {
+    for said in text.split("\n") {
+      // A power cut leaves zeros where the disk did not get to write. They end a line, because the line break of the next one is lost with it.
+      const l = said.before("\u{0}")
       if l == "" { continue }
       const line = l.json().then(j => j.read<Line>()) ?> {
         Some(x) => x
@@ -137,7 +139,7 @@ test "a log that was cut short, in parts, or left behind" {
   set("s", "a", 1)
   cut_log()
   set("s", "a", 2)
-  Files.at(LOG).append("\n{\"order\":99".bytes())
+  Files.at(LOG).append("\u{0}\u{0}\n{\"order\":99".bytes())
   set("s", "b", 3)
   die()
   load()

@@ -33,7 +33,7 @@ export fn provider_register as "provider::register"(
   for_worker: String?,
   ..
 ): { ok: Bool, id: String, registration_token: String, by_name: Bool }
-metadata { internal: true }
+  metadata { internal: true }
   throws RouterError execution { unobservable } misread (why) => InvalidRequest { why } {
     const d = Declaration { id, display_name, credential_env_var, defaults, config_schema, supports_model_listing, supports_voice_listing, models: models.map(ms => ms.map(readable)), worker_id, icon_svg: icon_svg.then(renderable), default_models, default_thinking_level, context_overflow_hint, credential_optional, locality }
     sound(d)
@@ -151,7 +151,7 @@ export fn models_reconcile as "models::reconcile"(
   models: Model[] = [],
   ..
 ): { provider: String, count: Count }
-metadata { internal: true }
+  metadata { internal: true }
   throws RouterError execution { unobservable } misread (why) => InvalidRequest { why } {
     const count = reconciled(discovery, provider, token, for_worker, models.map(readable))
     // Also when nothing changed: that the provider answered is the news.
