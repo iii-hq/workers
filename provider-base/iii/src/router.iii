@@ -11,7 +11,7 @@ type Declaration = {
   display_name: String,
   credential_env_var: String?,
   credential_optional: Bool?,
-  defaults: { api_url: String?, max_tokens: Int },
+  defaults: { api_url: String?, max_tokens: Int? },
   supports_model_listing: Bool = true,
   supports_voice_listing: Bool?,
   /// For who names no model: the best one first.
@@ -140,22 +140,29 @@ export fn send(
   local_only: Bool = false,
   /// As in `Dialect`.
   renew: Renewal?,
+  /// As in `http-client::request`: where sound goes as it comes.
+  into: Sink<Bytes>?,
 ): Sent? execution { unobservable } throws Refusal {
   const a = access_to(provider, own)
-  return if can_ask(a) { Some(sent(a, route, body, form, headers, timeout_ms, local_only, renew)) } else { None }
+  return if can_ask(a) { Some(sent(a, route, body, form, headers, timeout_ms, local_only, renew, into)) } else { None }
 }
 fn renewed(r: Renewal, refused: Secret): Renewed = call(r.by, { account: r.account, refused }) ?> { Ok(v) => v.read<Renewed>().or({}), Err(e) => { why: Some(e.message) } }
 /// `json`: the answer when it is JSON, and otherwise it is in `text`.
-type Sent = { status: Int, json: Json?, text: String? }
+type Sent = { status: Int, json: Json?, text: String?, headers: Header[] = [] }
 fn in_short(s: Sent): String = s.text.or(s.json.map(j => j.text()).or("")).chars().take(300).join("")
-fn sent(a: Access, route: String, body: Json?, form: Part[]?, headers: Header[], timeout_ms: Int, local_only: Bool = false, renew: Renewal? = None): Sent throws Refusal {
+fn sent(a: Access, route: String, body: Json?, form: Part[]?, headers: Header[], timeout_ms: Int, local_only: Bool = false, renew: Renewal? = None, into: Sink<Bytes>? = None): Sent throws Refusal {
   const url = route_of(a.url, route)
   const all = headers_with(a, headers).filter(h => form == None || h.name != "content-type")
-  const said = request({ method: if body == None && form == None { "GET" } else { "POST" }, url, headers: all, body: body.map(b => b.text()).or(""), form, timeout_ms, local_only }) ?> { Ok(s) => s, Err(e) if e.code == "http-client/not_local" => throw NotLocal, Err(e) => throw UpstreamUnavailable { why: "${route} fetch failed: ${e.message}" } }
+  const said = request({ method: if body == None && form == None { "GET" } else { "POST" }, url, headers: all, body: body.map(b => b.text()).or(""), form, timeout_ms, local_only, into }) ?> {
+    Ok(s) => s
+    Err(e) if e.code == "http-client/not_local" => throw NotLocal
+    // Somebody pasted something else.
+    Err(e) if e.code == "http-client/invalid_header" => { return { status: 401, text: Some("the key has characters that no key has") } }
+    Err(e) => throw UpstreamUnavailable { why: "${route} fetch failed: ${e.message}" } }
   const other = (if said.status == 401 { renew } else { None }).then(r => renewed(r, a.key).key)
-  other ?> { Some(key) => { return sent({ ..a, key }, route, body, form, headers, timeout_ms, local_only) }, None => {} }
+  other ?> { Some(key) => { return sent({ ..a, key }, route, body, form, headers, timeout_ms, local_only, None, into) }, None => {} }
   const json = json_of(said.body)
-  return { status: said.status, json, text: if json == None { Some(said.body) } else { None } }
+  return { status: said.status, json, text: if json == None { Some(said.body) } else { None }, headers: said.headers }
 }
 /// The JSON that the service of a provider answers there. None when its key is missing or not good any more.
 export fn ask(provider: String, route: String, body: Json?, own: Access, headers: Header[] = [], timeout_ms: Int = 60000): Json? execution { unobservable } throws Refusal {

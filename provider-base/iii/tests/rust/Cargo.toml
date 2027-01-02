@@ -21,6 +21,7 @@ tokio = { version = "1", features = ["full"] }
 [dev-dependencies]
 real-anthropic = { package = "provider-anthropic", path = "../../../../provider-anthropic" }
 real-command-code = { package = "provider-command-code", path = "../../../../provider-command-code" }
+real-elevenlabs = { package = "provider-elevenlabs", path = "../../../../provider-elevenlabs" }
 real-gemini = { package = "provider-gemini", path = "../../../../provider-gemini" }
 real-claude-code = { package = "provider-claude-code", path = "../../../../provider-claude-code" }
 futures = "0.3"

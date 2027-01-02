@@ -48,35 +48,24 @@ fn known_models(): Model[] = writing_models().concat(readers().map(m => model(m,
 
 type Row = { model_id: String, name: String?, can_do_text_to_speech: Bool?, languages: { language_id: String, .. }[]?, .. }
 /// The rows that read aloud, each with the languages it speaks.
-fn models_of(list: Json, key: String): Model[] throws Refusal {
-  const rows = list.read<Row[]>() ?> { Some(r) => r, None => throw bad("bad_response", "models list: ${said(list.misread<Row[]>().or(""), key)}") }
+fn models_of(list: Json): Model[] throws Refusal {
+  const rows = list.read<Row[]>() ?> { Some(r) => r, None => throw bad("bad_response", "models list: ${said(list.misread<Row[]>().or(""))}") }
   return rows.filter(r => r.can_do_text_to_speech.or(false)).map(r => model({ id: r.model_id, name: r.name.or(r.model_id) }, Tts, r.languages.or([]).map(l => l.language_id))).sorted_by(m => m.id)
 }
 /// A new key has no permission for the list, and can still speak and write: it gets the models that are known here.
-fn models_from(status: Int, body: String, key: String): Model[] throws Refusal {
-  if reason(status, body) == Permission { return known_models() }
-  if status < 200 || status >= 300 { throw upstream(status, body, key) }
-  const list = json_of(body) ?> { Some(j) => j, None => throw bad("bad_response", "models list: it is no JSON") }
-  return writing_models().concat(models_of(list, key)?)
-}
-fn reconcile(models: Model[]) throws Refusal {
-  call("router::models::reconcile", { provider: PROVIDER, models, token: token() }) with { timeout: ROUTER_PATIENCE }
-}
+fn models_from(s: Sent): Model[] throws Refusal = if reason(s.status, words_of(s)) == Permission { known_models() } else { writing_models().concat(models_of(good_json(s)?)?) }
 
 /// Refresh the ElevenLabs catalog slice from GET /v1/models (text-to-speech models with their languages) plus the Scribe speech-to-text models, through router::models::reconcile.
 export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
-  const r = resolve()?
-  // Somebody took the key away, and its models go with it.
-  const key = key_of(r) ?> { Some(k) => k, None => { reconcile([]); return { ok: true, count: 0 } } }
-  const g = fetch(get({ base: base_of(r), key }, "/models")?, MOST_LIST, MOST_LIST, LIST_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", "models fetch failed: ${e.message}") }
-  g.broke ?> { Some(why) => throw bad("bad_response", "models list: ${why}"), None => {} }
-  if !g.whole { throw bad("bad_response", "models list: the answer is too large") }
-  const models = models_from(g.head.status, lossy(g.body), key)?
-  reconcile(models)
+  const models = ask("models", within: 60000) ?> {
+    Ok(s) => models_from(s)?
+    // Somebody took the key away, and its models go with it.
+    Err(e) if has_code(e.message, "not_configured") => []
+    Err(e) => throw e
+  }
+  offer({ provider: PROVIDER, models }) ?> { Ok(_) => {}, Err(e) => throw Failed { why: e.message } }
   return { ok: true, count: models.len() }
 }
-/// Nobody waits for this one. The Rust worker sets no limit.
-const LIST_PATIENCE = 60000
 
 test "the list keeps what reads aloud, with its languages" {
   const rows: Json = [
@@ -84,12 +73,12 @@ test "the list keeps what reads aloud, with its languages" {
     { model_id: "eleven_english_sts_v2", can_do_text_to_speech: false },
     { model_id: "eleven_flash_v2_5", can_do_text_to_speech: true },
   ]
-  const found = models_from(200, rows.text(), "k")?.filter(m => m.speech.modality == Tts)
+  const found = models_from({ status: 200, json: rows })?.filter(m => m.speech.modality == Tts)
   expect found.map(m => m.id) == ["eleven_flash_v2_5", "eleven_v3"]
   expect found[1].speech.languages == Some(["en", "pt"])
   expect found[0].speech.trait == Some("faster") && found[0].display_name == "eleven_flash_v2_5"
-  expect models_from(401, "{\"detail\":{\"status\":\"missing_permissions\"}}", "k")? == known_models()
-  expect models_from(200, "[{\"model_id\":7}]", "k") throws Failed
+  expect models_from({ status: 401, json: { detail: { status: "missing_permissions" } } })? == known_models()
+  expect models_from({ status: 200, json: [{ model_id: 7 }] }) throws Failed
 }
 test "the models that write do it live too" {
   expect writing_models().all(m => m.speech.streaming)

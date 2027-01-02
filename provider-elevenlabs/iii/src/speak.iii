@@ -58,23 +58,22 @@ export fn speak(
 } metadata { internal: true } throws Refusal misread (why) => unreadable(why) {
   const settings = voice_settings.or({})
   const p = plan(text, model.filter(m => m.trim() != "").or(SPEAKS_WITH), format, language, VoiceSettings { ..settings, speed: if settings.speed != None { settings.speed } else { speed } })?
-  const to = access()?
   const named = voice.map(v => v.trim()).filter(v => v != "")
-  const voice_id = named ?> { Some(v) => voice_named(to, v)?, None => GEORGE }
-  const accent = p.accent.filter(a => !is_from(to, voice_id, a.tag))
+  const voice_id = named ?> { Some(v) => voice_named(v)?, None => GEORGE }
+  const accent = p.accent.filter(a => !is_from(voice_id, a.tag))
   const body: Json = SpeakBody { ..p.body, text: accent.map(a => "${a.words} ${p.text}").or(p.text) }
   const timed = words.or(false)
   const end = if timed { "/with-timestamps" } else { "" }
   const most = if timed { MOST_TIMED } else { MOST_SOUND }
-  const g = fetch(post_json(to, "/text-to-speech/${voice_id.url_encode()}${end}?output_format=${p.plays}", body)?, most, MOST_REFUSAL, SPEAK_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", e.message) }
-  if is_good(g.head) && !timed && is_text(g.head) { throw bad("bad_response", "the answer is text, not sound") }
-  const back = good(g, most, to.key)?
-  const s = if timed { timed_sound(back, p.text, p.body.model_id)? } else { { sound: back } }
+  const g = ask_sound("text-to-speech/${voice_id.url_encode()}${end}?output_format=${p.plays}", body, SPEAK_PATIENCE, most)?
+  if !is_good(g.said) { throw upstream(g.said.status, words_of(g.said)) }
+  if !timed && is_text(g.said) { throw bad("bad_response", "the answer is text, not sound") }
+  const s = if timed { timed_sound(g.data, p.text, p.body.model_id)? } else { { sound: g.data } }
   if s.sound.len() == 0 { throw bad("bad_response", "empty audio body") }
   // Both WAV and plain samples arrive as 16 kHz of 16 bits on one channel, without a header.
   const long = if p.plays == "pcm_16000" { Some(float(s.sound.len()) / 32000.0) } else { duration_of(s.sound, p.mime) }
   const audio_base64 = (if p.wrap { wav_of(s.sound, 16000) } else { s.sound }).base64()
-  return { model: p.body.model_id, audio_base64, mime: p.mime, voice: voice_id, duration_secs: if long != None { long } else { s.end }, words: s.words.filter(w => fit_beside(w, audio_base64.len())), characters_billed: header(g.head, "character-cost").then(characters_in) }
+  return { model: p.body.model_id, audio_base64, mime: p.mime, voice: voice_id, duration_secs: if long != None { long } else { s.end }, words: s.words.filter(w => fit_beside(w, audio_base64.len())), characters_billed: header(g.said, "character-cost").then(characters_in) }
 }
 /// The settings are the only part of the request where a name that nobody knows is refused.
 fn unreadable(why: String): Refusal {
@@ -149,7 +148,7 @@ fn fit_beside(words: SpokenWord[], audio: Int): Bool {
   return j.bytes() <= SOUND_AND_WORDS - audio
 }
 fn timed_sound(b: Bytes, text: String, model: String): Timed throws Refusal {
-  const j = b.text().then(json_of)
+  const j = b.text().then(t => t.json())
   const encoded = j.then(x => x.get("audio_base64")).then(a => a.string()) ?> { Some(a) => a.trim(), None => throw bad("bad_response", "invalid timestamped reply") }
   const sound = decoded(encoded, MOST_SOUND)?
   const chars = text.char_count()

@@ -32,7 +32,10 @@ export fn request(
   most_bytes: Int?,
   /// A name to end it by, with `http-client::cancel`.
   id: String?,
+  /// The body of an answer with success goes there as it comes, for sound, pictures and files, and `body` is empty then. It ends with the answer. A reader that leaves ends the request.
+  into: Sink<Bytes>?,
 ): Said execution { unobservable } throws Trouble {
+  using out = into then { out.map(o => o.close()) }
   const r = form ?> {
     Some(parts) => {
       const mark = uuid()
@@ -41,11 +44,11 @@ export fn request(
     None => request_to(method, url, headers, body.bytes(), local_only)
   }
   const until = uptime() + timeout_ms
-  return exchange(r, until, most_bytes, id) ?> { Ok(a) => a, Err(NoAnswer) => throw TooSlow { ms: timeout_ms }, Err(e) => throw Unreached { why: e.message } }
+  return exchange(r, until, most_bytes, id, into) ?> { Ok(a) => a, Err(NoAnswer) => throw TooSlow { ms: timeout_ms }, Err(e) => throw Unreached { why: e.message } }
 }
 /// `whole`: false when the body goes on after `most_bytes`, or when one without success broke off. Its status is known by then.
 type Said = { status: Int, reason: String, headers: Header[], body: String, whole: Bool }
-fn exchange(r: Request, until: Int, most: Int?, id: String?): Said throws NetError | HttpError {
+fn exchange(r: Request, until: Int, most: Int?, id: String?, into: Sink<Bytes>?): Said throws NetError | HttpError {
   const to = connection_to(r.url)
   // One that was given back stays open.
   using c = to.c then done_with(c)
@@ -55,8 +58,26 @@ fn exchange(r: Request, until: Int, most: Int?, id: String?): Said throws NetErr
   send_to(c, r, to.proxied)
   let a = begun(c, to.place, left_until(until))
   const head = a.head
-  const b = rest_of(mut a, until, most)
-  return { status: head.status, reason: head.reason, headers: head.headers, body: b.text, whole: b.whole }
+  const b = into ?> { Some(o) if is_good(head) => { text: "", whole: pour(mut a, until, o) }, _ => rest_of(mut a, until, most) }
+  return { status: head.status, reason: head.reason, headers: head.headers, body: if is_good(head) { b.text } else { without_keys(b.text, r.headers) }, whole: b.whole }
+}
+/// True when all of it went there.
+fn pour(mut a: Answer, until: Int, into: Sink<Bytes>): Bool throws NetError | HttpError {
+  while true {
+    const b = next_piece(mut a, left_until(until))? ?> { Some(b) => b, None => break }
+    if !into.send_bytes(b) { return false }
+  }
+  give_back(a)
+  return true
+}
+/// A service can repeat the key in its refusal, and a refusal ends up in logs and in front of people.
+fn without_keys(text: String, headers: Header[]): String {
+  let t = text
+  for h in headers.filter(h => h.name.lower().matches("authorization|key|token")) {
+    const key = h.value.replace_match("^(Bearer|bearer) +", "").trim()
+    if key.len() >= 8 { t = t.replace(key, "[key]") }
+  }
+  return t
 }
 
 /// What is told of an answer, in this order.
@@ -125,7 +146,7 @@ export fn events(
     if uptime() - told >= quiet_ms { told = uptime(); yield Silence { ms: 0 } }
   }
   give_back(a)
-  if !good { yield Body { text: all_of(text) } }
+  if !good { yield Body { text: without_keys(all_of(text), headers) } }
   yield Over { rest: if good { all_of(text).trim() } else { "" } }
 }
 /// Ends a request of `http-client::events` or a socket by its name, at once. The service hears that nobody reads on.
@@ -195,6 +216,10 @@ test "events come whole, however the pieces are cut" {
     expect all.map(event_in).compact() == [Event { event: Some("a"), data: "gr\u{FC}n\ntwo" }, Event { event: None, data: "x" }]
     expect all_of(t) == "data: cut"
   }
+}
+test "a key does not come back in a refusal" {
+  const headers = [Header { name: "Authorization", value: "Bearer secret-123" }, Header { name: "xi-api-key", value: "other-456" }, Header { name: "accept", value: "text/plain" }]
+  expect without_keys("secret-123 and other-456 in text/plain", headers) == "[key] and [key] in text/plain"
 }
 test "what is for this machine goes nowhere else" {
   expect request_to("get", "http://127.0.0.1:1/x", [], "".bytes(), true).method == "GET"

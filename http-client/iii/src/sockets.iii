@@ -38,7 +38,7 @@ export fn socket(
   using c = to.c then c.close()
   const s = ask_socket(c, r.url, r.headers, MESSAGE_MOST, left_until(until)) ?> {
     Ok(Ready { s }) => s
-    Ok(Closed_ { status, body }) => { yield Refused { status, body }; return }
+    Ok(Closed_ { status, body }) => { yield Refused { status, body: without_keys(body, headers) }; return }
     Err(e) => { yield Broke { why: e.message }; return }
   }
   using n = id then Sockets.delete(n)

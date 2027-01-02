@@ -10,7 +10,7 @@ const MANAGE_URL = "https://elevenlabs.io/app/developers/api-keys"
 const CHECK_PATIENCE = 8000
 /// One of their models of a low price.
 const PROVES_WITH = "eleven_flash_v2_5"
-/// Far more than two letters take, and any answer but a list.
+/// Far more than two letters take.
 const MOST_SMALL = 524288
 
 enum CheckState {
@@ -62,7 +62,7 @@ enum Outcome {
   Trouble
 }
 /// What an answer that went well has to be.
-enum Wanted { AVoiceList, ASubscription, ATranscript, ASound }
+enum Wanted { AVoiceList, ASubscription, ATranscript }
 
 /// What the ElevenLabs key may do behind router::provider::check: signs in, reads aloud, writes speech, lists voices, shows credits. Spends nothing unless spend is true.
 export fn check(
@@ -78,61 +78,50 @@ export fn check(
   /// With `spend: true`: what the key read aloud to prove it may.
   sample: Sample?,
 } metadata { internal: true } throws Refusal misread (why) => Failed { why } {
-  // The key may have been typed a moment ago.
-  forget_resolved()
-  const to = access()?
+  place_of({ provider: PROVIDER, own: own() }) ?> { Ok(p) if !p.usable => throw no_key(), Ok(_) => {}, Err(e) => throw bad("upstream", e.message) }
   const pays = spend.or(false)
-  const all = try_all(to, pays)
+  const all = try_all(pays)
   return { checks: checks_of(all, pays), credits: credits_of(all.subscription), manage_url: Some(MANAGE_URL), sample: sample_of(all.reads, pays) }
 }
 type Tried = { voices: Outcome, subscription: Outcome, reads: Outcome, writes: Outcome }
-fn try_all(to: Access, pays: Bool): Tried {
-  const t1 = spawn try_voices(to)
-  const t2 = spawn try(to, get(to, "/user/subscription"), ASubscription)
-  const t3 = spawn try_reading(to, pays)
-  const t4 = spawn try_writing(to, pays)
+fn try_all(pays: Bool): Tried {
+  const t1 = spawn try_voices()
+  const t2 = spawn try("user/subscription", ASubscription)
+  const t3 = spawn try_reading(pays)
+  const t4 = spawn try_writing(pays)
   return Tried { voices: t1.join(), subscription: t2.join(), reads: t3.join(), writes: t4.join() }
 }
-fn try_voices(to: Access): Outcome {
-  second(to.base) ?> {
-    Some(base) => {
-      const o = try(to, get({ base, key: to.key }, "/voices?page_size=1&include_total_count=false"), AVoiceList)
-      if o != Refused { return o }
-    }
-    None => {}
-  }
-  return try(to, get(to, "/voices"), AVoiceList)
+/// The old list is for an address that does not have the one in pages.
+fn try_voices(): Outcome {
+  const o = try("/v2/voices?page_size=1&include_total_count=false", AVoiceList)
+  return if o == Refused { try("voices", AVoiceList) } else { o }
 }
 /// First without a text, to a voice that is none. When only that was wrong with it, and it may cost something, two letters.
-fn try_reading(to: Access, pays: Bool): Outcome {
-  const free = try(to, post_json(to, "/text-to-speech/iii-key-check", {}), ASound)
-  if !pays || free != Refused { return free }
-  return try(to, post_json(to, "/text-to-speech/${GEORGE}?output_format=mp3_44100_128", { text: "Hi", model_id: PROVES_WITH }), ASound)
+fn try_reading(pays: Bool): Outcome {
+  const free = try_sound("iii-key-check", {})
+  return if pays && free == Refused { try_sound("${GEORGE}?output_format=mp3_44100_128", { text: "Hi", model_id: PROVES_WITH }) } else { free }
 }
 /// The same without a recording, and then with a second of silence.
-fn try_writing(to: Access, pays: Bool): Outcome {
-  const model = text_part("model_id", WRITES_WITH)
-  const free = try(to, post_form(to, "/speech-to-text", [model]), ATranscript)
+fn try_writing(pays: Bool): Outcome {
+  const model: Part = { name: "model_id", text: WRITES_WITH }
+  const free = try("speech-to-text", ATranscript, [model])
   if !pays || free != Refused { return free }
-  const silence = wav_of("0000".repeat(8000).from_hex().or("".bytes()).concat("0000".repeat(8000).from_hex().or("".bytes())), 16000)
-  return try(to, post_form(to, "/speech-to-text", [model, { name: "file", data: silence, file: Some("silence.wav"), kind: None }]), ATranscript)
+  return try("speech-to-text", ATranscript, [model, { name: "file", data: wav_of(silence_of(32000), 16000).base64(), file: "silence.wav" }])
 }
-fn try(to: Access, r: Request, want: Wanted): Outcome {
-  // One with a line break in it cannot even be sent.
-  if to.key.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]") { return KeyRefused }
-  const most = if want == AVoiceList { MOST_LIST } else { MOST_SMALL }
-  const g = fetch(r, most, most, CHECK_PATIENCE) ?> { Ok(g) => g, Err(_) => { return Trouble } }
-  if g.broke != None { return Trouble }
-  if !is_good(g.head) { return refusal_of(g.head.status, lossy(g.body)) }
-  return if g.whole { found(g.body, want) } else { NotTheirs }
+fn try(route: String, want: Wanted, form: Part[]? = None): Outcome {
+  const s = ask(route, form: form, within: CHECK_PATIENCE) ?> { Ok(s) => s, Err(_) => { return Trouble } }
+  return if is_good(s) { found(s.json.or(null), want) } else { refusal_of(s.status, words_of(s)) }
 }
-fn found(body: Bytes, want: Wanted): Outcome {
-  if want == ASound { return if is_mp3(body) { Done { j: body.base64() } } else { NotTheirs } }
-  const j = body.text().then(json_of).or(null)
+fn try_sound(voice: String, body: Json): Outcome {
+  const g = ask_sound("text-to-speech/${voice}", body, CHECK_PATIENCE, MOST_SMALL) ?> { Ok(g) => g, Err(e) => { return if has_code(e.message, "bad_response") { NotTheirs } else { Trouble } } }
+  return if is_good(g.said) { heard(g.data) } else { refusal_of(g.said.status, words_of(g.said)) }
+}
+fn heard(b: Bytes): Outcome = if is_mp3(b) { Done { j: b.base64() } } else { NotTheirs }
+fn found(j: Json, want: Wanted): Outcome {
   const theirs = want ?> {
     AVoiceList => j.get("voices") ?> { Some(List(_)) => true, _ => false }
     ASubscription => j.get("tier").then(t => t.string()) != None || j.get("character_limit").then(n => n.int()).or(-1) >= 0
-    _ => j.get("text").then(t => t.string()) != None
+    ATranscript => j.get("text").then(t => t.string()) != None
   }
   return if theirs { Done { j } } else { NotTheirs }
 }
@@ -219,41 +208,11 @@ test "what the key may do, from what came" {
   expect states(d, d, d, NotInPlan, false) == "yynyy"
 }
 test "an answer that is not theirs is never a yes" {
-  for body in ["<!doctype html><title>Sign in</title>", "", "{}", "null"] {
-    for want in [AVoiceList, ASubscription, ATranscript, ASound] { expect found(body.bytes(), want) == NotTheirs }
+  const none: Json[] = ["<!doctype html><title>Sign in</title>", {}, null]
+  for j in none {
+    for want in [AVoiceList, ASubscription, ATranscript] { expect found(j, want) == NotTheirs }
   }
-  expect found("fffb90640000".from_hex()?, ASound) == Done { j: "//uQZAAA" }
-  expect found("fffe3c006800".from_hex()?, ASound) == NotTheirs
-  expect credits_of(found("{\"tier\":\"starter\",\"character_count\":2000,\"character_limit\":30000,\"next_character_count_reset_unix\":1800000000}".bytes(), ASubscription)) == Some({ left: 28000, limit: 30000, resets_at_ms: Some(1800000000000) })
-}
-
-// ── all of it, with a service on this machine
-
-resource TestDoor = port("7083")
-/// Answers each request as an account would whose key may read aloud and nothing else.
-fn test_account(l: Listener, count: Int) {
-  for _ in 0..count {
-    const c = l.accept() ?> { Ok(c) => c, Err(_) => { return } }
-    const head = c.read_until("\r\n\r\n".bytes()) ?> { Ok(b) => b.text().or(""), Err(_) => { return } }
-    const size = head.lower().find_match(r"content-length: (?<n>\d+)").then(m => m.n.int()).or(0)
-    const body = c.read_exact(size) ?> { Ok(b) => lossy(b), Err(_) => { return } }
-    const no = "{\"detail\":{\"code\":\"missing_permissions\",\"message\":\"test-key\"}}"
-    const yes = head.contains("/text-to-speech/") && body.contains("\"text\"")
-    const answer = if yes { "HTTP/1.1 200 OK\r\ncontent-type: audio/mpeg\r\ncontent-length: 6\r\ncharacter-cost: 2\r\n\r\n".bytes().concat("fffb90640000".from_hex().or("".bytes())) } else if head.contains("/text-to-speech/") { "HTTP/1.1 422 No\r\ncontent-length: 2\r\n\r\n{}".bytes() } else { "HTTP/1.1 401 No\r\ncontent-length: ${no.len()}\r\n\r\n${no}".bytes() }
-    c.write(answer.slice(0, answer.len())) ?> { Ok(_) => {}, Err(_) => {} }
-    c.close()
-  }
-}
-test "a key that may only read aloud, asked for real" {
-  const l = TestDoor.listen()
-  // Both lists of voices are no and not "not here", so the old one is not asked for.
-  spawn test_account(l, 6)
-  const to = Access { base: "http://127.0.0.1:7083/v1", key: "test-key" }
-  const t = try_all(to, true)
-  expect checks_of(t, true).map(state_letter).join("") == "yynnn"
-  expect sample_of(t.reads, true) == Some({ audio_base64: "//uQZAAA", mime: "audio/mpeg" })
-  LastResolved.set("", { at: uptime(), r: { credential: Some(ApiKey { key: to.key }), api_url: Some(to.base) } })
-  const spoken: Json = call("provider::elevenlabs::speak", { text: "Hi" })
-  expect spoken.get("audio_base64") == Some("//uQZAAA") && spoken.get("characters_billed") == Some(2) && spoken.get("voice") == Some(GEORGE)
-  l.close()
+  expect heard("fffb90640000".from_hex()?) == Done { j: "//uQZAAA" }
+  expect heard("fffe3c006800".from_hex()?) == NotTheirs && heard("".bytes()) == NotTheirs
+  expect credits_of(found({ tier: "starter", character_count: 2000, character_limit: 30000, next_character_count_reset_unix: 1800000000 }, ASubscription)) == Some({ left: 28000, limit: 30000, resets_at_ms: Some(1800000000000) })
 }

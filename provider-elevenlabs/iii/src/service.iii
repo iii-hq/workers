@@ -1,0 +1,66 @@
+// ElevenLabs, as `provider-base` reaches it with the key that the router has.
+
+import { join, place_of, send, offer, Access, Declaration, Part, Sent } from provider-base
+
+const PROVIDER = "elevenlabs"
+/// `provider-base` takes the address of a chat, and puts each route beside it.
+fn own(): Access = { url: "https://api.elevenlabs.io/v1/chat/completions", key: env("ELEVENLABS_API_KEY").or("").trim(), key_in: "xi-api-key", is_base: true }
+
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {
+  id: PROVIDER,
+  display_name: "ElevenLabs",
+  credential_env_var: "ELEVENLABS_API_KEY",
+  defaults: { api_url: "https://api.elevenlabs.io/v1" },
+  supports_voice_listing: true,
+  worker_id: "provider-elevenlabs",
+  icon_svg: embed("icon.svg"),
+} })
+
+/// Where there is no key.
+fn no_key(): Refusal = bad("not_configured", "no api_key in the llm-router entry for elevenlabs (set ELEVENLABS_API_KEY or paste the key in Settings)")
+/// What they answer on this route, whatever it is. With a body or a form it is a POST.
+fn ask(route: String, body: Json? = None, form: Part[]? = None, within: Int): Sent throws Refusal = send({ provider: PROVIDER, route, body, form, own: own(), timeout_ms: within }) ?> {
+  Ok(Some(s)) => s
+  Ok(None) => throw no_key()
+  Err(e) => throw bad("upstream", e.message)
+}
+type SoundSaid = { said: Sent, data: Bytes }
+/// The same, where the answer is sound or too large for one message. It comes as bytes: none of it is turned into text on its way.
+fn ask_sound(route: String, body: Json, within: Int, most: Int): SoundSaid throws Refusal {
+  const c: Channel<Bytes> = channel()
+  const coming = c.reader.stream()
+  using heard = spawn collected(coming, most) then { coming.close(); heard.join() }
+  const said = send({ provider: PROVIDER, route, body, own: own(), timeout_ms: within, into: Some(c.writer) }) ?> { Ok(Some(s)) => s, Ok(None) => throw no_key(), Err(e) => throw bad("upstream", e.message) }
+  if !is_good(said) { return { said, data: "".bytes() } }
+  const data = heard.join() ?> { Some(b) => b, None => throw bad("bad_response", "the answer is larger than ${most} bytes") }
+  return { said, data }
+}
+/// None when it is more than this, or breaks off.
+fn collected(coming: Stream<Bytes>, most: Int): Bytes? {
+  let all: Bytes[] = []
+  let size = 0
+  while true {
+    const b = coming.next() ?> { Ok(Some(b)) => b, Ok(None) => break, Err(_) => { return None } }
+    size += b.len()
+    if size > most { return None }
+    all.push(b)
+  }
+  return Some(joined(all))
+}
+fn joined(all: Bytes[]): Bytes {
+  // Two by two, so that many pieces do not cost their square.
+  let now_ = all
+  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
+  return now_.first().or("".bytes())
+}
+fn is_good(s: Sent): Bool = s.status >= 200 && s.status < 300
+fn header(s: Sent, name: String): String? = s.headers.or([]).find(h => h.name == name).map(h => h.value)
+/// What it says, as it came.
+fn words_of(s: Sent): String = s.text.or(s.json.map(j => j.text()).or(""))
+/// The answer when it went well; a refusal is its error.
+fn good_json(s: Sent): Json throws Refusal {
+  if !is_good(s) { throw upstream(s.status, words_of(s)) }
+  return s.json ?> { Some(j) => j, None => throw bad("bad_response", "the answer is no JSON") }
+}

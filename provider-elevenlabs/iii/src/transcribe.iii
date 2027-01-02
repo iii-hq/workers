@@ -37,29 +37,28 @@ export fn transcribe(
 ): Transcript metadata { internal: true } throws Refusal misread (why) => Failed { why } {
   const sound = recording(audio_base64)?
   const with_ = model.filter(m => m.trim() != "").or(WRITES_WITH)
-  const to = access()?
   const kind = mime.or("audio/wav")
   const plain = kind.before(";").trim()
   if !plain.matches(r"^[!#$&^_.+A-Za-z0-9-]+/[!#$&^_.+A-Za-z0-9-]+$") { throw invalid("mime `${kind}`: it is none") }
-  let form = [Part { name: "file", data: sound, file: Some("audio.${extension_for(plain)}"), kind: Some(plain) }, text_part("model_id", with_), text_part("timestamps_granularity", "word"), text_part("diarize", "false"), text_part("tag_audio_events", "false")]
+  let form = [Part { name: "file", data: sound, file: "audio.${extension_for(plain)}", type: plain }, text_part("model_id", with_), text_part("timestamps_granularity", "word"), text_part("diarize", "false"), text_part("tag_audio_events", "false")]
   language_code(language) ?> { Some(l) => { form.push(text_part("language_code", l)) }, None => {} }
-  const wire = write_down(to, form)?
+  const wire = write_down(form)?
   const words = wire.words.or([])
   const segments = segments_of(words)
   return { model: with_, text: wire.text.trim(), segments: if segments.is_empty() { None } else { Some(segments) }, language: wire.language_code, duration_secs: words.map(w => w.end).compact().max() }
 }
-fn recording(audio_base64: String): Bytes throws Refusal {
+/// As it came, once it is surely a recording.
+fn recording(audio_base64: String): String throws Refusal {
   const encoded = audio_base64.trim()
   if encoded.len() > MOST_RECORDING / 3 * 4 + 4 { throw invalid("audio_base64 is ${encoded.len()} characters, more than a ${MOST_RECORDING}-byte file encodes to") }
-  const sound = encoded.from_base64() ?> { Some(b) => b, None => throw invalid("audio_base64 is not base64") }
-  if sound.len() == 0 { throw invalid("audio is empty") }
-  if sound.len() > MOST_RECORDING { throw invalid("audio is ${sound.len()} bytes, over the ${MOST_RECORDING}-byte limit") }
-  return sound
+  const size = encoded.from_base64() ?> { Some(b) => b.len(), None => throw invalid("audio_base64 is not base64") }
+  if size == 0 { throw invalid("audio is empty") }
+  if size > MOST_RECORDING { throw invalid("audio is ${size} bytes, over the ${MOST_RECORDING}-byte limit") }
+  return encoded
 }
-fn write_down(to: Access, form: Part[]): WireTranscript throws Refusal {
-  const g = fetch(post_form(to, "/speech-to-text", form)?, MOST_TRANSCRIPT, MOST_REFUSAL, WRITE_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", e.message) }
-  const j = good_json(g, MOST_TRANSCRIPT, to.key)?
-  return j.read<WireTranscript>() ?> { Some(t) => t, None => throw bad("bad_response", said(j.misread<WireTranscript>().or(""), to.key)) }
+fn write_down(form: Part[]): WireTranscript throws Refusal {
+  const j = good_json(ask("speech-to-text", form: form, within: WRITE_PATIENCE)?)?
+  return j.read<WireTranscript>() ?> { Some(t) => t, None => throw bad("bad_response", said(j.misread<WireTranscript>().or(""))) }
 }
 fn extension_for(mime: String): String = mime ?> {
   "audio/mpeg" | "audio/mp3" => "mp3"
@@ -97,23 +96,7 @@ fn segments_of(words: WireWord[]): Segment[] {
 }
 fn keep(mut out: Segment[], s: Segment) { if s.text.trim() != "" { out.push(Segment { ..s, text: s.text.trim() }) } }
 
-// ── a form with a file
-
-type Part = { name: String, data: Bytes, file: String?, kind: String? }
-fn text_part(name: String, text: String): Part = { name, data: text.bytes() }
-fn post_form(to: Access, path: String, parts: Part[]): Request throws Refusal {
-  const mark = uuid().replace("-", "")
-  let all: Bytes[] = []
-  for p in parts {
-    const file = p.file.map(f => "; filename=\"${f}\"").or("")
-    const kind = p.kind.map(k => "\r\nContent-Type: ${k}").or("")
-    all.push("--${mark}\r\nContent-Disposition: form-data; name=\"${p.name}\"${file}${kind}\r\n\r\n".bytes())
-    all.push(p.data)
-    all.push("\r\n".bytes())
-  }
-  all.push("--${mark}--\r\n".bytes())
-  return request(to, "POST", path, joined(all), Some("multipart/form-data; boundary=${mark}"))
-}
+fn text_part(name: String, text: String): Part = { name, text }
 /// 16-bit samples of one channel, in a WAV file.
 fn wav_of(pcm: Bytes, rate: Int): Bytes {
   const head = ["RIFF".bytes(), little(36 + pcm.len(), 4), "WAVEfmt ".bytes(), little(16, 4), little(1, 2), little(1, 2), little(rate, 4), little(rate * 2, 4), little(2, 2), little(16, 2), "data".bytes(), little(pcm.len(), 4)]
@@ -135,7 +118,7 @@ test "words become sentences at punctuation and pauses" {
 test "a recording that is none goes nowhere" {
   expect recording("  ") throws Failed
   expect recording("no base64!") throws Failed
-  expect recording("YWJj")? == "abc".bytes()
+  expect recording(" YWJj\n")? == "YWJj"
   const w = wav_of("abcd".bytes(), 16000)
   expect w.len() == 48 && duration_of(w, "audio/wav") == Some(0.000125)
 }

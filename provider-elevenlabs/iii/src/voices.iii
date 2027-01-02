@@ -53,23 +53,17 @@ export fn voices(
   search: String?,
   ..
 ): Listed metadata { internal: true } throws Refusal misread (why) => Failed { why } {
-  // Somebody is choosing: the key and the address as they are now, not as they were half a minute ago.
-  forget_resolved()
-  const to = access()?
-  return list(to, search.then(filled), uptime() + LISTING)
+  return list(search.then(filled), uptime() + LISTING)
 }
 fn filled(text: String): String? = Some(text.trim()).filter(t => t != "")
-/// `…/v1` as `…/v2`; None for a gateway whose address says no version.
-fn second(base: String): String? = if base.ends_with("/v1") { Some("${base.slice(0, base.len() - 3)}/v2") } else { None }
 
 /// Every voice, or those that `search` finds. The old list is for an address that does not have the one in pages.
-fn list(to: Access, search: String?, until: Int): Listed throws Refusal execution { in_order } {
-  const first = second(to.base)
+fn list(search: String?, until: Int): Listed throws Refusal execution { in_order } {
   let all: ListedVoice[] = []
   let next: String? = None
-  for number in 0..if first == None { 0 } else { MOST_PAGES } {
+  for number in 0..MOST_PAGES {
     const query = ["page_size=${PAGE}", "include_total_count=false"].concat([search.map(s => "search=${form_encoded(s)}"), next.map(n => "next_page_token=${form_encoded(n)}")].compact())
-    const p = page({ base: first.or(""), key: to.key }, "/voices?${query.join("&")}", until) ?> {
+    const p = page("/v2/voices?${query.join("&")}", until) ?> {
       Ok(Found { page }) => page
       // The first pages are worth more than an error of a later one.
       Ok(NotHere) | Err(_) if number > 0 => { return listed(all, search != None, true) }
@@ -81,7 +75,7 @@ fn list(to: Access, search: String?, until: Int): Listed throws Refusal executio
     next = p.next_page_token.then(filled)
     if !more || next == None || number + 1 == MOST_PAGES { return listed(all, search != None, more) }
   }
-  page(to, "/voices", until)? ?> {
+  page("voices", until)? ?> {
     Found { page } => { return listed(with_these(all, page.voices), false, false) }
     NotHere { why } => throw why
   }
@@ -107,16 +101,15 @@ enum PageOf {
   /// This address does not have that list.
   NotHere { why: Refusal }
 }
-fn page(to: Access, path: String, until: Int): PageOf throws Refusal {
-  const g = fetch(get(to, path)?, MOST_LIST, MOST_REFUSAL, max(until - uptime(), 0)) ?> { Ok(g) => g, Err(e) => throw bad("upstream", "voices fetch failed: ${e.message}") }
-  if [400, 404, 405, 422].contains(g.head.status) {
-    const text = refusal_text(g)
-    const why = upstream(g.head.status, text, to.key)
-    if reason(g.head.status, text) != Other { throw why }
+fn page(route: String, until: Int): PageOf throws Refusal {
+  const s = ask(route, within: max(until - uptime(), 1))?
+  if [400, 404, 405, 422].contains(s.status) {
+    const why = upstream(s.status, words_of(s))
+    if reason(s.status, words_of(s)) != Other { throw why }
     return NotHere { why }
   }
-  const j = good_json(g, MOST_LIST, to.key)?
-  return j.read<WirePage>() ?> { Some(page) => Found { page }, None => throw bad("bad_response", said(j.misread<WirePage>().or(""), to.key)) }
+  const j = good_json(s)?
+  return j.read<WirePage>() ?> { Some(page) => Found { page }, None => throw bad("bad_response", said(j.misread<WirePage>().or(""))) }
 }
 
 // ── what a picker shows
@@ -173,11 +166,10 @@ const HOME_FRESH = 600000
 const MOST_HOMES = 256
 
 /// The id of a voice: ids have 20 letters and figures, and anything else is a name.
-fn voice_named(to: Access, voice: String): String throws Refusal {
+fn voice_named(voice: String): String throws Refusal {
   if voice.matches(r"^[A-Za-z0-9]{20}$") { return voice }
   by_name(voice) ?> { Some(id) => { return id }, None => {} }
-  const g = fetch(get(to, "/voices")?, MOST_LIST, MOST_REFUSAL, NAMES_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", "voices fetch failed: ${e.message}") }
-  const j = good_json(g, MOST_LIST, to.key)?
+  const j = good_json(ask("voices", within: NAMES_PATIENCE)?)?
   const all = j.read<{ voices: { voice_id: String, name: String?, .. }[]?, .. }>() ?> { Some(v) => v.voices.or([]), None => throw bad("bad_response", "the list of voices is none") }
   KnownVoices.set("", all.map(v => ({ name: v.name.or(""), id: v.voice_id })))
   return by_name(voice) ?> { Some(id) => id, None => throw invalid("no voice named \"${voice}\" on this ElevenLabs account; pass a voice id or a name from GET /v1/voices") }
@@ -188,21 +180,18 @@ fn by_name(voice: String): String? {
   return KnownVoices.get("").or([]).find(v => v.name.lower() == want || v.name.lower().before(" - ").trim() == want).map(v => v.id)
 }
 /// Whether the voice is itself from the country of `accent`, so that nothing has to be asked for. Unknown is no.
-fn is_from(to: Access, id: String, accent: String): Bool {
+fn is_from(id: String, accent: String): Bool {
   const known = Homes.get(id).filter(h => uptime() - h.at < HOME_FRESH)
-  const there = known ?> { Some(h) => h.home, None => asked_home(to, id) }
+  const there = known ?> { Some(h) => h.home, None => asked_home(id) }
   return there != None && there == country(accent)
 }
-fn asked_home(to: Access, id: String): String? {
-  const home_ = home_of(to, id) ?> { Ok(h) => h, Err(e) => { log.info("nobody says where the voice is from", { why: e.message }); None } }
+fn asked_home(id: String): String? {
+  const home_ = home_of(id) ?> { Ok(h) => h, Err(e) => { log.info("nobody says where the voice is from", { why: e.message }); None } }
   if Homes.keys().len() >= MOST_HOMES { for k in Homes.keys() { Homes.delete(k) } }
   Homes.set(id, { at: uptime(), home: home_ })
   return home_
 }
-fn home_of(to: Access, id: String): String? throws Refusal {
-  const g = fetch(get(to, "/voices/${id.url_encode()}")?, MOST_LIST, MOST_REFUSAL, HOME_PATIENCE) ?> { Ok(g) => g, Err(e) => throw bad("upstream", e.message) }
-  return good_json(g, MOST_LIST, to.key)?.read<WireVoice>().then(home)
-}
+fn home_of(id: String): String? throws Refusal = good_json(ask("voices/${id.url_encode()}", within: HOME_PATIENCE)?)?.read<WireVoice>().then(home)
 
 fn row(j: Json): ListedVoice? = with_these([], [j]).first()
 test "a cloned voice and a premade one keep what a picker shows" {
