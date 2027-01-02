@@ -1,5 +1,11 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
-import { ChevronRight, Ellipsis, PenLine, Pin, RefreshCw } from '@iii-workers/icons'
+import {
+  ChevronRight,
+  Ellipsis,
+  PenLine,
+  Pin,
+  RefreshCw,
+} from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
 import { useRef, useState } from 'react'
 import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'

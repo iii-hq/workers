@@ -280,6 +280,7 @@ fn written(from: &Caller, text: &str, reply_to: Option<&str>) -> Message {
             "folder": chat.folder,
             "folder_name": chat.folder_name(),
             "where": "this_computer",
+            "verified": from.verified,
         }),
         name: chat.name().to_string(),
         text: text.to_string(),

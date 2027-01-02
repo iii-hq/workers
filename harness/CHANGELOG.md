@@ -34,6 +34,9 @@
   Chats of one project write freely; between two projects, and to a chat that runs
   without asking, the person is asked the first time, on the card held messages have.
   A hand-off now calls such a message a teammate's, not a notification.
+- **Read a message from another chat before you answer.** The card shows the sender
+  and the message as plain text, warns when the same answer can let other messages
+  through, and offers only Decline if a message on the card is cut short.
 
 - **A call made for a conversation while no turn makes it** (internal):
   `harness::outside::call|judge|asked|answer`, for the `cockpit` worker, whose widgets are

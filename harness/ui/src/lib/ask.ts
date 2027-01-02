@@ -315,6 +315,7 @@ export interface AskEntry {
   about?: AskView['about']
   by?: { channel: string; user?: string }
   outcome?: string
+  deliver_to?: string
   /** The card object of a message from another conversation, with all that waits for the answer by now. */
   held_message?: unknown
 }

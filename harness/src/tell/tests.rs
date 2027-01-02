@@ -236,6 +236,8 @@ async fn another_project_waits_for_the_person_once() {
         (&json!(true), &json!("other_project"))
     );
     assert_eq!(held["choices"][0]["label"], "Deliver");
+    // "shop" runs in another harness.
+    assert_eq!(held["sender"]["verified"], false);
     // The person reads it in the chat, once, before they answer.
     let mut shown = stack.appended("docs");
     shown.retain(is_person_only);
@@ -615,16 +617,29 @@ async fn a_yes_closes_the_other_chats_card_before_its_message_goes() {
 }
 
 fn agent_message(from: &str, text: &str) -> Message {
-    let chat = Chat {
-        session_id: from.into(),
-        ..Chat::default()
-    };
-    let from = Caller {
-        chat,
+    written(&writer(from, false), text, None)
+}
+
+fn writer(from: &str, verified: bool) -> Caller {
+    Caller {
+        chat: Chat {
+            session_id: from.into(),
+            ..Chat::default()
+        },
         turn_id: "t".into(),
-        verified: false,
-    };
-    written(&from, text, None)
+        verified,
+    }
+}
+
+// Prevents: a chat that only says who it is, shown to the person like one that
+// is known.
+#[test]
+fn the_card_hears_whether_the_writer_is_known() {
+    for known in [true, false] {
+        let message = written(&writer("shop", known), "Done", None);
+        assert_eq!(message.shown["verified"], known);
+        assert_eq!(message.sender.other["verified"], known);
+    }
 }
 
 // Prevents: the yes of two chats given to two others whose ids spell the same.
