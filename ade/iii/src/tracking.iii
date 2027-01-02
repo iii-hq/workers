@@ -58,15 +58,24 @@ fn viewer(session: String): Viewer throws AgentError {
   const root = meta.get("metadata").then(m => m.get("fs_scope")).then(s => s.text_at("root"))
   return { session, project: root.then(r => real_folder(r)) }
 }
-/// The folder itself, when there is one.
-fn real_folder(path: String): String? = call("shell::workspace::validate", { path }) with { timeout: 10000 } ?> { Ok(v) => v.text_at("path"), Err(_) => None }
+/// The folder itself, when there is one. Without `ide` nobody here can look, and the path is taken as it is written.
+fn real_folder(path: String): String? = call("shell::workspace::validate", { path }) with { timeout: 10000 } ?> {
+  Ok(v) => v.text_at("path")
+  Err(e) if e.code == "function_not_found" && path.starts_with("/") => Some(plain_path(path))
+  Err(_) => None
+}
+fn plain_path(path: String): String {
+  let out: String[] = []
+  for p in path.split("/") { if p == ".." { out.pop() } else if p != "" && p != "." { out.push(p) } }
+  return "/${out.join("/")}"
+}
 fn seen_by(v: Viewer): Tracking[] throws AgentError {
   using t = store_turn() then t.give()
   return tracked()?.filter(i => sees(v, i))
 }
 
 /// List saved Context sidebar tracking snapshots visible to a conversation, including its project tracking. Use ids to edit or remove existing items.
-export fn context_list as "context::list"(session_id: String): { items: Tracking[] } = { items: seen_by(viewer(session_id)) }
+export fn context_list as "context::list"(session_id: String): { items: Tracking[] } throws AgentError misread (why) => refused(why) = { items: seen_by(viewer(session_id)) }
 /// Create or replace a user-requested Context sidebar snapshot (title, summary, progress, checklist, source). Default conversation scope; project requires explicit user request. Omit id to create; same id edits or moves scope. No background monitoring. Harness stamps session_id.
 export fn context_save as "context::save"(
   session_id: String,
@@ -74,7 +83,7 @@ export fn context_save as "context::save"(
   id: String?,
   scope: TrackScope = Conversation,
   snapshot: Snapshot,
-): Tracking {
+): Tracking throws AgentError misread (why) => refused(why) {
   return save_for(viewer(session_id), id, scope, snapshot)
 }
 fn save_for(v: Viewer, id: String?, scope: TrackScope, s: Snapshot): Tracking throws AgentError {
@@ -91,7 +100,7 @@ fn save_for(v: Viewer, id: String?, scope: TrackScope, s: Snapshot): Tracking th
   return item
 }
 /// Remove a saved Context sidebar tracking item by id when the user asks. Limited to items visible in this conversation or its project. Harness stamps session_id.
-export fn context_remove as "context::remove"(session_id: String, id: String): { removed: Bool } {
+export fn context_remove as "context::remove"(session_id: String, id: String): { removed: Bool } throws AgentError misread (why) => refused(why) {
   const v = viewer(session_id)
   using t = store_turn() then t.give()
   let all = tracked()
@@ -128,6 +137,7 @@ test "a snapshot is for its chat, or for its project" {
   expect save_for(a, None, Conversation, s) throws Refused_
   expect Data.at(TRACKING_FILE).read_text() == "[{]"
 }
+test "one folder has one name" { expect plain_path("/a/./b//c/../") == "/a/b" && plain_path("/..") == "/" }
 test "what a snapshot may hold" {
   const s = Snapshot { title: "T", summary: "S", progress: None, items: None, source: None }
   for bad in [Snapshot { ..s, title: " " }, Snapshot { ..s, progress: 101.0 }, Snapshot { ..s, items: Some([{ label: "x", done: true }, { label: "x", done: false }]) }, Snapshot { ..s, source: Some({ label: "l", url: "https://u:p@x.dev" }) }, Snapshot { ..s, source: Some({ label: "l", url: "file:///x" }) }, Snapshot { ..s, source: Some({ label: "l", url: "x" }) }] { expect check_snapshot(bad) throws Refused_ }

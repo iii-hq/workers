@@ -2,17 +2,24 @@
 # The ADE in iii behind the command line of the Rust one, for suites that start a program with `--url` and `--http-port`.
 # A worker in iii is told its places before it starts, by the environment.
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-host=127.0.0.1 port=3113
+host= port=
 set -- "$@" --
 while [ "$1" != -- ]; do
   case $1 in
     --url) export III_URL=$2; set -- "$@" "$1" "$2"; shift 2 ;;
-    --http-port) port=$2; set -- "$@" "$1" "$2"; shift 2 ;;
+    --http-port) port=; set -- "$@" "$1" "$2"; shift 2 ;;
     --http-host) host=$2; set -- "$@" "$1" "$2"; shift 2 ;;
-    --config) shift 2 ;;
+    --config) # The first settings of the Rust one: a file with one `key: value` on each line.
+      said() { sed -n "s/^$1: *//p" "$file"; }
+      file=$2; shift 2
+      [ -n "$(said data_dir)" ] && export ADE_DATA_DIR="$(said data_dir)"
+      [ -n "$host" ] || host=$(said http_host)
+      port=$(said http_port) ;;
     *) set -- "$@" "$1"; shift ;;
   esac
 done
 shift
-export ADE_LISTEN="$host:$port" ADE_WEB_DIR="${ADE_WEB_DIR:-$here/dist/web}"
+[ -z "$port" ] || set -- "$@" --http-port "$port"
+[ -z "$host" ] || export ADE_LISTEN="$host:*"
+export ADE_WEB_DIR="${ADE_WEB_DIR:-$here/dist/web}"
 exec "${ADE_PROGRAM:-$here/build/ade}" "$@"

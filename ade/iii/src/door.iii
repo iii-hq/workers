@@ -1,14 +1,18 @@
 // The port of the ADE: the console, its sockets, and nothing for a name that is not its own.
 
-/// Where it listens has to be known when the worker is added, so the environment says it, and the settings have to say the same.
-resource Door = port(env "ADE_LISTEN", "127.0.0.1:3113")
+/// The settings choose the port, and may change it while this runs. `ADE_LISTEN` holds it to one port or a range.
+resource Door = port(env "ADE_LISTEN", "127.0.0.1:*")
+/// For an `http_host` that lets other machines in.
+resource Everywhere = port("0.0.0.0:*")
 const PORT = 3113
+const PORT_UP_TO = 3999
 const VERSION = "1.18.3"
 /// How long a head may take, so that nobody holds a connection by saying nothing.
 const HEAD_WITHIN = 60000
 
 enum DoorError { NotHere "LISTEN_FAILED" { why: String } says "${why}" }
-type Open = { l: Listener, host: String }
+/// `asked`: the port of the settings. The one it got can be a later one.
+type Open = { l: Listener, host: String, asked: Int }
 resource Open_ = memory<Open>() aside
 
 fn argument(name: String): String? {
@@ -28,8 +32,8 @@ fn start() {
   move_old_layout() ?> { Ok(_) => {}, Err(e) => log.warn("legacy workspace migration failed; the configuration entry keeps its `workspace` section", { error: e.message }) }
   apply(r)
   if !has_console() { log.warn("the built console is missing — `/` and `/assets/*` will return 404. Run `sh build.sh`, or set ADE_WEB_DIR to its folder", { folder: Web_.path }) }
-  const l = open_door(host, r.port)
-  Open_.set("", { l, host })
+  const l = open_door(host, r)
+  Open_.set("", { l, host, asked: r.port })
   let_in(l) with { wait: false }
   // A change that came while the door opened.
   on_config_change()
@@ -40,13 +44,34 @@ fn start() {
 fn stop() { Open_.get("") ?> { Some(o) => { Open_.delete(""); o.l.close() }, None => {} } }
 
 fn running(port: Int): Running throws SettingsError = running_in(stored()?, port, DATA_DIR)?
-/// Opens the place that the settings ask for, and never another one.
-fn open_door(host: String, number: Int): Listener throws DoorError {
-  const there = "${if host.contains(":") { "[${host}]" } else { host }}:${number}"
-  if Door.at != there { throw NotHere { why: "the settings ask for ${there}, and this worker may listen on ${Door.at}. Set ADE_LISTEN=${there} in its environment and add it again" } }
-  return Door.listen() ?> { Ok(l) => l, Err(e) => throw NotHere { why: "binding TCP listener on ${there}: ${why_of(e)}" } }
+/// The first port that is free, from the one of the settings up to their last one.
+fn open_door(host: String, r: Running): Listener throws DoorError {
+  const door = if host == "0.0.0.0" && !Door.at.starts_with(host) { Everywhere } else { Door }
+  const may = door.at.slice(0, door.at.len() - (door.at.split(":").last().map(p => p.len()).or(0) + 1)).replace("[", "").replace("]", "")
+  if may != host { throw NotHere { why: "the settings ask for ${host}, and this worker may listen on ${door.at}. Set ADE_LISTEN=${if host.contains(":") { "[${host}]" } else { host }}:* in its environment and add it again" } }
+  const last = if r.port == 0 { 0 } else { max(r.up_to.or(PORT_UP_TO), r.port) }
+  let why = ""
+  for number in r.port..last + 1 {
+    listen_on(door, number) ?> {
+      Ok(l) => { if number != r.port { log.warn("ADE http_port in use; bound the next free port", { requested: r.port, bound: number }) }; return l }
+      Err(e) => { why = why_of(e) }
+    }
+  }
+  throw NotHere { why: if last == r.port { "binding TCP listener on ${host}:${last}: ${why}" } else { "no free ADE port in ${r.port}..=${last} (http_port..=http_port_up_to): ${why}" } }
 }
-/// What changes while it runs. The port and the folder do not: they are places.
+fn listen_on(door: Port, number: Int): Listener throws NetError = if number == 0 { door.listen()? } else { door.listen_at(number)? }
+/// The new door opens before the old one closes, so a port that can not be had changes nothing.
+fn move_door(r: Running) {
+  const old = Open_.get("") ?> { Some(o) => o, None => { return } }
+  if old.asked == r.port { return }
+  if old.l.port() == r.port { Open_.set("", { ..old, asked: r.port }); return }
+  const l = open_door(old.host, r) ?> { Ok(l) => l, Err(e) => { log.error("ADE rebind failed; keeping previous port and listener", { old: old.asked, new: r.port, error: e.message }); return } }
+  Open_.set("", { l, host: old.host, asked: r.port })
+  let_in(l) with { wait: false }
+  old.l.close()
+  log.info("ADE server rebound after configuration change; old port shut down", { old: old.asked, new: l.port() })
+}
+/// What changes while it runs. The folder does not: it is a place.
 fn apply(r: Running) {
   Origins.set("", r.origins.or([]))
   if r.data_dir != DATA_DIR && r.data_dir != Data.path { log.error("`data_dir` of the settings is not the folder of this worker: set ADE_DATA_DIR to it and add the worker again", { data_dir: r.data_dir, folder: Data.path }) }
@@ -56,8 +81,7 @@ fn apply(r: Running) {
 export fn on_config_change as "on-config-change"(): { ok: Bool } metadata { internal: true } {
   using t = turn("settings") then t.give()
   const r = running(PORT) ?> { Ok(r) => r, Err(e) => { log.error("console config-change fetch failed; keeping previous state", { error: e.message }); return { ok: true } } }
-  const own = Door.at.split(":").last().then(p => p.int())
-  if Some(r.port) != own { log.error("ADE rebind failed; keeping previous port and listener", { old: own, new: r.port, error: "set ADE_LISTEN and add the worker again" }); return { ok: true } }
+  move_door(r)
   apply(r)
   return { ok: true }
 }
@@ -89,7 +113,7 @@ fn let_in(l: Listener) {
   while true {
     const c = l.accept() ?> {
       Ok(c) => c
-      Err(e) => { if Open_.len() == 0 { return }; log.error("ade accept failed", { code: e.code }); sleep(1000); continue }
+      Err(e) => { if Open_.get("").map(o => o.l.id) != Some(l.id) { return }; log.error("ade accept failed", { code: e.code }); sleep(1000); continue }
     }
     serve_connection(c) with { wait: false }
   }
