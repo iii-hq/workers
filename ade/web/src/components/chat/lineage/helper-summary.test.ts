@@ -115,7 +115,12 @@ describe("the section's header", () => {
       chat('done', { status: 'done' }),
       chat('nested', { parentId: 'done', status: 'done' }),
     ])
-    expect(headerSummary(lineage)).toEqual({ needYou: 0, running: 0, done: 2 })
+    expect(headerSummary(lineage)).toEqual({
+      needYou: 0,
+      running: 0,
+      waiting: 0,
+      done: 2,
+    })
   })
 
   it('says who needs the person, at any depth, apart from those that run', () => {
@@ -139,17 +144,24 @@ describe("the section's header", () => {
       chat('a4', { messages: [ask], hydrated: true }),
       chat('a5', { status: 'done' }),
     ])
-    expect(headerSummary(lineage)).toEqual({ needYou: 3, running: 1, done: 1 })
+    expect(headerSummary(lineage)).toEqual({
+      needYou: 3,
+      running: 1,
+      waiting: 0,
+      done: 1,
+    })
     // Answered elsewhere and at work again: this tab still has the old question.
     const old = chat('a1', { messages: [ask], hydrated: false })
     expect(headerSummary(family([old]))).toEqual({
       needYou: 0,
       running: 1,
+      waiting: 0,
       done: 0,
     })
     expect(headerSummary(family([chat('a1')]))).toEqual({
       needYou: 0,
       running: 1,
+      waiting: 0,
       done: 0,
     })
   })

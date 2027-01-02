@@ -282,6 +282,7 @@ function chatStatus(
   if (conversation.status === 'working')
     return connectionState === 'connected' ? 'running' : 'disconnected'
   if (isAwaitingAnswer(conversation)) return 'waiting'
+  if (isWaitingOnObserver(conversation)) return 'waiting'
   return conversation.status === 'done' ? 'completed' : 'idle'
 }
 

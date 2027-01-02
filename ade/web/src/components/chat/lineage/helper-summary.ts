@@ -31,11 +31,13 @@ function needsPerson(
 export function headerSummary(lineage: Lineage) {
   let needYou = 0
   let done = 0
+  let waiting = 0
   for (const row of agentRows(lineage.rows)) {
     if (needsPerson(lineage, row)) needYou++
+    else if (row.edge.status === 'waiting') waiting++
     else if (row.edge.status === 'completed') done++
   }
-  return { needYou, running: lineage.running, done }
+  return { needYou, running: lineage.running, waiting, done }
 }
 
 /** All this chat's helpers, including folded rows and deeper descendants.

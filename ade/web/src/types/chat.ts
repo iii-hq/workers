@@ -875,7 +875,7 @@ export interface Conversation {
   /**
    * Live observers that will notify this session (`harness::observers::waiting`):
    * a finished chat that has them is waiting on an observation, not idle.
-   * Joined onto the list by the chat panel; absent when none.
+   * Shared by the sidebar and Related chats. Absent when none.
    */
   waitingOn?: ObserverWaiting
   /** An unsent chat a page opened in a column with its own words: not the

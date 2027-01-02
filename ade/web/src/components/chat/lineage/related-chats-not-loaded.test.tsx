@@ -85,7 +85,12 @@ describe('agents under an agent that this tab has not loaded', () => {
       })
     const waiting = family(true)
     expect(waiting.total).toBe(3)
-    expect(headerSummary(waiting)).toEqual({ needYou: 1, running: 0, done: 1 })
+    expect(headerSummary(waiting)).toEqual({
+      needYou: 1,
+      running: 0,
+      waiting: 0,
+      done: 1,
+    })
     expect(helperSummary(waiting)).toBe(
       '3 helpers: 1 needs you, 1 done, 1 not loaded',
     )
@@ -102,6 +107,7 @@ describe('agents under an agent that this tab has not loaded', () => {
     expect(headerSummary(family(false))).toEqual({
       needYou: 0,
       running: 0,
+      waiting: 0,
       done: 2,
     })
   })

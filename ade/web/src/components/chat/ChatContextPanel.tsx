@@ -1759,6 +1759,7 @@ export function ChatContextPanel({
           extra={
             relatedNow.needYou > 0 ||
             relatedNow.running > 0 ||
+            relatedNow.waiting > 0 ||
             relatedNow.done > 0 ? (
               <span className="flex shrink-0 items-center gap-1.5 text-meta font-normal whitespace-nowrap text-ink">
                 {relatedNow.needYou > 0 ? (
@@ -1780,19 +1781,26 @@ export function ChatContextPanel({
                     {relatedNow.running} running
                   </span>
                 ) : null}
-                {relatedNow.done > 0 ? (
-                  <span
-                    className={cn(
-                      'text-ink-faint',
-                      relatedNow.needYou > 0 && relatedNow.running > 0
-                        ? '@max-lg/context:hidden'
-                        : (relatedNow.needYou > 0 || relatedNow.running > 0) &&
-                            '@max-md/context:hidden',
-                    )}
-                  >
-                    {relatedNow.done} done
-                  </span>
-                ) : null}
+                {(['waiting', 'done'] as const).map((state) => {
+                  if (!relatedNow[state]) return null
+                  const ahead =
+                    Number(relatedNow.needYou > 0) +
+                    Number(relatedNow.running > 0) +
+                    Number(state === 'done' && relatedNow.waiting > 0)
+                  return (
+                    <span
+                      key={state}
+                      className={cn(
+                        'text-ink-faint',
+                        ahead === 1 && '@max-md/context:hidden',
+                        ahead === 2 && '@max-lg/context:hidden',
+                        ahead === 3 && '@max-xl/context:hidden',
+                      )}
+                    >
+                      {relatedNow[state]} {state}
+                    </span>
+                  )
+                })}
               </span>
             ) : null
           }

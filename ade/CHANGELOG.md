@@ -248,6 +248,7 @@
 - **Importing a Claude Code session that was compacted brings all of it.** The preview, the number of
   messages and a plain import had only what came after the last compaction, and a session compacted
   at its very end was refused with "No supported Claude Code messages found".
+- **A side chat whose sub-agent still works says that it waits.**
 - **One broken line no longer hides a history from the import.** A Codex or Claude Code history with
   a line cut in the middle of a write was left out of the list and refused with "Invalid history at
   line N". The line is left out now, and the preview says so. The same goes for a Claude Code history

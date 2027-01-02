@@ -38,6 +38,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { SheetScrim } from '@/components/ui/SheetScrim'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { useChatsWithObserverWaiting } from '@/hooks/use-observer-waiting'
 import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import {
   AUTO_FIX_KEY,
@@ -956,6 +957,11 @@ export function ChatAside({
     </IconButton>
   ) : null
 
+  const relatedChats = useChatsWithObserverWaiting(
+    ctx.conversations,
+    ctx.backend,
+    visible && (engine ? phone || !sideOpen : tab === 'context'),
+  )
   const contextPanel = (
     <ChatContextPanel
       sideChats={
@@ -977,7 +983,7 @@ export function ChatAside({
           : undefined
       }
       conversation={conversation}
-      conversations={ctx.conversations}
+      conversations={relatedChats}
       connectionState={ctx.connectionState}
       observers={observers}
       observerEvents={observerEvents}

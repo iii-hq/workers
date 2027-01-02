@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { serialRefresh } from '@/lib/backend/serial-refresh'
 import type { ChatBackend } from '@/lib/backend/types'
 import { joinedCopies } from '@/lib/joined-copies'
@@ -6,31 +6,66 @@ import type { Conversation, ObserverWaiting } from '@/types/chat'
 
 const NONE: ReadonlyMap<string, ObserverWaiting> = new Map()
 
-/**
- * Which sessions a live observer will notify, kept current by the harness's
- * observers doorbell. Empty on a backend (or an older harness) that cannot
- * say, so the list just shows no waiting marks.
- */
-export function useObserverWaiting(
-  backend: Pick<ChatBackend, 'listWaitingSessions' | 'onAnyObserversChanged'>,
-  /** Only while the chat list is on screen. */
-  enabled = true,
-): ReadonlyMap<string, ObserverWaiting> {
-  const [waiting, setWaiting] = useState(NONE)
-  const { listWaitingSessions, onAnyObserversChanged } = backend
-  useEffect(() => {
-    if (!enabled || !listWaitingSessions) return
-    const loader = serialRefresh(listWaitingSessions, setWaiting)
-    // Subscribe before the first read so a change in the gap is not missed.
-    const off = onAnyObserversChanged?.(loader.refresh)
-    loader.refresh()
-    return () => {
-      off?.()
-      loader.reset()
-      setWaiting(NONE)
-    }
-  }, [enabled, listWaitingSessions, onAnyObserversChanged])
-  return waiting
+type Backend = Pick<
+  ChatBackend,
+  'listWaitingSessions' | 'onAnyObserversChanged'
+>
+
+function waitingStore({ listWaitingSessions, onAnyObserversChanged }: Backend) {
+  let marks = NONE
+  const listeners = new Set<() => void>()
+  let stop: (() => void) | undefined
+  return {
+    read: () => marks,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      if (listeners.size === 1 && listWaitingSessions) {
+        const loader = serialRefresh(listWaitingSessions, (next) => {
+          marks = next
+          for (const notify of listeners) notify()
+        })
+        // Subscribe before reading so a change in between isn't missed.
+        const off = onAnyObserversChanged?.(loader.refresh)
+        loader.refresh()
+        stop = () => {
+          off?.()
+          loader.reset()
+          marks = NONE
+        }
+      }
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) {
+          stop?.()
+          stop = undefined
+        }
+      }
+    },
+  }
+}
+
+const stores = new WeakMap<Backend, ReturnType<typeof waitingStore>>()
+const empty = waitingStore({})
+
+function storeFor(backend: Backend) {
+  if (!backend.listWaitingSessions) return empty
+  const held = stores.get(backend)
+  if (held) return held
+  const store = waitingStore(backend)
+  stores.set(backend, store)
+  return store
+}
+
+/** The sidebar and Related chats share one read and subscription per backend.
+ * The last list going out of sight releases both. */
+export function useChatsWithObserverWaiting(
+  conversations: Conversation[],
+  backend: Backend,
+  visible: boolean,
+): Conversation[] {
+  const store = visible ? storeFor(backend) : empty
+  const marks = useSyncExternalStore(store.subscribe, store.read, empty.read)
+  return useConversationsWithWaiting(conversations, marks)
 }
 
 /** What one list keeps of the chats that wait (`joinedCopies`). */
@@ -62,7 +97,7 @@ export function useConversationsWithWaiting(
   conversations: Conversation[],
   waiting: ReadonlyMap<string, ObserverWaiting>,
 ): Conversation[] {
-  // Each list reads marks of its own, so it keeps copies of its own.
+  // A hidden list has no marks. Its copies must not evict a visible list’s.
   const [copies] = useState(waitingCopies)
   return useMemo(
     () => withObserverWaiting(conversations, waiting, copies),

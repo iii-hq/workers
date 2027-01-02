@@ -312,6 +312,30 @@ describe('the state of a chat, in the words of the lineage', () => {
     expect(thread({ statusReason: 'awaiting answer' })?.status).toBe('waiting')
   })
 
+  it.each([
+    ['a side chat', sideOf('main')],
+    ['a fork', { forkedFrom: 'main' }],
+  ])(
+    'shows an observer wait in %s without hiding work or errors',
+    (_, link) => {
+      const status = (extra: Partial<Conversation>) =>
+        lineageThreads(
+          input([chat('a', { ...link, ...extra })], {
+            sideChats: 'sessionMetadata' in link ? [sideRow('a')] : [],
+          }),
+        )[1]?.status
+      const waitingOn = { observers: 1, labels: ['helper'] }
+      expect(status({ status: 'done', waitingOn })).toBe('waiting')
+      expect(status({ status: 'working', waitingOn })).toBe('running')
+      expect(status({ status: 'error', waitingOn })).toBe('failed')
+      expect(
+        status({ status: 'done', statusReason: 'awaiting answer', waitingOn }),
+      ).toBe('waiting')
+      expect(status({ status: 'done' })).toBe('completed')
+      expect(status({ status: 'idle' })).toBe('idle')
+    },
+  )
+
   it('calls a fork idle until its first turn', () => {
     const fork = (status: Conversation['status']) =>
       thread({ parentId: undefined, forkedFrom: 'main', status })?.status
