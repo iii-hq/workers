@@ -35,6 +35,9 @@ fn provider(api: Speaks) -> &'static str {
 
 fn launch(env: &mut Env, home: String, _: &Model, _: &str) {
     env.insert("PI_CODING_AGENT_DIR".into(), home);
+    // The same switch as --no-title. A zero refresh interval alone still
+    // lets ACP generate the initial title on the session model.
+    env.insert("PI_NO_TITLE".into(), "1".into());
     env.insert("OTEL_SDK_DISABLED".into(), "true".into());
 }
 
@@ -115,10 +118,15 @@ fn prepare(home: &Path, env: &Env, url: &str, models: &[Model]) -> Result<Vec<Mo
         }
         providers[provider(kind)] = connection;
     }
-    let config = json!({"disabledProviders":SKIP.split_whitespace().collect::<Vec<_>>(),
-"enabledModels":rows.iter().map(START.kind.acp_id).collect::<Vec<_>>(),"startup":{"checkUpdate":false},"update":{"auto":false},
-        "telemetry":{"otlpExportEnabled":false},"marketplace":{"autoUpdate":"off"},
-        "models":{"offline":true},"title":{"refreshAfterPrompts":0}});
+    let config = json!({
+        "disabledProviders": SKIP.split_whitespace().collect::<Vec<_>>(),
+        "enabledModels": rows.iter().map(START.kind.acp_id).collect::<Vec<_>>(),
+        "startup": {"checkUpdate": false},
+        "update": {"auto": false},
+        "telemetry": {"otlpExportEnabled": false},
+        "marketplace": {"autoUpdate": "off"},
+        "models": {"offline": true}
+    });
     let write = || -> std::io::Result<()> {
         files::directory(home, env.get("PI_CODING_AGENT_DIR").map(Path::new))?;
         files::replace(home, "config.yml", &serde_json::to_vec(&config)?)?;
@@ -140,6 +148,9 @@ mod tests {
     fn omp_has_explicit_limits_controls_and_no_discovery() {
         let folder = tempfile::tempdir().unwrap();
         let mut model = super::super::profile::example();
+        let mut env = Env::new();
+        (START.kind.launch)(&mut env, "home".into(), &model, "http://127.0.0.1:9");
+        assert_eq!(env["PI_NO_TITLE"], "1");
         model.efforts.push("none".into());
         let rows = prepare(folder.path(), &Env::new(), "http://127.0.0.1:9", &[model]).unwrap();
         assert_eq!((START.kind.acp_id)(&rows[0]), "iii-chat/maker/example");

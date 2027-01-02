@@ -141,10 +141,15 @@ async fn gateway_profile() {
         let gateway = state.lock().unwrap();
         let posts = &gateway.posts[before..];
         if agent == "omp" && turn == "first" {
-            // A thinking capability probe is an additional, tool-free request.
+            // Neither a title nor a thinking probe should need another request.
             assert!(
                 posts.iter().all(|(_, b)| streams::has_tools(b)),
-                "omp made an extra request"
+                "omp made a request without tools, paths and keys {:?}",
+                posts
+                    .iter()
+                    .filter(|(_, b)| !streams::has_tools(b))
+                    .map(|(path, b)| (path, b.as_object().unwrap().keys().collect::<Vec<_>>()))
+                    .collect::<Vec<_>>()
             );
         }
         let body = posts
