@@ -96,7 +96,6 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
   if in_turn != None && now_.map(t => t.stopped || t.status == Cancelled).or(false) { stop_turn(id, None, quiet_deadlines: true) }
   return { child_session_id: id, child_turn_id: sent.turn_id, reused, report: kind }
 }
-fn either<T>(a: T?, b: T?): T? = a ?> { Some(x) => Some(x), None => b }
 fn why_not(t: Talk, id: String, most: Int?, in_turn: Bool): String? {
   if in_turn && t.stopped { return Some("the turn was stopped, so it starts no sub-agent") }
   const others = t.children.filter(c => c.session_id != id)

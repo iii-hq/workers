@@ -141,17 +141,22 @@ export fn unqueue(session_id: String, entry_id: String): { removed: Bool } {
   return { removed }
 }
 
+export type WhyFailed = { code: String, retryable: Bool, details: Json? }
 export type Standing = {
   session_id: String, turn_id: String, status: Status, step: Int, turn_count: Int, depth: Int,
   pending_function_calls: String[], children: Child[], observing: Bool, observers: Observing_[], expects_wake: Bool, armed_wakes: Observing_[], open_asks: Int = 0,
-  queued: Arrival[], result: Json?, reason: String?, todo: TodoList?, created_at: Int, updated_at: Int,
+  queued: Arrival[], result: Json?, result_error: String?, failure: WhyFailed?,
+  transient_resumes: Int?, max_transient_resumes: Int?, partial_result_available: Bool?, todo: TodoList?, created_at: Int, updated_at: Int,
 }
 /// Read a session's current turn. None for a session that never ran one.
 export fn status(session_id: String, verbose: Bool = false): Standing? = load(session_id).map(t => Standing {
   session_id, turn_id: t.turn_id, status: t.status, step: t.step, turn_count: t.turn_count, depth: t.depth,
   children: t.children, observing: is_parked(t), observers: parking(t), expects_wake: is_parked(t), armed_wakes: parking(t),
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
-  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, reason: t.failure.map(f => f.message), todo: t.todo,
+  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, result_error: t.failure.map(f => plain(f).summary),
+  failure: t.failure.filter(_ => t.status == Failed).map(f => WhyFailed { code: f.code, retryable: f.retryable, details: if verbose { f.details } else { None } }),
+  transient_resumes: if verbose { Some(t.resumes_in_all) } else { None }, max_transient_resumes: if verbose { Some(config.max_transient_resumes) } else { None },
+  partial_result_available: if verbose { Some(t.partial) } else { None }, todo: t.todo,
   created_at: t.created_at, updated_at: t.updated_at,
 })
 fn parking(t: Talk): Observing_[] = t.watches.filter(w => holds(w)).map(w => shown(w))
@@ -179,8 +184,8 @@ export fn stop_turn as "stop"(
   }).filter(_ => heard) ?> { Some(t) => t, None => { return { stopping: false } } }
   if runs {
     words_for(t.turn_id).put(Halt)
-    // No step runs while a call is held, so a new one ends the turn.
-    if t.calls.any(c => c.stage == Held) { go_on(t, None) }
+    // No step runs while a call is held or the next one waits, so a new one ends the turn.
+    if t.wakes_at != None || t.calls.any(c => c.stage == Held) { go_on(t, None) }
     call("router::abort", { request_id: "${t.turn_id}:${t.step}" }) ?> { Ok(_) => {}, Err(_) => {} }
   }
   for w in reports { release(w.id) }

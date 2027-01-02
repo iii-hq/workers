@@ -1,0 +1,39 @@
+// The contracts of functions, asked of the engine once and kept until the functions of the mesh change.
+
+resource Known = memory<Json>() aside
+/// How often the functions changed. What was asked for before a change is not kept after it.
+resource Changes = memory<Int>() aside
+fn changes(): Int = Changes.get("").or(0)
+
+engine::on-functions-changed ~> () => {
+  Changes.set("", changes() + 1)
+  for id in Known.keys() { Known.delete(id) }
+}
+
+/// The contracts of these functions in this order, without those that are gone.
+fn known_contracts(ids: String[]): Json[] {
+  let all: Map<String, Json> = map()
+  for id in ids { Known.get(id) ?> { Some(f) => { all.set(id, f) }, None => {} } }
+  const before = changes()
+  for some in ids.filter(id => all.get(id) == None).chunks(32) {
+    for f in look_up(some) {
+      const id = f.text_at("function_id").or("")
+      all.set(id, f)
+      if changes() == before { Known.set(id, f) }
+    }
+  }
+  return ids.map(id => all.get(id)).compact()
+}
+/// It serves every conversation, so it has a trace of its own and is not in that of the one that happened to come first.
+fn look_up(ids: String[]): Json[] {
+  const found: Json = ask("engine::functions::info", { function_ids: ids }, trace: Some(uuid().replace("-", "")))
+  return found.items_at("functions").filter(f => f.get("error") == None)
+}
+
+fn some_contract(id: String): Json = { function_id: id, description: "d" }
+test "a contract is asked for once" {
+  with engine::functions::info = (function_ids: String[]) => { functions: function_ids.map(id => some_contract(id)) }
+  expect known_contracts(["a", "b"]).len() == 2 && Known.get("a") != None
+  with engine::functions::info = (function_ids: String[]) => { functions: function_ids.map(id => { function_id: id, error: "asked again" }) }
+  expect known_contracts(["b", "c", "a"]) == [some_contract("b"), some_contract("a")]
+}

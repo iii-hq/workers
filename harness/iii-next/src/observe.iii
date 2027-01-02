@@ -247,9 +247,9 @@ const LONGEST_TIMER = 604800000
 export event on_timer as "on-timer"(scheduled_at: Int, actual_at: Int) for (at: Int)
 joins (id, asked) => {
   if asked.at - now() > LONGEST_TIMER { throw InvalidRequest { why: "`at` is more than 7 days away" } }
-  spawn ring(id, asked.at)
+  spawn ring_at(id, asked.at)
 }
-fn ring(id: String, at: Int) {
+fn ring_at(id: String, at: Int) {
   sleep(max(0, at - now()))
   on_timer(at, now()) with { only: id }
 }

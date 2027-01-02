@@ -2,6 +2,7 @@
 fn start() throws StartError {
   define_queue()?
   observe_again()
+  spawn ring_forgotten()
   Ready.set("", now())
   on_ready("ready", now())
 }

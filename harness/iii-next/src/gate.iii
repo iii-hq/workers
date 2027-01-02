@@ -7,23 +7,29 @@ fn judge(c: Call, p: FunctionPolicy?): Verdict {
   if may_call(p, c.function_id, c.namespace) { return Goes }
   return Refused { code: "policy_denied", why: "`${c.function_id}` is not allowed in this conversation. It was not called. Go on with what you may call, or say what you need." }
 }
-fn failed(text: String, error: Json): Came = { content: said(text), is_error: true, details: { error } }
+fn failed(text: String, error: Json): Came = failed_with(text, { error })
+fn failed_with(text: String, details: Json): Came = { content: said(text), is_error: true, details }
 
 /// Runs a call and leaves what came of it where the step waits.
 fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
   const p = t.options.functions
   const came = judge(c, p) ?> {
     Refused { code, why } => failed(why, code)
-    Goes if c.function_id == TODO => keep_todo(c, t)
-    Goes if c.function_id == EXTEND => extend_talk(c, t)
-    Goes => {
-      const m = mended(c)
-      const came = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(m.call, t) } else { reached(m.call, t.session_id, p) ?> { Ok(v) => with_reason(came_of(v), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) } }
-      if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") }
+    Goes => failed_enough(c, t) ?> {
+      Some(came) => came
+      None => dispatched(c, t)
     }
   }
-  to.put(Answered { id: c.id, came })
+  to.put(Answered { id: c.id, came: capped(came) })
 }
+fn dispatched(c: Call, t: Talk): Came {
+  if c.function_id == TODO { return keep_todo(c, t) }
+  if c.function_id == EXTEND { return extend_talk(c, t) }
+  const m = mended(c)
+  const came = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(m.call, t) } else { reached(m.call, t.session_id, t.options.functions) ?> { Ok(v) => with_reason(as_seen(came_of(v), c, t), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) } }
+  return if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") }
+}
+fn as_seen(came: Came, c: Call, t: Talk): Came = if c.function_id == INFO && !came.is_error { contracts(came, rows_of(t.session_id)) } else { came }
 /// Every call says for which conversation it is made. So the harness's own functions know who asks, and an observer whose calls it hears.
 fn reached(c: Call, session_id: String, p: FunctionPolicy?): Json {
   const stamp: Json = { __harness_session: session_id }

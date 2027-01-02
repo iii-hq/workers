@@ -7,6 +7,8 @@ enum Do {
   /// This step has its reply: go on with the next.
   Advance
   Generate
+  /// The provider failed, and may not the next time.
+  Resume
   /// Calls that can run side by side.
   Run(Call[])
   /// A call is over: what came of it goes into the conversation.
@@ -34,7 +36,7 @@ fn next(t: Talk): Do {
   }
   // What came before the stop is written down and gets no answer. What came after it gets a turn of its own.
   if t.stopped { return if t.inbox.any(a => !a.after_stop) { Take } else { End(Cancelled) } }
-  if t.failure != None { return End(Failed) }
+  if t.failure != None { return if can_resume(t) { Resume } else { End(Failed) } }
   if !t.inbox.is_empty() { return Take }
   if t.answered { return End(Completed) }
   return if t.replied { Advance } else { Generate }
