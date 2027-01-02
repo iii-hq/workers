@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::core::Core;
-use crate::view::kind;
+use crate::view::{kind, title};
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ChannelView {
@@ -57,7 +57,7 @@ pub fn channels(core: &Core, query: &str, limit: usize) -> Res<(Vec<ChannelView>
 fn view(core: &Core, c: &Conversation) -> Res<ChannelView> {
     Ok(ChannelView {
         id: c.id.clone(),
-        name: c.name.clone(),
+        name: title(core, c),
         kind: kind(c).into(),
         topic: c.topic.clone(),
         people: c.members.len() as u64,

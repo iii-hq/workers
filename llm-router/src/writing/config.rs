@@ -32,7 +32,7 @@ pub struct WritingConfig {
     pub kinds: BTreeMap<String, KindSettings>,
     /// Settings of one project, repository, channel or account, by the name
     /// its callers send, such as `repo:owner/name`. They win over the ones
-    /// above.
+    /// above. A repository's name counts in any case.
     pub scopes: BTreeMap<String, ScopeSettings>,
 }
 
@@ -56,7 +56,9 @@ pub struct KindSettings {
     pub template: Option<String>,
     /// The longest text, in characters. `router::title` never goes over 60.
     #[serde(skip_serializing_if = "Option::is_none")]
-    // Not `usize`: the read at boot has no schema to refuse a zero.
+    // Not `usize`: the read at boot has no schema to refuse a zero. Nor one to
+    // refuse a number too long for it, so the schema stops far below that.
+    #[schemars(range(min = 1, max = 100_000))]
     pub max_chars: Option<NonZeroUsize>,
 }
 
@@ -157,6 +159,20 @@ impl WritingConfig {
         kind
     }
 
+    /// The settings of one scope. Hosts don't tell the repository `Ada/App`
+    /// from `ada/app`, so a `repo:` name counts in any case. Of two saved
+    /// spellings the one asked for wins.
+    fn scope(&self, name: &str) -> Option<&ScopeSettings> {
+        let repository = |name: &str| name.strip_prefix("repo:").map(str::to_lowercase);
+        self.scopes.get(name).or_else(|| {
+            let wanted = repository(name)?;
+            self.scopes
+                .iter()
+                .find(|(saved, _)| repository(saved).as_ref() == Some(&wanted))
+                .map(|(_, settings)| settings)
+        })
+    }
+
     /// The settings for a text of `kind` in `scope`, which goes from general
     /// to specific. Field by field, the last scope that says something wins;
     /// within one scope, its settings of the kind do. A chat's title is a
@@ -176,7 +192,7 @@ impl WritingConfig {
         for id in &kinds {
             rules.put_kind(&self.kind(id));
         }
-        for here in scope.iter().filter_map(|name| self.scopes.get(name)) {
+        for here in scope.iter().filter_map(|name| self.scope(name)) {
             put(&mut rules.model, here.model.as_deref());
             put(&mut rules.style, here.style.as_deref());
             rules.thinking = here.thinking.unwrap_or(rules.thinking);

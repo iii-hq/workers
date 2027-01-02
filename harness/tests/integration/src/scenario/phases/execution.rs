@@ -221,10 +221,11 @@ impl ScenarioRunner<'_> {
         Ok(())
     }
 
-    /// Kill the harness while its step waits on the held call, then start a
-    /// new harness process: the engine and every other worker stay up, so the
-    /// turn can only go on if the queue delivers the interrupted step again.
-    async fn restart_harness(
+    /// Kill the harness while its step waits on the held call, or between two
+    /// turns, then start a new harness process: the engine and every other
+    /// worker stay up, so a turn can only go on if the queue delivers the
+    /// interrupted step again.
+    pub(super) async fn restart_harness(
         &mut self,
         stack: &mut Stack,
         services: &RunServices,
