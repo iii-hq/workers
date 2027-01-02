@@ -109,3 +109,8 @@ minimumReleaseAgeExclude:
   - '@iii-dev/helpers@0.27.0'
   - 'iii-browser-sdk@0.27.0'
   - 'iii-sdk@0.27.0'
+
+# T3 Code's changes to what counts as a formula in Markdown: prices, `$HOME`,
+# links and code stay text, and so does a formula that isn't closed yet.
+patchedDependencies:
+  micromark-extension-llm-math@3.1.0: patches/micromark-extension-llm-math@3.1.0.patch

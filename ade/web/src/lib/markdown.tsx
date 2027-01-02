@@ -20,6 +20,7 @@ import { createPortal } from 'react-dom'
 import renderMarkdownTree, {
   type Components,
   defaultUrlTransform,
+  type Options,
   type UrlTransform,
 } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -30,6 +31,7 @@ import { WorkerMentionPill } from '@/components/chat/mentions/WorkerMentionPill'
 import { PlacedChip } from '@/components/chat/PlacedChips'
 import { Button } from '@/components/shadcn/button'
 import { CodeBlock } from '@/components/ui/CodeBlock'
+import { Formula } from '@/components/ui/Formula'
 import {
   MermaidDiagram,
   MermaidStreamingContext,
@@ -61,6 +63,7 @@ import {
   markdownFileLinkError,
   parseMarkdownFileLink,
 } from '@/lib/markdown-file-link'
+import { type MathChunk, useMath } from '@/lib/math/load'
 import { findMentions } from '@/lib/mentions/token'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { remotePictureHost } from '@/lib/remote-picture'
@@ -82,6 +85,12 @@ interface MarkdownProps {
   children: string
   className?: string
   streaming?: boolean
+  /**
+   * Draw formulas, on a device that has them on. A formula can hide what was
+   * written (a `%` starts a comment), so only an assistant's reply asks for
+   * it, and not in the side chat of a decision.
+   */
+  formulas?: boolean
 }
 
 /* Matches `@fn(<id>)` (id excludes whitespace and `)`), `#file(<path>)`
@@ -148,6 +157,23 @@ function codeLanguage(node: Element): string | undefined {
     )
     ?.slice('language-'.length)
     .toLowerCase()
+}
+
+/** The formula `lib/math/remark-math.ts` made of this element, if it did. */
+function drawFormula(node: Element | undefined): ReactElement | null {
+  const source = node?.properties?.dataMathSource
+  if (!node || typeof source !== 'string') return null
+  const classes = node.properties.className
+  const tex = node.children
+    .map((child) => (child.type === 'text' ? child.value : ''))
+    .join('')
+  return (
+    <Formula
+      tex={tex}
+      source={source}
+      display={Array.isArray(classes) && classes.includes('math-display')}
+    />
+  )
 }
 
 interface MentionSpan {
@@ -866,7 +892,9 @@ const components: Components = {
   em: ({ className, ...rest }) => (
     <em className={cn('italic text-ink', className)} {...rest} />
   ),
-  code: ({ className, children, ...rest }) => {
+  code: ({ node, className, children, ...rest }) => {
+    const formula = drawFormula(node)
+    if (formula) return formula
     /* react-markdown v9+: inline vs block is distinguished by parent (pre) -
  inline if no surrounding pre is present. We rely on the `pre` renderer
  to drop the wrapper styling on block code, and style inline here. */
@@ -903,6 +931,8 @@ const components: Components = {
       codeChild.type === 'element' &&
       codeChild.tagName === 'code'
     ) {
+      const formula = drawFormula(codeChild)
+      if (formula) return formula
       const source = codeChild.children
         .filter((child) => child.type === 'text')
         .map((child) => child.value)
@@ -1071,6 +1101,12 @@ function remarkListValues() {
 const remarkPlugins = [remarkGfm, remarkListValues]
 const rehypePlugins = [rehypeChipMarks, rehypeFnMention]
 
+const remarkPluginsWith = (
+  math: MathChunk | null,
+  writing = false,
+): NonNullable<Options['remarkPlugins']> =>
+  math ? [[math.remarkMath, { writing }], ...remarkPlugins] : remarkPlugins
+
 /** Parsed replies kept between renders and mounts; the oldest leave first. */
 const MAX_CACHED = 400
 const parsed = new Map<string, ReactElement>()
@@ -1080,25 +1116,31 @@ const parsed = new Map<string, ReactElement>()
  * later update to the chat (a streamed token, a status change) parsed them
  * all again; the element tree for a given text never changes, so it is kept
  * and shared. A reply still streaming changes every token and is not kept:
- * `createStreamingMarkdown` reads that one.
+ * `createStreamingMarkdown` reads that one. With `math` its formulas are read
+ * too, and the text is kept apart from the same one without.
  */
-export function markdownTree(source: string, keep: boolean): ReactElement {
-  const hit = parsed.get(source)
+export function markdownTree(
+  source: string,
+  keep: boolean,
+  math: MathChunk | null = null,
+): ReactElement {
+  const key = `${math ? 'math' : 'text'}:${source}`
+  const hit = parsed.get(key)
   if (hit) {
     // Refresh its place so the replies in view stay cached.
-    parsed.delete(source)
-    parsed.set(source, hit)
+    parsed.delete(key)
+    parsed.set(key, hit)
     return hit
   }
   const tree = renderMarkdownTree({
     children: source,
     urlTransform,
-    remarkPlugins,
+    remarkPlugins: remarkPluginsWith(math),
     rehypePlugins,
     components,
   })
   if (keep) {
-    parsed.set(source, tree)
+    parsed.set(key, tree)
     if (parsed.size > MAX_CACHED) {
       const oldest = parsed.keys().next().value
       if (oldest !== undefined) parsed.delete(oldest)
@@ -1110,13 +1152,20 @@ export function markdownTree(source: string, keep: boolean): ReactElement {
 interface MarkdownNode {
   type: string
   children?: MarkdownNode[]
-  position?: { start: { offset?: number }; end: { offset?: number } }
+  position?: {
+    start: { offset?: number; line: number }
+    end: { offset?: number; line: number }
+  }
 }
 
 /** `markdownTree` in pieces, with what `createStreamingMarkdown` asks for. */
-export function parseMarkdownBlocks(source: string): ParsedMarkdown {
+export function parseMarkdownBlocks(
+  source: string,
+  math: MathChunk | null = null,
+): ParsedMarkdown {
   const blocks: BlockRange[] = []
   let hasDefinition = false
+  let heldFrom: number | undefined
   const visit = (node: MarkdownNode) => {
     if (node.type === 'definition' || node.type === 'footnoteDefinition') {
       hasDefinition = true
@@ -1129,18 +1178,19 @@ export function parseMarkdownBlocks(source: string): ParsedMarkdown {
       const end = position?.end.offset
       if (start !== undefined && end !== undefined) blocks.push({ start, end })
     }
+    heldFrom = math?.openMathAt(source, tree.children ?? [])
     visit(tree)
   }
   const tree = renderMarkdownTree({
     children: source,
     urlTransform,
-    remarkPlugins: [...remarkPlugins, readBlocks],
+    remarkPlugins: [...remarkPluginsWith(math, true), readBlocks],
     rehypePlugins,
     components,
   }) as ReactElement<{ children?: ReactNode }>
   const { children } = tree.props
   const nodes = Array.isArray(children) ? children : children ? [children] : []
-  return { nodes, blocks, hasDefinition }
+  return { nodes, blocks, hasDefinition, heldFrom }
 }
 
 /** The indexes of the chips `source` draws (see `chip-marks.ts`). */
@@ -1167,15 +1217,20 @@ export const Markdown = memo(function Markdown({
   children,
   className,
   streaming = false,
+  formulas = false,
 }: MarkdownProps) {
-  const [readStream] = useState(() =>
-    createStreamingMarkdown(parseMarkdownBlocks),
+  const math = useMath(children, formulas)
+  // Reading formulas starts over once, with the first one of a reply.
+  const readStream = useMemo(
+    () => createStreamingMarkdown((text) => parseMarkdownBlocks(text, math)),
+    [math],
   )
   // Both hold the same keyed blocks, so a reply that finishes keeps the
   // elements it was written into.
   const tree = useMemo(
-    () => (streaming ? readStream(children) : markdownTree(children, true)),
-    [children, streaming, readStream],
+    () =>
+      streaming ? readStream(children) : markdownTree(children, true, math),
+    [children, streaming, readStream, math],
   )
   return (
     <MermaidStreamingContext.Provider value={streaming}>

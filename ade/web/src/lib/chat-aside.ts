@@ -2,6 +2,7 @@ import { unwrapEnvelope } from '@iii-dev/console-ui/format'
 import { createContext, type RefObject, useEffect } from 'react'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
+import { selectedText } from '@/lib/math/selection'
 import { findMentions } from '@/lib/mentions/token'
 import {
   type CheckBucket,
@@ -434,8 +435,6 @@ export function selectionQuote(
   if (!root || !selection || selection.isCollapsed || !selection.rangeCount) {
     return null
   }
-  const text = selection.toString()
-  if (!text.trim()) return null
   const range = selection.getRangeAt(0)
   const rowOf = (node: Node) =>
     (node instanceof Element ? node : node.parentElement)?.closest(
@@ -445,6 +444,9 @@ export function selectionQuote(
   if (!row || row !== rowOf(range.endContainer) || !root.contains(row)) {
     return null
   }
+  // Only now: with a formula in it, reading a selection takes a layout.
+  const text = selectedText(selection)
+  if (!text.trim()) return null
   // A row that took in a notification names both: `"<message> <notice>"`.
   const ids = (row.getAttribute('data-message-row') ?? '').split(/\s+/)
   const source = messages.find((message) => ids.includes(message.id))

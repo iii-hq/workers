@@ -52,6 +52,7 @@ import { copyTextToClipboard } from '@/lib/clipboard'
 import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { chipsDrawnIn, Markdown } from '@/lib/markdown'
+import { RepliesAsWrittenContext } from '@/lib/math/load'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { invocationCommand, parseSlashInvocations } from '@/lib/slash-commands'
@@ -1300,6 +1301,7 @@ function StreamingMarkdown({
   onRevealingChange?: (revealing: boolean) => void
 }) {
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const asWritten = useContext(RepliesAsWrittenContext)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   // Tokens arrive in bursts; the reader sees one steady pace instead. A
   // reply that landed whole is written out the same way.
@@ -1398,6 +1400,7 @@ function StreamingMarkdown({
       data-streaming={live || undefined}
     >
       <Markdown
+        formulas={!asWritten}
         streaming={live}
         className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base"
       >

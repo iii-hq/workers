@@ -8,6 +8,7 @@ on:
       - 'ide/**'
       - 'crates/**'
       - 'packages/**'
+      - 'patches/**'
       - 'pnpm-lock.yaml'
       - '.github/workflows/windows-harness-workers.yml'
 permissions:
@@ -28,12 +29,14 @@ jobs:
         with:
           persist-credentials: false
           # Cone mode also checks out the root Cargo/pnpm workspace files.
+          # pnpm reads every patch they name, whatever it installs.
           sparse-checkout: |
             .cargo
             context-manager
             crates
             ide
             packages
+            patches
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
         with:
           toolchain: 1.97.1

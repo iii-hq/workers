@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: logos and code in the console
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -33,6 +33,24 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+T3 Code's too, under the same license (commit 77834a41996): the ranges of the
+appearance settings, the two wider chat columns and the see-through menus
+(web/src/lib/appearance-prefs.ts, web/src/index.css).
+
+And, under the same license (commits 65724f4a03d, ce36e44cc90 for a lone
+operator on its line and, for the KaTeX parts, the one before 0fb6ac6e65c): how
+a formula is found, set and shown (web/src/lib/math,
+web/src/components/ui/Formula.tsx) and the changes to
+micromark-extension-llm-math in patches/.
+
+Formulas are set with KaTeX (https://katex.org), MIT License, Copyright (c)
+2013-2020 Khan Academy and other contributors. They are read with
+micromark-extension-llm-math and mdast-util-math, MIT License, Copyright (c)
+2020 Titus Wormer. KaTeX's fonts are Copyright (c) 2009-2010 Design Science,
+Inc. and Copyright (c) 2014-2018 Khan Academy, under the SIL Open Font
+License, Version 1.1 (https://openfontlicense.org), which each font file
+names. The console ships them and never loads one from elsewhere.
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

@@ -15,6 +15,8 @@ export interface ParsedMarkdown {
    * the document can only be read as a whole.
    */
   hasDefinition: boolean
+  /** From here on nothing is finished: a formula may still be open. */
+  heldFrom?: number
 }
 
 type ParseMarkdown = (source: string) => ParsedMarkdown
@@ -27,11 +29,14 @@ type ParseMarkdown = (source: string) => ParsedMarkdown
  * later block has to start on a complete line: `* * *` is a rule until the
  * next character makes it an item of the list above.
  */
-function openEnd(source: string, blocks: BlockRange[]): number {
+function openEnd(
+  source: string,
+  { blocks, heldFrom = Number.POSITIVE_INFINITY }: ParsedMarkdown,
+): number {
   const lastBreak = source.lastIndexOf('\n')
   for (let i = blocks.length - 1; i > 0; i--) {
     const { start } = blocks[i]
-    if (start > lastBreak) continue
+    if (start > lastBreak || start > heldFrom) continue
     if (/\n[ \t]*\r?\n/.test(source.slice(blocks[i - 1].end, start))) {
       // From the line's start: a block's offset leaves out its indentation.
       return source.lastIndexOf('\n', start - 1) + 1
@@ -94,7 +99,7 @@ export function createStreamingMarkdown(parse: ParseMarkdown) {
       return readWhole(source)
     }
 
-    const cut = openEnd(open, tail.blocks)
+    const cut = openEnd(open, tail)
     if (cut > 0) {
       const done = numbered(parse(open.slice(0, cut)).nodes, counts)
       finished = [...finished, ...(finished.length ? ['\n'] : []), ...done]

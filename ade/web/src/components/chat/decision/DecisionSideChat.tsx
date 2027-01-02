@@ -17,6 +17,8 @@ import {
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { withDecisionSideChatLock } from '@/lib/decision-side-chat-lifetime'
 import { getIiiClient } from '@/lib/iii-client'
+import { RepliesAsWrittenContext } from '@/lib/math/load'
+import { selectedText } from '@/lib/math/selection'
 import type { SessionMeta } from '@/lib/sessions/types'
 import type { DecisionChatRequest } from '@/types/injectable-ui'
 import { useDecisionChatBinding } from './host'
@@ -163,37 +165,39 @@ export function DecisionSideChat({
         />
       ) : null}
       {conversation && ctx ? (
-        <ChatView
-          key={conversation.id}
-          conversation={conversation}
-          side={{
-            since,
-            fromEntry: from,
-            empty: (
-              <p className="decision-muted">
-                Ask the copy about this pending decision.
-              </p>
-            ),
-            autoFocus: true,
-            quote: own.some((message) => message.role === 'user')
-              ? null
-              : quote,
-            onQuoteSent: () => {},
-            quotes: sideChatQuotes(conversation),
-            onJumpToQuote: () => {},
-            compact: true,
-          }}
-          backend={ctx.backend}
-          modelOptions={ctx.modelOptions}
-          catalogLoading={ctx.catalogLoading}
-          density="dock"
-          onUpdateModel={ctx.setModel}
-          onUpdateThinkingLevel={ctx.setThinkingLevel}
-          onUpdateWorkingDir={ctx.setWorkingDir}
-          onAppendMessage={ctx.appendMessage}
-          onPatchMessage={ctx.updateMessage}
-          onCompactConversation={ctx.compactConversation}
-        />
+        <RepliesAsWrittenContext.Provider value={true}>
+          <ChatView
+            key={conversation.id}
+            conversation={conversation}
+            side={{
+              since,
+              fromEntry: from,
+              empty: (
+                <p className="decision-muted">
+                  Ask the copy about this pending decision.
+                </p>
+              ),
+              autoFocus: true,
+              quote: own.some((message) => message.role === 'user')
+                ? null
+                : quote,
+              onQuoteSent: () => {},
+              quotes: sideChatQuotes(conversation),
+              onJumpToQuote: () => {},
+              compact: true,
+            }}
+            backend={ctx.backend}
+            modelOptions={ctx.modelOptions}
+            catalogLoading={ctx.catalogLoading}
+            density="dock"
+            onUpdateModel={ctx.setModel}
+            onUpdateThinkingLevel={ctx.setThinkingLevel}
+            onUpdateWorkingDir={ctx.setWorkingDir}
+            onAppendMessage={ctx.appendMessage}
+            onPatchMessage={ctx.updateMessage}
+            onCompactConversation={ctx.compactConversation}
+          />
+        </RepliesAsWrittenContext.Provider>
       ) : !error ? (
         <div
           role="status"
@@ -325,7 +329,7 @@ export function DecisionSideChatPanel({
                 panel.current?.contains(selection.anchorNode) &&
                 selection.focusNode &&
                 panel.current.contains(selection.focusNode)
-                  ? selection.toString().trim()
+                  ? selectedText(selection).trim()
                   : ''
               if (held) onUseAnswer?.(0, { option: heldChoice })
               else {

@@ -5485,7 +5485,7 @@ export function ChatView({
         {harnessSwitch.dialog}
         {readOnly ? (
           <footer className={footerPad}>
-            <div className="mx-auto max-w-190">
+            <div className="mx-auto max-w-(--chat-column)">
               {modelSwitchPanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
@@ -5504,12 +5504,12 @@ export function ChatView({
             {fileOpenError ? (
               <p
                 role="alert"
-                className="mx-auto max-w-190 break-words text-xs text-alert"
+                className="mx-auto max-w-(--chat-column) break-words text-xs text-alert"
               >
                 {fileOpenError}
               </p>
             ) : null}
-            <div className="mx-auto max-w-190">
+            <div className="mx-auto max-w-(--chat-column)">
               {modelSwitchPanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
