@@ -826,7 +826,7 @@ async fn resolve_model(iii: &IIIClient, configured: &str) -> Result<String, Stri
 
 /// `writing.max_chars` in "the router's settings are invalid: writing.max_chars: …".
 fn invalid_setting(message: &str) -> Option<&str> {
-    let (_, named) = message.split_once("settings are invalid: ")?;
+    let named = message.strip_prefix("the router's settings are invalid: ")?;
     let (name, _) = named.split_once(": ")?;
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
     let is_name = name == "writing" || name.starts_with("writing.");

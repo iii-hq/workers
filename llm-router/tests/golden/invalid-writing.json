@@ -1,0 +1,12 @@
+[
+  {
+    "settings": { "writing": "stored-value-71" },
+    "name": "writing",
+    "message": "the router's settings are invalid: writing: invalid type: string \"stored-value-71\", expected struct WritingConfig"
+  },
+  {
+    "settings": { "writing": { "kinds": "stored-value-71" } },
+    "name": "writing.kinds",
+    "message": "the router's settings are invalid: writing.kinds: invalid type: string \"stored-value-71\", expected a map"
+  }
+]

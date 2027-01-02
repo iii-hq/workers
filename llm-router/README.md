@@ -535,6 +535,11 @@ The error's `code` says what to do:
 | `router/invalid_request` | `text` or `goal` is empty, `kind` is malformed, `change` comes without `previous`, or `router::goal-check` got a field it doesn't know | Fix the call |
 | `router/unknown_kind` | `router::draft` only: no running worker brings this kind and the call has no `instructions`, or the worker's `writing_kind` is invalid | Start the worker that brings it, send `instructions`, or correct the `writing_kind` as the message says |
 
+For invalid `writing` settings, `router::kinds` returns `router/no_model` with
+`the router's settings are invalid: <name>: <reason>`, where `<name>` is
+`writing` or `writing.<field>` and only the name is safe to show because the
+reason can quote the saved value.
+
 An older router doesn't have the functions: the engine answers
 `function_not_found`. Treat it like `router/no_model`.
 

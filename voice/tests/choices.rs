@@ -2459,11 +2459,23 @@ async fn an_invalid_writing_setting_is_named_and_its_value_is_not() {
     chat_provider(&world, "remote");
     let wrong = |it: &str| format!("the router's settings are invalid: {it}");
     let quoted = format!("invalid type: string \"{STORED}\", expected usize");
-    for (code, message, says) in [
+    let cases = include_str!("../../llm-router/tests/golden/invalid-writing.json");
+    let cases = serde_json::from_str::<Vec<Value>>(cases).unwrap();
+    let shared = cases.iter().map(|case| {
+        let name = case["name"].as_str().unwrap();
+        let message = case["message"].as_str().unwrap();
+        assert!(message.contains(STORED));
         (
             "router/no_model",
-            wrong(&format!("writing.max_chars: {quoted}")),
-            "llm-router's setting writing.max_chars is invalid",
+            message.to_string(),
+            format!("llm-router's setting {name} is invalid"),
+        )
+    });
+    let other = [
+        (
+            "router/no_model",
+            format!("unexpected: settings are invalid: writing.{STORED}: {quoted}"),
+            "llm-router's settings for texts are invalid",
         ),
         (
             "router/no_model",
@@ -2489,13 +2501,15 @@ async fn an_invalid_writing_setting_is_named_and_its_value_is_not() {
             "llm-router's settings for texts are invalid",
         ),
         ("router/busy", STORED.into(), "a model may be chosen"),
-    ] {
+    ]
+    .map(|(code, message, says)| (code, message, says.to_string()));
+    for (code, message, says) in shared.chain(other) {
         let error = json!({ "code": code, "message": message });
         world.bus.answer("router::kinds", json!({ "fails": error }));
         let wrote = cleans(&world, None, json!({ "text": BROUGHT })).await;
         assert_eq!(wrote["text"], BROUGHT);
         let why = wrote["cleanup_error"].as_str().unwrap();
-        assert!(why.starts_with(says), "{message}: {why}");
+        assert!(why.starts_with(&says), "{message}: {why}");
         let problem = &wrote["cleanup_problem"]["code"];
         match code {
             "router/no_model" => assert_eq!(problem, "choose_model"),
