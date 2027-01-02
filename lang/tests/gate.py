@@ -17,6 +17,7 @@ What is special to a worker is in `<worker>/iii/tests/gate.py`:
         m.seal("state")                                        # strict, open: the system holds these too, and not only the worker
         port = m.service(Handler)                              # a server it may reach, at m.host
         m.stand_in("tmux", {"tmux::list": []})                 # a worker that always gives these answers, for one that is not here
+        m.stand_in("reader", {}, {"queue::on-message": {"topic": "a"}})   # it observes these, with their args; `reader::heard` gives what it was told
         m.ask("state::get", {"scope": "a", "key": "b"}, lambda r: r == 1)
         m.ready = lambda: m.call("..") == ..                   # when the load can begin; not `True` is the reason why not
         m.attacks = "attack.mjs"                               # beside gate.py, more of them: see gate/attack.mjs
@@ -104,7 +105,7 @@ class Mesh:
         if config: s["config_override"] = config
         for k, v in more.items(): s[{"env": "environment"}.get(k, k)] = v
     def seal(self, *workers): self.sealed |= set(workers)
-    def stand_in(self, name, answers): self.without(name); self.stands[name] = answers
+    def stand_in(self, name, answers, observes={}): self.without(name); self.stands[name] = answers, observes
     def service(self, handler):
         """Serves HTTP at `m.host`, and gives the port."""
         class Server(http.server.ThreadingHTTPServer): daemon_threads = True; request_queue_size = 256
@@ -128,7 +129,7 @@ class Mesh:
         kinds = self.workers | {self.worker: own}; all_ = {w: self.entry(w, k) for w, k in kinds.items() if k}
         node = lambda name, file, **more: {"worker": f"path://./{name}", "scripts": {"run": f"node {file}"}, **more}
         all_["load"] = node("load", "load.mjs")
-        for n, answers in self.stands.items(): all_[n] = node(n, "stand.mjs", environment={"NAME": n, "SERVES": json.dumps(answers)})
+        for n, (answers, observes) in self.stands.items(): all_[n] = node(n, "stand.mjs", environment={"NAME": n, "SERVES": json.dumps(answers), "OBSERVES": json.dumps(observes)})
         if self.held: all_["mole"] = node("mole", "attack.mjs", environment={"NAME": "mole", **self.who()}, fx=LIMIT)
         open(self.root + "/worker-compose.yaml", "w").write(json.dumps({"engine": {"url": self.url, **({"policy": self.policy} if self.held else {})}, "containers": all_}, indent=1)); return len(all_)
     def who(self): return {"WORKER": self.worker, "FUNCTIONS": json.dumps(self.functions)} | ({"OWN": "./own.mjs"} if self.attacks else {})
