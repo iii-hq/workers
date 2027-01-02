@@ -42,6 +42,7 @@ fn put_plainly(f: TurnFailure): Plain = f.class.or(f.code) ?> {
   "llm.usage_limit" => { summary: "The account reached its usage limit.", action: "Wait until the limit resets, or continue with another account." }
   // A hook says itself what is wrong.
   _ if f.code == "hook_denied" => { summary: f.message, action: "Change what was refused, or the hook that refuses it." }
+  _ if f.code.starts_with("harness_") => { summary: f.message, action: "Try again." }
   _ => { summary: "The turn could not be completed.", action: "Try again." }
 }
 fn failure_entry(t: Talk, f: TurnFailure): Json {
@@ -90,7 +91,7 @@ const ALARMS = "harness_alarm"
 const LOOK_EVERY = 15000
 /// Who waits for an alarm is a little late at most. After this long nobody does.
 const LATE = 5000
-fn alarm_key(a: Alarm): String = "${a.session_id}:${a.turn_id}:${a.step}"
+fn alarm_key(a: Alarm): String = "${a.session_id}:${a.turn_id}:${a.step}:${a.at}"
 
 /// Do it before the record says that the step waits, as with `go_on`.
 fn wake_at(a: Alarm) {

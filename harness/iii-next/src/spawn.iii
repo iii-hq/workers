@@ -48,9 +48,9 @@ type SpawnAsk = {
   options: SpawnOptions?,
 }
 /// Spawn a sub-agent in a child session. Returns the child's ids immediately.
-export fn spawn_agent as "spawn"(all ask: SpawnAsk): Spawned throws SendError = begin_child(ask, asking(), uuid().replace("-", ""))
+export fn spawn_agent as "spawn"(all ask: SpawnAsk): Spawned throws SendError | Refusal = begin_child(ask, asking(), uuid().replace("-", ""))
 /// `in_turn` is the conversation whose model asks, in its call `call_id`. None when somebody else starts the child.
-fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws SendError {
+fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws SendError | Refusal {
   const { task, agent, display, model, provider, session_id, parent_session_id, options } = ask
   const text = text_sent(task)?
   const parent_id = either(in_turn, parent_session_id)
@@ -110,7 +110,7 @@ fn begin_child(ask: SpawnAsk, in_turn: String?, call_id: String): Spawned throws
     depth: parent.map(p => p.depth + 1).or(0), leaf: !o.orchestrator,
     who, task: words_of(text),
   }
-  const sent = arrive(id, a, preview_of(text), wanted, wanted_provider, Some(made), Some(child_options(o, from, lasting)), false, Some(as_child))?
+  const sent = arrive(id, a, preview_of(text), wanted, wanted_provider, Some(made), Some(child_options(o, from, lasting)), false, Some(as_child), None)?
   // A stop that came meanwhile holds for the child too.
   const now_ = parent_id.then(p => change(p, t => Some({ ..t, children: t.children.map(c => if c.session_id == id { { ..c, turn_id: sent.turn_id } } else { c }) })))
   if in_turn != None && now_.map(t => t.stopped || t.status == Cancelled).or(false) { stop_turn(id, None, quiet_deadlines: true) }

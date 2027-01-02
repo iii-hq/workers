@@ -2,10 +2,11 @@
 
 /// Runs the last turn again, when it failed: on the model and the options that the conversation has now, and on a newly chosen account.
 export fn retry(session_id: String, ..): { turn_id: String } throws Refusal metadata { internal: true } {
+  load(session_id).then(t => t.runner) ?> { Some(r) if !r.can.retry => throw unsupported(r.name, r.harness, "retry"), _ => {} }
   const t = change(session_id, t => {
     if is_running(t) || t.owed { throw refused("busy", "The conversation is still working. Try again when it stops.", { session_id }) }
     if t.status != Failed { return None }
-    const again = fresh(t, { ..t.options, metadata: folder_of(t.options).map(root => { fs_scope: { root } }) }, if t.partial { [nudge(t)] } else { [] })
+    const again = if t.runner != None { retried_elsewhere(t) } else { fresh(t, { ..t.options, metadata: folder_of(t.options).map(root => { fs_scope: { root } }) }, if t.partial { [nudge(t)] } else { [] }) }
     go_on(again, None)
     return Some(again)
   })?

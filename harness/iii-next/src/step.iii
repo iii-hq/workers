@@ -33,18 +33,21 @@ fn run_step(session_id: String, turn_id: String, step: Int, message_preview: Str
   words_for(turn_id).clear()
   if t.cards.any(a => !is_open(a)) { file_cards(session_id) }
   if t.owed { return tell_end(t)? }
-  if !t.started { t = begin(take(t)?, message_preview)? }
+  if !t.started { t = begin(if next(t) == Take { take(t)? } else { t }, message_preview)? }
+  t = looked_after(t)?
   while true {
     next(t) ?> {
       Take => { t = take(t)? }
       Generate => { t = think(t)? }
+      HandOver => { t = hand_over(t)? }
       Run(calls) => { t = work(t, calls)? }
       Note { call, came } => { t = settle(t, call, came)? }
       Compact => { t = compact_at_end(t)? }
       Close { call, how } => { t = settle(t, call, closed(how))? }
       Wait => {
         for a in t.cards { if is_open(a) { show(a, t) } }
-        now_as(t, n => Some({ ..n, status: Waiting }))?
+        look_later(t)
+        if t.runner == None { now_as(t, n => Some({ ..n, status: Waiting }))? }
         return
       }
       Advance => {
@@ -84,20 +87,20 @@ fn now_as(t: Talk, by: (Talk) => Talk?): Talk = change(t.session_id, n => if n.o
 }
 
 fn begin(t: Talk, preview: String?): Talk throws Lost {
-  show_status(t.session_id, "working", None)
+  show_status(t.session_id, "working", t.runner.map(r => "waiting for ${r.name}"))
   const { account, failure } = account_of(t)
   account ?> { Some(a) if t.depth == 0 => keep_ran(t.session_id, a.family.or(CLAUDE), a.id), _ => {} }
-  on_turn_started(t.session_id, t.turn_id, now(), t.depth, preview, account)
+  on_turn_started(t.session_id, t.turn_id, now(), t.depth, preview, account, t.runner.then(r => r.entry_id))
   return now_as(t, n => Some({ ..n, started: true, account, failure }))
 }
 /// What arrived goes into the conversation in its order, and the model is asked again. It is marked first: from then on nobody takes it back.
 fn take(t: Talk): Talk throws Lost {
-  const marked = now_as(t, n => Some({ ..n, inbox: n.inbox.map(a => if n.stopped && a.after_stop { a } else { { ..a, written_at: Some(a.written_at.or(now())) } }) }))?
+  const marked = now_as(t, n => Some({ ..n, inbox: n.inbox.map(a => if n.stopped && a.after_stop || n.runner != None && Some(a.id) != n.inbox.first().map(f => f.id) { a } else { { ..a, written_at: Some(a.written_at.or(now())) } }) }))?
   for a in marked.inbox { if a.written_at != None { add_message(t.session_id, a.entry_id, a.message, a.origin.or({}).and("turn_id", t.turn_id)) } }
   // The language is that of the first words of a person that tell it.
   const words = marked.inbox.filter(a => a.written_at != None && a.origin == None).map(a => words_of(a.message.get("content").or([])))
   const prompt = marked.prompt.map(p => { ..p, language: p.language ?> { Some(l) => Some(l), None => words.map(w => language_of(w).map(l => l.name)).compact().first() } })
-  return now_as(t, n => Some({ ..n, prompt, inbox: n.inbox.filter(a => a.written_at == None), answered: false, settled: false, result: None, asked: None }))
+  return now_as(t, n => Some({ ..n, prompt, inbox: n.inbox.filter(a => a.written_at == None), answered: false, settled: false, result: None, asked: None, runner: n.runner.map(r => { ..r, entry_id: marked.inbox.first().map(a => a.entry_id), message: marked.inbox.first().map(a => a.message) }) }))
 }
 fn think(t: Talk): Talk throws Lost {
   const ready = with_setting(told(t)?)?
@@ -159,29 +162,29 @@ fn with_calls(t: Talk, ids: String[], by: (Call) => Call): Talk = { ..t, calls: 
 
 /// The end is written first and told after that. So a crash in between tells it again, and never not at all. The turn is not over when
 /// something came at the last moment.
-fn ended(t: Talk, status: Status): Talk throws Lost = now_as(t, n => if status == Completed && (n.stopped || !n.inbox.is_empty()) { Some(n) } else { Some({ ..n, status, owed: true, quiet: n.quiet || status == Cancelled }) })
+fn ended(t: Talk, status: Status): Talk throws Lost = now_as(t, n => if status == Completed && n.runner == None && (n.stopped || !n.inbox.is_empty()) { Some(n) } else { Some({ ..n, status, owed: true, quiet: n.quiet || status == Cancelled }) })
 fn tell_end(t: Talk) throws Lost {
   const more = !t.inbox.is_empty()
-  if t.status == Cancelled { add_custom(t.session_id, "e_${t.turn_id}_stopped", "notice", { kind: "stopped", text: "stopped by user" }) }
+  if t.status == Cancelled { add_custom(t.session_id, "e_${t.turn_id}_stopped", "notice", { message: "stopped by user.", reason: "stopped" }) }
   t.failure ?> {
     Some(f) if t.status == Failed => {
-      add_custom(t.session_id, "e_${t.turn_id}_error", "error", failure_entry(t, f))
+      if !t.runner.map(r => r.reported).or(false) { add_custom(t.session_id, "e_${t.turn_id}_error", "error", failure_entry(t, f)) }
       trace_note({ "error.type": f.code, "error.message": f.message, "iii.tag.outcome": "failed" })
       trace_failed(f.message)
     }
     _ => {}
   }
-  if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, if t.status == Completed && t.asked != None { Some("awaiting answer") } else { t.failure.map(f => put_plainly(f).summary) }) }
+  if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, if t.status == Cancelled { Some("stopped") } else if t.status == Completed && t.asked != None { Some("awaiting answer") } else { t.failure.map(f => put_plainly(f).summary) }) }
   const waits = is_parked(t)
   trace_note({ "iii.turn.status": t.status })
   on_turn_completed(t.session_id, t.turn_id, t.status, !more && !waits, load(t.session_id).map(n => open_asks(n)).or(0), t.updated_at, if t.status == Completed || t.partial { t.result } else { None }, t.failure.map(f => put_plainly(f).summary), t.parent, t.parent.map(p => p.session_id), t.context, t.account)
   if !more && !waits { tell_parent(t) }
   now_as(t, n => {
-    if n.inbox.is_empty() {
+    if n.inbox.is_empty() || keeps_waiting(n) {
       const told = { ..n, owed: false, parked: waits }
       return Some(at_rest(told))
     }
-    const after = fresh(n, n.options, n.inbox)
+    const after = fresh(n, options_next(n), n.inbox)
     go_on(after, None)
     return Some(after)
   })?
@@ -190,7 +193,7 @@ fn tell_end(t: Talk) throws Lost {
 fn fresh(t: Talk, options: Options, inbox: Arrival[]): Talk = {
   ..t,
   turn_id: new_turn_id(), status: Running, step: 0, tries: 0, turn_count: t.turn_count + 1, options, calls: [],
-  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, account: None, owed: false, started: false, result: None, observed: false, parked: false, quiet: false,
+  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, account: None, runner: t.runner.map(r => runner_again(r)), owed: false, started: false, result: None, observed: false, parked: false, quiet: false,
   resumes: 0, resumes_in_all: 0, cut: false, partial: false, wakes_at: None, failing: [], asked: None, sent_back: 0,
   setting: None, compacting: None, compaction_stopped: false, settled: false, no_inline: false,
 }
