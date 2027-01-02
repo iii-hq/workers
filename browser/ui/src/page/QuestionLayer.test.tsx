@@ -113,6 +113,10 @@ it('shows the newest question and ignores both a stale read and a different tab'
   act(() => event({ session_id: 'other', asks: [] }))
   await act(async () => finish({ session_id: 'tab', asks: [] }))
   expect(document.activeElement).toBe(button('Stay'))
+  // It showed only once the read was back, and takes no click in its first moment.
+  await click('Leave')
+  expect(sent()).toEqual([])
+  read()
   await click('Leave')
   expect(document.activeElement).toBe(button('OK'))
   await click('OK')
@@ -162,7 +166,9 @@ it('keeps a prompt out of errors, logs and the next question', async () => {
   expect(JSON.stringify(logs.flatMap((log) => log.mock.calls))).not.toContain('private reply')
   show(ask('prompt', { id: 'next' }))
   expect(field().value).toBe('')
-  await pressEscape()
+  // The next keys may still be meant for the answer that didn't get through.
+  expect(document.activeElement).toBe(one('.br-ui-ask'))
+  await click('Cancel')
   expect(sent().at(-1)).toEqual(answer({ ok: false }, 'next'))
 })
 
