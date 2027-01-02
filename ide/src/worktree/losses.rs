@@ -199,23 +199,41 @@ async fn in_folder(worktree: At<'_>, main: &Path, admin: &Path) -> Result<Vec<St
 
     let index = look(worktree, &["ls-files", "--stage", "-v", "-z"], LOOK_LIMIT).await?;
     let (mut hidden, mut submodule) = (None, None);
+    let mut checked = HashSet::new();
+    let mut nested = None;
     for (info, name) in index
         .all()?
         .split_terminator('\0')
         .filter_map(|entry| entry.split_once('\t'))
     {
-        let file = worktree.dir.join(name);
+        // Git leaves .git out of status even in a folder of tracked files.
+        // The index already names all their parents. Look once per folder.
+        if nested.is_none() {
+            for (slash, _) in name.match_indices('/') {
+                let dir = &name[..slash];
+                if checked.insert(dir)
+                    && (dir.contains(char::REPLACEMENT_CHARACTER)
+                        || !gone(&worktree.dir.join(dir).join(".git")))
+                {
+                    nested = Some(dir);
+                    break;
+                }
+            }
+        }
         // A name that is not UTF-8 cannot be looked up.
         let unclear = name.contains(char::REPLACEMENT_CHARACTER);
         if info.contains(" 160000 ") {
-            if unclear || !empty(&file) {
+            if unclear || !empty(&worktree.dir.join(name)) {
                 submodule = submodule.or(Some(name));
             }
         } else if info.starts_with(|tag: char| tag == 'S' || tag.is_ascii_lowercase())
-            && (unclear || !gone(&file))
+            && (unclear || !gone(&worktree.dir.join(name)))
         {
             hidden = hidden.or(Some(name));
         }
+    }
+    if let Some(dir) = nested {
+        lost.push(format!("may have another git repository inside it, {dir}"));
     }
     // `git worktree remove` deletes these without a word.
     if let Some(name) = hidden {

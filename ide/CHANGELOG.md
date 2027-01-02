@@ -55,7 +55,8 @@
   except those in the required list `in_use`. `dry_run` only says what would
   happen. Where the system does not tell what runs in a folder (neither Linux
   nor macOS), `remove` needs `nobody_there: true`. A git repository inside a
-  `node_modules` or a tagged cache keeps the worktree too. Looking runs git
+  `node_modules`, a tagged cache or a folder of tracked files keeps the
+  worktree too. Looking runs git
   without the programs the repository's settings name. The checks follow T3
   Code's (MIT). A commit left only in the worktree's log keeps it even
   after a reset or rebase, except for amended commits and rebase steps.
