@@ -86,6 +86,7 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   const before = load(id)
   const old = before.map(t => t.options)
   const wants = options.or(SendOptions {})
+  beyond_hold(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   unfit(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
   const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => None }
   const agent = profile.map(p => p.agent)

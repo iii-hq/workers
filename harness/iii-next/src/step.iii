@@ -147,9 +147,12 @@ fn work(t: Talk, calls: Call[]): Talk throws Lost {
   return now_
 }
 fn settle(t: Talk, c: Call, came: Came): Talk throws Lost {
-  write_result(t, c, came)
+  const moved = came.moved.filter(_ => may_move(t))
+  const note = came.moved.map(r => if moved == None { "[harness] The conversation stays in its folder: another call waits for the person. ${r} is not its folder." } else { "[harness] The conversation works in ${r} from now on, and relative paths start there." })
+  write_result(t, c, note ?> { Some(n) => with_note(came, n), None => came })
   const failing = if c.came == None { t.failing } else { failing_after(t.failing, c, came) }
   const after = now_as(t, n => Some({ ..without_card(with_calls(n, [c.id], c => { ..c, stage: Done, came: None }), c.id), failing }))?
+  moved ?> { Some(root) => { show_folder(t.session_id, root, folder_of(t.options)); return now_as(after, n => Some(in_folder(n, root)))? }, None => {} }
   if after.cards.any(a => is_over(a)) { file_cards(t.session_id) }
   return after
 }

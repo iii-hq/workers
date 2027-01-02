@@ -20,10 +20,13 @@ type Call = {
   broken: String?,
   /// Who held it. It stays when the call is let go, so that nobody is asked twice.
   hold: Hold?,
+  /// The folders that the person opened for this call alone.
+  opened: String[] = [],
 }
 /// `by` is the hook that holds a call. Without it the call waits for the person's card.
-type Hold = { by: String? }
-type Came = { content: Json, is_error: Bool, details: Json, notes: Json? }
+/// `ran`: it was held for what came of it, and runs again when it is let go.
+type Hold = { by: String?, ran: Bool = false }
+type Came = { content: Json, is_error: Bool, details: Json, notes: Json?, moved: String? }
 
 /// A message that waits until the loop takes it, in the form in which `harness::status` shows it.
 type Arrival = { id: String, entry_id: String, session_id: String, message: Json, queued_at: Int, written_at: Int?, channel: String = "direct", after_stop: Bool = false, origin: Json?, .. }

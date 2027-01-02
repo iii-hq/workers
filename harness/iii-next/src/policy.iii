@@ -1,7 +1,7 @@
 // Which functions a conversation may name. Nothing is allowed that no list names.
 
 /// These no agent ever calls, whatever the lists say: a person's answers, and what holds the agent to its limits.
-const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask::open", "harness::ask::relay", "harness::limits::*", "harness::function::*", "harness::turn", "harness::turn::*", "harness::autocompact::*", "harness::chat-settings::set", "approval::*"]
+const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask::open", "harness::ask::relay", "harness::limits::*", "harness::function::*", "harness::filesystem::*", "harness::turn", "harness::turn::*", "harness::autocompact::*", "harness::chat-settings::set", "approval::*"]
 const TODO = "harness::todo"
 
 fn fits(pattern: String, id: String): Bool {
