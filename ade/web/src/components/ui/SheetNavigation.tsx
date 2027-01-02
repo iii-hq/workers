@@ -1,6 +1,6 @@
 import { ArrowLeft, Check, ChevronRight } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { BottomSheetDescription, BottomSheetTitle } from './BottomSheet'
 
@@ -13,17 +13,17 @@ export function useSheetNavigation<Page extends string>(rootPage: Page) {
   const [stack, setStack] = useState<readonly Page[]>([rootPage])
   const page = stack.at(-1) ?? rootPage
 
-  const push = useCallback((next: Page) => {
+  const push = (next: Page) => {
     setStack((current) =>
       current.at(-1) === next ? current : [...current, next],
     )
-  }, [])
+  }
 
-  const back = useCallback(() => {
+  const back = () => {
     setStack((current) => (current.length > 1 ? current.slice(0, -1) : current))
-  }, [])
+  }
 
-  const reset = useCallback(() => setStack([rootPage]), [rootPage])
+  const reset = () => setStack([rootPage])
 
   return {
     page,

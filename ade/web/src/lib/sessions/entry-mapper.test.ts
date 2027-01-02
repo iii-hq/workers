@@ -2037,6 +2037,69 @@ describe('inChainOrder', () => {
   })
 })
 
+describe('a long transcript', () => {
+  const user = (id: string) => userItem(id, 'go on')
+  const calls = (id: string, ...ids: string[]) =>
+    assistantItem(
+      id,
+      ids.map((call) => ({
+        type: 'function_call',
+        id: call,
+        function_id: 'shell::run',
+        arguments: { command: call },
+      })),
+    )
+
+  it('is put together at once', () => {
+    // One entry after the other over the whole list took 11 s for this.
+    const items = Array.from({ length: 1000 }, (_, turn) => [
+      user(`e-u${turn}`),
+      ...Array.from({ length: 9 }, (_, step) => [
+        calls(`e-${turn}-${step}`, `fc-${turn}-${step}`),
+        resultItem(`fr-${turn}-${step}`, `fc-${turn}-${step}`, 'ok'),
+      ]).flat(),
+      assistantItem(`e-${turn}`, [{ type: 'text', text: 'done' }]),
+    ]).flat()
+    const messages = transcriptToMessages(items, 's')
+    expect(messages).toHaveLength(11_000)
+    expect(messages.every((m) => m.role !== 'function-call' || m.output)).toBe(
+      true,
+    )
+  })
+
+  it('reads as when every entry is looked up in the whole list', () => {
+    // Results that come late, twice or before their call, ids used again,
+    // entries that come again: made up, but the same ones each time.
+    let seed = 7
+    const pick = (below: number) => {
+      seed = (seed * 48271) % 2147483647
+      return seed % below
+    }
+    for (let round = 0; round < 60; round++) {
+      const items = Array.from({ length: 220 }, (_, at) => {
+        const near = `fc-${Math.max(0, at - pick(6))}`
+        const far = `fc-${pick(at + 1)}`
+        const id = pick(60) === 0 ? `e-${pick(at + 1)}` : `e-${at}`
+        const kind = pick(10)
+        if (kind === 0) return user(id)
+        if (kind < 5) return calls(id, `fc-${at}`)
+        if (kind === 5) return calls(id, `fc-${at}`, near)
+        if (kind === 6) return assistantItem(id, [{ type: 'text', text: id }])
+        return resultItem(id, pick(40) === 0 ? far : near, `${at}`)
+      })
+      const working = round % 2 === 0
+      const last = items.map((i) => i.message?.role).lastIndexOf('assistant')
+      let expected: Message[] = []
+      for (const [at, item] of items.entries())
+        expected = applyEntryUpsert(expected, item, {
+          sessionId: 's',
+          working: working && at === last,
+        })
+      expect(transcriptToMessages(items, 's', { working })).toEqual(expected)
+    }
+  })
+})
+
 describe('applyEntryUpsert', () => {
   // `/compact` never becomes a user message: the harness writes its start
   // notice under the send's entry id, so the sender's optimistic command row

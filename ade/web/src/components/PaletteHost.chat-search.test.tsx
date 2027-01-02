@@ -47,7 +47,7 @@ const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
 const openScreen = vi.fn()
 let root: Root
 
-function render(conversations: Conversation[]) {
+function render(conversations: Conversation[], open = false) {
   mocks.ctx = {
     conversations,
     select: mocks.select,
@@ -59,7 +59,7 @@ function render(conversations: Conversation[]) {
   act(() =>
     root.render(
       <PaletteHost
-        open={false}
+        open={open}
         onOpenChange={vi.fn()}
         openScreen={openScreen}
         workspace={{
@@ -194,7 +194,8 @@ it('counts a match it could not read, and logs it unless it was typed past', asy
 })
 
 it('opens a new chat also where the chat page has to mount for it', () => {
-  render([chat('new')])
+  // Its rows are built when it opens.
+  render([chat('new')], true)
   const rows = mocks.local as PaletteEntry[]
   rows.find((row) => row.id === 'action:new-chat')?.run()
   expect(pendingShownChat()).toBe('fresh')

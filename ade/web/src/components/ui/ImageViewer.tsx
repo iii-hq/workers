@@ -300,20 +300,14 @@ function Stage({
     [apply, image, stageSize, fit],
   )
 
-  const zoomStep = React.useCallback(
-    (direction: 1 | -1) => {
-      zoomTo(steppedScale(viewRef.current.scale, direction))
-    },
-    [zoomTo],
-  )
+  const zoomStep = (direction: 1 | -1) => {
+    zoomTo(steppedScale(viewRef.current.scale, direction))
+  }
 
-  const toggleFitActual = React.useCallback(
-    (focus = { x: 0, y: 0 }) => {
-      const atFit = Math.abs(viewRef.current.scale - fit) < 1e-3
-      zoomTo(atFit && fit < 1 ? 1 : fit, focus, true)
-    },
-    [fit, zoomTo],
-  )
+  const toggleFitActual = (focus = { x: 0, y: 0 }) => {
+    const atFit = Math.abs(viewRef.current.scale - fit) < 1e-3
+    zoomTo(atFit && fit < 1 ? 1 : fit, focus, true)
+  }
 
   React.useEffect(() => {
     const stage = stageRef.current
@@ -741,6 +735,6 @@ export function useImageViewer(): {
   show: () => void
 } {
   const [open, setOpen] = React.useState(false)
-  const show = React.useCallback(() => setOpen(true), [])
+  const show = () => setOpen(true)
   return { open, setOpen, show }
 }

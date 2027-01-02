@@ -24,6 +24,7 @@ import {
 } from '@/components/ui/CollapsibleCard'
 import { ObserverIcon } from '@/components/ui/ObserverIcon'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
+import { useKeptOpen } from '@/lib/kept-open'
 import { observerNoticeHeadline } from '@/lib/observer-notice'
 import { timestampMilliseconds } from '@/lib/relative-time'
 import { cn } from '@/lib/utils'
@@ -131,7 +132,10 @@ export function ObserverActivityCard({
     ],
   )
   const [tab, setTab] = useState<'terminal' | 'json'>('terminal')
-  const [open, setOpen] = useState(!!defaultOpen)
+  const { open, choose: setOpen } = useKeptOpen(
+    `observer:${record?.id ?? notification?.id}`,
+    !!defaultOpen,
+  )
 
   if (!activity) {
     // The harness's own notice (expired, removed, not delivered): an iii
@@ -443,6 +447,7 @@ function ObserverActivityTerminal({
 }
 
 function ActivityStats({ activity }: { activity: ObserverActivityMessage }) {
+  'use no memo' // the dates in it follow the format setting
   useDateTimeFormat()
   const fires =
     activity.lifecycle.maxFires !== undefined

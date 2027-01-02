@@ -410,7 +410,7 @@ removes it from the entry.
 | `GET /vendor/*` | Shared-dep ESM shims for injected scripts (react, `@iii-dev/console-ui`), generated at web build time. `no-cache` |
 | `GET /ws` (Upgrade) | WebSocket upgrade; transparent proxy to `engine_url` (drops a browser `registerfunction` of the console's own observable functions — `ade::ui::*`, `ade::workspace::on-changed`, `ade::compose::on-changed` — strips `private` and `args_format` from browser registrations, and stamps `metadata.internal` and `observable: false` on `registerfunction`: what a page observes goes to that page alone) |
 | `GET /ws/ws/channels/{id}` (Upgrade) | Relays an SDK stream socket (a `File`, `Blob` or stream in a browser call payload) to the engine's `/ws/channels/{id}`, frames unchanged. Forwards only `key` and `dir`; same `Origin` check as `/ws`; the engine checks the access key. An engine that refuses the channel closes the socket with 1011, and a side lost without its close aborts the other with 1011 (never a clean end) |
-| `GET /NOTICE.txt` | The notices of the logos in the console, followed by the Apache License. `Cache-Control: no-cache, must-revalidate` |
+| `GET /NOTICE.txt` | The notices of the logos and the code from others in the console, followed by the Apache License. `Cache-Control: no-cache, must-revalidate` |
 | anything else | `404 Not Found` |
 
 The SPA bundle is embedded into the binary at compile time via [`rust-embed`](https://docs.rs/rust-embed) — the released `ade` has no separate `dist/` directory, no side-car asset server, and no runtime filesystem dependency for the UI.

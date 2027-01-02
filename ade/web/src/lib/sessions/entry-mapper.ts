@@ -1669,6 +1669,49 @@ export function inChainOrder(
   ]
 }
 
+/** Short enough to look through for every entry in it. */
+const PART_ENTRIES = 40
+
+/** What an entry can share with another one: its own id, and its calls'. */
+function linksOf({ entry_id, message }: TranscriptItem): string[] {
+  const links = [`entry ${entryIdOfMessage(entry_id)}`]
+  if (message?.role === 'function_result')
+    links.push(`call ${message.function_call_id}`)
+  if (message?.role === 'assistant')
+    for (const block of message.content)
+      if (block.type === 'function_call') links.push(`call ${block.id}`)
+  return links
+}
+
+/**
+ * Where each part of a transcript starts, so that no entry of a later part
+ * meets a row of an earlier one. Every entry is looked up among the rows
+ * before it: over a whole long chat that takes seconds, over parts it is
+ * nothing. A chat that uses the same call ids all over stays in one part.
+ */
+function partsOf(items: TranscriptItem[]): number[] {
+  const first = new Map<string, number>()
+  const reaches = items.map((item, at) => {
+    let back = at
+    for (const link of linksOf(item)) {
+      const seen = first.get(link)
+      if (seen === undefined) first.set(link, at)
+      else back = Math.min(back, seen)
+    }
+    return back
+  })
+  const starts: number[] = []
+  let end = items.length
+  let back = items.length
+  for (let at = items.length - 1; at > 0; at--) {
+    back = Math.min(back, reaches[at])
+    if (back < at || end - at < PART_ENTRIES) continue
+    starts.push(at)
+    end = at
+  }
+  return [0, ...starts.reverse()]
+}
+
 /** Full hydration: fold the active path into an ordered message list. */
 export function transcriptToMessages(
   items: TranscriptItem[],
@@ -1687,14 +1730,17 @@ export function transcriptToMessages(
       }
     }
   }
-  let messages: Message[] = []
-  for (const [i, item] of items.entries()) {
-    messages = applyEntryUpsert(messages, item, {
-      sessionId,
-      working: i === lastAssistantIdx,
-    })
-  }
-  return messages
+  return partsOf(items).flatMap((start, part, starts) => {
+    let messages: Message[] = []
+    const end = starts[part + 1] ?? items.length
+    for (let i = start; i < end; i++) {
+      messages = applyEntryUpsert(messages, items[i], {
+        sessionId,
+        working: i === lastAssistantIdx,
+      })
+    }
+    return messages
+  })
 }
 
 /**

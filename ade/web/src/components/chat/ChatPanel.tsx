@@ -1,5 +1,12 @@
 import { PanelLeft, PanelRight, SquarePen } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useInsertionEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   NewChatDialog,
   type NewChatDraft,
@@ -22,6 +29,7 @@ import {
   useConversationsWithWaiting,
   useObserverWaiting,
 } from '@/hooks/use-observer-waiting'
+import { useStableCallback } from '@/hooks/use-stable-callback'
 import { closeSideChat } from '@/lib/backend/side-chats'
 import {
   endSideChat,
@@ -362,9 +370,12 @@ export function ChatPanel({
   // A file can arrive once the pane shows another chat: the composer it was
   // pasted in is gone then, and the pane stays where it is.
   const waitingRef = useRef(waiting)
-  waitingRef.current = waiting
   const displayedIdRef = useRef(displayedId)
-  displayedIdRef.current = displayedId
+  // Late events check the pane that actually opened, before child layout effects.
+  useInsertionEffect(() => {
+    waitingRef.current = waiting
+    displayedIdRef.current = displayedId
+  }, [waiting, displayedId])
   const keepStandIn = useCallback(() => {
     if (!waitingRef.current || displayedIdRef.current !== displayedId) return
     if (displayedId) showInPane(displayedId)
@@ -720,6 +731,8 @@ export function ChatPanel({
     [conversations, performRemoval],
   )
 
+  const removeFromList = useStableCallback(requestRemoval)
+
   const cancelRemoval = useCallback(() => {
     if (removalWaitRef.current) return
     setPendingRemoval(null)
@@ -922,7 +935,7 @@ export function ChatPanel({
               }
               single={conversationsLoading ? undefined : singleConversations}
               onRename={rename}
-              onRemove={requestRemoval}
+              onRemove={removeFromList}
               onDiscardDraft={handleDiscardDraft}
               chatProjects={
                 chatProjects.available && chatProjects.loaded

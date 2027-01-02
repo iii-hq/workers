@@ -1,7 +1,7 @@
 /**
- * The transcript stress page (`/transcript-stress.html`, dev server only): the
- * real `MessageList` over a generated transcript, with no engine behind it.
- * `pnpm test:stress` drives it to prove what jsdom cannot, since it has no
+ * The transcript stress page (`/transcript-stress.html`, not in the console's
+ * build): the real `MessageList` over a generated transcript, with no engine.
+ * `pnpm test:lists` drives it to prove what jsdom cannot, since it has no
  * layout: the window stays bounded while a session grows, and scrolling keeps
  * the reader's place.
  *
@@ -11,15 +11,33 @@
  *   ?headbatch=1  start the transcript on a batch, so a page can merge into it
  *   ?uniform=46  one prose row per turn, this many repeats tall (46 is about
  *  800px, well over the estimate) and short every fifth turn
+ *   ?words=170  one reply per turn: a single paragraph of this many long words
+ *   ?mixed=1  replies with headings, lists and code, and thoughts between them
+ *   ?giant=200000  the reply in the middle has this many characters
+ *   ?pictures=1  a picture in every third reply, under `/stress-picture/`:
+ *  the test that drives the page answers for them, as late as it likes
+ *   ?page=20  only the newest 20 turns are loaded, as a chat opens; the older
+ *  ones come when they are asked for
+ *   ?deaf=1  older turns never come
  *   ?sidebar=300  the real `ConversationSidebar` over this many chats instead
  */
 
-import { StrictMode, useEffect, useState } from 'react'
+import {
+  type ComponentProps,
+  type CSSProperties,
+  StrictMode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
 import { MessageList } from '../components/chat/MessageList'
+import { useLoadReadingPlace } from '../components/chat/use-load-reading-place'
+import type { StepToMessage } from '../components/chat/use-message-steps'
 import '../index.css'
 
 interface TranscriptDriver {
@@ -42,6 +60,20 @@ interface TranscriptDriver {
   setWorking: (working: boolean) => void
   /** Park one call of a batch for approval. */
   holdCall: (id: string) => void
+  /** Width of the pane in pixels; null gives it the whole page again. */
+  resize: (width: number | null) => void
+  /** Leave the chat (null) or open one: the transcript is mounted anew. */
+  show: (chat: string | null) => void
+  /** Take a message out, as a chat rewound elsewhere does. */
+  remove: (id: string) => void
+  /** The focus to the next (1) or previous (-1) message, as the keys do. */
+  step: StepToMessage
+  /** The answer being written came with a gap: all of its text anew. */
+  rewrite: (text: string) => void
+  /** Send a message, as the composer does. */
+  send: (text: string) => void
+  /** What the page shows now. */
+  messages: () => readonly Message[]
 }
 
 interface SidebarDriver {
@@ -59,8 +91,14 @@ declare global {
 const params = new URLSearchParams(window.location.search)
 const initialTurns = Number(params.get('turns')) || 100
 const hasMore = params.get('more') === '1'
+const pageTurns = Number(params.get('page')) || 0
+const deaf = params.get('deaf') === '1'
 const headBatch = params.get('headbatch') === '1'
 const uniform = Number(params.get('uniform')) || 0
+const words = Number(params.get('words')) || 0
+const mixed = params.get('mixed') === '1'
+const giant = Number(params.get('giant')) || 0
+const pictures = params.get('pictures') === '1'
 
 const PROSE =
   'The transcript has to keep its reader in place while rows come and go. '
@@ -77,6 +115,7 @@ function call(
     input: { command: id },
     output: { ok: true },
     functionCallId: `fc_${id}`,
+    durationMs: 1_200,
     createdAt: 0,
     ...extra,
   }
@@ -92,14 +131,53 @@ function proseRepeats(shape: number): number {
   return 2 + ((shape * 5) % 20)
 }
 
+/** Replies as agents write them: not one long paragraph. */
+function mixedReply(index: number, shape: number): string {
+  const code = Array.from(
+    { length: 3 + ((shape * 7) % 24) },
+    (_, line) => `const value${line} = read(${index}, ${line})`,
+  ).join('\n')
+  const list = Array.from(
+    { length: 2 + (shape % 6) },
+    (_, item) => `- Point ${item}. ${PROSE.repeat(1 + ((shape + item) % 3))}`,
+  ).join('\n')
+  return [
+    `Reply ${index}. ${PROSE.repeat(1 + (shape % 4))}`,
+    shape % 3 === 0 ? `## What changed\n\n${list}` : '',
+    shape % 4 === 1 ? `\`\`\`ts\n${code}\n\`\`\`` : '',
+    shape % 5 === 0 ? PROSE.repeat(12) : '',
+    shape % 2 === 0 ? `That is all for ${index}.` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+function replyText(index: number, shape: number): string {
+  if (giant && index === Math.floor(initialTurns / 2)) {
+    const paragraph = `${PROSE.repeat(8)}\n\n`
+    return paragraph.repeat(Math.ceil(giant / paragraph.length))
+  }
+  const text = mixed
+    ? mixedReply(index, shape)
+    : `Reply ${index}. ${PROSE.repeat(proseRepeats(shape))}`
+  return pictures && shape % 3 === 1
+    ? `Before picture ${index}.\n\n![picture ${index}](/stress-picture/${index}.svg)\n\nAfter picture ${index}. ${text}`
+    : text
+}
+
 function turn(index: number): Message[] {
   const shape = Math.abs(index)
-  if (uniform) {
+  if (uniform || words) {
     return [
       {
         id: `row-${index}`,
         role: 'assistant',
-        content: `Row ${index}. ${PROSE.repeat(shape % 5 === 0 ? 1 : uniform)}`,
+        content: words
+          ? Array.from(
+              { length: words },
+              (_, word) => `extraordinarily${index}x${word}`,
+            ).join(' ')
+          : `Row ${index}. ${PROSE.repeat(shape % 5 === 0 ? 1 : uniform)}`,
         stopReason: 'end',
         createdAt: 0,
       },
@@ -132,29 +210,97 @@ function turn(index: number): Message[] {
       stopReason: 'function_call',
       createdAt: 0,
     },
+    ...(mixed && shape % 2 === 0
+      ? [
+          {
+            id: `thought-${index}`,
+            role: 'thought' as const,
+            content: `Thinking about ${index}. ${PROSE.repeat(6)}`,
+            durationMs: 1200,
+            createdAt: 0,
+          },
+        ]
+      : []),
     call(`next-${index}`),
     {
       id: `reply-${index}`,
       role: 'assistant',
-      content: `Reply ${index}. ${PROSE.repeat(proseRepeats(shape))}`,
+      content: replyText(index, shape),
       stopReason: 'end',
       createdAt: 0,
     },
   ]
 }
 
+/** Far from zero, so that older pages have times before it. */
+const FIRST_TURN_AT = 1_700_000_000_000
 const range = (from: number, count: number) =>
-  Array.from({ length: count }, (_, offset) => turn(from + offset)).flat()
+  Array.from({ length: count }, (_, offset) =>
+    turn(from + offset).map((message, position) => ({
+      ...message,
+      createdAt: FIRST_TURN_AT + (from + offset) * 60_000 + position,
+    })),
+  ).flat()
 
 const initialMessages = (): Message[] => [
   ...(headBatch ? [call('head-0'), call('head-1')] : []),
-  ...range(0, initialTurns),
+  ...(pageTurns
+    ? range(initialTurns - pageTurns, pageTurns)
+    : range(0, initialTurns)),
 ]
+
+/** One for all draws, as the chat's own is: a new one would redraw every row. */
+const resolveApproval = async () => undefined
+
+/** A chat as `ChatView` shows it: it loads the pages back to its place. */
+function Chat({
+  loadOlder,
+  ...props
+}: ComponentProps<typeof MessageList> & {
+  sessionId: string
+  loadOlder: () => Promise<void>
+}) {
+  const loadingPlace = useLoadReadingPlace({
+    chat: props.sessionId,
+    messages: props.messages,
+    hydrated: true,
+    hasMore: props.history?.hasMore === true && pageTurns > 0,
+    outranked: Boolean(props.focusMessageId),
+    loadBackTo: loadOlder,
+  })
+  return (
+    <MessageList
+      {...props}
+      transcriptHydrated={!loadingPlace}
+      onLoadOlder={() => void loadOlder().catch(() => {})}
+    />
+  )
+}
 
 function App() {
   const [messages, setMessages] = useState<Message[]>(initialMessages)
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null)
   const [working, setWorking] = useState(false)
+  const [width, setWidth] = useState<number | null>(null)
+  const [chat, setChat] = useState<string | null>('stress-session')
+  const [older, setOlder] = useState(pageTurns > 0)
+  const loadOlder = useCallback(async () => {
+    if (deaf) throw new Error('no answer')
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    setMessages((current) =>
+      current[0]?.id === `user-${initialTurns - pageTurns}`
+        ? [...range(0, initialTurns - pageTurns), ...current]
+        : current,
+    )
+    setOlder(false)
+  }, [])
+
+  const stepRef = useRef<StepToMessage>(null)
+  const followEndRef = useRef<() => void>(null)
+  const shown = useRef(messages)
+  useEffect(() => {
+    shown.current = messages
+  }, [messages])
 
   useEffect(() => {
     let nextTail = initialTurns
@@ -234,6 +380,22 @@ function App() {
       },
       focus: setFocusMessageId,
       setWorking,
+      resize: setWidth,
+      show: setChat,
+      remove(id) {
+        setMessages((current) => current.filter((m) => m.id !== id))
+      },
+      messages: () => shown.current,
+      step: (delta) => stepRef.current?.(delta),
+      rewrite(text) {
+        setMessages((current) =>
+          current.map((message) =>
+            message.role === 'assistant' && message.streaming
+              ? { ...message, content: text }
+              : message,
+          ),
+        )
+      },
       holdCall(id) {
         patchCalls((message) => message.id === id, {
           running: false,
@@ -241,6 +403,18 @@ function App() {
           sessionId: 'stress-session',
           output: undefined,
         })
+      },
+      send(text) {
+        followEndRef.current?.()
+        setMessages((current) => [
+          ...current,
+          {
+            id: `sent-${current.length}`,
+            role: 'user',
+            content: text,
+            createdAt: Date.now(),
+          },
+        ])
       },
       holdForApproval(index) {
         patchCalls((message) => message.id === `call-${index}-0`, {
@@ -253,19 +427,35 @@ function App() {
 
   return (
     <TooltipProvider>
-      <div className="@container flex h-screen min-h-0 flex-col">
-        <MessageList
-          messages={messages}
-          turnVisualPhase={working ? 'calling' : 'idle'}
-          focusMessageId={focusMessageId}
-          onFocusMessageHandled={() => setFocusMessageId(null)}
-          history={
-            hasMore
-              ? { hasMore: true, loadingOlder: false, error: undefined }
-              : undefined
-          }
-          onResolveApproval={async () => undefined}
-        />
+      <div
+        className="@container flex h-screen w-(--pane-width) min-h-0 flex-col"
+        style={
+          {
+            '--pane-width': width === null ? '100%' : `${width}px`,
+          } as CSSProperties
+        }
+      >
+        {chat === null ? null : (
+          <Chat
+            key={chat}
+            // As the console opens every chat.
+            density="dock"
+            loadOlder={loadOlder}
+            stepRef={stepRef}
+            followEndRef={followEndRef}
+            sessionId={chat}
+            messages={messages}
+            turnVisualPhase={working ? 'calling' : 'idle'}
+            focusMessageId={focusMessageId}
+            onFocusMessageHandled={() => setFocusMessageId(null)}
+            history={
+              hasMore || older
+                ? { hasMore: true, loadingOlder: false, error: undefined }
+                : undefined
+            }
+            onResolveApproval={resolveApproval}
+          />
+        )}
       </div>
     </TooltipProvider>
   )

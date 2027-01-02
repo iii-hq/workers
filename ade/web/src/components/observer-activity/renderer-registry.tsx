@@ -9,6 +9,7 @@
  */
 
 import { useMemo } from 'react'
+import { LiveCard } from '@/components/function-call/live-card'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import {
   type RegisteredObserverActivityRenderer,
@@ -41,11 +42,11 @@ function fenceInjected(
   const wrap = (
     render: (activity: ObserverActivityMessage) => React.ReactNode | null,
   ) => {
-    return (activity: ObserverActivityMessage): React.ReactNode | null => {
-      if (!matches(activity.functionId)) return null
-      let node: React.ReactNode | null = null
+    const draw = (
+      activity: ObserverActivityMessage,
+    ): React.ReactNode | null => {
       try {
-        node = render(activity)
+        return render(activity)
       } catch (error) {
         console.error(`[iii-ui] observer renderer ${renderer.id} threw`, error)
         return (
@@ -55,10 +56,14 @@ function fenceInjected(
           />
         )
       }
+    }
+    return (activity: ObserverActivityMessage): React.ReactNode | null => {
+      if (!matches(activity.functionId)) return null
+      const node = draw(activity)
       if (node == null) return null
       return (
         <ScopedExtension key={boundaryKey} scope={scope} path={path}>
-          {node}
+          <LiveCard node={node} draw={() => draw(activity)} />
         </ScopedExtension>
       )
     }

@@ -67,6 +67,10 @@
 - **An unsent draft keeps its files where they stand.** After a reload, in another chat and back, and
   when you go on writing here what you began in the iii app. Before, they moved to the front, and
   so did those of a queued message when you opened it to edit it.
+- **The line you read stays where it is** when the pane changes its width, a picture above it
+  arrives or older messages load. New text is followed again once you come back down to the end.
+- **A line map beside a chat.** One line for each message you sent: hover to read it and the reply to
+  it, click to go there, arrows for the next and the one before. The lines in view are brighter.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -122,6 +126,13 @@
   heading. It shows the first words, marked as provisional (`title_by: "client"`), until the
   harness names the chat with a small model. With an older harness a new chat is named after its
   first turn.
+- **The console draws less.** It is built with the React Compiler, so most parts draw again only when
+  something they show has changed.
+- **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
+  yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
+- **"Scroll to end" in a chat you've scrolled up.** The button that said "latest" is a small round
+  pill now, and the command palette calls it the same. Pressing it no longer takes the caret out of
+  the message box, so a phone's keyboard stays open.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 - **A closed call shows its command without the passwords and tokens in it.** Its row reads
@@ -178,6 +189,7 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- Alt+Page Up and Alt+Page Down go to the previous and the next turn of a chat, also while you type.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -282,6 +294,9 @@
 - **A double click on Send no longer stops the agent it has just started.** Stop takes Send's place
   as soon as the message is out, and got the second click. For half a second after a click on Send it
   now ignores the mouse; a key always stops.
+- **A jump far back in a long chat costs less.** Finding old text or following a link to an old
+  message loads everything in between. Putting 1,000 turns together took 11 seconds of computing,
+  and takes a tenth of one now.
 - **A Mermaid diagram no longer loads anything from another site.** A node's `img`, an actor's `icon`
   and `url()` in a style or in `themeCSS` were fetched while the diagram was drawn, though the
   finished one never shows them. Mermaid now draws in a document of its own, whose policy lets only
@@ -338,6 +353,8 @@
   It asks for those alone.
 - Chat waits for the Harness worker to connect after installation and clears a
   previous installation error when the worker connects from outside the console.
+- A call, a thought or a batch of calls that you opened in a chat is still open
+  when you come back from another chat. One you closed stays closed.
 - **The ADE answers a host name only when it is listed.** Every route now refuses a request whose
   `Host` is not an IP address, `localhost`, a name under `localhost`, or the host of an origin in
   the new `allowed_origins` setting (seed file or stored `console.allowed_origins`, which applies
