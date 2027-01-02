@@ -29,7 +29,7 @@ def shell(s, command, log, isolated, limit):
         (place / d).mkdir(parents=True, exist_ok=True)
     env = {"HOME": str(place / "home"), "III_E2E_REQUIRE": "1", **s.get("env", {})}
     inner = f". {WORK}/env.sh; " + "".join(f"export {k}={shlex.quote(str(v))}; " for k, v in env.items())
-    inner += f"cd {shlex.quote(str(s['cwd']))} && {command}"
+    inner += f"cd {shlex.quote(str(s['cwd']))} || exit; {command}"
     user = ["setpriv", "--reuid", "ci", "--regid", "ci", "--init-groups", "env", "-i", "TERM=dumb", "LANG=C.UTF-8", "USER=ci"]
     proxy = {k: v for k, v in os.environ.items() if k.lower() in ("https_proxy", "http_proxy", "no_proxy")}
     if isolated != "own":

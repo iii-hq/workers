@@ -43,7 +43,7 @@ chown -R ci:ci "$W/iii" "$W/workers"; find "$W" -maxdepth 2 -not -user ci -not -
 [[ -x $W/tools/gcs/fake-gcs-server ]] || { mkdir -p "$W/tools/gcs"; curl -fsSL https://github.com/fsouza/fake-gcs-server/releases/download/v1.52.2/fake-gcs-server_1.52.2_Linux_amd64.tar.gz | tar xz -C "$W/tools/gcs"; }
 [[ -d $W/harness-e2e ]] || ci "$W" git clone -q --depth 1 https://github.com/iii-hq/harness-e2e "$W/harness-e2e"
 [[ -d $W/tools/claude-plugin ]] || ci "$W" git clone -q --depth 1 https://github.com/iii-hq/agent-plugins-claude "$W/tools/claude-plugin"
-[[ -x $W/.cargo/bin/rustup ]] || { curl -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o "$W/bin/rustup-init"; chmod 755 "$W/bin/rustup-init"; ci "$W" "$W/bin/rustup-init" -y --no-modify-path --profile minimal --default-toolchain 1.97.1 -c clippy,rustfmt; }
+[[ -x $W/.cargo/bin/rustup ]] || { curl -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o "$W/bin/rustup-init"; chmod 755 "$W/bin/rustup-init"; ci "$W" "$W/bin/rustup-init" -y -t x86_64-unknown-linux-musl --no-modify-path --profile minimal --default-toolchain 1.97.1 -c clippy,rustfmt; }
 
 if wants engine; then
   ci "$W/iii" corepack pnpm install --frozen-lockfile
@@ -54,6 +54,9 @@ if wants workers; then
   ci "$W/workers" corepack pnpm install --frozen-lockfile
   ci "$W/workers" corepack pnpm -r --no-bail --workspace-concurrency=3 run build || echo "some frontends do not build; the suites that need them will say so"
   ci "$W/workers" .github/scripts/harness_stack_build.sh --profile ci --bin-dir "$W/bins" $(cat "$here/programs.txt")
+  # For musl it has no ONNX Runtime in it, which comes from a host that not every network lets through.
+  ci "$W/workers" env CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo build --locked --release --target x86_64-unknown-linux-musl --manifest-path iii-directory/Cargo.toml --target-dir target/directory
+  ci "$W/workers" cp target/directory/x86_64-unknown-linux-musl/release/iii-directory "$W/bins/"; rm -rf "$W/workers/target"
 fi
 if wants iiic; then ci "$W/iii/lang" bash "$here/iiic.sh" "$W"; fi
 if wants iii; then ci "$W/workers" bash "$here/in-iii.sh" "$W"; fi
