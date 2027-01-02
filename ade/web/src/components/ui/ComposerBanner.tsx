@@ -117,7 +117,7 @@ function ToggleIcon({ expanded }: { expanded: boolean }) {
       aria-hidden
       className="flex size-control-xs items-center justify-center text-ink-faint"
     >
-      <ChevronDown className={cn('size-3.5', !expanded && 'rotate-180')} />
+      <ChevronDown className={cn('size-4', !expanded && 'rotate-180')} />
     </span>
   )
 }
@@ -129,7 +129,7 @@ function Dismiss({ className, ...props }: ComponentProps<typeof IconButton>) {
       tooltipSide="top"
       {...props}
     >
-      <X aria-hidden className="size-3.5" />
+      <X aria-hidden className="size-4" />
     </IconButton>
   )
 }
