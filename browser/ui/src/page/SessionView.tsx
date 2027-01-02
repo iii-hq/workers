@@ -48,11 +48,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BROWSER_ON_NAVIGATED_FUNCTION_ID,
   BROWSER_ON_PICKED_FUNCTION_ID,
-  type BrowserClickOptions,
   type BrowserFindAction,
   type BrowserSessionInfo,
   clearBrowserData,
-  clickBrowserAt,
   controlBrowserHistory,
   downloadFile,
   errorMessage,
@@ -65,7 +63,6 @@ import {
   parseCookieFile,
   parsePickedEvent,
   pinLabel,
-  pressBrowserKey,
   printBrowserPageToPdf,
   resizeBrowser,
   resolveBrowserPick,
@@ -73,7 +70,6 @@ import {
   scrollBrowserAt,
   setBrowserCookies,
   takeBrowserScreenshot,
-  typeBrowserText,
   zoomBrowserPage,
 } from '../lib/browser'
 import { displayUrl, siteSecurity, toUrlOrSearch } from '../lib/address'
@@ -116,6 +112,7 @@ import { NetworkPanel } from './NetworkPanel'
 import { PageMenu } from './PageMenu'
 import { type LiveFrame, useLiveFrames } from './useLiveFrames'
 import { useLiveStream } from './useLiveStream'
+import { pictureInput } from './typing'
 import { Viewport } from './Viewport'
 
 const PICKED_FN = 'iii::browser-ui::picked'
@@ -144,7 +141,6 @@ const SHAPE_COLORS = SHAPE_TONES.map(([token, fallback]) => {
 })
 const NAVIGATED_FN = 'iii::browser-ui::navigated'
 const FIND_DEBOUNCE_MS = 150
-const TYPE_FLUSH_MS = 200
 
 type DevtoolsPane = 'console' | 'network' | 'downloads' | 'history'
 
@@ -262,10 +258,13 @@ export function SessionView({
     enabled && !asleep && session.incognito !== true,
     wakeToken,
   )
+  // Finish any picture input before a faster video key can overtake it.
+  const [pictureBusy, setPictureBusy] = useState(false)
+  const videoLive = stream.live && !pictureBusy
   const live = useLiveFrames(
     host,
     sessionId,
-    enabled && !stream.live,
+    enabled && !videoLive,
     reseedToken,
     wakeToken,
   )
@@ -599,13 +598,6 @@ export function SessionView({
     },
   })
 
-  const handleClickAt = useCallback(
-    (x: number, y: number, options?: BrowserClickOptions) => {
-      void runAction(() => clickBrowserAt(host.iii, sessionId, x, y, options))
-    },
-    [host, sessionId, runAction],
-  )
-
   const handleScrollAt = useCallback(
     (x: number, y: number, deltaY: number) => {
       void runAction(() => scrollBrowserAt(host.iii, sessionId, x, y, deltaY))
@@ -613,51 +605,17 @@ export function SessionView({
     [host, sessionId, runAction],
   )
 
-  // Printable characters batch into one type act per idle window; a special
-  // key flushes the pending text first so the page sees keystrokes in order.
-  const typeBufferRef = useRef('')
-  const typeTimerRef = useRef<number | undefined>(undefined)
-  const takeTypeBuffer = useCallback(() => {
-    window.clearTimeout(typeTimerRef.current)
-    typeTimerRef.current = undefined
-    const text = typeBufferRef.current
-    typeBufferRef.current = ''
-    return text
-  }, [])
-
-  const flushTypeBuffer = useCallback(() => {
-    const text = takeTypeBuffer()
-    if (!text) return
-    void runAction(() => typeBrowserText(host.iii, sessionId, text))
-  }, [host, takeTypeBuffer, sessionId, runAction])
-
-  const handleTextInput = useCallback(
-    (text: string) => {
-      typeBufferRef.current += text
-      window.clearTimeout(typeTimerRef.current)
-      typeTimerRef.current = window.setTimeout(flushTypeBuffer, TYPE_FLUSH_MS)
-    },
-    [flushTypeBuffer],
+  const picture = useMemo(
+    () => pictureInput(host.iii, sessionId, runAction, setPictureBusy),
+    [host.iii, sessionId, runAction],
   )
-
-  const handlePressKey = useCallback(
-    (key: string) => {
-      const text = takeTypeBuffer()
-      void runAction(async () => {
-        if (text) await typeBrowserText(host.iii, sessionId, text)
-        await pressBrowserKey(host.iii, sessionId, key)
-      })
-    },
-    [host, takeTypeBuffer, sessionId, runAction],
-  )
-
-  // Flush any buffered text before the component unmounts, so keystrokes
-  // typed against one tab are sent to that tab rather than dropped.
+  // Finish typing against this tab even when the person switches tabs.
   useEffect(() => {
     return () => {
-      flushTypeBuffer()
+      picture.cancelClick()
+      void picture.flush()
     }
-  }, [flushTypeBuffer])
+  }, [picture])
 
   const requestHint = useCallback(
     (x: number, y: number) => hintBrowserPick(host.iii, sessionId, x, y),
@@ -1489,17 +1447,18 @@ export function SessionView({
             frame={annotating && frozen ? frozen : live.frame}
             loading={live.loading && !stream.live}
             stream={stream.stream}
-            streamLive={stream.live}
+            streamLive={videoLive}
             anchored={!device && session.read_only !== true}
             emptyLabel={viewportLabel}
             error={live.error}
             annotation={viewportAnnotation}
             onSurfaceResize={onSurfaceResize}
             onEngage={refitPane}
-            onClickAt={handleClickAt}
+            host={host}
+            sessionId={sessionId}
+            writable={enabled && !session.read_only}
+            picture={picture}
             onScrollAt={handleScrollAt}
-            onTextInput={handleTextInput}
-            onPressKey={handlePressKey}
             requestHint={requestHint}
           />
           {newTab ? (

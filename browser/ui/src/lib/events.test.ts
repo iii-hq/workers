@@ -12,14 +12,17 @@ describe('browserEventSource', () => {
     })
   })
 
-  it('narrows the frame function to a tab through its args', () => {
-    expect(browserEventSource(BROWSER_ON_FRAME_EVENT_FUNCTION_ID, 's1')).toEqual({
-      function_id: BROWSER_ON_FRAME_EVENT_FUNCTION_ID,
-      args: { session_id: 's1' },
-    })
-  })
+  it.each([BROWSER_ON_FRAME_EVENT_FUNCTION_ID, 'browser::on-field-event'])(
+    'narrows %s to a tab through its args',
+    (functionId) => {
+      expect(browserEventSource(functionId, 's1')).toEqual({
+        function_id: functionId,
+        args: { session_id: 's1' },
+      })
+    },
+  )
 
-  it('narrows every other function to a tab through a filter', () => {
+  it('narrows console events to a tab through a filter', () => {
     expect(browserEventSource('browser::on-console-event', 's1')).toEqual({
       function_id: 'browser::on-console-event',
       filters: { 'input.session_id': { $eq: 's1' } },

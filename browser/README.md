@@ -21,6 +21,12 @@ HTML string with no browser at all. See
 
 ## In the console
 
+Click the live view to type or paste into the page. You can use Option or
+AltGr, dead keys and input methods in both the video and the picture view.
+On a touch screen, tap a text field in a Chromium tab to open the keyboard.
+Tap outside the field to close it. Tab, Enter, Escape and the arrow keys go
+to the page. Press Shift+Escape to leave the view.
+
 An agent reads a page as an accessibility outline (`browser::snapshot`) while
 you watch the live viewport and console feed:
 

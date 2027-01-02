@@ -1,5 +1,6 @@
 import { type RefObject, useEffect } from 'react'
 import { type LiveStream, modifierBits, VIEWER_COMMAND_BIT } from '../lib/live-stream'
+import { usesInputMethod } from './typing'
 
 /**
  * Raw input for the WebRTC live view: every mouse, wheel and key event on
@@ -14,7 +15,7 @@ import { type LiveStream, modifierBits, VIEWER_COMMAND_BIT } from '../lib/live-s
 /** Chords that belong to the page rather than to the console: editing and
  * caret movement. Every other Cmd/Ctrl chord is left to the console (its
  * shortcuts, the browser pane's find bar); copy, cut and paste arrive as
- * clipboard events instead (see below). */
+ * clipboard events instead. */
 const PAGE_CHORDS: ReadonlySet<string> = new Set([
   'KeyA',
   'KeyZ',
@@ -130,7 +131,7 @@ export function useStreamInput(
       const pt = point(e)
       if (!pt) return
       e.preventDefault()
-      surface.focus({ preventScroll: true })
+      if (!surface.contains(document.activeElement)) surface.focus({ preventScroll: true })
       if (buttons === 0) {
         // Until every button is up the page owns the pointer, inside the
         // pane or not, like a native drag.
@@ -156,13 +157,15 @@ export function useStreamInput(
       stream.wheel(pt.x, pt.y, e.deltaX * unit, e.deltaY * unit, modifierBits(e))
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.key === 'Process' || e.key === 'Dead') return
       // Shift+Escape is the one way out of the surface.
       if (e.key === 'Escape' && e.shiftKey) {
         e.preventDefault()
-        surface.blur()
+        e.stopPropagation()
+        if (e.target instanceof HTMLElement) e.target.blur()
         return
       }
+      // Let the local keyboard finish a character, including Option and AltGr.
+      if (usesInputMethod(e) || (e.altKey && [...e.key].length === 1) || e.getModifierState('AltGraph')) return
       if ((e.metaKey || e.ctrlKey) && !PAGE_CHORDS.has(e.code)) return
       e.preventDefault()
       e.stopPropagation()
@@ -179,12 +182,6 @@ export function useStreamInput(
       // Focus left mid-chord: the page must not think a key is still down.
       for (const e of held.values()) stream.key(false, e, 0)
       held.clear()
-    }
-    const onPaste = (e: ClipboardEvent) => {
-      const text = e.clipboardData?.getData('text/plain')
-      if (!text) return
-      e.preventDefault()
-      stream.text(text)
     }
     const onCopy = (e: ClipboardEvent) => {
       if (!stream.selection) return
@@ -207,8 +204,7 @@ export function useStreamInput(
     surface.addEventListener('wheel', onWheel, { passive: false })
     surface.addEventListener('keydown', onKeyDown)
     surface.addEventListener('keyup', onKeyUp)
-    surface.addEventListener('blur', releaseAll)
-    surface.addEventListener('paste', onPaste)
+    surface.addEventListener('focusout', releaseAll)
     surface.addEventListener('copy', onCopy)
     surface.addEventListener('cut', onCut)
     return () => {
@@ -223,10 +219,17 @@ export function useStreamInput(
       surface.removeEventListener('wheel', onWheel)
       surface.removeEventListener('keydown', onKeyDown)
       surface.removeEventListener('keyup', onKeyUp)
-      surface.removeEventListener('blur', releaseAll)
-      surface.removeEventListener('paste', onPaste)
+      surface.removeEventListener('focusout', releaseAll)
       surface.removeEventListener('copy', onCopy)
       surface.removeEventListener('cut', onCut)
     }
   }, [surfaceRef, videoRef, stream, active])
+}
+
+/** Phone keyboards can edit without a corresponding keydown. */
+export function streamPress(stream: LiveStream, key: 'Enter' | 'Backspace') {
+  const keyCode = key === 'Enter' ? 13 : 8
+  const event = { key, code: key, keyCode, location: 0, repeat: false }
+  stream.key(true, event, 0, key === 'Enter' ? '\r' : undefined)
+  stream.key(false, event, 0)
 }

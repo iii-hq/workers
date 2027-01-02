@@ -2,12 +2,14 @@ import * as ConsoleUi from '@iii-dev/console-ui'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { LoaderCircle } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { type BrowserClickOptions, type BrowserPickHint, elementLabel } from '../lib/browser'
+import { type BrowserPickHint, elementLabel } from '../lib/browser'
 import { cn } from '../lib/cn'
 import type { Annotation } from './annotations'
 import type { LiveStream } from '../lib/live-stream'
 import { createHintScheduler, type HintScheduler } from './hint-scheduler'
-import { streamPoint, useStreamInput } from './stream-input'
+import { type RemoteField, TypingField, takesKeyboard } from './TypingField'
+import { keyRoute, paste, type pictureInput, type Typing } from './typing'
+import { streamPoint, streamPress, useStreamInput } from './stream-input'
 import type { LiveFrame } from './useLiveFrames'
 
 /** Annotate mode: the frame is frozen, clicks drop pins instead of reaching
@@ -27,13 +29,17 @@ export interface ViewportAnnotation {
   onEndShape?: () => void
 }
 
+/** A tap, and not a scroll or a long press: how far it moves in pixels, and how long it takes. */
+const TAP_MOVES = 10
+const TAP_LASTS_MS = 500
+
 /**
  * The session viewport: the latest screencast frame scaled to fit the pane
  * (aspect preserved, centered, letterboxed), acting as a real browser
  * surface. Mouse and keyboard map from the rendered image rect to
  * page-viewport space, so the mapping survives any pane size: clicks, double
  * clicks, right clicks, wheel scroll, and (while the surface is focused)
- * typing and special keys all forward as `browser::act` — keyboard
+ * typing and special keys go over the stream or through `browser::act`. Keyboard
  * forwarding wins over page shortcuts, and Shift+Escape is the one reserved
  * way out of the surface. Events in the letterbox margin outside the image
  * do nothing. In pick mode the page is in
@@ -46,23 +52,6 @@ export interface ViewportAnnotation {
  * enough that a flick reads as continuous, long enough that a trackpad's
  * burst of tiny deltas is one round trip, not fifty. */
 const SCROLL_FLUSH_MS = 40
-const DOUBLE_CLICK_WINDOW_MS = 220
-/** Keys forwarded as `browser::act {action:'press'}` (worker key_spec set). */
-const PRESS_KEYS: ReadonlySet<string> = new Set([
-  'Enter',
-  'Tab',
-  'Escape',
-  'Backspace',
-  'Delete',
-  'ArrowUp',
-  'ArrowDown',
-  'ArrowLeft',
-  'ArrowRight',
-  'Home',
-  'End',
-  'PageUp',
-  'PageDown',
-])
 
 interface HintDisplay {
   left: number
@@ -138,16 +127,17 @@ function fillEdges(video: HTMLVideoElement, surface: HTMLElement) {
 }
 
 interface ViewportProps {
+  host: ConsoleUi.Host
+  sessionId: string
+  writable: boolean
   frame: LiveFrame | null
   loading: boolean
   /** What the empty surface says while there is no frame. */
   emptyLabel: string
   /** The live view failed: shown instead of the waiting copy. */
   error?: string | null
-  onClickAt: (x: number, y: number, options?: BrowserClickOptions) => void
+  picture: ReturnType<typeof pictureInput>
   onScrollAt: (x: number, y: number, deltaY: number) => void
-  onTextInput: (text: string) => void
-  onPressKey: (key: string) => void
   requestHint: (x: number, y: number) => Promise<BrowserPickHint | null>
   /** Present while annotating; the frame shown is the frozen one. */
   annotation?: ViewportAnnotation | null
@@ -171,14 +161,15 @@ interface ViewportProps {
 }
 
 export function Viewport({
+  host,
+  sessionId,
+  writable,
   frame,
   loading,
   emptyLabel,
   error = null,
-  onClickAt,
+  picture,
   onScrollAt,
-  onTextInput,
-  onPressKey,
   requestHint,
   annotation = null,
   onSurfaceResize,
@@ -188,6 +179,12 @@ export function Viewport({
   anchored = false,
 }: ViewportProps) {
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const fieldRef = useRef<HTMLTextAreaElement>(null)
+  const touch = useRef(false)
+  const remote = useRef<RemoteField | null>(null)
+  const tapped = useRef<{ x: number; y: number } | null>(null)
+  const finishRef = useRef<(() => boolean) | null>(null)
+  const pressed = useRef<{ x: number; y: number; at: number } | null>(null)
   const annotating = annotation !== null
   const imgRef = useRef<HTMLImageElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -284,39 +281,21 @@ export function Viewport({
     }
   }, [])
 
-  // Single vs double click: a first click waits out the double-click window
-  // so a dblclick can replace it with one click_count:2 act.
-  const pendingClickRef = useRef<number | undefined>(undefined)
-  const clearPendingClick = useCallback(() => {
-    window.clearTimeout(pendingClickRef.current)
-    pendingClickRef.current = undefined
-  }, [])
-  useEffect(() => clearPendingClick, [clearPendingClick])
   useEffect(() => {
-    if (annotating) clearPendingClick()
-  }, [annotating, clearPendingClick])
+    if (annotating) picture.cancelClick()
+  }, [annotating, picture])
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (annotating || streamingRef.current) return
     const pt = mapToPage(e.clientX, e.clientY)
-    if (!pt) return
-    if (e.detail >= 2) {
-      clearPendingClick()
-      return
-    }
-    clearPendingClick()
-    pendingClickRef.current = window.setTimeout(() => {
-      pendingClickRef.current = undefined
-      onClickAt(pt.x, pt.y)
-    }, DOUBLE_CLICK_WINDOW_MS)
+    if (pt && e.detail < 2) picture.click(pt.x, pt.y)
   }
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (annotating || streamingRef.current) return
-    clearPendingClick()
     const pt = mapToPage(e.clientX, e.clientY)
     if (!pt) return
-    onClickAt(pt.x, pt.y, { clickCount: 2 })
+    picture.click(pt.x, pt.y, { clickCount: 2 })
   }
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -325,7 +304,7 @@ export function Viewport({
     if (!pt) return
     e.preventDefault()
     if (annotating) return
-    onClickAt(pt.x, pt.y, { button: 'right' })
+    picture.click(pt.x, pt.y, { button: 'right' })
   }
 
   // Wheel forwards as one accumulated scroll act per flush window. Native
@@ -370,30 +349,43 @@ export function Viewport({
     }
   }, [mapToPage])
 
+  const typing: Typing = streaming
+    ? { text: (text: string) => stream.text(text), key: (key) => streamPress(stream, key), place: () => stream }
+    : picture
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    // Annotate mode owns the keyboard: Escape bubbles to the page-level
-    // listener that exits the mode; nothing forwards to the page.
-    if (annotating || streamingRef.current) return
-    // The page wants Tab and Escape, which is exactly what a keyboard user
-    // needs to leave with. Shift+Escape is reserved as the way out and
-    // never reaches the page.
-    if (e.key === 'Escape' && e.shiftKey) {
+    // The stream has already taken its raw keys in its native listener.
+    if (annotating) return
+    const route = keyRoute(e.nativeEvent)
+    if (route === 'leave') {
       e.preventDefault()
       e.stopPropagation()
+      fieldRef.current?.blur()
       surfaceRef.current?.blur()
       return
     }
-    if (e.metaKey || e.ctrlKey || e.altKey) return
-    if (PRESS_KEYS.has(e.key)) {
-      e.preventDefault()
-      e.stopPropagation()
-      onPressKey(e.key)
+    if (!writable) return
+    if (route === 'shortcut') {
+      // The console stands down inside textareas. Give it the chord from
+      // the surface, leaving the original free to write if nobody took it.
+      if (e.target === fieldRef.current) {
+        e.stopPropagation()
+        const chord = new KeyboardEvent('keydown', e.nativeEvent)
+        if (!e.currentTarget.dispatchEvent(chord)) e.preventDefault()
+      }
       return
     }
-    if (e.key.length === 1) {
+    if (streaming) return
+    if (route === 'press') {
       e.preventDefault()
       e.stopPropagation()
-      onTextInput(e.key)
+      picture.key(e.key)
+    } else if (route === 'character') {
+      e.stopPropagation()
+      // A hardware keyboard on a touch screen can reach the bare surface.
+      if (e.target === fieldRef.current) return
+      e.preventDefault()
+      picture.text(e.key)
     }
   }
 
@@ -481,26 +473,60 @@ export function Viewport({
           ? 'browser viewport, annotate mode: click an element to drop a numbered pin on the frozen view'
           : 'browser viewport: clicks, scrolling, and typing forward to the page'
       }
+      onPointerDownCapture={(e) => {
+        // Before the press reaches the page, over video too: what is half written
+        // belongs to the field it began in. Losing the focus ends it here as well.
+        if (finishRef.current?.()) e.currentTarget.focus({ preventScroll: true })
+      }}
       onPointerDown={(e) => {
         if ((e.target as HTMLElement).closest('[data-annotation-pin], [data-annotation-callout]')) return
-        surfaceRef.current?.focus()
+        touch.current = e.pointerType === 'touch'
+        // A second finger makes it a gesture, not a tap.
+        pressed.current = e.isPrimary ? { x: e.clientX, y: e.clientY, at: e.timeStamp } : null
+        const point = touch.current ? mapToPage(e.clientX, e.clientY) : null
+        if (point && !takesKeyboard(remote.current, point)) tapped.current = point
+        if (fieldRef.current === document.activeElement) return
+        const target = touch.current ? e.currentTarget : fieldRef.current ?? e.currentTarget
+        target.focus({ preventScroll: true })
+      }}
+      onPointerCancel={() => {
+        pressed.current = null
+      }}
+      onPointerUp={(e) => {
+        const from = pressed.current
+        pressed.current = null
+        const field = fieldRef.current
+        if (!from || !field || !touch.current || annotating || !writable) return
+        const moved = Math.hypot(e.clientX - from.x, e.clientY - from.y)
+        if (moved > TAP_MOVES || e.timeStamp - from.at > TAP_LASTS_MS) return
+        // The page's field has the focus already, so it says nothing new, and
+        // some phones open the keyboard only during the tap itself.
+        if (!takesKeyboard(remote.current, mapToPage(e.clientX, e.clientY))) return
+        tapped.current = null
+        field.inputMode = remote.current?.mode ?? 'text'
+        // Focus that is there already opens no keyboard that was put away.
+        if (field === document.activeElement) e.currentTarget.focus({ preventScroll: true })
+        field.focus({ preventScroll: true })
+      }}
+      onMouseDown={(e) => {
+        if (fieldRef.current === document.activeElement) e.preventDefault()
       }}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
       onPointerMove={handlePointerMove}
       onPointerEnter={() => onEngage?.()}
-      onFocus={() => onEngage?.()}
+      onFocus={(e) => {
+        if (e.target === e.currentTarget && !touch.current && fieldRef.current) {
+          fieldRef.current.focus({ preventScroll: true })
+        } else onEngage?.()
+      }}
       onPointerLeave={handlePointerLeave}
       onKeyDown={handleKeyDown}
       onPaste={(e) => {
         // Cmd/Ctrl+V is left to the browser (chords never forward), so the
         // clipboard arrives here as a paste event: forward it as typed text.
-        if (annotating || streamingRef.current) return
-        const text = e.clipboardData.getData('text/plain')
-        if (!text) return
-        e.preventDefault()
-        onTextInput(text)
+        if (!annotating && writable) paste(typing, e)
       }}
       className={cn('br-ui-vp', annotating && 'is-annotating', streaming && 'is-streaming')}
     >
@@ -571,6 +597,19 @@ export function Viewport({
           </div>
         )
       )}
+      {writable && !annotating ? (
+        <TypingField
+          host={host}
+          sessionId={sessionId}
+          fieldRef={fieldRef}
+          surfaceRef={surfaceRef}
+          touch={touch}
+          remote={remote}
+          tapped={tapped}
+          finishRef={finishRef}
+          typing={typing}
+        />
+      ) : null}
       {hint ? (
         <div
           aria-hidden
