@@ -28,6 +28,7 @@ export interface Model {
   name: string
   description?: string
   parameters: Parameter[]
+  variants?: Map<string, string>[]
 }
 
 /** Cursor's list as the options need it. A parameter without a value can't be sent, so it is left out. */
@@ -39,11 +40,12 @@ export function readModels(list: ModelListItem[]): Model[] {
       aliases: aliases ?? [],
       name: displayName || id,
       description,
+      variants: variants?.map(({ params }) => new Map(params.map(({ id, value }) => [id, value]))),
       parameters: (parameters ?? [])
         .filter(({ values }) => values.length > 0)
         .map((parameter) => {
           const choices = parameter.values.map(({ value, displayName }) => ({ value, name: displayName || value }))
-          // Fast costs more, so it is off until picked, whatever Cursor's usual choice is.
+          // Fast costs more, so it starts off, whatever Cursor's usual choice is.
           const wanted = parameter.id === FAST ? 'false' : usual?.find((param) => param.id === parameter.id)?.value
           const start = choices.find(({ value }) => value === wanted) ?? choices[0]!
           return { id: parameter.id, name: parameter.displayName || parameter.id, choices, start: start.value }
@@ -61,6 +63,36 @@ const SWITCH = [
   { value: 'off', name: 'Off' },
   { value: 'on', name: 'On' },
 ]
+
+// Adapted from T3 Code's withCursorOptionConflicts and settleProviderOptionConflicts.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see README.md.
+function settle(model: Model, values: Map<string, string>, picked: string) {
+  const { variants } = model
+  if (!variants?.length) return
+  // A partial list rules nothing out for that parameter.
+  const complete = model.parameters.filter(({ id, choices }) => {
+    const listed = new Set(variants.map((row) => row.get(id)))
+    return !listed.has(undefined) && choices.every(({ value }) => listed.has(value))
+  })
+  // Keep whole rows, so three or more choices also have to work together.
+  let rows = variants
+  const rank = ({ id }: Parameter) => (id === picked ? 0 : id === FAST && values.get(id) === 'false' ? 1 : 2)
+  for (const parameter of complete.sort((a, b) => rank(a) - rank(b))) {
+    const { id, choices } = parameter
+    const from = choices.findIndex(({ value }) => value === values.get(id))
+    const available = new Set(rows.map((row) => row.get(id)))
+    // At equal distances, prefer the earlier choice.
+    let nearest = -1
+    for (const [index, choice] of choices.entries()) {
+      if (!available.has(choice.value)) continue
+      if (nearest < 0 || Math.abs(index - from) < Math.abs(nearest - from)) nearest = index
+    }
+    if (nearest < 0) continue
+    const value = choices[nearest]!.value
+    values.set(id, value)
+    rows = rows.filter((row) => row.get(id) === value)
+  }
+}
 
 /** The model of one session, with a value for each of its parameters. */
 export class Selection {
@@ -127,16 +159,19 @@ export class Selection {
       if (model !== this.model) this.enter(model)
       return
     }
-    const parameter = this.model?.parameters.find((parameter) => parameter.id === id)
-    if (!parameter) throw refused(`Grok Build (Cursor) has no option "${id}" for this model.`)
+    const model = this.model
+    const parameter = model?.parameters.find((parameter) => parameter.id === id)
+    if (!model || !parameter) throw refused(`Grok Build (Cursor) has no option "${id}" for this model.`)
     const offered = (isSwitch(parameter) ? SWITCH : parameter.choices).map((choice) => choice.value)
     if (typeof value !== 'string' || !offered.includes(value)) throw noSuch(parameter.name, value, offered)
     this.values.set(id, isSwitch(parameter) ? String(value === 'on') : value)
+    settle(model, this.values, id)
   }
 
   private enter(model: Model): void {
     this.model = model
     this.values = new Map(model.parameters.map(({ id, start }) => [id, start]))
+    settle(model, this.values, FAST)
   }
 }
 
