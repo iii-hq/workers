@@ -140,4 +140,16 @@ describe('entryAnchorMessageId', () => {
     expect(entryAnchorMessageId(messages, 'e_t_zzz_0_assistant')).toBeNull()
     expect(entryAnchorMessageId(messages, '')).toBeNull()
   })
+
+  it('lands on the one text that is meant, or on the first when it is gone', () => {
+    const texts = ['e1:1', 'e1:3'].map(
+      (id): Message => ({ id, role: 'assistant', content: id, createdAt: 0 }),
+    )
+    const land = (id: string, content: string) =>
+      entryAnchorMessageId(texts, 'e1', { id, content })
+    expect(land('e1:3', 'e1:3')).toBe('e1:3')
+    // Its number is another text's now.
+    expect(land('e1:1', 'e1:3')).toBe('e1:3')
+    expect(land('e1:3', 'gone')).toBe('e1:1')
+  })
 })
