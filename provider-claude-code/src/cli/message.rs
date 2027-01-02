@@ -1184,12 +1184,13 @@ impl Worker {
             return;
         }
         if pane::open_dialog(screen).is_none() {
-            // It also forgets that the person's words kept one, once they went:
-            // saved, or a worker that starts again would keep the next one.
+            // It also forgets that the person's words kept one, once they went,
+            // or sees them in a prompt that was not drawn before: saved, or a
+            // worker that starts again would keep the next one, or send them.
             let kept = || self.with(id, |s| s.kept.load(Ordering::SeqCst)) == Some(true);
             let was = kept();
             let _ = pane.keeps_words(false);
-            if was && !kept() {
+            if was != kept() {
                 self.save_state();
             }
             self.take_back(id, pane, true).await;

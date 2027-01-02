@@ -62,6 +62,9 @@ pub struct Pane {
     /// The person's words in the prompt kept a message from being sent
     /// ([`Self::keeps_words`]): the conversation's (`Sess::kept`).
     kept: Arc<AtomicBool>,
+    /// The prompt was not drawn again after a dialog: what stands there is for
+    /// the next look that can read it ([`Self::keeps_words`]).
+    unseen: AtomicBool,
 }
 
 impl Pane {
@@ -142,6 +145,7 @@ impl Pane {
             typing: tokio::sync::Mutex::new(()),
             pasted: Mutex::new(None),
             kept,
+            unseen: AtomicBool::new(false),
         }))
     }
 
@@ -270,7 +274,7 @@ impl Pane {
                 self.leave(text);
                 return Ok(Entered::Stopped);
             }
-            self.kept.store(true, Ordering::SeqCst);
+            self.unseen.store(true, Ordering::SeqCst);
             return Ok(Entered::Theirs);
         }
         if stopped() {
@@ -361,17 +365,27 @@ impl Pane {
     /// Whether the person's words stand in the prompt and the next message is
     /// not typed behind them: it `waited` for a dialog, or they kept one before
     /// it, whose failure may be what starts it. A prompt that is still not drawn
-    /// after that wait may hold them: it is kept as well, this one only. What a
-    /// stopped message left there is erased, which may still be drawn.
+    /// after that wait may hold them: this message is kept as well, and the next
+    /// ones once words show there. One that can't be read at all keeps no other.
+    /// What a stopped message left there is erased, which may still be drawn.
     pub(crate) fn keeps_words(&self, waited: bool) -> Result<bool> {
         if self.erase_left()? {
             return Ok(false);
         }
         match self.draft() {
-            Some(draft) if draft.is_empty() => self.kept.store(false, Ordering::SeqCst),
-            Some(_) if waited => self.kept.store(true, Ordering::SeqCst),
-            None if waited => return Ok(true),
-            _ => {}
+            Some(draft) => {
+                let unseen = self.unseen.swap(false, Ordering::SeqCst);
+                if draft.is_empty() {
+                    self.kept.store(false, Ordering::SeqCst);
+                } else if waited || unseen {
+                    self.kept.store(true, Ordering::SeqCst);
+                }
+            }
+            None if waited => {
+                self.unseen.store(true, Ordering::SeqCst);
+                return Ok(true);
+            }
+            None => {}
         }
         Ok(self.kept.load(Ordering::SeqCst))
     }
@@ -395,6 +409,7 @@ impl Pane {
             Some(keys) => {
                 // They erase all that stands there.
                 self.kept.store(false, Ordering::SeqCst);
+                self.unseen.store(false, Ordering::SeqCst);
                 self.write(&vec![0x7f; keys]).map(|()| true)
             }
             None => Ok(false),

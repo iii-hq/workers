@@ -1135,10 +1135,18 @@ async fn a_prompt_that_stays_away_gets_no_message() {
         .await;
     assert_eq!(rig.sent(), ["first"]);
     assert_eq!(rig.failed(), [json!([true, crate::cli::turns::NO_PROMPT])]);
-    // The person clears it.
+    // Sent again, it is kept from the words that show there now.
     let pane = rig.w.pane("c1").unwrap();
     rig.until("not drawn", |_| pane.draft().is_some()).await;
-    assert_eq!(rig.read("box"), "and th");
+    rig.start("second").await;
+    rig.until("says nothing", |rig| rig.failed().len() == 2)
+        .await;
+    assert_eq!(
+        rig.failed()[1],
+        json!([true, crate::cli::turns::THEIR_WORDS])
+    );
+    assert_eq!((rig.read("box"), rig.sent().len()), ("and th".into(), 1));
+    // The person clears it.
     pane.write(&[0x7f; 6]).unwrap();
     rig.until("not cleared", |_| {
         pane.draft().is_some_and(|d| d.is_empty())
@@ -1146,6 +1154,22 @@ async fn a_prompt_that_stays_away_gets_no_message() {
     .await;
     rig.send("second").await;
     assert_eq!(rig.sent(), ["first", "second"]);
+}
+
+// Prevents: a chat that takes nothing any more, where the prompt can't be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_that_cannot_be_read_keeps_one_message_only() {
+    let mut rig = Rig::drawn_late("60", "").await;
+    rig.until("says nothing", |rig| !rig.failed().is_empty())
+        .await;
+    rig.start("third").await;
+    rig.until("not typed", |rig| {
+        rig.w
+            .with("c1", |s| s.turn.as_ref().is_some_and(|t| !t.untyped))
+            == Some(true)
+    })
+    .await;
+    assert_eq!(rig.failed(), [json!([true, crate::cli::turns::NO_PROMPT])]);
 }
 
 // Prevents: their words sent by the message behind one that was kept from them,
