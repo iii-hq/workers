@@ -1403,6 +1403,20 @@
         "port": 49908,
         "namespace": "default"
       },
+      "command": "sh -c 'iii call acme::put key=a'",
+      "call": {
+        "fn": "acme::put",
+        "input": {
+          "key": "a"
+        }
+      }
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
       "command": "iii call acme::put key=a --port 49908",
       "call": {
         "fn": "acme::put",
@@ -1722,6 +1736,15 @@
         "namespace": "studio"
       },
       "command": "iii call acme::put key=a -n default",
+      "call": null
+    },
+    {
+      "engine": {
+        "host": "mini.acme",
+        "port": 49908,
+        "namespace": "default"
+      },
+      "command": "dash -c 'iii call acme::put key=a'",
       "call": null
     },
     {
@@ -2279,6 +2302,58 @@
       "all": 5,
       "most": 12,
       "is": null
+    }
+  ],
+  "lines": [
+    {
+      "name": "a few words",
+      "text": "Checkout in one page, 17 of 23",
+      "is": true
+    },
+    {
+      "name": "what is around it does not count",
+      "text": "  17 of 23 are done\n",
+      "is": true
+    },
+    {
+      "name": "nothing",
+      "text": "",
+      "is": false
+    },
+    {
+      "name": "nothing but spaces",
+      "text": "  \n ",
+      "is": false
+    },
+    {
+      "name": "two lines",
+      "text": "17 of 23\nLands on Sunday",
+      "is": false
+    },
+    {
+      "name": "two lines, as Windows ends them",
+      "text": "17 of 23\r\nLands on Sunday",
+      "is": false
+    },
+    {
+      "name": "as long as it may be",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "is": true
+    },
+    {
+      "name": "one more",
+      "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "is": false
+    },
+    {
+      "name": "a character that is two units of UTF-16 is one",
+      "text": "🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩",
+      "is": true
+    },
+    {
+      "name": "an e and its accent are two",
+      "text": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "is": false
     }
   ],
   "rules": [

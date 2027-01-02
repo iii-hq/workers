@@ -99,7 +99,7 @@ impl Data {
             "session::ensure" => {
                 Ok(json!({"created":false,"meta":{"session_id":session,"metadata":{}}}))
             }
-            "session::set-meta" | "session::set-status" => Ok(json!({})),
+            "session::patch-meta" | "session::set-status" => Ok(json!({})),
             "session::messages" => {
                 Ok(json!({"messages":self.messages.get(session).cloned().unwrap_or_default()}))
             }
@@ -1480,6 +1480,11 @@ async fn recall_edit_guard_denies_agents_before_rpc_and_preserves_operator_edit(
     crate::functions::send::handle(&stack.deps, request(victim, "Original direct query", None))
         .await
         .unwrap();
+    // The send names the conversation in the background; the calls counted
+    // below are the guard's alone.
+    while stack.deps.titling.contains(victim) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     let rows = crate::state::list_queued(&stack.deps.iii, victim, 1000)
         .await
         .unwrap();

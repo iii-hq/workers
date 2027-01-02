@@ -127,7 +127,7 @@ fn worker(worker: &Value) -> Option<Row> {
 /// How the names begin of what is on the engine's list with nothing to open:
 /// the iii app on Android, on iPhone, iPad and Mac, and on desktops; a page in
 /// a browser; a command line and what an agent's code runs as, while they call.
-/// The home worker knows them by the same (`home/src/caller.rs`).
+/// The cockpit worker knows them by the same (`cockpit/src/dashboard/caller.rs`).
 const PASS_BY: [&str; 7] = [
     "ide-android-",
     "ide-apple-",

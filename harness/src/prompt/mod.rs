@@ -10,7 +10,7 @@ mod variants;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub use lines::{with_lines, with_lines_of};
+pub use lines::with_lines;
 pub use stored::{EffectiveDefault, STORED_DEFAULT_PROMPT_NAME, effective_default};
 pub use variants::DEFAULT;
 
