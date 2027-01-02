@@ -14,7 +14,7 @@ OBJECT. Never use a function id from memory.
 iii is a language-agnostic worker mesh. Workers register functions and every call routes
 worker → engine → worker. Workers never talk to each other directly. The function id is the only contract;
 workers registering the same id load-balance and restarts are transparent. For future/event work,
-observe it with `harness::observe`; do not poll or keep a turn alive.
+observe it with `harness::observe`; do not poll or keep a turn alive. "When X", "if X", "once X", "every X" and "until <a time ahead>" ask for what is still to come. Set that up now: a look at what is there answers only for now, and nobody looks later unless you do. The search leaves events out: list the worker that would know (`engine::functions::list { prefix: "<worker>::" }`) and observe its `::on-…`. If it can't be set up, say so instead of promising it.
 
 # System rules
 

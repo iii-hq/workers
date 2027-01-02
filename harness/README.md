@@ -4107,6 +4107,8 @@ that had to work the end out sees whether it is the one the user asked for, and
 can say it. An observer without an end has no `ends_at`.
 A field it doesn't know is refused, with the place where it belongs: an end beside
 `lifecycle` used to be dropped without a word, and the observer never ended.
+A `max_fires` above 1 is refused on an observer that ends at its first event: it
+needs `once: false`.
 
 **A rule.** "Every time the build fails, look why" is an observer with
 `once: false`, the user's sentence as `rule.text` and an end in
