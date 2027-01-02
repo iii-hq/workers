@@ -163,29 +163,14 @@ impl Caller for RemoteCaller {
         timeout_ms: Option<u64>,
     ) -> Result<Value, BridgeError> {
         let client = self.cell.read().await.clone();
-        call(
-            &client,
-            function_id,
-            payload,
-            None,
-            timeout_ms,
-            map_remote_error,
-        )
-        .await
+        call(&client, function_id, payload, None, timeout_ms).await
     }
 
     async fn call_void(&self, function_id: &str, payload: Value) -> Result<(), BridgeError> {
         let client = self.cell.read().await.clone();
-        call(
-            &client,
-            function_id,
-            payload,
-            Some(CallAction::Void),
-            None,
-            map_remote_error,
-        )
-        .await
-        .map(|_| ())
+        call(&client, function_id, payload, Some(CallAction::Void), None)
+            .await
+            .map(|_| ())
     }
 }
 
@@ -203,15 +188,7 @@ impl Caller for LocalCaller {
         payload: Value,
         timeout_ms: Option<u64>,
     ) -> Result<Value, BridgeError> {
-        call(
-            &self.iii,
-            function_id,
-            payload,
-            None,
-            timeout_ms,
-            map_local_error,
-        )
-        .await
+        call(&self.iii, function_id, payload, None, timeout_ms).await
     }
 
     async fn call_void(&self, function_id: &str, payload: Value) -> Result<(), BridgeError> {
@@ -221,7 +198,6 @@ impl Caller for LocalCaller {
             payload,
             Some(CallAction::Void),
             None,
-            map_local_error,
         )
         .await
         .map(|_| ())
@@ -234,7 +210,6 @@ async fn call(
     payload: Value,
     action: Option<CallAction>,
     timeout_ms: Option<u64>,
-    map_err: fn(Error) -> BridgeError,
 ) -> Result<Value, BridgeError> {
     client
         .call(CallRequest {
@@ -244,30 +219,14 @@ async fn call(
             timeout_ms,
         })
         .await
-        .map_err(map_err)
+        .map_err(to_bridge_error)
 }
 
-/// Collapse every SDK error to `bridge_error`, matching the builtin's
-/// invoke/invoke_async/forward paths, which ALWAYS discard the real remote
-/// error body — including `Error::Remote` — behind a generic `bridge_error`
-/// (mod.rs:132-141, 179-186, 224-233). The real code/message is logged
-/// operator-side first (builtin parity: mod.rs:135,180,226), since the caller
-/// only ever sees the collapsed error.
-fn map_remote_error(e: Error) -> BridgeError {
-    match &e {
-        Error::Remote { code, message, .. } => {
-            tracing::error!(code = %code, message = %message, "bridge remote call failed");
-        }
-        other => tracing::error!(error = %other, "bridge remote call failed"),
-    }
-    BridgeError::bridge(e.to_string())
-}
-
-/// Preserve real remote error bodies (the builtin's expose path forwards the
-/// local function's `ErrorBody` untouched, mod.rs:256-263); everything else
-/// becomes `bridge_error`.
-fn map_local_error(e: Error) -> BridgeError {
-    match e {
+/// What the function said reaches the caller as it is: its code, message and
+/// stacktrace. Everything else, such as a connection that is down or a call
+/// that took too long, is the bridge's own `bridge_error`.
+fn to_bridge_error(error: Error) -> BridgeError {
+    match error {
         Error::Remote {
             code,
             message,
@@ -277,7 +236,10 @@ fn map_local_error(e: Error) -> BridgeError {
             message,
             stacktrace,
         },
-        other => BridgeError::bridge(other.to_string()),
+        other => {
+            tracing::error!(error = %other, "a call through the bridge failed");
+            BridgeError::bridge(other.to_string())
+        }
     }
 }
 
@@ -571,46 +533,20 @@ mod tests {
     }
 
     #[test]
-    fn map_remote_error_collapses_remote_error_to_bridge_error() {
-        let e = Error::Remote {
+    fn what_the_function_said_reaches_the_caller() {
+        let mapped = to_bridge_error(Error::Remote {
             code: "validation_error".into(),
             message: "bad input".into(),
             stacktrace: Some("trace".into()),
-        };
-        let mapped = map_remote_error(e);
-        assert_eq!(
-            mapped.code, "bridge_error",
-            "builtin invoke/invoke_async/forward always collapse to bridge_error (mod.rs:132-141, 179-186, 224-233)"
-        );
-        assert_eq!(mapped.stacktrace, None);
-    }
-
-    #[test]
-    fn map_remote_error_collapses_non_remote_error_to_bridge_error() {
-        let mapped = map_remote_error(Error::Timeout);
-        assert_eq!(mapped.code, "bridge_error");
-        assert_eq!(mapped.stacktrace, None);
-    }
-
-    #[test]
-    fn map_local_error_preserves_remote_error_fields() {
-        let e = Error::Remote {
-            code: "validation_error".into(),
-            message: "bad input".into(),
-            stacktrace: Some("trace".into()),
-        };
-        let mapped = map_local_error(e);
-        assert_eq!(
-            mapped.code, "validation_error",
-            "builtin expose path forwards the local function's real error untouched (mod.rs:256-263)"
-        );
+        });
+        assert_eq!(mapped.code, "validation_error");
         assert_eq!(mapped.message, "bad input");
         assert_eq!(mapped.stacktrace.as_deref(), Some("trace"));
     }
 
     #[test]
-    fn map_local_error_collapses_non_remote_error_to_bridge_error() {
-        let mapped = map_local_error(Error::Timeout);
+    fn what_went_wrong_on_the_way_is_a_bridge_error() {
+        let mapped = to_bridge_error(Error::Timeout);
         assert_eq!(mapped.code, "bridge_error");
         assert_eq!(mapped.stacktrace, None);
     }
