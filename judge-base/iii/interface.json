@@ -3,12 +3,12 @@
   "worker": "judge-base",
   "source": {
     "iii.worker.yaml": "sha256:0e96097785fea0000d932b5b72d0a890a4f9895c28a7dbc65f91d2e4854d75d5",
-    "src/calls.iii": "sha256:ccd01aa8977d9cc79e01193cf5b18ebb7469a5668f0522e587b42d01c03f2469",
+    "src/calls.iii": "sha256:3fd5a251dfa8c36a1672ab3f26afb8b75e192e7df1421f4ddd78c1d73e485af0",
     "src/checks.iii": "sha256:26dd1028f67d8ed7cea2054c8adbaa356f352723d80c54b04354f53c263b4c56",
     "src/contract.iii": "sha256:df0d94cd78125a574f541e4ba9b55a11100ca58c7a797945cb48ea4e02770393",
     "src/evaluate.iii": "sha256:9be4f7836903c150813166484d18911712c13dba87794554632a3b9bd371d53a",
     "src/keys.iii": "sha256:7d31d76608c41e44ee6470bfdbb5e21014a6f2867039a15e7c6238c6e3cb0544",
-    "src/send.iii": "sha256:d577b2a71d70a89f2f9385dcf984d272938aae9509f70fc18304c5498ae419b0"
+    "src/send.iii": "sha256:284628240336b21a5458da1204e1515634745834ce9599c19164fc39aed6005b"
   },
   "functions": [
     {"id":"judge-base::cancel","description":"Ends a call that a worker made to a judge, by the `request_id` that it gave it.","request":{"type":"object","properties":{"judge":{"type":"string"},"caller":{"type":"string"},"request_id":{"type":"string"}},"required":["judge","request_id"],"title":"cancel input","x-iii-args":["judge","caller","request_id"]},"response":{"title":"CancelReply","oneOf":[{"type":"object","properties":{"cancelled":{"type":"boolean"},"status":{"type":"string","const":"ok"}},"required":["status","cancelled"],"x-iii-variant":"Signalled"},{"type":"object","properties":{"code":{"title":"ErrorCode","type":"string","enum":["invalid_request","missing_key","payload_too_large","deadline","attempt_timeout","cancelled","http","transport","invalid_response","provider_unavailable"]},"status":{"type":"string","const":"error"}},"required":["status","code"],"x-iii-variant":"NotSignalled"}]},"earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":["`Services` is every machine"],"varies":false},"grade":"declared","laws":[],"effects":[{"kind":"read","name":"judge-base:Named","place":{"memory":"Named"},"evidence":"in code"},{"kind":"read","name":"judge-base:Calls","place":{"memory":"Calls"},"evidence":"in code"},{"kind":"write","name":"judge-base:Calls","place":{"memory":"Calls"},"evidence":"in code"},{"kind":"write","name":"judge-base:Services","place":{"protocol":"tls","env":"JUDGE_HOSTS","default":"*"},"evidence":"in code"},{"kind":"write","name":"judge-base:Services","place":{"protocol":"tcp","env":"JUDGE_HOSTS","default":"*"},"evidence":"in code"}],"observable":false},

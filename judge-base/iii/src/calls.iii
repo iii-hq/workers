@@ -75,7 +75,8 @@ fn break_off(id: String, why: Failing) {
   Calls.set(id, Running { ..r, why: Some(why) })
   land(r)
 }
-fn fly(id: String, w: WebRequest) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, attempts: r.attempts + 1, flying: r.flying.concat([w]) }) }, None => {} } }
+fn count_attempt(id: String) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, attempts: r.attempts + 1 }) }, None => {} } }
+fn fly(id: String, w: WebRequest) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, flying: r.flying.concat([w]) }) }, None => {} } }
 fn landed(id: String, w: WebRequest) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, flying: r.flying.filter(x => x.c != w.c) }) }, None => {} } }
 fn lose_usage(id: String) { Calls.get(id) ?> { Some(r) => { Calls.set(id, Running { ..r, unknown_usage: true }) }, None => {} } }
 /// The call, while it goes on.
