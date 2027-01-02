@@ -371,6 +371,8 @@ impl Data {
             "approval::evaluate" if !self.verdict.is_null() => {
                 Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
             }
+            "tmux::usage::read" if self.tmux["hang_usage"] == true => Err(NO_REPLY.into()),
+            "tmux::usage::read" => Ok(json!({"claude": self.tmux})),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
@@ -378,6 +380,7 @@ impl Data {
                 Err("function_not_found".into())
             }
             "provider::openai-codex::accounts::describe" => Ok(codex_owner_describe()),
+            "provider::openai-codex::accounts::usage::read" => Ok(self.codex_owner.clone()),
             "provider::openai-codex::accounts::list" if self.codex_owner == "down" => {
                 Err("the owner timed out".into())
             }

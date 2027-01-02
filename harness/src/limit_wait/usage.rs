@@ -1,0 +1,140 @@
+//! Whether an account has room again although every chat on it waits: its usage is read
+//! now and then, away from the loop and from the locks a Stop needs.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use super::{Wait, decide, store};
+use crate::accounts_facade::{REFRESH_MS, refresh_usage, tmux};
+use crate::child_report::{ChildTurn, read_child};
+use crate::deps::Deps;
+use crate::types::message::AgentMessage;
+use crate::types::turn::TurnStatus;
+
+const MINUTE: i64 = 60_000;
+
+/// Reserve the next reading before asking, even if the worker never answers.
+pub(super) fn schedule(deps: &Deps, waits: &[Wait], now: i64) -> Option<i64> {
+    let mut accounts = HashMap::<&str, Vec<&Wait>>::new();
+    for wait in waits {
+        if let Some(id) = decide::reading_for(wait, now) {
+            accounts.entry(id).or_default().push(wait);
+        }
+    }
+    let mut times = deps
+        .limit_waits
+        .readings
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    times.retain(|id, _| accounts.contains_key(id.as_str()));
+    let mut next = None;
+    let mut due = Vec::new();
+    for (id, chats) in accounts {
+        let first = chats.iter().map(|wait| wait.met_at_ms()).min()?;
+        let at = times
+            .entry(id.into())
+            .or_insert(first.saturating_add(2 * MINUTE));
+        if *at <= now {
+            let minutes = if now.saturating_sub(first) < 60 * MINUTE {
+                5
+            } else {
+                15
+            };
+            *at = now + minutes * MINUTE;
+            due.extend(
+                chats
+                    .into_iter()
+                    .filter(|wait| wait.met_at_ms() <= now - 2 * MINUTE)
+                    .cloned(),
+            );
+        }
+        next = Some(next.map_or(*at, |other: i64| other.min(*at)));
+    }
+    if !due.is_empty() {
+        let deps = deps.clone();
+        tokio::spawn(async move { read(&deps, due).await });
+    }
+    next
+}
+
+// The wait keeps the id alone. Two families can both call an account "default".
+async fn family(deps: &Deps, wait: &Wait) -> Option<&'static str> {
+    let shown = &wait.shown;
+    let last = read_child(deps, &shown.session_id, None).await.ok()??;
+    if last.turn_id() != shown.turn_id {
+        return None;
+    }
+    let account = match last {
+        ChildTurn::Iii(turn) if turn.status == TurnStatus::Failed => turn.account?,
+        ChildTurn::Foreign(turn) if turn.status == TurnStatus::Failed => turn.account?,
+        _ => return None,
+    };
+    if account.source == crate::accounts::AccountSource::Fallback
+        || Some(&account.id) != shown.account.as_ref()
+    {
+        return None;
+    }
+    match account.family() {
+        tmux::CLAUDE_CODE => Some(tmux::CLAUDE_CODE),
+        tmux::CODEX => Some(tmux::CODEX),
+        _ => None,
+    }
+}
+
+async fn read(deps: &Deps, due: Vec<Wait>) {
+    let mut groups: HashMap<_, Vec<Wait>> = HashMap::new();
+    for wait in due {
+        let Some(family) = family(deps, &wait).await else {
+            continue;
+        };
+        // tmux refreshes every Claude account together.
+        let id = if family == tmux::CODEX {
+            wait.shown.account.clone()
+        } else {
+            None
+        };
+        groups.entry((family, id)).or_default().push(wait);
+    }
+    let reads = groups.into_iter().map(|((family, id), waits)| async move {
+        let reading = refresh_usage(deps, family, id);
+        let Ok(Some(answer)) =
+            tokio::time::timeout(Duration::from_millis(REFRESH_MS), reading).await
+        else {
+            return;
+        };
+        let rows = answer
+            .harnesses
+            .iter()
+            .filter(|row| row.id == family)
+            .flat_map(|row| &row.accounts);
+        for wait in waits {
+            let mut matched = rows
+                .clone()
+                .filter(|row| Some(&row.id) == wait.shown.account.as_ref());
+            let Some(usage) = matched.next().and_then(|row| row.usage.as_ref()) else {
+                continue;
+            };
+            if matched.next().is_some() {
+                continue;
+            }
+            let mut after = wait.clone();
+            decide::read_usage(&mut after, usage, AgentMessage::now_ms());
+            if after == wait {
+                continue;
+            }
+            let session_id = &wait.shown.session_id;
+            if let Err(error) = store::update(deps, session_id, |current| {
+                Ok(if current == Some(&wait) {
+                    Some(after.clone())
+                } else {
+                    current.cloned()
+                })
+            })
+            .await
+            {
+                tracing::warn!(session_id, %error, "could not tell a waiting chat about its usage");
+            }
+        }
+    });
+    futures_util::future::join_all(reads).await;
+}

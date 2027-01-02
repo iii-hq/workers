@@ -542,6 +542,40 @@ pub(crate) async fn owner_family(
     }
 }
 
+/// Refresh only the family that held the turn. A local Codex rollout from
+/// tmux cannot identify an account held by a worker.
+pub(crate) async fn refresh_usage(
+    deps: &Deps,
+    family: &str,
+    account: Option<String>,
+) -> Option<wire::UsageReadResponse> {
+    let request = wire::UsageReadRequest {
+        harness: Some(family.into()),
+        account,
+        refresh: Some(true),
+    };
+    match family {
+        tmux::CLAUDE_CODE if !deps.function_known_absent(tmux::USAGE_READ_ID).await => {
+            handlers::usage_read(deps, request).await.ok()
+        }
+        tmux::CODEX => {
+            let owned = owners::find(deps, family).await?;
+            if owned.prefix != "provider::openai-codex"
+                || !owned.info.can.usage
+                || deps
+                    .function_known_absent(&owned.function("usage::read"))
+                    .await
+            {
+                return None;
+            }
+            owners::pass(deps, &owned, "usage::read", &request, REFRESH_MS)
+                .await
+                .ok()
+        }
+        _ => None,
+    }
+}
+
 /// The families whose accounts a worker holds, by id.
 pub(crate) async fn owned_families(deps: &Deps) -> Vec<String> {
     let owned = owners::owned(deps).await;

@@ -33,8 +33,8 @@ const MAX_REFUSED: u32 = 20;
 pub(super) const WORKED_MS: i64 = STEPS_MS[2];
 /// How soon it looks again at what could not start, and how often at the clock.
 pub(super) const LOOK_AGAIN_MS: i64 = MINUTE_MS;
-/// How often a chat looks before its time, at most. Several accounts behind one can
-/// answer one chat and refuse the next.
+/// How often a chat looks before its time, at most: an answer in one chat is no promise
+/// for the next.
 const EARLY_EVERY_MS: i64 = 30 * MINUTE_MS;
 /// A wait that is over within this is not worth a word to the conversation above.
 const TELL_FROM_MS: i64 = 5 * MINUTE_MS;
@@ -248,6 +248,7 @@ fn new_wait(ended: &Ended, now: i64) -> Wait {
         untimed_since_ms: None,
         room_at_ms: None,
         early: None,
+        early_tries: 0,
         moved: None,
         to_tell: None,
         told: None,
@@ -363,6 +364,13 @@ fn unclear(wait: Wait, ended: &Ended, now: i64) -> Option<Wait> {
 fn describe(wait: &mut Wait, ended: &Ended, limit: &Limit, now: i64) {
     let told = told_of(wait, ended);
     let shown = &mut wait.shown;
+    if !is_same(shown, ended)
+        || !shown.reason.is_limit()
+        || limit.window.is_some() && limit.window != shown.window
+        || shown.resets_at_ms.is_some_and(|at| at <= now)
+    {
+        wait.early_tries = 0;
+    }
     if !is_same(shown, ended) {
         // Another limit: what was said about the last one is not about it.
         (shown.window, shown.resets_at_ms) = (None, None);
@@ -503,18 +511,83 @@ pub(super) fn room_again(wait: &mut Wait, began: i64, now: i64) {
     if !wait.has_room() {
         wait.room_at_ms = Some(began);
     }
+    look_early(wait, now);
+}
+
+/// How often a chat looks early because of a reading, for each limit: one can show room
+/// that the provider doesn't give yet.
+const MAX_READ: u32 = 3;
+
+/// The account whose usage can tell this chat that there is room again.
+pub(super) fn reading_for(wait: &Wait, now: i64) -> Option<&str> {
+    let shown = &wait.shown;
+    let id = shown.account.as_deref()?;
+    (can_move(wait)
+        && !id.trim().is_empty()
+        && id != crate::accounts_facade::tmux::GLOBAL
+        && wait.picked == shown.account
+        && wait.moved.is_none()
+        && wait.early.is_none()
+        && wait.early_tries < MAX_READ
+        && shown.due_at_ms > Some(now)
+        && matches!(shown.window.as_deref(), Some("five_hour" | "week")))
+    .then_some(id)
+}
+
+/// A reading can warrant a try. Only an answer lifts the limit for other chats.
+pub(super) fn read_usage(
+    wait: &mut Wait,
+    usage: &crate::accounts_facade::wire::AccountUsage,
+    now: i64,
+) {
+    use crate::accounts_facade::wire::WindowKind;
+    if reading_for(wait, now).is_none()
+        || usage.error.is_some()
+        || !matches!(i64::try_from(usage.as_of_ms), Ok(at) if at > wait.met_at_ms() && at <= now)
+    {
+        return;
+    }
+    let kind = match wait.shown.window.as_deref() {
+        Some("five_hour") => WindowKind::FiveHour,
+        Some("week") => WindowKind::Week,
+        _ => return,
+    };
+    let mut found = false;
+    for window in &usage.windows {
+        if window.kind != kind {
+            continue;
+        }
+        if window.reset_since_read == Some(true)
+            || window
+                .resets_at_ms
+                .is_some_and(|reset| reset <= usage.as_of_ms)
+            || !(0.0..100.0).contains(&window.used_percent)
+        {
+            return;
+        }
+        found |= window.model.is_none() && window.group.is_none();
+    }
+    if found && look_early(wait, now) {
+        wait.early_tries += 1;
+    }
+}
+
+/// Whether the chat looks now, before its time.
+fn look_early(wait: &mut Wait, now: i64) -> bool {
     let tried = wait.shown.last_tried_at_ms.filter(|at| *at <= now);
     if wait.shown.state != WaitState::Waiting
         || wait.shown.trying.is_some()
         || tried.is_some_and(|at| now - at < EARLY_EVERY_MS)
     {
-        return;
+        return false;
     }
-    if let Some(due_at_ms) = wait.shown.due_at_ms.filter(|due| *due > now) {
-        let step = wait.shown.step;
-        wait.early = Some(Early { due_at_ms, step });
-        wait.shown.due_at_ms = Some(now);
-    }
+    let Some(due_at_ms) = wait.shown.due_at_ms.filter(|due| *due > now) else {
+        return false;
+    };
+    let step = wait.shown.step;
+    wait.early = Some(Early { due_at_ms, step });
+    wait.shown.due_at_ms = Some(now);
+    true
 }
 /// Wait for the time the provider named, for `by`. False, and nothing
 /// changed, when there is none ahead.

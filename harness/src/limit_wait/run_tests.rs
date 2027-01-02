@@ -2268,3 +2268,130 @@ async fn waiting_chats_notice_room_again_without_another_answer() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hung_usage_read_does_not_hold_a_stop_or_repeat_on_the_next_pass() {
+    let (stack, _dir) = rule_chat().await;
+    let stack = stack
+        .with_registry(&[
+            "agent::harness::describe",
+            TURN,
+            "tmux::accounts::list",
+            "tmux::usage::read",
+        ])
+        .await;
+    stack.data.lock().unwrap().tmux["hang_usage"] = json!(true);
+    assert_eq!(round(&stack).await, None);
+    let turn = hit(&stack).await;
+    let wait = stored(&stack, "s1").await.unwrap();
+    assert_eq!(round(&stack).await, Some(wait.met_at_ms() + 120_000));
+    assert!(stack.calls("tmux::usage::read").is_empty());
+    let at = wait.met_at_ms() + 120_000;
+    let reads = |now| super::super::usage::schedule(&stack.deps, std::slice::from_ref(&wait), now);
+    assert_eq!(reads(at), Some(at + 300_000));
+    assert_eq!(reads(at + 1), Some(at + 300_000));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while stack.calls("tmux::usage::read").is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _guard = stack.deps.locks.guard("s1").await;
+        control::stopped(&stack.deps, "s1", Some(&turn))
+            .await
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(state(&stack).await, Some(WaitState::Off));
+    assert_eq!(round(&stack).await, None);
+    assert_eq!(stack.calls("tmux::usage::read").len(), 1);
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn three_refused_early_tries_leave_only_the_old_time() {
+    let (stack, _dir) = rule_chat().await;
+    let resets = AgentMessage::now_ms() + 4 * HOUR;
+    let first = sends(&stack, "hello").await;
+    end(&stack, "s1", &first, at_limit(resets)).await;
+    for tries in 0..=3 {
+        store::update(&stack.deps, "s1", |wait| {
+            let mut wait = wait.cloned().unwrap();
+            assert_eq!(wait.early_tries, tries);
+            assert_eq!(wait.shown.due_at_ms, Some(resets));
+            let now = AgentMessage::now_ms();
+            wait.met_at_ms = Some(now - HOUR);
+            wait.shown.last_tried_at_ms = Some(now - HOUR);
+            let usage = serde_json::from_value(json!({"as_of_ms": now,
+                "windows":[{"kind":"five_hour","used_percent":10}]}))
+            .unwrap();
+            decide::read_usage(&mut wait, &usage, now);
+            Ok(Some(wait))
+        })
+        .await
+        .unwrap();
+        round(&stack).await;
+        if tries == 3 {
+            assert_eq!(stack.calls(TURN).len(), 4);
+            assert_eq!(
+                stored(&stack, "s1").await.unwrap().shown.due_at_ms,
+                Some(resets)
+            );
+            break;
+        }
+        let turn = stack.record("s1").await.turn_id;
+        end(&stack, "s1", &turn, at_limit(resets)).await;
+    }
+    came(&stack, "s1", 0).await;
+    round(&stack).await;
+    assert_eq!(stack.calls(TURN).len(), 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_wait_reads_only_its_own_account_from_its_owner() {
+    const READ: &str = "provider::openai-codex::accounts::usage::read";
+    let (stack, _dir) = codex_harness(json!({}), codex_accounts(json!("default"))).await;
+    let stack = stack
+        .with_registry(&[
+            "acp-codex::harness::describe",
+            "acp-codex::harness::turn",
+            "provider::openai-codex::accounts::describe",
+            "provider::openai-codex::accounts::list",
+            READ,
+            "tmux::usage::read",
+        ])
+        .await;
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .describe
+        .get_mut("acp-codex")
+        .unwrap()["capabilities"]["retry"] = json!(true);
+    set_carry_on(&stack.deps, true).await;
+    hit(&stack).await;
+    let now = AgentMessage::now_ms();
+    store::update(&stack.deps, "s1", |wait| {
+        let mut wait = wait.cloned().unwrap();
+        wait.met_at_ms = Some(now - HOUR);
+        Ok(Some(wait))
+    })
+    .await
+    .unwrap();
+    stack.data.lock().unwrap().codex_owner["harnesses"][0]["accounts"][0]["usage"] = json!({
+        "as_of_ms":now, "windows":[{"kind":"five_hour","used_percent":15}]
+    });
+    let next = round(&stack).await.unwrap();
+    assert!((now + 15 * 60_000..=AgentMessage::now_ms() + 15 * 60_000).contains(&next));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while stored(&stack, "s1").await.unwrap().early.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        stack.calls(READ),
+        [json!({"harness":"codex", "account":"default", "refresh":true})]
+    );
+    assert!(stack.calls("tmux::usage::read").is_empty());
+}
