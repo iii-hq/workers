@@ -1,5 +1,5 @@
 //! What the tests of the Rust worker use of it, over the worker in iii: `boot::start` starts the built program
-//! (`III_STATE_BIN`, `../../build/state` by default) on the engine of the client, with a configuration entry of its own.
+//! (`III_STATE_IN_III`, `../../build/state` by default) on the engine of the client, with a configuration entry of its own.
 
 pub use real::{adapters, config, entries, functions, on_changed};
 
@@ -41,7 +41,7 @@ pub mod boot {
         let schema = StateConfig::json_schema();
         let ensure = json!({"id": entry, "name": "State", "description": "A store of the tests.", "schema": schema, "initial_value": value});
         call(&iii, "configuration::ensure", ensure).await.map_err(anyhow::Error::msg)?;
-        let bin = std::env::var("III_STATE_BIN").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/state").into());
+        let bin = std::env::var("III_STATE_IN_III").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../build/state").into());
         let url = std::env::var("III_ENGINE_WS_URL")?;
         let mut process = Command::new(bin).env("III_URL", url).env("III_CONFIG_NAME", &entry).stdin(Stdio::null()).kill_on_drop(true).spawn()?;
         for _ in 0..1000 {

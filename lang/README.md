@@ -39,3 +39,5 @@ The same program, with arguments, is the command line: `lang new hello`, `lang t
 ## Configuration
 
 None. A folder is relative to the one that `lang` was started in, and has to lie in that project or in another working tree of its repository.
+
+`tests/pilots.sh` runs every gate of the workers that are written in iii, on their release builds: the Rust worker's own tests, the tests in iii, the swap under load, and the attack scripts. Run it before the compiler changes here.
