@@ -694,7 +694,11 @@ resuming an old session, a project's MCP server, a permission with no hook), the
 terminal. The turn that asked ends when the card opens, as for any card (the
 apps send the answer as the next message); what it still had to type is saved
 with the conversation and typed after the answer, across a restart of the
-worker too. A message sent beside the card that names none of its options
+worker too: then with permission questions, also where they were skipped when
+it was sent. A Claude Code that skips them gets it once it is idle and has
+restarted. While a sub-agent of Claude's keeps it from that, it gets the message
+as it runs, and the Chat says that the restart waits, as for any message. A
+message sent beside the card that names none of its options
 waits behind it as well, and the card opens again below that message. Stop
 drops the messages that wait, and the Chat says so. Any other dialog, or one whose option could not be chosen, gets a
 `cc_term_` card ("Done", "Stop the turn"; Stop presses Escape only on that

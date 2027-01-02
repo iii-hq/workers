@@ -112,6 +112,14 @@ pub struct Want {
     pub auto_compact: Option<crate::cli::window::AutoCompact>,
 }
 
+impl Want {
+    /// For a message the worker before this one had not sent. It cannot tell
+    /// whether the person still wants no permission questions, so there are.
+    pub fn after_restart(&mut self) {
+        self.skip_permissions = self.skip_permissions.map(|_| false);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Turn {
     pub id: String,
