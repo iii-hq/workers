@@ -31,13 +31,18 @@ use crate::writer::TranscriptWriter;
 /// How many cancelled permission requests one stretch between turns tells.
 const MAX_DECLINED_NOTICES: u32 = 3;
 
+enum Wake {
+    Turn(oneshot::Sender<()>),
+    Close,
+}
+
 /// The process with no turn, read by its task, which hands it to the turn
 /// that wakes it and stops it otherwise. It stays in `conv.live` until the
 /// turn holds the process, so a shutdown finds the process in one or the
 /// other. Dropped, it kills the process with its task.
 pub(crate) struct Parked {
     /// Taken by the turn that wakes the task.
-    wake: Option<oneshot::Sender<oneshot::Sender<()>>>,
+    wake: Option<oneshot::Sender<Wake>>,
     task: JoinHandle<()>,
     /// Closed once the task handed the process over, or began to stop it.
     ended: watch::Receiver<()>,
@@ -58,7 +63,7 @@ impl Parked {
         let held = self
             .wake
             .take()
-            .and_then(|wake| wake.send(done).ok().map(|()| held));
+            .and_then(|wake| wake.send(Wake::Turn(done)).ok().map(|()| held));
         let mut ended = self.ended.clone();
         async move {
             let _ = ended.changed().await;
@@ -77,6 +82,14 @@ impl Parked {
             stopping.push(self);
         }
         live
+    }
+
+    /// Take the idle timeout now, including session/close when offered.
+    pub(crate) async fn close(mut self) {
+        if let Some(wake) = self.wake.take() {
+            let _ = wake.send(Wake::Close);
+        }
+        self.stop().await;
     }
 
     /// Done once the task stopped the process, or handed it to a turn.
@@ -278,7 +291,7 @@ async fn read(
     conv: Arc<Conversation>,
     mut live: Live,
     (left, working): (Arc<Mutex<Option<Live>>>, Arc<AtomicBool>),
-    mut woken: oneshot::Receiver<oneshot::Sender<()>>,
+    mut woken: oneshot::Receiver<Wake>,
     ending: watch::Sender<()>,
     (idle, turn_idle): (Duration, Duration),
 ) {
@@ -315,7 +328,8 @@ async fn read(
     // A wake that came with the idle stop still gets the process.
     let woke = woke.or_else(|| woken.try_recv().ok());
     // A turn aborted before the process came back leaves it to the stop.
-    if let Some(done) = woke
+    let idled = idled || matches!(woke, Some(Wake::Close));
+    if let Some(Wake::Turn(done)) = woke
         && !done.is_closed()
     {
         *lock(&left) = Some(live);
