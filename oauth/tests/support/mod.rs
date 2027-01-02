@@ -40,11 +40,11 @@ struct Book {
 
 /// An OAuth provider on this machine.
 pub struct StandIn {
-    server: MockServer,
+    pub(super) server: MockServer,
     book: Arc<Mutex<Book>>,
 }
 
-fn form(request: &Request) -> Form {
+pub(super) fn form(request: &Request) -> Form {
     url::form_urlencoded::parse(&request.body)
         .into_owned()
         .collect()
@@ -68,13 +68,20 @@ pub fn answer(status: u16, body: Value) -> ResponseTemplate {
 }
 
 impl StandIn {
+    pub(super) async fn empty() -> Self {
+        Self {
+            server: MockServer::start().await,
+            book: Arc::default(),
+        }
+    }
+
     pub async fn start() -> Self {
         Self::described(json!({})).await
     }
 
     /// With more in its description, or something else.
     pub async fn described(more: Value) -> Self {
-        let server = MockServer::start().await;
+        let Self { server, book } = Self::empty().await;
         let base = server.uri();
         let mut description = json!({
             "issuer": base,
@@ -92,7 +99,6 @@ impl StandIn {
             .respond_with(answer(200, description))
             .mount(&server)
             .await;
-        let book = Arc::new(Mutex::new(Book::default()));
         let own = book.clone();
         Mock::given(method("POST"))
             .and(path("/token"))

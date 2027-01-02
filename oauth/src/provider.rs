@@ -25,7 +25,7 @@ use oauth2::{
 use serde::{Deserialize, Serialize};
 use url::{Url, form_urlencoded};
 
-use crate::config::{Addresses, Provider, Token, address};
+use crate::config::{Addresses, ClientAuth, Provider, Token, address};
 use crate::error::Trouble;
 use crate::secret::Secret;
 
@@ -52,6 +52,15 @@ pub struct Endpoints {
 }
 
 impl Endpoints {
+    // Discovery lists the server's choices. Two apps at the same issuer can use different ones.
+    fn use_form(&self, provider: &Provider) -> bool {
+        match provider.token_endpoint_auth_method {
+            Some(ClientAuth::ClientSecretBasic) => false,
+            Some(ClientAuth::ClientSecretPost | ClientAuth::None) => true,
+            None => self.secret_in_form,
+        }
+    }
+
     /// Whether a way back that says `iss` (or nothing) comes from this provider.
     pub fn came_from(&self, iss: Option<&str>) -> bool {
         match (self.issuer.as_deref(), iss) {
@@ -404,7 +413,7 @@ fn revocation(
     let mut request = http::Request::post(revoke.as_str())
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     match app_secret {
-        Some(secret) if !endpoints.secret_in_form => {
+        Some(secret) if !endpoints.use_form(provider) => {
             request = request.header(header::AUTHORIZATION, basic(&provider.client_id, secret));
         }
         _ => {
@@ -424,7 +433,7 @@ fn token_client(
 ) -> TokenClient {
     let client = TokenClient::<EndpointNotSet>::new(ClientId::new(provider.client_id.clone()))
         .set_token_uri(TokenUrl::from_url(endpoints.token.clone()))
-        .set_auth_type(if endpoints.secret_in_form {
+        .set_auth_type(if endpoints.use_form(provider) {
             AuthType::RequestBody
         } else {
             AuthType::BasicAuth

@@ -78,6 +78,18 @@ serves the sign-in link.
 renewal token, and the sign-in ends after an hour. While your Google app is in
 testing, Google ends each sign-in after seven days.
 
+### Okta
+
+Create an OIDC **Web Application**, assign the user and enable **Authorization
+Code** and **Refresh Token**. For a provider named `okta`, register
+`http://127.0.0.1:3111/oauth/callback/okta` (replace the origin if needed).
+Set `issuer` to `https://DOMAIN.okta.com` for Okta APIs or to the exact custom
+issuer, such as `https://DOMAIN.okta.com/oauth2/default`, for your own API.
+Set `token_endpoint_auth_method` to the app's registered method
+(`client_secret_basic` by default, or `client_secret_post`). For a Native
+Application with PKCE, use `none` and omit `client_secret`. Request `openid`,
+`offline_access` and the scopes your reader needs.
+
 ### Tailscale without a person
 
 Create an [OAuth client](https://tailscale.com/kb/1215/oauth-clients) in the

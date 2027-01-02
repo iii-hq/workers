@@ -47,10 +47,21 @@ pub struct ProviderConfig {
     /// Its secret, as `secret://NAME` or `env://NAME`. Never the value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+    /// The method registered for this app. If omitted, use the provider's description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_endpoint_auth_method: Option<ClientAuth>,
     /// More for the address the browser goes to, e.g. `access_type: offline`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub authorize_params: BTreeMap<String, String>,
     pub grant: Grant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientAuth {
+    ClientSecretBasic,
+    ClientSecretPost,
+    None,
 }
 
 /// How a token is got.
@@ -101,6 +112,7 @@ pub struct Provider {
     pub client_id: String,
     /// A reference, never a value.
     pub client_secret: Option<String>,
+    pub token_endpoint_auth_method: Option<ClientAuth>,
     pub authorize_params: BTreeMap<String, String>,
     pub grant: Grant,
     /// Stands for the addresses and the client id. A stored sign-in with another one counts no more.
@@ -251,6 +263,14 @@ impl Provider {
             }
             _ => {}
         }
+        if let Some(method) = config.token_endpoint_auth_method
+            && (method == ClientAuth::None) != client_secret.is_none()
+        {
+            return Err(
+                ".token_endpoint_auth_method doesn't match the presence of a client_secret"
+                    .to_owned(),
+            );
+        }
         if let Some(name) = config
             .authorize_params
             .keys()
@@ -272,6 +292,7 @@ impl Provider {
             addresses,
             client_id,
             client_secret,
+            token_endpoint_auth_method: config.token_endpoint_auth_method,
             authorize_params: config.authorize_params,
             grant: config.grant,
             binding,
@@ -328,6 +349,12 @@ impl Token {
             grant,
             provider.binding.as_str(),
             provider.client_secret.as_deref().unwrap_or(""),
+            match provider.token_endpoint_auth_method {
+                Some(ClientAuth::ClientSecretBasic) => "client_secret_basic",
+                Some(ClientAuth::ClientSecretPost) => "client_secret_post",
+                Some(ClientAuth::None) => "none",
+                None => "",
+            },
         ];
         parts.extend(config.scopes.iter().map(String::as_str));
         let key = digest(&parts);
