@@ -31,6 +31,7 @@ fn run_step(session_id: String, turn_id: String, step: Int, message_preview: Str
   let t = started(session_id, turn_id, step, me) ?> { Some(t) => t, None => { return } }
   // Words for a run that is gone.
   words_for(turn_id).clear()
+  if t.cards.any(a => !is_open(a)) { file_cards(session_id) }
   if t.owed { return tell_end(t)? }
   if !t.started { t = begin(t, message_preview)? }
   while true {
@@ -41,18 +42,20 @@ fn run_step(session_id: String, turn_id: String, step: Int, message_preview: Str
       Note { call, came } => { t = settle(t, call, came)? }
       Close { call, how } => { t = settle(t, call, closed(how))? }
       Wait => {
+        for a in t.cards { if is_open(a) { show(a, t) } }
         now_as(t, n => Some({ ..n, status: Waiting }))?
         return
       }
       Advance => {
         now_as(t, n => {
-          const after = { ..n, step: n.step + 1, tries: 0, replied: false, calls: [] }
+          const after = { ..n, step: n.step + 1, tries: 0, replied: false, calls: [], asked: None }
           go_on(after, None)
           return Some(after)
         })?
         return
       }
       End(s) => {
+        sent_back(t, s)? ?> { Some(more) => { t = more; continue }, None => {} }
         t = ended(t, s)?
         if t.owed { return tell_end(t)? }
       }
@@ -86,13 +89,16 @@ fn begin(t: Talk, preview: String?): Talk throws Lost {
 fn take(t: Talk): Talk throws Lost {
   const marked = now_as(t, n => Some({ ..n, inbox: n.inbox.map(a => if n.stopped && a.after_stop { a } else { { ..a, written_at: Some(a.written_at.or(now())) } }) }))?
   for a in marked.inbox { if a.written_at != None { add_message(t.session_id, a.entry_id, a.message, { turn_id: t.turn_id }) } }
-  return now_as(t, n => Some({ ..n, inbox: n.inbox.filter(a => a.written_at == None), answered: false }))
+  return now_as(t, n => Some({ ..n, inbox: n.inbox.filter(a => a.written_at == None), answered: false, asked: None }))
 }
 fn think(t: Talk): Talk throws Lost {
   const ready = told(t)?
-  const reply = generate(ready, request_of(ready, rows_of(t.session_id))) ?> {
-    Ok(r) => r
-    Err(e) => Reply { calls: [], text: "", failure: Some({ code: e.code, message: e.message }) }
+  const reply = vetoed(ready) ?> {
+    Some(why) => Reply { calls: [], text: "", failure: Some(why) }
+    None => hooked_reply(ready) ?> {
+      Ok(r) => r
+      Err(e) => Reply { calls: [], text: "", failure: Some({ code: e.code, message: e.message }) }
+    }
   }
   const calls = planned(reply.calls, t.options.functions)
   return now_as(t, n => Some({
@@ -117,9 +123,10 @@ fn work(t: Talk, calls: Call[]): Talk throws Lost {
   let now_ = now_as(t, n => if n.stopped { None } else { Some(with_calls(n, ids, c => { ..c, stage: Began })) })?
   const box = words_for(t.turn_id)
   if !now_.stopped { for c in calls { spawn run_call(c, t, box) } }
-  while !now_.stopped && now_.calls.any(c => ids.contains(c.id) && c.came == None) {
+  while !now_.stopped && now_.calls.any(c => ids.contains(c.id) && c.came == None && c.stage != Held) {
     now_ = box.take(3000) ?> {
       Some(Answered { id, came }) => now_as(t, n => Some(with_calls(n, [id], c => { ..c, came: Some(came) })))?
+      Some(Waits { call, hold, card }) => now_as(t, n => if n.calls.any(c => c.id == call.id && c.stage == Began) { Some(held(n, call, hold, card)) } else { Some(n) })?
       Some(Halt) => now_as(t, n => Some({ ..n, stopped: true }))?
       // A stop may have come by another way than the word.
       None => now_as(t, n => Some(n))?
@@ -129,7 +136,9 @@ fn work(t: Talk, calls: Call[]): Talk throws Lost {
 }
 fn settle(t: Talk, c: Call, came: Came): Talk throws Lost {
   write_result(t, c, came)
-  return now_as(t, n => Some(with_calls(n, [c.id], c => { ..c, stage: Done, came: None })))
+  const after = now_as(t, n => Some(without_card(with_calls(n, [c.id], c => { ..c, stage: Done, came: None }), c.id)))?
+  if after.cards.any(a => !is_open(a)) { file_cards(t.session_id) }
+  return after
 }
 fn with_calls(t: Talk, ids: String[], by: (Call) => Call): Talk = { ..t, calls: t.calls.map(c => if ids.contains(c.id) { by(c) } else { c }) }
 
@@ -143,8 +152,8 @@ fn tell_end(t: Talk) throws Lost {
     Some(f) if t.status == Failed => add_custom(t.session_id, "e_${t.turn_id}_error", "error", { code: f.code, message: f.message, retryable: f.retryable, turn_id: t.turn_id })
     _ => {}
   }
-  if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, t.failure.map(f => f.message)) }
-  on_turn_completed(t.session_id, t.turn_id, t.status, !more, 0, t.updated_at, if t.status == Completed { t.result } else { None }, t.failure.map(f => f.message))
+  if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, if t.status == Completed && t.asked != None { Some("awaiting answer") } else { t.failure.map(f => f.message) }) }
+  on_turn_completed(t.session_id, t.turn_id, t.status, !more, load(t.session_id).map(n => open_asks(n)).or(0), t.updated_at, if t.status == Completed { t.result } else { None }, t.failure.map(f => f.message))
   now_as(t, n => {
     if n.inbox.is_empty() { return Some({ ..n, owed: false }) }
     const after = fresh(n, n.options, n.inbox)
@@ -156,6 +165,6 @@ fn tell_end(t: Talk) throws Lost {
 fn fresh(t: Talk, options: Options, inbox: Arrival[]): Talk = {
   ..t,
   turn_id: new_turn_id(), status: Running, step: 0, tries: 0, turn_count: t.turn_count + 1, options, calls: [],
-  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, owed: false, started: false, result: None,
+  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, owed: false, started: false, result: None, asked: None, sent_back: 0,
 }
 fn new_turn_id(): String = "t_${uuid().replace("-", "")}"

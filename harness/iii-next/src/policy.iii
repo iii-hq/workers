@@ -1,7 +1,7 @@
 // Which functions a conversation may name. Nothing is allowed that no list names.
 
 /// These no agent ever calls, whatever the lists say: a person's answers, and what holds the agent to its limits.
-const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::limits::*", "harness::function::*", "harness::turn", "harness::turn::*", "approval::*"]
+const PEOPLES = ["harness::ask::answer", "harness::ask::dismiss", "harness::ask::open", "harness::ask::relay", "harness::limits::*", "harness::function::*", "harness::turn", "harness::turn::*", "approval::*"]
 const TODO = "harness::todo"
 
 fn fits(pattern: String, id: String): Bool {
@@ -18,12 +18,14 @@ fn fits(pattern: String, id: String): Bool {
 }
 fn named(list: String[], id: String): Bool = list.any(p => fits(p, id))
 fn may_call(p: FunctionPolicy?, id: String): Bool = p ?> {
-  Some(p) => !named(PEOPLES, id) && !named(p.deny, id) && (named(p.allow, id) || id == TODO && !p.allow.is_empty())
+  Some(p) => !named(PEOPLES, id) && !named(p.deny, id) && (named(reach(p), id) || id == TODO && !reach(p).is_empty())
   None => false
 }
+/// What may run by itself and what the person is asked about.
+fn reach(p: FunctionPolicy): String[] = p.allow.concat(p.ask.or([]))
 /// The list of what may be called, as the prompt names it.
 fn allowed_names(p: FunctionPolicy?): String[] = p ?> {
-  Some(p) if !p.allow.is_empty() => (if named(p.deny, TODO) { p.allow } else { p.allow.concat([TODO]) }).unique().sorted()
+  Some(p) if !reach(p).is_empty() => (if named(p.deny, TODO) { reach(p) } else { reach(p).concat([TODO]) }).unique().sorted()
   _ => []
 }
 

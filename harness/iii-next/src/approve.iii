@@ -1,0 +1,189 @@
+// May this call run now? First the hooks say, then the limits that the person set, and where those ask, a card waits for the person.
+
+enum Pass { Runs(Call), Stops(Came), Holds { call: Call, hold: Hold, card: Ask? } }
+/// A function that the person always allows in a conversation.
+type Allowed = { function_id: String, namespace: String? }
+
+/// The hooks of a call that was held have spoken up to the one that held it. What a person allowed is not asked about again.
+fn allowed(c: Call, t: Talk): Pass {
+  let call = c
+  const by_person = c.hold.map(h => h.by == None).or(false)
+  if !by_person {
+    const heard = hear("pre_call", t, { call: hooked(c), limited: asks(t.options.functions) }, c.hold.then(h => h.by))
+    heard.denied ?> { Some(why) => { return Stops(failed("${why}. The call did not run.", "hook_denied")) }, None => {} }
+    call = { ..c, arguments: heard.input.dig("call.arguments").or(c.arguments) }
+    if heard.held_by != None && is_there(c) { return Holds { call, hold: { by: heard.held_by } } }
+  }
+  const p = t.options.functions ?> { Some(p) if asks(Some(p)) => p, _ => { return Runs(call) } }
+  const all = parts(call)
+  const words = all.map(x => word_on(p, x, t.always))
+  all.indexed().find(x => words[x.index] == No) ?> { Some(x) => { return Stops(failed("`${x.value.function_id}` is not allowed in this conversation. Nothing ran.", "policy_denied")) }, None => {} }
+  if c.hold != None || words.all(w => w == Yes) || !is_there(c) { return Runs(call) }
+  // "Always" stands for this function alone, and not for what a call makes others do.
+  return Holds { call, hold: {}, card: Some(permission_card(call, t, words[0] == Asks && all.len() == 1, all.skip(1).map(x => x.function_id).filter(id => id != UNREAD).unique())) }
+}
+fn hooked(c: Call): HookedCall = { id: c.id, function_id: c.function_id, namespace: c.namespace.or("default"), implicit_namespace: "default", arguments: c.arguments }
+/// Nobody is asked about a function that is not there. The engine says so better.
+fn is_there(c: Call): Bool {
+  const info: Json = call("engine::functions::info", { function_ids: [c.function_id], namespace: c.namespace }) with { timeout: 5000 } ?> { Ok(v) => v, Err(_) => { return true } }
+  return info.items_at("functions").get(0).map(f => f.get("error") == None).or(true)
+}
+fn after_call(c: Call, t: Talk, came: Came): Came {
+  if hooks_at("post_call").is_empty() { return came }
+  const r = hear("post_call", t, { call: hooked(c), result: { function_call_id: c.id, function_id: c.function_id, content: came.content, is_error: came.is_error, details: came.details } }).input.get("result").or({})
+  return { content: r.get("content").or(came.content), is_error: r.bool_at("is_error").or(came.is_error), details: r.get("details").or(came.details) }
+}
+
+// The limits that ask.
+
+enum Says { Yes, No, Asks, AsksEach }
+fn asks(p: FunctionPolicy?): Bool = p.map(p => p.ask != None || !p.ask_each.is_empty()).or(false)
+/// The limits of a conversation stay: a policy that asks gives way only to another that does, and a numbered one not to an older one.
+fn policy_after(old: FunctionPolicy?, new: FunctionPolicy?): FunctionPolicy? {
+  if new == None || asks(old) && !asks(new) { return old }
+  const was = old.then(o => o.rev) ?> { Some(r) => r, None => { return new } }
+  return if new.then(n => n.rev).map(r => r >= was).or(false) { new } else { old }
+}
+/// What a call makes others do counts as much as the call itself.
+const UNREAD = "?"
+const CARRIERS = ["fp::pipe", "fp::batch", "cron::schedules::create", "cron::schedules::update", "queue::enqueue", "engine::queue::enqueue", "bridge.invoke", "engine::fx::call"]
+const SHELLS = ["shell::exec", "shell::exec_bg"]
+fn parts(c: Call): Call[] {
+  const inside = if CARRIERS.contains(c.function_id) { carried(c.arguments, 0) } else { if SHELLS.contains(c.function_id) { typed(c.arguments.text()) } else { [] } }
+  return [c].concat(inside)
+}
+/// The calls that a payload names. One that can not be read counts as unread, and the person is asked.
+fn carried(j: Json, depth: Int): Call[] {
+  if depth > 12 { return [part(UNREAD, {})] }
+  let found: Call[] = []
+  const steps = ["through", "calls"].flat_map(k => j.items_at(k))
+  for s in steps.concat(j.get("target").map(t => [t]).or([])) { found = found.concat(carried(s, depth + 1)) }
+  if !steps.is_empty() && depth == 0 { return found }
+  const id = ["function", "function_id"].map(k => j.text_at(k)).compact().get(0)
+  id ?> {
+    Some(id) => {
+      const args = ["payload", "data", "arguments", "input"].map(k => j.get(k)).compact().get(0).or({})
+      const x = { ..part(id, args), namespace: j.text_at("namespace") }
+      found.push(x)
+      if CARRIERS.contains(id) { found = found.concat(carried(args, depth + 1)) }
+      if SHELLS.contains(id) { found = found.concat(typed(args.text())) }
+    }
+    None => { if found.is_empty() { found.push(part(UNREAD, j)) } }
+  }
+  return found
+}
+fn part(function_id: String, arguments: Json): Call = { id: "", function_id, arguments }
+/// What a command does with the `iii` command line is not worked out here: the person is asked, and the functions that it names count.
+fn typed(command: String): Call[] {
+  const words = ["\"", "'", " ", "\\n", "\\t", "/", "\\", "(", ")", ";", "|", "&", "=", ",", "[", "]", "`", "$", "{", "}", "<", ">"].fold([command], (all, by) => all.flat_map(w => w.split(by)))
+  if !words.contains("iii") { return [] }
+  return [part(UNREAD, {})].concat(words.filter(w => w.contains("::")).map(w => part(w, {})))
+}
+fn word_on(p: FunctionPolicy, c: Call, always: Allowed[]): Says {
+  const id = c.function_id
+  if id == UNREAD { return AsksEach }
+  if named(PEOPLES, id) || named(p.deny, id) || is_private(c) { return No }
+  if !named(reach(p), id) { return No }
+  if named(p.ask_each, id) { return AsksEach }
+  if named(p.allow, id) || always.contains({ function_id: id, namespace: c.namespace }) { return Yes }
+  return Asks
+}
+/// What the harness and the approval gate keep is not for an agent to write.
+fn is_private(c: Call): Bool {
+  const scope = c.arguments.text_at("scope").or("")
+  return ["state::set", "state::update", "state::delete", "state::compare-and-set"].contains(c.function_id) && (scope.starts_with("harness_") || scope.starts_with("approval_"))
+}
+
+// The card of a call.
+
+const ALLOW_ONCE = "Allow once"
+const ALLOW_HERE = "Always allow this here"
+const DENY = "Deny"
+const MOST_SHOWN = 6000
+fn permission_card(c: Call, t: Talk, always: Bool, uses: String[]): Ask {
+  const name = c.namespace.filter(n => n != "default") ?> { Some(n) => "${c.function_id} on ${n}", None => c.function_id }
+  const plain = "Call ${name}${if uses.is_empty() { "" } else { ", which uses ${uses.join(", ")}" }}"
+  const input = c.arguments.without("fs_scope").text()
+  const at = now()
+  const rule: Json = { text: name, plain: "${name}, in this conversation" }
+  const here: Json[] = if always { [{ id: "allow_always", label: ALLOW_HERE, kind: "allow_always", scope: "session", rule }] } else { [] }
+  const once: Json = { id: "allow_once", label: ALLOW_ONCE, kind: "allow_once" }
+  const no: Json = { id: "deny", label: DENY, kind: "deny" }
+  const choices: Json = [once].concat(here).concat([no])
+  const options = [AskOption { label: ALLOW_ONCE, description: Some("This time only") }]
+    .concat(if always { [AskOption { label: ALLOW_HERE, description: Some("${name}, in this conversation") }] } else { [] })
+    .concat([AskOption { label: DENY, description: Some("The agent is told, and goes on without it") }])
+  return Ask {
+    session_id: t.session_id, turn_id: t.turn_id, question_id: "perm_${t.turn_id}_${c.id}", state: Open, asked_at: at, on_expiry: "block",
+    about: AskAbout { class: Security },
+    questions: [{ header: "Permission", question: "The agent asks: ${plain}?", options, free_text: Some(false) }],
+    permission: Some({
+      v: 2, kind: "function", kind_label: "iii function", tool: c.function_id, plain, choices, always: if always { "session" } else { "none" },
+      details: { input: input.take(MOST_SHOWN), truncated: input.len() > MOST_SHOWN, bytes_total: input.bytes().len() },
+      risk: { level: "normal", marks: [] }, request_id: c.id, tool_use_id: c.id, asked_ms: at,
+    }),
+  }
+}
+fn call_of_card(a: Ask): String = a.permission.then(p => p.text_at("tool_use_id")).or("")
+
+fn held(t: Talk, c: Call, hold: Hold, card: Ask?): Talk = { ..with_calls(t, [c.id], x => { ..x, stage: Held, hold: Some(hold), arguments: c.arguments }), cards: t.cards.concat(card.map(a => [a]).or([])) }
+/// Lets a held call go on, or ends it with what came of it, and asks for the step that does the rest.
+fn released(t: Talk, id: String, by: (Call) => Call): Talk {
+  const n = { ..with_calls(t, [id], by), status: Running }
+  go_on(n, None)
+  return n
+}
+fn answered_call(t: Talk, a: Ask): Talk {
+  const id = call_of_card(a)
+  const c = t.calls.find(c => c.id == id && c.stage == Held && t.turn_id == a.turn_id) ?> { Some(c) => c, None => { return t } }
+  const choice = a.answers.or([]).get(0).then(x => x.choice ?> { Some(c) => Some(c), None => x.choices.or([]).get(0) })
+  if choice == Some(ALLOW_ONCE) { return released(t, id, c => { ..c, stage: New }) }
+  if choice == Some(ALLOW_HERE) { return released(always_allowing(t, { function_id: c.function_id, namespace: c.namespace }), id, c => { ..c, stage: New }) }
+  return released(t, id, c => { ..c, came: Some(failed("The person said no to this call, so it did not run. Do not try it again in another way. Go on without it, or say what you need and why.", "denied_by_person")) })
+}
+/// A call that is over waits for nobody.
+fn without_card(t: Talk, id: String): Talk = { ..t, cards: t.cards.map(a => if is_open(a) && a.permission != None && a.turn_id == t.turn_id && call_of_card(a) == id { { ..withdrawn(a, Some("turn_stopped"), None), settled_at: Some(now()) } } else { a }) }
+
+/// Settle a call that a hook holds: `execute` lets it go on through the rest of the hooks and the limits, and `deliver` gives what came of it. The person's own card is answered with `harness::ask::answer`.
+export fn resolve_call as "function::resolve"(
+  session_id: String, turn_id: String, function_call_id: String,
+  /// `deliver` (default) supplies the result; `execute` releases a hook-held call through the remaining call pipeline.
+  action: String = "deliver",
+  content: Json?, details: Json?, is_error: Bool?,
+  ..
+): { resolved: Bool, turn_resumed: Bool } metadata { internal: true } {
+  let resolved = false
+  change(session_id, t => {
+    const c = t.calls.find(c => c.id == function_call_id && c.stage == Held && c.came == None && t.turn_id == turn_id && !t.stopped)
+    resolved = c.map(c => action != "execute" || c.hold.then(h => h.by) != None).or(false)
+    if !resolved { return None }
+    if action == "execute" { return Some(released(t, function_call_id, c => { ..c, stage: New })) }
+    return Some(released(t, function_call_id, c => { ..c, came: Some({ content: content.or([]), is_error: is_error.or(false), details: details.or({}) }) }))
+  })
+  return { resolved, turn_resumed: resolved }
+}
+
+export type Limits = { limited: Bool, always: String[] }
+fn always_allowing(t: Talk, a: Allowed): Talk = if t.always.contains(a) { t } else { { ..t, always: t.always.concat([a]) } }
+fn limits_of(t: Talk?): Limits = {
+  limited: asks(t.then(t => t.options.functions)),
+  always: t.map(t => t.always).or([]).map(a => a.namespace.filter(n => n != "default") ?> { Some(n) => "${a.function_id} on ${n}", None => a.function_id }),
+}
+/// Whether the conversation asks the person, and what the person always allows in it.
+export fn limits_get as "limits::get"(session_id: String): Limits metadata { internal: true } = limits_of(load(session_id))
+/// The person always allows a function in the conversation.
+export fn limits_always as "limits::always"(session_id: String, function_id: String, namespace: String?): Limits throws SendError metadata { internal: true } {
+  const t = load(session_id)
+  const p = t.then(t => t.options.functions).filter(p => asks(Some(p))) ?> { Some(p) => p, None => throw InvalidRequest { why: "this conversation has no limits that ask" } }
+  if word_on(p, { ..part(function_id, {}), namespace }, []) != Asks { throw InvalidRequest { why: "`${function_id}` is not one that can always be allowed here" } }
+  return limits_of(change(session_id, t => Some(always_allowing(t, { function_id, namespace }))))
+}
+/// Ask the person about everything again.
+export fn limits_forget as "limits::forget"(session_id: String): { forgotten: Int } metadata { internal: true } {
+  let forgotten = 0
+  change(session_id, t => {
+    forgotten = t.always.len()
+    return if forgotten == 0 { None } else { Some({ ..t, always: [] }) }
+  })
+  return { forgotten }
+}

@@ -43,7 +43,7 @@ fn planned(calls: Call[], p: FunctionPolicy?): Call[] {
     const between = alone.filter(a => a.group > first.group && a.group < c.value.group && !sound.any(s => s.id == a.id))
     out = out.map(o => if o.id == c.value.id { { ..o, again: plan.items_at("calls").get(c.index).map(x => x.bool_at("repeatable") == Some(true)).or(false), group: if between.is_empty() { first.group } else { o.group } } } else { o })
   }
-  return out
+  return out.map(c => if c.function_id == ASK || c.function_id == TODO { { ..c, again: true } } else { c })
 }
 
 fn reply_block(id: String, arguments: Json): Json = { "type": "function_call", id: "c", function_id: id, arguments }

@@ -15,10 +15,20 @@ fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
   const came = judge(c, p) ?> {
     Refused { code, why } => failed(why, code)
     Goes if c.function_id == TODO => keep_todo(c, t)
+    Goes if c.function_id == ASK => keep_ask(c, t)
     Goes => {
       const m = mended(c)
-      const came = reached(m.call, p) ?> { Ok(v) => with_reason(came_of(v), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) }
-      if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") }
+      allowed(if c.function_id == WITHDRAW { { ..c, arguments: c.arguments.and("session_id", t.session_id) } } else { m.call }, t) ?> {
+        Stops(came) => came
+        Holds { call, hold, card } => {
+          to.put(Waits { call, hold, card })
+          return
+        }
+        Runs(call) => {
+          const came = after_call(call, t, reached(call, p) ?> { Ok(v) => with_reason(came_of(v), call, t), Err(e) => went_wrong(call, t, e.code, e.message) })
+          if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") }
+        }
+      }
     }
   }
   to.put(Answered { id: c.id, came })

@@ -3,6 +3,7 @@
 type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
 export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool? }
 enum SendError {
+  Forbidden "invocation_failed" { code: String, why: String } says "harness/${code}: ${why}"
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
 }
 
@@ -26,6 +27,7 @@ export fn send(
 ): Sent throws SendError {
   const text = text_sent(message)?
   const id = session_id.or("s_${uuid()}")
+  if asks(options.then(o => o.functions)) && baggage("iii.session.id") != None { throw Forbidden { code: "limits_not_yours", why: "an agent sets no limits that ask the person" } }
   // Two sends with one key wait for each other, and the second finds what the first wrote.
   using one = turn("sent ${idempotency_key.or(uuid())}") then one.give()
   idempotency_key.then(k => sent_before(k, id)) ?> {
@@ -36,7 +38,7 @@ export fn send(
   const entry_id = idempotency_key ?> { Some(k) => "e_idem_${k.url_encode()}", None => "e_q_${uuid().replace("-", "")}" }
   const arrival = Arrival { id: entry_id, entry_id, session_id: id, message: { role: "user", content: text, timestamp: now() }, queued_at: now() }
   const said = preview_of(text)
-  const sent = arrive(id, arrival, said, model, provider, session, options)?
+  const sent = arrive(id, arrival, said, model, provider, session, options, is_person(idempotency_key))?
   idempotency_key ?> { Some(k) => { call("state::set", { scope: SENT, key: k, value: sent }) }, None => {} }
   return sent
 }
@@ -63,7 +65,7 @@ fn text_sent(message: Json): Json throws SendError = message ?> {
 }
 fn preview_of(content: Json): String = content.items().map(b => b.text_at("text").or("")).join(" ").trim().take(200)
 
-fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?): Sent throws SendError {
+fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?, person: Bool): Sent throws SendError {
   const before = load(id)
   const old = before.map(t => t.options)
   const named = model ?> { Some(m) => m, None => old.map(o => o.model) ?> { Some(m) => m, None => throw InvalidRequest { why: "a new conversation needs a `model`" } } }
@@ -75,19 +77,31 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
-    if waits { return now_there.map(t => { ..t, inbox: t.inbox.concat([{ ..a, after_stop: t.stopped }]) }) }
     const o = over(options, now_there.map(t => t.options), named, group)
     const t = now_there ?> {
-      Some(t) => fresh(t, o, [a])
+      Some(t) => {
+        const limits = options.then(o => o.functions).filter(f => asks(Some(f)))
+        const same = if limits == None { t } else { { ..t, options: { ..t.options, functions: o.functions } } }
+        return Some(joined(if person { answered_by(same, text_of(a.message.items_at("content")), a.queued_at) } else { same }, a, o, preview))
+      }
       None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt: Some(new_prompt(id, o, preview)), inbox: [a], created_at: now(), updated_at: now() }
     }
     go_on(t, Some(preview))
     return Some(t)
   })
   const turn_id = t.map(t => t.turn_id).or("")
+  if t.map(t => t.cards.any(c => !is_open(c))).or(false) { file_cards(id) with { wait: false } }
   if !waits { return { session_id: id, turn_id } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
   return { session_id: id, turn_id, queued: true, merged: true }
+}
+
+/// A message joins the turn that runs, or begins one. Write what this gives.
+fn joined(t: Talk, a: Arrival, options: Options, preview: String): Talk {
+  if is_running(t) || t.owed { return { ..t, inbox: t.inbox.concat([{ ..a, after_stop: t.stopped }]) } }
+  const next_turn = fresh(t, options, [a])
+  go_on(next_turn, Some(preview))
+  return next_turn
 }
 
 fn waits_still(a: Arrival, entry_id: String): Bool = a.entry_id == entry_id && a.written_at == None
@@ -120,7 +134,7 @@ export type Standing = {
 export fn status(session_id: String, verbose: Bool = false): Standing? = load(session_id).map(t => Standing {
   session_id, turn_id: t.turn_id, status: t.status, step: t.step, turn_count: t.turn_count, depth: t.depth,
   pending_function_calls: t.calls.filter(c => c.stage != Done).map(c => c.id),
-  queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, reason: t.failure.map(f => f.message), todo: t.todo,
+  open_asks: open_asks(t), queued: t.inbox, result: if verbose { t.result } else { t.result.map(r => shortened(r)) }, reason: t.failure.map(f => f.message), todo: t.todo,
   created_at: t.created_at, updated_at: t.updated_at,
 })
 fn shortened(r: Json): Json = r ?> { Text(s) => s.take(2000), _ => r }

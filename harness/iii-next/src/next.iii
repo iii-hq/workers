@@ -27,15 +27,18 @@ fn next(t: Talk): Do {
     c.came ?> { Some(came) => { return Note { call: c, came } }, None => {} }
     if t.stopped { return Close { call: c, how: Stopped } }
     if t.failure != None { return Close { call: c, how: Interrupted } }
-    if c.stage == Held { return Wait }
+    const ready = t.calls.filter(o => o.group == c.group && may_start(o)).take(SIDE_BY_SIDE)
+    // What can run beside a held call does not wait for it.
+    if c.stage == Held && ready.is_empty() { return Wait }
     // It may have run. Only what may run twice runs again.
     if c.stage == Began && !c.again { return Close { call: c, how: Interrupted } }
-    return Run(t.calls.filter(o => o.group == c.group && may_start(o)).take(SIDE_BY_SIDE))
+    return Run(ready)
   }
   // What came before the stop is written down and gets no answer. What came after it gets a turn of its own.
   if t.stopped { return if t.inbox.any(a => !a.after_stop) { Take } else { End(Cancelled) } }
   if t.failure != None { return End(Failed) }
   if !t.inbox.is_empty() { return Take }
-  if t.answered { return End(Completed) }
+  // A question ends the turn. When another call was held meanwhile, the model hears first what came of it.
+  if t.answered || t.replied && t.asked != None && !t.calls.any(c => c.hold != None) { return End(Completed) }
   return if t.replied { Advance } else { Generate }
 }
