@@ -133,7 +133,26 @@ type Talk = {
 
 const TALKS = "harness_turn"
 
-fn load(session_id: String): Talk? = owned(TALKS, session_id).read<Talk>()
+fn load(session_id: String): Talk? = read_talk(owned(TALKS, session_id))
+fn read_talk(j: Json): Talk? = j.read<Talk>() ?> { Some(t) => Some(t), None => talk_before(j) }
+/// A record that the harness before this one wrote. What a next turn needs of it is kept: the model, the limits and the list. A turn that
+/// ran there is over.
+fn talk_before(j: Json): Talk? {
+  const old = j.get("options")?
+  const kept: Json = { model: old.text_at("model").or("") }
+  const options = ["provider", "functions", "metadata", "max_output_tokens", "max_turns", "provider_options", "thinking_level", "skills"].fold(kept, (o, k) => o.also(k, old.get(k))).read<Options>()?
+  const status = j.get("status").then(s => s.read<Status>()).filter(s => s != Running && s != Waiting).or(Cancelled)
+  return Some(Talk {
+    session_id: j.text_at("session_id")?, turn_id: j.text_at("turn_id")?, status, turn_count: j.int_at("turn_count").or(1), depth: j.int_at("depth").or(0),
+    options, todo: j.get("todo").then(l => l.read<TodoList>()), created_at: j.int_at("created_at").or(0), updated_at: j.int_at("updated_at").or(0),
+  })
+}
+test "a conversation of the harness before this one goes on" {
+  const old: Json = { session_id: "s", turn_id: "t", status: "running", turn_count: 3, calls: { a: {} }, options: { model: "m", functions: { allow: ["a::b"] }, other: 1 } }
+  const t = read_talk(old)
+  expect t.map(t => t.status) == Some(Cancelled) && t.map(t => t.turn_count) == Some(3) && t.then(t => t.options.functions).map(p => p.allow) == Some(["a::b"])
+  expect read_talk(null) == None
+}
 
 /// Changes the record of a conversation. Another process may change it too, so what is written replaces only what was read, and `by`
 /// is asked again when that is gone. It gets None when there is no record, and gives None to leave all as it is.
@@ -141,12 +160,12 @@ fn change_or_new(session_id: String, by: (Talk?) => Talk?): Talk? {
   using mine = turn("talk ${session_id}") then mine.give()
   let old = owned(TALKS, session_id)
   while true {
-    const t = old.read<Talk>()
+    const t = read_talk(old)
     const wanted = by(t)
     const n = wanted ?> { Some(n) => { ..n, rev: n.rev + 1, updated_at: now() }, None => { return t } }
     const s = swap(TALKS, session_id, old, n)
     // After a lost answer the write may be there already.
-    if s.swapped || s.current.then(c => c.read<Talk>()) == Some(n) { return Some(n) }
+    if s.swapped || s.current.then(c => read_talk(c)) == Some(n) { return Some(n) }
     old = s.current.or(null)
   }
 }

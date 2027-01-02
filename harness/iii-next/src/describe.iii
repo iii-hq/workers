@@ -9,7 +9,7 @@ export type DescriptionsConfig = {
   agent_writes: Bool = true,
 }
 
-/// Set the one-line description of the conversation that the turn runs in. Only for the model of a conversation.
+/// Set the one-line description of the conversation that the turn runs in. Called from a turn.
 export fn set_description as "set-description"(
   /// 1-140 characters, one line.
   description: String,
@@ -17,7 +17,7 @@ export fn set_description as "set-description"(
   title: String?,
   /// false when the text beside this call is the final reply and no calls follow: the turn ends on that text.
   work_remains: Bool?,
-): DescribedAs throws SendError { throw InvalidRequest { why: "harness::set-description only works inside an agent turn, for the conversation the turn runs in: call it from a model turn, not directly" } }
+): DescribedAs throws SendError = plain_answer(keep_description(call_of(uuid(), DESCRIBE, { description, title, work_remains }), turn_that_asks(DESCRIBE)?))?.read<DescribedAs>().or(DescribedAs { ok: true })
 
 fn describe_tool(): Json = tool(DESCRIBE, "Set this conversation's one-line description, shown under its name in every client. Call it when the goal or the state of the work changes in a way the user would want to see at a glance: once you understand the task, when you open a pull request, when you get blocked. Under 100 characters, plain text, no trailing period. Call it together with your other tool calls or beside your reply text, and never mention it. Set `work_remains` to false only when this message's text is your complete final reply and you will make no more calls; otherwise true. Pass `title` only for a new conversation, as a short name of 2 to 6 words.", {
   "type": "object",

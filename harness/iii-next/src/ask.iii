@@ -74,7 +74,7 @@ fn is_plain(a: Ask): Bool = a.permission == None && a.trust == None && a.termina
 
 type AskRequest = { questions: AskQuestion[], about: AskAbout?, expires_in_min: Int?, on_expiry: Json? }
 
-/// Put a decision with discrete options to the user as a card. The turn ends on the question, and the answer arrives as the user's next message. Only for the model of a conversation.
+/// Put a decision with discrete options to the user as a card. The turn ends on the question, and the answer arrives as the user's next message. Called from a turn, for the conversation of that turn.
 export fn ask_person as "ask"(
   /// 1-4 questions shown together on one card; the answer arrives as the user's next message, one line per question.
   questions: AskQuestion[],
@@ -84,7 +84,7 @@ export fn ask_person as "ask"(
   expires_in_min: Int?,
   /// What to do at expiry: `block`, which leaves the question open and tells the agent that it must not decide for the user, or `{ "answer": "<option label>" }` for a `run_health` or `routine` question.
   on_expiry: Json?,
-): Json throws SendError { throw InvalidRequest { why: "harness::ask only works inside an agent turn: call it from a model turn, not directly" } }
+): Json throws SendError = plain_answer(keep_ask(call_of(uuid(), ASK, { questions, about, expires_in_min, on_expiry }), turn_that_asks(ASK)?))?
 
 /// The harness answers `harness::ask` itself: the card is the answer, and the turn ends on it.
 fn keep_ask(c: Call, t: Talk): Came {

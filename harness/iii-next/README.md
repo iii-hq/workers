@@ -5,10 +5,9 @@ use until the rest is. The design says what comes next.
 
 What is here: `harness::send`, `status`, `stop`, `edit_queued`, `unqueue`, `todo`, `set-description`, `compact`, `chat-settings::get` and `set`, `autocompact::log` and `models`, `ask` with `answer`, `dismiss`, `withdraw`, `list`, `open` and `relay`,
 `needs-you::list`, `filesystem::info`, `grants`, `grant` and `revoke`,
-`spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
+`spawn`, `session-tree`, `observe`, `unobserve`, `observers::list`, `agent::extend`, `system-prompt::get`, `function::call`, `function::resolve`, `limits::get`, `always` and `forget`, `hooks::list`, the internal `harness::turn`, the six hook points, and the events
 `on-ready`, `on-turn-started`, `on-turn-completed`, `on-message-queued`, `on-compaction`, `on-ask`, `on-ask-settled`, `on-ask-relay` and `on-needs-you`. Options of `send` that belong to later parts are not read yet.
-56 of the 58 integration scenarios pass. INT-046 and 051 wait for the parts that they test: conversations that another harness runs, and
-`function::call`.
+INT-046 waits for side chats.
 
 How it holds together:
 
@@ -71,7 +70,6 @@ folders. Both need `approval-gate` among the workers, and the second one also `i
 `node tests/compact.mjs <engine> <workers>` tests compaction there: on command, stopped, with the harness killed, with a summary that fails, and in
 the middle of a turn. These need `effects/build/effects`.
 
-Not here yet, of cards and hooks: `function::call`.
 Not here yet: the autocompact setting of a project (the conversation's own and the global one are), titles that the harness gives after the first
 turn, and the exact token counts of a provider for each part of the context (the total that decides is the billed one).
 
