@@ -310,7 +310,8 @@ export const workerTelemetryMetaSchema = z.object({
 })
 
 export const workersRegisterRequestSchema = z.object({
-  _caller_worker_id: z.string(),
+  /** Older engines put the caller among the arguments. */
+  _caller_worker_id: z.string().optional(),
   runtime: z.string().nullable().optional(),
   version: z.string().nullable().optional(),
   name: z.string().nullable().optional(),

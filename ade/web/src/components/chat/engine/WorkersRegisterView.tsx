@@ -64,13 +64,15 @@ export function WorkersRegisterView({
       </MetaRow>
       <ActionLine icon={<SquareFunction />} tone="accent">
         <span className="font-mono text-body text-accent-ink break-all">
-          {req.name ?? req._caller_worker_id}
+          {req.name ?? req._caller_worker_id ?? 'worker'}
         </span>
       </ActionLine>
       <div className="px-3 py-1.5 border-b border-border font-mono text-meta text-ink-faint flex flex-wrap gap-x-3 gap-y-0.5">
-        <span title={req._caller_worker_id}>
-          id: {shortenId(req._caller_worker_id)}
-        </span>
+        {req._caller_worker_id ? (
+          <span title={req._caller_worker_id}>
+            id: {shortenId(req._caller_worker_id)}
+          </span>
+        ) : null}
         {req.telemetry?.install_kind ? (
           <span>install: {req.telemetry.install_kind}</span>
         ) : null}

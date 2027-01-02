@@ -492,10 +492,10 @@ describe('engine::workers::register', () => {
     expect(parsed?.telemetry?.install_kind).toBe('npm')
   })
 
-  it('rejects a request missing the _caller_worker_id', () => {
+  it('parses a request whose caller is not among the arguments', () => {
     expect(
       safeParseRequest(workersRegisterRequestSchema, { name: 'no-id' }),
-    ).toBeNull()
+    ).toEqual({ name: 'no-id' })
   })
 
   it('parses the success envelope', () => {
