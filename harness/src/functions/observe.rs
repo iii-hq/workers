@@ -2294,6 +2294,7 @@ pub(crate) async fn could_call_unattended(
     if validate_call_target(target, policy).is_err() {
         return false;
     }
+    let arguments = Some(arguments);
     let verdict = approval_verdict(deps, target, None, session_id, arguments, policy.asks());
     let verdict = tokio::time::timeout(PROBE_BUDGET, verdict).await;
     matches!(verdict, Ok(Ok(Verdict::Allow)))

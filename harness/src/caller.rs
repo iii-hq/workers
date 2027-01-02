@@ -233,8 +233,8 @@ mod tests {
             assert_eq!(told(named(other), json!([])).await, Caller::Nobody);
         }
         // Prevents: two lists of the same apps that differ.
-        let home = include_str!("../../home/src/caller.rs");
-        assert!(home.contains(&format!("const APPS: [&str; 4] = {APPS:?};")));
+        let cockpit = include_str!("../../cockpit/src/dashboard/caller.rs");
+        assert!(cockpit.contains(&format!("const APPS: [&str; 4] = {APPS:?};")));
     }
 
     #[tokio::test]
