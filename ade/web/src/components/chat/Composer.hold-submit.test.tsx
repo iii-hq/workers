@@ -31,7 +31,9 @@ async function render(
   }: Pick<
     ComponentProps<typeof Composer>,
     | 'submitBlocked'
+    | 'isStreaming'
     | 'holdSubmit'
+    | 'isStreaming'
     | 'insertsWait'
     | 'dropHeld'
     | 'onHeldDropped'
@@ -56,6 +58,7 @@ async function render(
         initialText={PROMPT}
         submitBlocked={submitBlocked}
         holdSubmit={holdSubmit}
+        queueWhileStreaming
         {...queue}
       />,
     ),
@@ -384,6 +387,21 @@ describe('an Enter while the chat cannot send yet', () => {
     ])
   })
 
+  it('an insert stays behind one that waits already', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    const insert = (text: string) =>
+      act(async () => insertIntoComposer(text, { submit: true }))
+    await insert('one')
+    await edit('')
+    await insert('two')
+    await render(onSubmit)
+    expect(onSubmit.mock.calls.map(([sent]) => sent.text)).toEqual([
+      'one',
+      'two',
+    ])
+  })
+
   it('an insert that sends itself goes when the chat has loaded', async () => {
     const onSubmit = vi.fn()
     await render(onSubmit, loading)
@@ -398,4 +416,13 @@ describe('an Enter while the chat cannot send yet', () => {
       attachments: [],
     })
   })
+})
+
+it('leaves the button to Stop while what is written cannot be queued', async () => {
+  const button = (label: string) =>
+    document.querySelector(`button[aria-label="${label}"]`)
+  await render(vi.fn(), { isStreaming: true, submitBlocked: true })
+  expect(button('stop generating')).not.toBeNull()
+  await render(vi.fn(), { isStreaming: true })
+  expect(button('stop generating')).toBeNull()
 })

@@ -22,6 +22,11 @@ interface WelcomeHandoffProps {
   welcome: boolean
   /** A turn has begun (a user row exists, or the agent is thinking). */
   sent: boolean
+  /**
+   * Nothing on the server yet. The first send makes the session before its
+   * message shows, and the welcome is over by then: that counts as sent.
+   */
+  draft: boolean
   conversationId: string
 }
 
@@ -40,8 +45,9 @@ const EXIT_MS = 150
 
 export class WelcomeHandoff extends Component<WelcomeHandoffProps> {
   getSnapshotBeforeUpdate(prev: WelcomeHandoffProps): Snapshot | null {
-    const { bodyRef, welcome, sent, conversationId } = this.props
-    if (!prev.welcome || welcome || !sent) return null
+    const { bodyRef, welcome, sent, draft, conversationId } = this.props
+    if (!prev.welcome || welcome) return null
+    if (!sent && !(prev.draft && !draft)) return null
     if (prev.conversationId !== conversationId) return null
     const body = bodyRef.current
     const footer = body?.querySelector<HTMLElement>(':scope > footer')

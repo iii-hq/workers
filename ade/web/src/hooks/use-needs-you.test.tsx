@@ -2,8 +2,13 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { NeedsYou } from '@/lib/backend/needs-you'
 import type { ChatNeed, Conversation } from '@/types/chat'
-import { useConversationsWithNeeds, withNeedsYou } from './use-needs-you'
+import {
+  useConversationsWithNeeds,
+  useNeedsYou,
+  withNeedsYou,
+} from './use-needs-you'
 
 const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
   id,
@@ -68,7 +73,7 @@ describe('useConversationsWithNeeds', () => {
     const list = Array.from({ length: 50 }, (_, i) => chat(`c${i}`))
     let shown: Conversation[] = []
     function List() {
-      shown = useConversationsWithNeeds(list, backend, true)
+      shown = useConversationsWithNeeds(list, useNeedsYou(backend, true))
       return null
     }
     const root = createRoot(document.createElement('div'))
@@ -98,8 +103,10 @@ describe('useConversationsWithNeeds', () => {
     function List(props: { read: typeof listNeedsYou }) {
       shown = useConversationsWithNeeds(
         list,
-        { listNeedsYou: props.read, onNeedsYouChanged: undefined },
-        true,
+        useNeedsYou(
+          { listNeedsYou: props.read, onNeedsYouChanged: undefined },
+          true,
+        ),
       )
       return null
     }
@@ -121,6 +128,42 @@ describe('useConversationsWithNeeds', () => {
     vi.useRealTimers()
   })
 
+  it('keeps what the harness said last while it starts again', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers()
+    let ring = () => {}
+    const needs = Object.assign(new Map([['c1', 'approval' as const]]), {
+      items: [],
+    })
+    const read = vi
+      .fn<() => Promise<NeedsYou>>()
+      .mockResolvedValueOnce(needs)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('no'), { code: 'function_not_found' }),
+      )
+      .mockResolvedValue(new Map())
+    const backend = {
+      listNeedsYou: read,
+      onNeedsYouChanged: (hear: () => void) => {
+        ring = hear
+        return () => {}
+      },
+    }
+    let known: ReadonlyMap<string, ChatNeed> = new Map()
+    function List() {
+      known = useNeedsYou(backend, true)
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    await act(async () => root.render(<List />))
+    await act(async () => ring())
+    expect(known).toBe(needs)
+    await act(async () => vi.advanceTimersByTimeAsync(2_000))
+    expect(known.size).toBe(0)
+    await act(async () => root.unmount())
+    vi.useRealTimers()
+  })
+
   it('reads no more once the list is gone, also when a read fails late', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.useFakeTimers()
@@ -134,7 +177,7 @@ describe('useConversationsWithNeeds', () => {
     const backend = { listNeedsYou, onNeedsYouChanged: undefined }
     const list = [chat('c1')]
     function List() {
-      useConversationsWithNeeds(list, backend, true)
+      useConversationsWithNeeds(list, useNeedsYou(backend, true))
       return null
     }
     const root = createRoot(document.createElement('div'))

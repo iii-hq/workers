@@ -13,7 +13,7 @@ import {
 } from '@/lib/harnesses'
 import type { Conversation } from '@/types/chat'
 import type { AgentOptionsHandle } from './agent-options/use-agent-options'
-import type { ComposerSubmitPayload } from './Composer'
+import type { ComposerSubmitPayload } from './composer/host'
 
 // The hook has its own tests; here only what a send does with the changes out.
 const hook = vi.hoisted(() => ({
@@ -24,6 +24,14 @@ const hook = vi.hoisted(() => ({
   }>,
   handle: null as AgentOptionsHandle | null,
   changes: null as Promise<void> | null,
+  mode: null as Promise<void> | null,
+}))
+vi.mock('@/hooks/use-approval-settings', () => ({
+  useApprovalSettings: () => ({
+    mode: undefined,
+    loading: true,
+    settled: () => hook.mode,
+  }),
 }))
 vi.mock('./agent-options/use-agent-options', () => ({
   useAgentOptions: (args: (typeof hook.args)[number]) => {
@@ -140,6 +148,7 @@ beforeEach(() => {
   hook.args = []
   hook.handle = null
   hook.changes = null
+  hook.mode = null
   composer.props = null
   stream.mockClear()
   queueMessage.mockClear()
@@ -158,6 +167,7 @@ beforeEach(() => {
     worktreeAvailable: false,
     memoryAvailable: false,
     approvalGateAvailable: false,
+    hasConversation: () => true,
     getDraftText: () => undefined,
     getDraftAttachments: () => undefined,
     setDraftText,
@@ -190,6 +200,68 @@ describe("a send and the agent's options", () => {
       'acp-codex/gpt',
       expect.anything(),
     )
+  })
+
+  it('a_send_waits_for_the_permission_mode', async () => {
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    const sending = render().onSubmit({ text: 'Go', attachments: [] })
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    expect(stream).not.toHaveBeenCalled()
+    answer()
+    await sending
+    expect(stream).toHaveBeenCalledTimes(1)
+  })
+
+  it('a_permission_mode_that_cannot_be_read_keeps_the_message', async () => {
+    hook.mode = Promise.reject(new Error('the gate is away'))
+    await render().onSubmit({ text: 'Keep me', attachments: [] })
+    expect(stream).not.toHaveBeenCalled()
+    expect(setDraftText).toHaveBeenCalledWith('s_1', 'Keep me')
+    expect(appended).toHaveBeenCalledExactlyOnceWith(
+      's_1',
+      expect.objectContaining({
+        tone: 'error',
+        content:
+          "this chat's permission mode could not be read or set, so nothing was sent — the gate is away",
+      }),
+    )
+  })
+
+  it('a_reload_during_the_wait_keeps_the_text', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('matchMedia', () => ({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    const leave = () => window.dispatchEvent(new Event('pagehide'))
+    let answer!: () => void
+    hook.mode = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    // A new chat's message is held with its files, and not kept twice.
+    const fresh = render({ ...chat, draft: true }, { backendId: 'real' })
+    const first = fresh.onSubmit({ text: 'New', attachments: [] })
+    leave()
+    expect(localStorage.getItem('iii-waiting-text:s_1')).toBeNull()
+    answer()
+    await first
+    // Another chat takes its text back when it opens again, once.
+    setDraftText.mockClear()
+    hook.mode = new Promise<void>(() => {})
+    void render().onSubmit({ text: 'Old', attachments: [] })
+    leave()
+    expect(setDraftText).not.toHaveBeenCalled()
+    for (const times of [1, 1]) {
+      const root = createRoot(document.createElement('div'))
+      await act(async () => root.render(view(chat, 'mock')))
+      expect(setDraftText).toHaveBeenCalledTimes(times)
+      expect(setDraftText).toHaveBeenCalledWith('s_1', 'Old')
+      await act(async () => root.unmount())
+    }
   })
 
   it('a_change_that_fails_keeps_the_message', async () => {

@@ -48,7 +48,8 @@ const meta = {
   args: {
     open: true,
     onOpenChange: fn(),
-    projects: [BILLING],
+    project: ACME,
+    projects: [ACME, BILLING],
     conversations: CONVERSATIONS,
     save: async (input: { name: string }) => ({
       project: { ...ACME, name: input.name },
@@ -60,24 +61,11 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-/** "New project" with three folders and "Bring the 4 conversations…". */
-export const NewProject: Story = {
-  args: {
-    initialFolders: ACME.folders,
-  },
-}
-
 /** "Edit project": its values, "Save". */
-export const EditProject: Story = {
-  args: {
-    project: ACME,
-    projects: [ACME, BILLING],
-  },
-}
+export const EditProject: Story = {}
 
-/** "New project" with the auto-compact section, as on an engine that has it. */
-export const NewProjectWithAutocompact: Story = {
-  args: { initialFolders: ACME.folders },
+/** With the auto-compact section, as on an engine that has it. */
+export const EditProjectWithAutocompact: Story = {
   beforeEach: () => {
     setChatCapabilitiesForTests({ autocompact: true })
     return () => setChatCapabilitiesForTests(null)
@@ -132,10 +120,11 @@ export const EditProjectSkippingPrompts: Story = {
   beforeEach: () => withPermissionPrompts(false),
 }
 
-/** "New project" while the global switch skips: Default names Skip. */
-export const NewProjectDefaultSkip: Story = {
+/** While the global switch skips: Default names Skip. */
+export const EditProjectDefaultSkip: Story = {
   args: {
-    initialFolders: ['/home/dev/acme-web'],
+    project: DEMO_WEB,
+    projects: [DEMO_WEB, BILLING],
     conversations: [{ id: 'a', workingDir: '/home/dev/acme-web' }],
   },
   beforeEach: () => withPermissionPrompts(true),

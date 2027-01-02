@@ -1,8 +1,12 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { deriveTitle } from '@/hooks/use-conversations'
+import { onStartingRows } from '@/hooks/use-listed-rows'
 import { hideSideChats } from '@/lib/chat-aside'
+import { isChatStarting } from '@/lib/chat-start'
 import { hasDraftSend } from '@/lib/composer-insert'
+import { heldTextByChat, onHeldMessages } from '@/lib/held-message'
 import { liveDraftText, subscribeLiveDrafts } from '@/lib/live-drafts'
+import { startingKey } from '@/lib/starting-rows'
 import { isOnlyInTab, isUnsent, unsentText } from '@/lib/unsent-chats'
 import type { Conversation } from '@/types/chat'
 
@@ -63,13 +67,22 @@ export function useUnsentRows(
   conversations: readonly Conversation[],
   openId: string | null,
 ): UnsentRow[] {
-  const drafts = useMemo(
-    () =>
-      hideSideChats(conversations.filter(isUnsent)).sort(
-        (a, b) => b.createdAt - a.createdAt,
-      ),
-    [conversations],
+  const held = useSyncExternalStore(
+    onHeldMessages,
+    heldTextByChat,
+    heldTextByChat,
   )
+  const readStarts = () => startingKey(conversations)
+  const starts = useSyncExternalStore(onStartingRows, readStarts, readStarts)
+  const drafts = useMemo(() => {
+    // It says when a start changed.
+    void starts
+    // One that starts, or could not, has a row in the list itself.
+    const unsent = conversations.filter(
+      (c) => isUnsent(c) && !isChatStarting(c.id) && !held.has(c.id),
+    )
+    return hideSideChats(unsent).sort((a, b) => b.createdAt - a.createdAt)
+  }, [conversations, starts, held])
   const previewOnOpen = () => {
     const open = drafts.find((c) => c.id === openId)
     // One already on its way out is no draft for that moment.

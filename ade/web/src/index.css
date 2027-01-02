@@ -2302,7 +2302,8 @@
 /* viewport: phone chrome — the phone composer */
 @media (max-width: 639px) {
   .composer-editor[data-composer-height-ready] {
-    transition-property: height, min-height, padding-bottom;
+    /* Never min-height: `composer-height.ts` would measure it on its way. */
+    transition-property: height, padding-bottom;
   }
 
   /* In a conversation the field rests at one line (focused or not, so

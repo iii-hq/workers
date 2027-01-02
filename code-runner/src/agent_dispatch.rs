@@ -150,6 +150,7 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::filesystem::revoke",
     "harness::link",
     "harness::link-card",
+    "harness::next-prompt",
     "harness::unlink",
     // It writes in the name of the chat that calls: from here none does, and a
     // guest could name another.

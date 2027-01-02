@@ -529,7 +529,10 @@ async function* realStream(
       opts,
     )
     void sendTurn(client, sendRequest)
-      .then((response) => push({ kind: 'send-resolved', response }))
+      .then((response) => {
+        opts?.onSent?.()
+        push({ kind: 'send-resolved', response })
+      })
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
         kickoffCode = errorCode(err)

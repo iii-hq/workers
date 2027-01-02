@@ -1,7 +1,7 @@
 //! `harness::chat-settings::get|set|on-changed` (chat-projects §1.2.5): the
 //! Chat settings devices show, kept in the harness's configuration entries:
 //! `autocompact` in its own (`configuration::get|set {id: "harness"}`),
-//! `default_model`, `claude_code` and `limits` in its chat entry (`{id:
+//! `default_model`, `claude_code`, `limits` and `next_prompt` in its chat entry (`{id:
 //! "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
 //! than 1.15 never reads them. `set` reads the stored entries, merges the
 //! patch and writes what changed on the server, so a device never sends the
@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::{
     AutocompactConfig, ChatEntry, ClaudeAutoCompact, ClaudeCodeConfig, DefaultModel, LimitsConfig,
-    WorkerConfig,
+    NextPromptConfig, WorkerConfig,
 };
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -24,7 +24,7 @@ pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
      \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions, \
-     auto_compact }, limits: { carry_on } }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     auto_compact }, limits: { carry_on }, next_prompt: { enabled } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation from its first message (`title_by: \"harness\"`) unless the person \
      or the agent named it, and replaces a client's provisional title (`title_by: \"client\"`). \
@@ -35,17 +35,21 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      unless the person's Claude Code settings name a size) or \"model_limit\"; `claude_code` is always \
      there on a harness that has it. `limits.carry_on` (false by default) makes a conversation that hit \
      its provider's usage limit carry on by itself when the limit is back; `limits` is always there on a \
-     harness that has it. `descriptions.agent_writes` is always false, kept for older apps.";
+     harness that has it. \
+     `next_prompt.enabled` (true by default) lets an open chat suggest the person's next message \
+     with the small writing model, whose provider then gets the end of the chat; it is always there on a \
+     harness that has `harness::next-prompt`. \
+     `descriptions.agent_writes` is always false, kept for older apps.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { \
      autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
      | null, claude_code: { skip_permissions: true | false | null, auto_compact: \"default\" | \
-     \"model_limit\" | null }, limits: { carry_on: true | false | null } } }, merged into the harness \
-     configuration on the server (an autocompact field set to null is removed; default_model is replaced \
-     whole, null clears it; null resets a claude_code or limits field to its default). Refused with `bad_setting` (an \
+     \"model_limit\" | null }, limits: { carry_on: true | false | null }, next_prompt: { enabled: true | false | null } } }, \
+     merged into the harness configuration on the server (an autocompact field set to null is removed; default_model is replaced \
+     whole, null clears it; null resets a claude_code, limits or next_prompt field to its default). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
-     of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
-     or limits that is not an object, holds another key or a value the field does not take; \
+     of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code, limits or next_prompt \
+     that is not an object, holds another key or a value the field does not take; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
      characters). An older app's `descriptions: { agent_writes }` is accepted and changes nothing. \
      Answers { settings }.";
@@ -83,6 +87,16 @@ pub struct ChatSettings {
     /// harness whose answer has no `limits`, which reads here as the default.
     #[serde(default)]
     pub limits: LimitsConfig,
+    /// Whether an open chat suggests the person's next message
+    /// (`harness::next-prompt`), on by default. Always in the answer: clients
+    /// ask for none, and hide the switch, where it is missing.
+    #[serde(default = "no_next_prompt")]
+    pub next_prompt: NextPromptConfig,
+}
+
+/// An older harness's answer has no such key, and no function to ask.
+fn no_next_prompt() -> NextPromptConfig {
+    NextPromptConfig { enabled: false }
 }
 
 /// [`ChatSettings::titles`].
@@ -111,6 +125,7 @@ impl ChatSettings {
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
             limits: cfg.limits.clone(),
+            next_prompt: cfg.next_prompt.clone(),
         }
     }
 
@@ -270,6 +285,31 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
     Ok(())
 }
 
+/// Merge a `next_prompt` patch into the chat entry: `enabled` takes a boolean,
+/// `null` resets it to on. On is the default and is left out of the entry.
+fn merge_next_prompt(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
+    let refuse = |field: &str| {
+        HarnessError::rejected(
+            "bad_setting",
+            "Suggest the next prompt is { enabled: true or false }.",
+            json!({ "field": field, "value": value }),
+        )
+    };
+    let changes = value.as_object().ok_or_else(|| refuse("next_prompt"))?;
+    for (field, value) in changes {
+        match (field.as_str(), value) {
+            ("enabled", Value::Bool(false)) => {
+                chat.insert("next_prompt".into(), json!({ "enabled": false }));
+            }
+            ("enabled", Value::Bool(true) | Value::Null) => {
+                chat.remove("next_prompt");
+            }
+            (other, _) => return Err(refuse(&format!("next_prompt.{other}"))),
+        }
+    }
+    Ok(())
+}
+
 /// Merge a `limits` patch into the chat entry, as [`merge_claude_code`] does
 /// its own: `carry_on` takes a boolean, `null` resets it to off, and off is
 /// left out of the entry.
@@ -400,10 +440,11 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
             "limits" => merge_limits(&mut chat, value)?,
+            "next_prompt" => merge_next_prompt(&mut chat, value)?,
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: autocompact, \
-                     default_model, claude_code, limits"
+                     default_model, claude_code, limits, next_prompt"
                 )));
             }
         }
@@ -451,6 +492,7 @@ pub async fn set(
     let ChatEntry {
         claude_code,
         limits,
+        next_prompt,
         ..
     } = ChatEntry::from_stored(&merged.chat);
     let carried_on = ChatEntry::from_stored(&stored.chat).limits.carry_on;
@@ -483,6 +525,7 @@ pub async fn set(
             titles: Titles::Harness,
             claude_code,
             limits,
+            next_prompt,
         },
     })
 }
@@ -536,7 +579,8 @@ mod tests {
                 json!({ "descriptions": { "agent_writes": false }, "autocompact": { "mode": "off" },
                         "default_model": null, "titles": "harness",
                         "claude_code": { "skip_permissions": false, "auto_compact": "default" },
-                        "limits": { "carry_on": false } }),
+                        "limits": { "carry_on": false },
+                        "next_prompt": { "enabled": true } }),
                 "{stored}"
             );
         }
@@ -1101,6 +1145,44 @@ mod tests {
             "default_model": null, "titles": "harness" }))
         .unwrap();
         assert!(!old.claude_code.skip_permissions);
+    }
+
+    /// Off is stored, on is the default and isn't; an older harness's answer
+    /// reads as off, because it has no function to ask.
+    #[test]
+    fn the_next_prompt_is_turned_off_and_on() {
+        let off = merge_chat(
+            &Value::Null,
+            &json!({ "next_prompt": { "enabled": false } }),
+        )
+        .unwrap();
+        assert_eq!(off, json!({ "next_prompt": { "enabled": false } }));
+        assert!(!ChatSettings::of(&with_chat(&off)).next_prompt.enabled);
+        for on in [json!(true), Value::Null] {
+            let patch = json!({ "next_prompt": { "enabled": on } });
+            assert_eq!(merge_chat(&off, &patch).unwrap(), json!({}));
+        }
+        for bad in [
+            json!({ "next_prompt": { "enabled": "no" } }),
+            json!({ "next_prompt": { "model": "x" } }),
+            json!({ "next_prompt": false }),
+        ] {
+            let refused = merge_chat(&off, &bad).unwrap_err();
+            assert!(
+                refused.to_string().contains("Suggest the next prompt"),
+                "{refused}"
+            );
+        }
+        let event = ChatSettings::changed(&WorkerConfig::default(), &with_chat(&off));
+        let event = event.expect("announced");
+        assert_eq!(
+            event["settings"]["next_prompt"],
+            json!({ "enabled": false })
+        );
+        let old: ChatSettings = serde_json::from_value(json!({
+            "descriptions": { "agent_writes": false }, "default_model": null }))
+        .unwrap();
+        assert!(!old.next_prompt.enabled);
     }
 
     /// The switch is stored in the chat entry while on, announced, and off

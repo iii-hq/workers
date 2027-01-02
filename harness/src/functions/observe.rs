@@ -719,6 +719,7 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
         || function_id == crate::titles::regenerate::ID
+        || function_id == crate::titles::next_prompt::ID
         // The person's app draws and reports a widget with these, and asks what
         // is on the Dashboard, by its id alone; the last two take what the engine tells their worker.
         || matches!(
@@ -3731,6 +3732,7 @@ pub(crate) mod tests {
         crate::functions::ext_turn::ASK_OPEN_ID,
         crate::functions::agent_named::ID,
         crate::titles::regenerate::ID,
+        crate::titles::next_prompt::ID,
         // Only the worker an answer went to reports its relay; the Needs-you
         // index and its approval target are the person's (permission-requests).
         crate::ask_store::RELAY_ID,

@@ -115,6 +115,18 @@ export const SKILL_ID_SOURCE = String.raw`[\w-]+(?:[./][\w-]+)*`
    scan a string. */
 export const SKILL_TOKEN_SOURCE = String.raw`(?<=^|[\s(])\/skill:(${SKILL_ID_SOURCE})`
 
+/* A `/skill:<id>` is only read as one behind what `SKILL_TOKEN_SOURCE` allows in
+   front of it, and a word right behind it is read as part of it. A composer that
+   shows it as a chip writes a space between them. */
+export function joinsSkillBefore(before: string, after: string): boolean {
+  const marks = /(?:^|[\s(])([*~]*)$/.exec(before.slice(-8))?.[1]
+  if (!marks) return marks === undefined
+  // Not between stars and the bold words they open: they would stay stars.
+  const closing = [...marks].reverse().join('\\')
+  return !new RegExp(`^(?:.*\\S)?\\${closing}`).test(after)
+}
+export const joinsSkillBehind = (text: string) => /^[./]?[\w-]/.test(text)
+
 export function skillTokenRe(): RegExp {
   return new RegExp(SKILL_TOKEN_SOURCE, 'g')
 }

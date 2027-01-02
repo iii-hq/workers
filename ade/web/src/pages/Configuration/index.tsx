@@ -38,6 +38,7 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
@@ -54,6 +55,7 @@ import {
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { parseNextPromptSetting } from '@/lib/next-prompt'
 import { useTerminalSessions } from '@/lib/terminal-sessions'
 import {
   useExtConfigForms,
@@ -334,6 +336,10 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const chatSettings = useChatSettings(getDefaultBackend().id === 'real')
+  const worktrees = chatSettings.worktrees !== null
+  const nextPrompt = parseNextPromptSetting(chatSettings.settings) !== null
+  const hasProjectsFolder = chatSettings.projectsFolder !== undefined
   const terminalSessions = useTerminalSessions().ask !== null
   const chatSearch = useMemo(
     () => ({
@@ -341,8 +347,11 @@ export function Configuration({
       descriptions: chatCaps.chatSettings && chatCaps.setDescription,
       claudeAccounts: chatCaps.harnessRetry,
       skipPermissions,
+      worktrees,
+      nextPrompt,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      projectsFolder: hasProjectsFolder,
       terminalSessions,
     }),
     [
@@ -351,8 +360,11 @@ export function Configuration({
       chatCaps.setDescription,
       chatCaps.harnessRetry,
       skipPermissions,
+      worktrees,
+      nextPrompt,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      hasProjectsFolder,
       terminalSessions,
     ],
   )

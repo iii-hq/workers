@@ -40,6 +40,7 @@ import {
   Fragment,
   forwardRef,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
@@ -198,6 +199,8 @@ import {
   shareEntry,
   subagentStatusText,
 } from './context-items-rows'
+import { DirectoryPicker, type FolderPickerProps } from './DirectoryPicker'
+import { focusProjectControl } from './folder-request'
 import type { ReadPullRequest } from './LinkItemDialog'
 import {
   LinkedItemMenu,
@@ -224,6 +227,16 @@ const SECTION_CAP = 3
 const CHECKLIST_CAP = 5
 /** One row of the four-across strip: three pictures and a "+N". */
 const IMAGE_CAP = 3
+
+/** What belongs to the chat's folder: chosen with the first message, shown here. */
+export interface ChatFolderChoice {
+  /** Only for a chat that was started without one: it may get one, once. */
+  picker?: FolderPickerProps & { disabled: boolean }
+  /** The workers' controls that belong to the folder (its branch). */
+  controls?: ReactNode
+  /** Out of sight, still at work: a new worktree has a branch of its own. */
+  controlsHidden?: boolean
+}
 
 interface ChatContextPanelProps {
   conversation: Conversation
@@ -254,6 +267,13 @@ interface ChatContextPanelProps {
    * chat's composer for the person to send.
    */
   onAskAgent?: (text: string, send: boolean) => void
+  /** What stands beside the folder; absent where the chat has none. */
+  folder?: ChatFolderChoice
+  /** The palette asks for the branch, until the Project section has taken it. */
+  branchAsked?: boolean
+  onBranchAsked?: (asked: boolean) => void
+  /** Open a new chat that works in this chat's folder, a worktree included. */
+  onNewChatHere?: () => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -387,6 +407,10 @@ export function ChatContextPanel({
   landBlocked,
   active = true,
   onAskAgent,
+  folder,
+  branchAsked = false,
+  onBranchAsked,
+  onNewChatHere,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -398,6 +422,12 @@ export function ChatContextPanel({
   useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
+  const projectFolded = useFoldedGroups().has('project')
+  const folderRowRef = useRef<HTMLDivElement>(null)
+  // A phone's filter chip may leave the Project section out.
+  useEffect(() => {
+    if (branchAsked) setFilter('all')
+  }, [branchAsked])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
@@ -1230,67 +1260,85 @@ export function ChatContextPanel({
             </span>
           ) : null
         }
+        // A worker's control that is making a worktree still moves the chat
+        // there after this is folded.
+        keepMounted={Boolean(folder?.controls)}
+        // Nor does a phone's filter drop it.
+        hidden={filter !== 'all'}
       >
+        <BranchAsk
+          anchor={folderRowRef}
+          asked={active && !projectFolded && branchAsked}
+          onTaken={() => onBranchAsked?.(false)}
+        />
         {workingDir ? (
           <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Row
-                  icon={<FolderGlyph />}
-                  label={basename(workingDir)}
-                  suffix={parentDir(workingDir)}
-                  suffixIsPath
-                  title={workingDir}
-                  description={
-                    worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
-                  }
-                  ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
-                  meta={<ChevronDown aria-hidden className="size-4" />}
-                />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuItem
-                  onSelect={() =>
-                    requestPanelOpen({
-                      pageId: 'ide',
-                      context: {
-                        type: 'agent-terminal',
-                        cwd: workingDir,
-                        command: '',
-                      },
-                    })
-                  }
-                >
-                  <SquareTerminal
-                    aria-hidden
-                    className="size-4 text-ink-faint"
+            <div ref={folderRowRef} className="flex min-w-0 flex-col">
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Row
+                    icon={<FolderGlyph />}
+                    label={basename(workingDir)}
+                    suffix={parentDir(workingDir)}
+                    suffixIsPath
+                    title={workingDir}
+                    description={
+                      worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
+                    }
+                    ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
+                    meta={<ChevronDown aria-hidden className="size-4" />}
                   />
-                  Open in terminal
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => void copyTextToClipboard(workingDir)}
-                >
-                  <Copy aria-hidden className="size-4 text-ink-faint" />
-                  Copy path
-                </DropdownMenuItem>
-                {repo ? (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        openExternal(`https://github.com/${repo}`)
-                      }
-                    >
-                      <ExternalLink
-                        aria-hidden
-                        className="size-4 text-ink-faint"
-                      />
-                      Open repository on GitHub
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {onNewChatHere ? (
+                    <DropdownMenuItem onSelect={onNewChatHere}>
+                      <Plus aria-hidden className="size-4 text-ink-faint" />
+                      New chat in this folder
                     </DropdownMenuItem>
-                  </>
-                ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
+                  ) : null}
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      requestPanelOpen({
+                        pageId: 'ide',
+                        context: {
+                          type: 'agent-terminal',
+                          cwd: workingDir,
+                          command: '',
+                        },
+                      })
+                    }
+                  >
+                    <SquareTerminal
+                      aria-hidden
+                      className="size-4 text-ink-faint"
+                    />
+                    Open in terminal
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => void copyTextToClipboard(workingDir)}
+                  >
+                    <Copy aria-hidden className="size-4 text-ink-faint" />
+                    Copy path
+                  </DropdownMenuItem>
+                  {repo ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          openExternal(`https://github.com/${repo}`)
+                        }
+                      >
+                        <ExternalLink
+                          aria-hidden
+                          className="size-4 text-ink-faint"
+                        />
+                        Open repository on GitHub
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
             {gitLoading ? (
               <div className="flex flex-col gap-2 px-3 py-1.5" aria-hidden>
                 <Skeleton className="h-3 w-40" />
@@ -1342,6 +1390,17 @@ export function ChatContextPanel({
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : null}
+            {folder?.controls ? (
+              <div
+                data-project-controls=""
+                className={cn(
+                  'flex min-w-0 flex-wrap items-center gap-1 px-2',
+                  folder.controlsHidden && 'hidden',
+                )}
+              >
+                {folder.controls}
+              </div>
+            ) : null}
             {summary && summary.changed > 0 ? (
               <Row
                 icon={<FileDiff aria-hidden />}
@@ -1387,12 +1446,27 @@ export function ChatContextPanel({
             ) : null}
           </>
         ) : (
-          <EmptyState
-            compact
-            icon={FolderOpen}
-            title="No folder"
-            description="Pick a folder in the composer to see its branch and changes here."
-          />
+          <div ref={folderRowRef}>
+            <EmptyState
+              compact
+              icon={FolderOpen}
+              title="No folder"
+              description={
+                folder?.picker
+                  ? 'Once chosen, the chat keeps it.'
+                  : 'This chat works without one.'
+              }
+            />
+            {folder?.picker ? (
+              <DirectoryPicker
+                {...folder.picker}
+                triggerAppearance="chip"
+                emptyLabel="Choose a folder"
+                popoverAlign="start"
+                className="px-2 pb-1"
+              />
+            ) : null}
+          </div>
         )}
       </Section>
     ),
@@ -2237,7 +2311,9 @@ export function ChatContextPanel({
 
         {order.map((section) =>
           hiddenSections.has(section.id) ||
-          (filter !== 'all' && section.id !== filter) ? null : (
+          (filter !== 'all' &&
+            section.id !== filter &&
+            !(section.id === 'project' && folder?.controls)) ? null : (
             <Fragment key={section.id}>{groups[section.id] ?? null}</Fragment>
           ),
         )}
@@ -2616,6 +2692,56 @@ function plural(parts: [number, string, string][]): string | null {
 const SectionMover = createContext<
   ((id: string, target: ReorderTarget) => void) | null
 >(null)
+
+/** How long the branch's control may take to draw what the caret goes to. */
+const BRANCH_COMES_MS = 2000
+
+/**
+ * "Change branch" from the palette: the caret goes to the branch's control. An
+ * ask made while the section is folded or out of sight waits.
+ */
+function BranchAsk({
+  anchor,
+  asked,
+  onTaken,
+}: {
+  anchor: RefObject<HTMLDivElement | null>
+  asked: boolean
+  onTaken: () => void
+}) {
+  const onTakenRef = useRef(onTaken)
+  onTakenRef.current = onTaken
+  useEffect(() => {
+    if (!asked) return
+    let frame = 0
+    const take = () => {
+      // A drawer that stayed mounted while closed is still hidden for a
+      // moment, and nothing hidden takes the focus.
+      if (anchor.current?.closest('[hidden]')) {
+        frame = requestAnimationFrame(take)
+        return
+      }
+      // Its control may still be reading the branches.
+      const found = focusProjectControl(
+        anchor.current?.closest('section') ?? null,
+      )
+      if (found || performance.now() > until) onTakenRef.current()
+      else frame = requestAnimationFrame(take)
+    }
+    const until = performance.now() + BRANCH_COMES_MS
+    take()
+    // Whoever goes on by hand meanwhile keeps the place they went to.
+    const leave = () => onTakenRef.current()
+    document.addEventListener('keydown', leave, true)
+    document.addEventListener('pointerdown', leave, true)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('keydown', leave, true)
+      document.removeEventListener('pointerdown', leave, true)
+    }
+  }, [asked, anchor])
+  return null
+}
 
 /**
  * A section card whose header folds it. Folded, the header keeps a one-line

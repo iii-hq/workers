@@ -773,6 +773,29 @@ export interface Conversation {
    */
   noProject?: boolean
   /**
+   * This chat works in `workingDir` and nowhere else, such as a worktree
+   * (session metadata `keep_folder`): a new one gets none of its own, and when
+   * the folder is gone the chat says so instead of going on in the default
+   * one. Picking another folder clears it.
+   */
+  keepFolder?: boolean
+  /**
+   * What the person picked for this new chat before its first message: `true`
+   * a worktree of its own, `false` for the folder itself. Absent, the settings
+   * decide. Local to the draft.
+   */
+  pickedWorktree?: boolean
+  /**
+   * `workingDir` was only filled in for this unsent chat. Absent once
+   * somebody picked it, so nothing moves the chat away from their pick.
+   */
+  workingDirPrefilled?: boolean
+  /**
+   * The project whose clone is to bring that folder. The folder goes when this
+   * project does, as it may never have been made.
+   */
+  workingDirAwaits?: string
+  /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
    * turn and extracts new memories back into it. Null = the worker's
@@ -884,6 +907,11 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when nothing does.
    */
   needsYou?: ChatNeed
+  /**
+   * When its status changed (epoch ms), as the session says; from a
+   * session-manager without `status_since`, as far as this tab heard it.
+   */
+  statusChangedAt?: number
   /** When the current status began, for a change this tab heard. */
   statusSince?: StatusSince
   /** Local-only until the first send creates the session server-side. */

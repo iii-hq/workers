@@ -63,6 +63,9 @@ const DIALOG_VARIANT = {
   default: '',
   palette:
     'flex h-full max-h-none max-w-none min-w-0 flex-col gap-0 overflow-hidden rounded-none p-0 tracking-[-0.006em] antialiased ring-0 sm:mt-[12vh] sm:mb-auto sm:h-[min(32rem,76vh)] sm:w-[min(42rem,92vw)] sm:max-w-none sm:rounded-xl sm:ring-1',
+  /** `page`: a page of the palette, as T3 Code has it: as high as what is in it,
+   *  narrower, and a quarter of the way down where there is room. */
+  page: 'flex h-full max-h-none max-w-none min-w-0 flex-col gap-0 overflow-hidden rounded-none p-0 tracking-[-0.006em] antialiased ring-0 sm:mt-[max(min(25vh,calc(90vh-26.25rem)),10vh)] sm:mb-auto sm:h-fit sm:max-h-[26.25rem] sm:w-[min(36rem,92vw)] sm:max-w-none sm:rounded-2xl sm:ring-1',
   /** `screen`: the whole screen at every width, growing down from the top,
    *  so a height set for a phone's keyboard keeps it at the top. */
   screen:

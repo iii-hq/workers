@@ -19,7 +19,15 @@ import {
   restoreChatDraftSeed,
   retireChatDraftSeed,
 } from '@/lib/chat-draft-seeds'
+import { isChatStarting } from '@/lib/chat-start'
 import { claimDraftSend } from '@/lib/composer-insert'
+import { GOING_MS, isGoingElsewhere, tellGoingEnded } from '@/lib/going-chats'
+import {
+  heldMessages,
+  isReturned,
+  keepReturned,
+  releaseMessage,
+} from '@/lib/held-message'
 import { publishLiveDraft, replaceLiveDraft } from '@/lib/live-drafts'
 import {
   forgetLegacyUnsentText,
@@ -161,6 +169,8 @@ export function useUnsentChats({
   const sentHere = useRef(new Set<string>())
   /** Chats with a session typed in here since another tab changed the record. */
   const typedOn = useRef(new Set<string>())
+  /** Chats that are not offered here while another tab sends them. */
+  const hidden = useRef(new Set<string>())
   /** Chats whose session's files were taken up here once. */
   const joined = useRef(new Set<string>())
 
@@ -555,12 +565,32 @@ export function useUnsentChats({
      `keepWritten` saves the words of a tab that was not heard yet. */
   useEffect(() => {
     const following: Following = new Map()
+    /** Should that tab be gone without a word, it is offered again. */
+    const waiting: Following = new Map()
     const follow = (id: string) => {
       following.delete(id)
       const here = conversationsRef.current.find((c) => c.id === id)
+      // An open one stays as it is: somebody may be writing there, and its box
+      // is that chat's. A send from it is refused meanwhile (`ChatView`).
+      const isHidden = isGoingElsewhere(id) && !isOpen(id)
+      const wasHidden = hidden.current.has(id)
+      clearTimeout(waiting.get(id))
+      if (isHidden) {
+        hidden.current.add(id)
+        waiting.set(
+          id,
+          setTimeout(() => follow(id), GOING_MS),
+        )
+        if (wasHidden) return
+      } else hidden.current.delete(id)
+      if (here && !isUnsent(here)) return
       // Its own words, written in the meantime, are nothing to follow.
-      if ((here && !isUnsent(here)) || isHeard(id)) return
-      const chat = hearUnsentChat(id)
+      if (!isHidden && !wasHidden && isHeard(id)) return
+      const chat = isHidden ? null : hearUnsentChat(id)
+      // Gone there: a reload here must not bring it back.
+      if (!chat && !isHidden && isReturned(id)) releaseMessage(id)
+      // Deleted there while it starts here: the start needs what is chosen.
+      if (!chat && isChatStarting(id)) return
       if (!chat && !here) return
       if (!chat && !isOpen(id)) {
         draftTextsRef.current.delete(id)
@@ -586,6 +616,12 @@ export function useUnsentChats({
       // Nothing of ours to store, also when they took the last file away.
       if (theirs.draftAttachments?.every((a) => a.file) ?? true)
         filesOf.current.set(id, theirs.draftAttachments)
+      // A message that came back here follows, too, for the next reload.
+      if (chat)
+        keepReturned(id, {
+          text: chat.text,
+          attachments: theirs.draftAttachments ?? [],
+        })
       keptFrom.set(id, theirs)
       setConversations((list) =>
         list.some((c) => c.id === id)
@@ -594,6 +630,11 @@ export function useUnsentChats({
       )
       replaceLiveDraft(id, draftTextsRef.current.get(id))
     }
+    // A send of this tab that ended with a crash is not another one's.
+    const own = heldMessages().filter((held) => !held.returned)
+    for (const { chatId } of own) tellGoingEnded(chatId)
+    // This tab was opened while another one sends.
+    for (const id of unsentChatIds()) if (isGoingElsewhere(id)) follow(id)
     const off = subscribeUnsentChats((id) => {
       if (!following.has(id))
         following.set(
@@ -604,6 +645,7 @@ export function useUnsentChats({
     return () => {
       off()
       for (const timer of following.values()) clearTimeout(timer)
+      for (const timer of waiting.values()) clearTimeout(timer)
     }
   }, [
     blank,

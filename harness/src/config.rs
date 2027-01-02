@@ -227,6 +227,11 @@ pub struct WorkerConfig {
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
 
+    /// [`ChatEntry::next_prompt`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub next_prompt: NextPromptConfig,
+
     /// [`ChatEntry::limits`], filled from the chat entry. Never in this
     /// entry, as `default_model`.
     #[serde(skip)]
@@ -277,6 +282,12 @@ pub struct ChatEntry {
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
 
+    /// Whether an open chat suggests the person's next message
+    /// (`harness::next-prompt`). Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is the default.
+    #[serde(default, skip_serializing_if = "NextPromptConfig::is_default")]
+    pub next_prompt: NextPromptConfig,
+
     /// What a conversation does at its provider's usage limit. Read and
     /// written by devices through `harness::chat-settings::get|set`. Left out
     /// while it is the default.
@@ -295,6 +306,7 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            next_prompt: NextPromptConfig::default(),
             limits: LimitsConfig::default(),
         }
     }
@@ -346,6 +358,17 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("next_prompt") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<NextPromptConfig>(stored.clone()) {
+                Ok(next_prompt) => entry.next_prompt = next_prompt,
+                Err(error) => {
+                    // Not the default: somebody may have turned it off.
+                    entry.next_prompt = NextPromptConfig { enabled: false };
+                    tracing::warn!(%error, "unreadable next_prompt in the harness chat entry; turned off");
+                }
+            },
+        }
         match map.get("limits") {
             None | Some(Value::Null) => {}
             Some(stored) => match serde_json::from_value::<LimitsConfig>(stored.clone()) {
@@ -364,6 +387,7 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            next_prompt: cfg.next_prompt.clone(),
             limits: cfg.limits.clone(),
         }
     }
@@ -374,6 +398,7 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.next_prompt = self.next_prompt;
         cfg.limits = self.limits;
     }
 
@@ -460,6 +485,34 @@ pub enum ClaudeAutoCompact {
 }
 
 impl ClaudeCodeConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::next_prompt`]: the suggested next prompt. Read leniently, as
+/// [`ClaudeCodeConfig`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct NextPromptConfig {
+    /// After a reply, the end of an open chat goes to the small writing model,
+    /// whose provider can be another one than the chat's. On by default.
+    #[serde(default = "default_next_prompt")]
+    pub enabled: bool,
+}
+
+fn default_next_prompt() -> bool {
+    true
+}
+
+impl Default for NextPromptConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_next_prompt(),
+        }
+    }
+}
+
+impl NextPromptConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -788,6 +841,7 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            next_prompt: NextPromptConfig::default(),
             limits: LimitsConfig::default(),
         }
     }
@@ -1021,6 +1075,42 @@ mod tests {
             assert!(
                 !ChatEntry::from_stored(&odd).claude_code.skip_permissions,
                 "{odd}"
+            );
+        }
+    }
+
+    /// On unless somebody turned it off, and a value this harness can't read
+    /// never turns it on: it sends the end of a chat to another model.
+    #[test]
+    fn the_next_prompt_setting_lives_in_the_chat_entry() {
+        let cfg = WorkerConfig::default();
+        assert!(cfg.next_prompt.enabled);
+        assert!(ChatEntry::of(&cfg).to_json().get("next_prompt").is_none());
+        let off = ChatEntry::from_stored(&serde_json::json!({
+            "next_prompt": { "enabled": false }
+        }));
+        assert_eq!(
+            off.to_json(),
+            serde_json::json!({ "next_prompt": { "enabled": false } })
+        );
+        let mut applied = WorkerConfig::default();
+        off.apply(&mut applied);
+        assert!(!applied.next_prompt.enabled);
+        assert!(applied.to_json().get("next_prompt").is_none());
+        for (stored, enabled) in [
+            (serde_json::json!({}), true),
+            (serde_json::json!({ "next_prompt": null }), true),
+            (serde_json::json!({ "next_prompt": { "later": 1 } }), true),
+            (
+                serde_json::json!({ "next_prompt": { "enabled": "no" } }),
+                false,
+            ),
+            (serde_json::json!({ "next_prompt": false }), false),
+        ] {
+            assert_eq!(
+                ChatEntry::from_stored(&stored).next_prompt.enabled,
+                enabled,
+                "{stored}"
             );
         }
     }

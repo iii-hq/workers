@@ -1,4 +1,4 @@
-import { SlidersVertical } from '@iii-workers/icons'
+import { ListFilter, type LucideIcon } from '@iii-workers/icons'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -9,6 +9,7 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
@@ -32,7 +33,28 @@ import {
   kindsLabel,
   toggleKind,
 } from '@/lib/conversation-view'
+import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
+import {
+  bindingsFor,
+  type KeybindingActionId,
+} from '@/lib/keybindings/registry'
 import { cn } from '@/lib/utils'
+
+/** The keys of an action, as a menu writes them (⌘O, Ctrl+O). */
+function shortcutText(id: KeybindingActionId): string {
+  const platform = shortcutPlatform()
+  const binding = bindingsFor(id, platform)[0]
+  if (!binding) return ''
+  return formatBinding(binding, platform).join(platform === 'mac' ? '' : '+')
+}
+
+/** Something to do with the list as a whole, below its view options. */
+export interface ConversationListAction {
+  label: string
+  icon: LucideIcon
+  shortcut?: KeybindingActionId
+  onSelect: () => void
+}
 
 interface ConversationFilterMenuProps {
   view: ConversationListView
@@ -47,6 +69,8 @@ interface ConversationFilterMenuProps {
   defaults?: ConversationListView
   /** The engine runs chats on harnesses: offer Group by Harness. */
   harnesses?: boolean
+  /** New project, Import chats: the menu's last rows. */
+  actions?: readonly ConversationListAction[]
 }
 
 interface SettingProps {
@@ -156,9 +180,10 @@ function RowsChoices({ view, onViewChange, className }: SettingProps) {
 }
 
 /**
- * The sidebar's quiet filter affordance: one 16px glyph beside the heading
- * that opens the list's view options — Type (multi-select), Group by, Sort
- * by and Rows (single choice), then Clear filters. The trigger wears a dot
+ * The sidebar's quiet filter affordance: one 16px glyph beside Search that
+ * opens the list's view options (Type, multi-select; Group by, Sort by and
+ * Rows, single choice), Clear filters, and what there is to do with the list
+ * as a whole. The trigger wears a dot
  * while any setting differs from its default, so a hidden kind is never a
  * surprise.
  *
@@ -173,6 +198,7 @@ export function ConversationFilterMenu({
   narrow = false,
   defaults = DEFAULT_CONVERSATION_LIST_VIEW,
   harnesses = false,
+  actions = [],
 }: ConversationFilterMenuProps) {
   const filtering = !isDefaultConversationListView(view, defaults)
   const grouping = CONVERSATION_GROUPING_OPTIONS.find(
@@ -196,16 +222,13 @@ export function ConversationFilterMenu({
           <IconButton
             label="Chat view options"
             tooltip={describeConversationListView(view)}
+            size={narrow ? 'touch' : 'sm'}
             data-filtering={filtering || undefined}
-            className={cn(
-              'relative shrink-0',
-              narrow && 'size-11',
-              filtering && 'text-ink',
-            )}
+            className={cn('relative shrink-0', filtering && 'text-ink')}
           />
         }
       >
-        <SlidersVertical aria-hidden />
+        <ListFilter aria-hidden />
         {/* A badge, not a wash: a filled button in the header reads as a
  stuck hover. The dot says "something is hidden" and the ink
  glyph says it is on; the tooltip says what. */}
@@ -296,6 +319,22 @@ export function ConversationFilterMenu({
         >
           Clear filters
         </DropdownMenuItem>
+        {actions.length > 0 ? <DropdownMenuSeparator /> : null}
+        {actions.map(({ label, icon: Icon, shortcut, onSelect }) => (
+          <DropdownMenuItem
+            key={label}
+            onClick={onSelect}
+            className={narrow ? 'min-h-10' : undefined}
+          >
+            <Icon aria-hidden />
+            {label}
+            {shortcut && !narrow ? (
+              <DropdownMenuShortcut>
+                {shortcutText(shortcut)}
+              </DropdownMenuShortcut>
+            ) : null}
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   )

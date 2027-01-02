@@ -39,6 +39,7 @@ import { Pressable } from '@/components/ui/Pressable'
 import { TreeItemAction } from '@/components/ui/TreeItemAction'
 import { type ChatProject, NO_PROJECT } from '@/lib/backend/projects'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { startChatDrag } from '@/lib/chat-drag'
 import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
@@ -65,8 +66,8 @@ interface ConversationRowProps {
   pinned?: boolean
   onTogglePin?: () => void
   /**
-   * Drag to rearrange (pinned chats): the row is draggable, and `dropEdge`
-   * draws where a dragged row would land.
+   * Drag to rearrange (pinned chats), beside the drag into a chat every row
+   * has. `dropEdge` draws where a dragged row would land.
    */
   reorder?: {
     dragging: boolean
@@ -192,6 +193,15 @@ export function ConversationRow({
       : draft.title.trim() && draft.title.trim() !== conversation.title
         ? onRename(draft.title.trim())
         : undefined
+
+  const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
+    // React also brings up drags begun in the row's own dialog and menu.
+    if (event.target !== event.currentTarget) return
+    reorder?.onDragStart(event)
+    // After `reorder`, which allows only its move: a chat takes a copy.
+    event.dataTransfer.effectAllowed = reorder ? 'copyMove' : 'copy'
+    startChatDrag(event.dataTransfer, conversation.id)
+  }
 
   /* Pin and archive are hover shortcuts for a pointer; touch reaches them
      through the menu. A pinned chat's pin stands beside its title instead. On
@@ -467,8 +477,9 @@ export function ConversationRow({
           'data-activity': activity,
           'data-dragging': reorder?.dragging || undefined,
           'data-drop': reorder?.dropEdge,
-          draggable: reorder ? !renaming : undefined,
-          onDragStart: reorder?.onDragStart,
+          // On a touch screen a long press opens the menu or scrolls.
+          draggable: !renaming && (reorder !== undefined || !view.touch),
+          onDragStart: handleDragStart,
           // Coming in counts as moving: after it a pointer can rest, and let go.
           onDragEnter: reorder?.onDragOver,
           onDragOver: reorder?.onDragOver,

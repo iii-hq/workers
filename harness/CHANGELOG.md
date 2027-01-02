@@ -80,6 +80,11 @@
   failing observer means, and the observers active now in the order they run.
   The points are defined in one table; their names, inputs and behaviour stay
   as they were.
+- **What you might write next.** `harness::next-prompt {session_id}`, internal,
+  predicts the person's next message in an open chat with the small writing
+  model, once per reply. On by default; `next_prompt: { enabled }` in the Chat
+  settings turns it off. Needs an `llm-router` with `router::draft`.
+  Scripts can't call `harness::next-prompt` either; it belongs to the person.
 - **`harness::harnesses::list` says which agents read a file's name in the
   sentence** (`capabilities.attachment_mentions`): an app writes
   `@attachment(id="…")` into a message only for those. iii's own does.

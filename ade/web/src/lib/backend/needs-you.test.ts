@@ -35,6 +35,29 @@ describe('listNeedsYou', () => {
     })
   })
 
+  it('names every item, and when it was asked', async () => {
+    const items = [
+      { id: 'a', session_id: 'child', root_session_id: 'main', since_ms: 5 },
+      { id: 'b', session_id: 'child', root_session_id: 'main', since_ms: 7 },
+      { session_id: 'nameless' },
+      {
+        id: 'c',
+        kind: 'permission',
+        session_id: 'child',
+        root_session_id: 'main',
+      },
+    ].map((item) => ({ kind: 'approval', ...item }))
+    const call = async () => ({ items })
+    const needs = await listNeedsYou({ call } as unknown as ListClient)
+    const child = { sessionId: 'child', rootId: 'main', need: 'approval' }
+    expect(needs.items).toEqual([
+      { ...child, id: 'a:5', since: 5, inRoot: true },
+      { ...child, id: 'b:7', since: 7, inRoot: true },
+      { ...child, id: 'c:0', since: 0, inRoot: false },
+    ])
+    expect([...needs.keys()]).toEqual(['child', 'main', 'nameless'])
+  })
+
   it("tells iii's question, after which it goes on, from one that holds a turn", async () => {
     const items = [
       { session_id: 'own', kind: 'question', harness: 'iii' },

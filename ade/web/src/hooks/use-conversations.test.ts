@@ -381,6 +381,22 @@ describe('draftSaveIsRedundant', () => {
 })
 
 describe('mergeConversationMeta', () => {
+  it('keeps when a status changed only while nothing was written since', () => {
+    const known = conversation({
+      status: 'error',
+      statusChangedAt: 40,
+      serverMetaUpdatedAt: 50,
+    })
+    const read = (more: object) =>
+      mergeConversationMeta(known, sessionMeta({ status: 'error', ...more }))
+        .statusChangedAt
+    // A session-manager that doesn't say: what this tab heard stands.
+    expect(read({ updated_at: 50 })).toBe(40)
+    // It was written again, perhaps by another turn that failed as well.
+    expect(read({ updated_at: 60 })).toBeUndefined()
+    expect(read({ updated_at: 60, status_since: 55 })).toBe(55)
+  })
+
   it('marks a session whose harness comes only from the legacy agent field', () => {
     expect(
       mergeConversationMeta(
@@ -721,6 +737,26 @@ describe('unordered directory events', () => {
     expect(stale).toBe(done)
     expect(stale.status).toBe('done')
     expect(stale.statusReason).toBe('stopped')
+  })
+
+  it('knows when the status changed: the session says it, else what was heard', () => {
+    const chat = conversation({ status: 'working', serverStatusUpdatedAt: 1 })
+    const heard = applyConversationStatusEvent(chat, {
+      ...statusEvent(4_000, 'done'),
+      previous_status: 'working',
+    })
+    expect(heard.statusChangedAt).toBe(4_000)
+    const phase = applyConversationStatusEvent(heard, {
+      ...statusEvent(5_000, 'done'),
+      previous_status: 'done',
+    })
+    expect(phase.statusChangedAt).toBe(4_000)
+    const said = applyConversationStatusEvent(heard, {
+      ...statusEvent(6_000, 'done'),
+      previous_status: 'done',
+      status_since: 3_900,
+    })
+    expect(said.statusChangedAt).toBe(3_900)
   })
 
   it('keeps when the work began, on this clock, across phases and list reads, not across turns', () => {

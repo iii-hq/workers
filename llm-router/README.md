@@ -1262,9 +1262,11 @@ to be written by a real model: four languages, code identifiers, a planted
 instruction, your own rules, a template, the everyday kinds and more. Branch names and stash
 messages are tried with the rules `ide` brings:
 `tests/writing_prompts/kinds/ide.json` holds them, and a test of `ide` fails
-when it says something else. Run them before and after a change to a prompt.
+when it says something else. The suggested next message is tried with the
+harness's own rules, `harness/prompts/next-prompt.txt`. Run them before and
+after a change to a prompt.
 `run.sh` starts an engine of its own with the released `llm-router` and
-`provider-anthropic`, and makes about 300 short calls:
+`provider-anthropic`, and makes about 360 short calls:
 
 ```bash
 ANTHROPIC_API_KEY=… tests/writing_prompts/run.sh

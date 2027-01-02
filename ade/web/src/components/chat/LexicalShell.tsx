@@ -38,8 +38,10 @@ import {
   type LexicalEditor,
   OUTDENT_CONTENT_COMMAND,
   PASTE_COMMAND,
+  SKIP_DOM_SELECTION_TAG,
 } from 'lexical'
 import {
+  type ReactNode,
   type RefObject,
   useEffect,
   useLayoutEffect,
@@ -51,12 +53,9 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
 import type { MentionSearchContext } from '@/lib/mentions/types'
-import { isNewLineEvent, isSendEvent, useSendKey } from '@/lib/send-key'
+import { isNewLineEvent, type SendTo, sendTo, useSendKey } from '@/lib/send-key'
 import { WORKSPACE_KEYS_WHILE_SEARCHING } from '@/lib/workspace-keys'
-import {
-  type ComposerEditorSize,
-  classifyComposerResize,
-} from './composer-resize'
+import { animateComposerHeight } from './composer-height'
 import { AttachmentNode } from './lexical/AttachmentNode'
 import { $insertCodeLine, $isOnLastCodeLine } from './lexical/code-block'
 import {
@@ -90,7 +89,14 @@ interface LexicalShellProps {
   /** Called on the chosen send key (see `lib/send-key`); the send button is
  the other way in. */
   onSubmit: () => void
+  /** Send and go on in another new chat; `newChat` says this one is new too. */
+  background?: {
+    newChat: boolean
+    submit: (to: SendTo) => void
+  }
   placeholder?: string
+  /** Drawn in the placeholder's place; `placeholder` stays its words. */
+  placeholderView?: ReactNode
   /**
    * The textbox's accessible name (default `message composer`); its
    * placeholder is exposed as `aria-placeholder` either way. A side chat's
@@ -212,9 +218,14 @@ function ChangePlugin({
  */
 function ComposerEnterPlugin({
   onSubmit,
+  background,
   menuOpenRef,
 }: {
   onSubmit: () => void
+  background?: {
+    newChat: boolean
+    submit: (to: SendTo) => void
+  }
   menuOpenRef: React.MutableRefObject<boolean>
 }) {
   const [editor] = useLexicalComposerContext()
@@ -229,9 +240,11 @@ function ComposerEnterPlugin({
         // break the line.
         if (event.isComposing || event.keyCode === 229) return true
         if (menuOpenRef.current) return false
-        if (!isSendEvent(sendKey, event)) return false
+        const to = sendTo(sendKey, event, background?.newChat)
+        if (to === null) return false
         event.preventDefault()
-        onSubmit()
+        if (to === 'here') onSubmit()
+        else background?.submit(to)
         return true
       },
       COMMAND_PRIORITY_BEFORE_LOW,
@@ -292,7 +305,7 @@ function ComposerEnterPlugin({
       offSend()
       offNewLine()
     }
-  }, [editor, onSubmit, menuOpenRef, sendKey])
+  }, [editor, onSubmit, background, menuOpenRef, sendKey])
   return null
 }
 
@@ -578,6 +591,10 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
     return onComposerInsert(({ text, inline, submit, focus }) => {
       // One that sends itself is the composer's (`Composer`).
       if (submit) return
+      // Told to leave the caret alone, the editor doesn't put its own
+      // selection back on the page either: that would take the caret.
+      const options =
+        focus === false ? { tag: SKIP_DOM_SELECTION_TAG } : undefined
       editor.update(() => {
         const root = $getRoot()
         // A file is a draft too, though it has no text of its own.
@@ -607,7 +624,7 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
         paragraph.append($createTextNode(text))
         root.append(paragraph)
         if (focus !== false) paragraph.selectEnd()
-      })
+      }, options)
       if (focus !== false) editor.focus()
     }, composerId)
   }, [editor, composerId])
@@ -628,7 +645,15 @@ function FocusOnRequestPlugin({
   const [editor] = useLexicalComposerContext()
   useEffect(() => {
     if (!enabled) return
-    return onComposerFocusRequest(() => editor.focus(), composerId)
+    return onComposerFocusRequest(() => {
+      // Lexical's own focus does nothing in an editor nobody has written in.
+      // Here and not in its callback: a phone shows its keyboard only for a
+      // focus inside the tap.
+      const root = editor.getRootElement()
+      if (!root?.contains(document.activeElement))
+        root?.focus({ preventScroll: true })
+      editor.focus()
+    }, composerId)
   }, [editor, enabled, composerId])
   return null
 }
@@ -644,153 +669,13 @@ function EditablePlugin({ disabled }: { disabled?: boolean }) {
   return null
 }
 
-/**
- * Transition Lexical's editor between measured pixel heights without routing
- * keystrokes through React state. Measuring briefly restores intrinsic height;
- * the visible transition stays on the same contenteditable node, preserving
- * selection, IME composition and its capped internal scroll.
- */
 function useAnimatedComposerHeight() {
   const frameRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
-    const frame = frameRef.current
-    const editor = editorRef.current
-    if (
-      !frame ||
-      !editor ||
-      typeof MutationObserver === 'undefined' ||
-      typeof ResizeObserver === 'undefined'
-    ) {
-      return
-    }
-
-    let previousFrameSize: ComposerEditorSize | null = null
-    let resizeFrame: number | null = null
-    let instantResetFrame: number | null = null
-    let pendingResize: 'content' | 'container' | null = null
-
-    const clearInstantMode = () => {
-      editor.removeAttribute('data-composer-height-mode')
-      instantResetFrame = null
-    }
-
-    const resetInstantModeAfterFrame = () => {
-      if (instantResetFrame !== null) {
-        window.cancelAnimationFrame(instantResetFrame)
-      }
-      instantResetFrame = window.requestAnimationFrame(clearInstantMode)
-    }
-
-    const retargetHeight = (animate: boolean) => {
-      const currentHeight = editor.getBoundingClientRect().height
-      if (currentHeight <= 0) return
-      const scrollTop = editor.scrollTop
-
-      editor.dataset.composerHeightMode = 'instant'
-      editor.dataset.composerHeightMeasuring = ''
-      const targetHeight = editor.getBoundingClientRect().height
-      if (targetHeight <= 0) {
-        editor.removeAttribute('data-composer-height-measuring')
-        clearInstantMode()
-        return
-      }
-
-      if (!editor.hasAttribute('data-composer-height-ready')) {
-        editor.style.setProperty(
-          '--composer-editor-height',
-          `${targetHeight}px`,
-        )
-        editor.dataset.composerHeightReady = ''
-        editor.removeAttribute('data-composer-height-measuring')
-        editor.scrollTop = scrollTop
-        resetInstantModeAfterFrame()
-        return
-      }
-
-      editor.style.setProperty('--composer-editor-height', `${currentHeight}px`)
-      editor.removeAttribute('data-composer-height-measuring')
-      // Commit the current visual height as the transition's new baseline.
-      void editor.offsetHeight
-      editor.scrollTop = scrollTop
-
-      if (animate && Math.abs(targetHeight - currentHeight) > 0.5) {
-        if (instantResetFrame !== null) {
-          window.cancelAnimationFrame(instantResetFrame)
-          instantResetFrame = null
-        }
-        clearInstantMode()
-        editor.style.setProperty(
-          '--composer-editor-height',
-          `${targetHeight}px`,
-        )
-        return
-      }
-
-      editor.style.setProperty('--composer-editor-height', `${targetHeight}px`)
-      resetInstantModeAfterFrame()
-    }
-
-    const scheduleResize = (kind: 'content' | 'container') => {
-      // Direct/container manipulation wins when both happen in one frame.
-      if (pendingResize !== 'container') pendingResize = kind
-      if (resizeFrame !== null) return
-      resizeFrame = window.requestAnimationFrame(() => {
-        const nextResize = pendingResize
-        pendingResize = null
-        resizeFrame = null
-        retargetHeight(nextResize === 'content')
-      })
-    }
-
-    const initialRect = editor.getBoundingClientRect()
-    if (initialRect.width > 0 && initialRect.height > 0) {
-      editor.dataset.composerHeightMode = 'instant'
-      editor.style.setProperty(
-        '--composer-editor-height',
-        `${initialRect.height}px`,
-      )
-      editor.dataset.composerHeightReady = ''
-      resetInstantModeAfterFrame()
-    }
-
-    const mutationObserver = new MutationObserver(() => {
-      scheduleResize('content')
-    })
-    mutationObserver.observe(editor, {
-      characterData: true,
-      childList: true,
-      subtree: true,
-    })
-
-    const frameObserver = new ResizeObserver(() => {
-      const rect = frame.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return
-      const nextSize = { width: rect.width, height: rect.height }
-      const resizeKind = classifyComposerResize(previousFrameSize, nextSize)
-      previousFrameSize = nextSize
-      if (
-        resizeKind === 'container' ||
-        (resizeKind === 'initial' &&
-          !editor.hasAttribute('data-composer-height-ready'))
-      ) {
-        scheduleResize('container')
-      }
-    })
-    frameObserver.observe(frame)
-
-    return () => {
-      mutationObserver.disconnect()
-      frameObserver.disconnect()
-      if (resizeFrame !== null) window.cancelAnimationFrame(resizeFrame)
-      if (instantResetFrame !== null) {
-        window.cancelAnimationFrame(instantResetFrame)
-      }
-      editor.removeAttribute('data-composer-height-measuring')
-      editor.removeAttribute('data-composer-height-mode')
-      editor.removeAttribute('data-composer-height-ready')
-      editor.style.removeProperty('--composer-editor-height')
+    if (frameRef.current && editorRef.current) {
+      return animateComposerHeight(frameRef.current, editorRef.current)
     }
   }, [])
 
@@ -825,7 +710,9 @@ export function LexicalShell({
   lexicalEditorRef,
   onChange,
   onSubmit,
+  background,
   placeholder = 'Send a message…',
+  placeholderView,
   ariaLabel = 'message composer',
   disabled,
   autoFocus,
@@ -877,7 +764,7 @@ export function LexicalShell({
                 data-keybindings-allow={WORKSPACE_KEYS_WHILE_SEARCHING}
                 placeholder={
                   <div className="composer-placeholder px-3 py-2">
-                    {placeholder}
+                    {placeholderView ?? placeholder}
                   </div>
                 }
                 className="composer-editor px-3 py-2"
@@ -900,7 +787,11 @@ export function LexicalShell({
         <ComposerTabPlugin />
         <ComposerListExitPlugin />
         <ComposerPastePlugin />
-        <ComposerEnterPlugin onSubmit={onSubmit} menuOpenRef={menuOpenRef} />
+        <ComposerEnterPlugin
+          onSubmit={onSubmit}
+          background={background}
+          menuOpenRef={menuOpenRef}
+        />
         <PillArrowNavPlugin />
         <HistoryNavPlugin onNav={onHistoryNav} menuOpenRef={menuOpenRef} />
         {/* After HistoryNavPlugin on purpose: same priority, later registration. */}

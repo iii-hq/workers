@@ -56,6 +56,11 @@ export function recentFolderPaths(): string[] {
   return cachedFolders.map((folder) => folder.path)
 }
 
+/** The folders of the last read, the one used last first. */
+export function cachedSavedFolders(): readonly SavedFolder[] {
+  return cachedFolders
+}
+
 /** Whether to call `harness::folders::*` (else the pre-D25 ids). */
 async function shouldUseFolderIds(): Promise<boolean> {
   const caps = getChatCapabilities()

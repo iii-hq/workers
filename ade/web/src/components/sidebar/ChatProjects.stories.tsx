@@ -135,7 +135,6 @@ function Sidebar({ narrow, width }: { narrow?: boolean; width: number }) {
           narrow={narrow}
           chatProjects={[ACME, BILLING, MOBILE]}
           onCreate={fn()}
-          onNewProject={fn()}
           onAddProject={fn()}
           onCreateInProject={fn()}
           onEditProject={fn()}
@@ -180,6 +179,7 @@ export const ProjectHeader: Story = {
           onToggle={fn()}
           chatProject={ACME}
           onCreateIn={fn()}
+          onCreateInLast={fn()}
           menu={
             <ProjectMenu
               project={ACME}

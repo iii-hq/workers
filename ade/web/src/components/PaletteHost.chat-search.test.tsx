@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { pendingShownChat } from '@/lib/chat-pane-selection'
+import { onChatDialogRequest } from '@/lib/chat-requests'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import type { Conversation } from '@/types/chat'
 
@@ -51,7 +52,6 @@ function render(conversations: Conversation[]) {
   mocks.ctx = {
     conversations,
     select: mocks.select,
-    createNew: () => 'fresh',
     active: null,
     backend: { id: 'real' },
     presentProviders: [],
@@ -160,7 +160,10 @@ it('reads nothing more for a search typed past', async () => {
     entries: [],
     unread: 0,
   })
-  expect(mocks.call).toHaveBeenCalledTimes(1)
+  // The palette reads the projects too; the search asked for no chat above.
+  const asked = mocks.call.mock.calls.map(([id]) => id)
+  expect(asked.filter((id) => id === 'session::search')).toHaveLength(1)
+  expect(asked).not.toContain('session::get')
 })
 
 it('counts a match it could not read, and logs it unless it was typed past', async () => {
@@ -193,9 +196,14 @@ it('counts a match it could not read, and logs it unless it was typed past', asy
   warn.mockRestore()
 })
 
-it('opens a new chat also where the chat page has to mount for it', () => {
+it('asks for a new chat also where the chat page has to mount for it', () => {
   render([chat('new')])
   const rows = mocks.local as PaletteEntry[]
   rows.find((row) => row.id === 'action:new-chat')?.run()
-  expect(pendingShownChat()).toBe('fresh')
+  expect(openScreen).toHaveBeenCalledWith('chat')
+  // The page mounts now: the request has waited for it, and it asks which
+  // project the chat is for.
+  const asked = vi.fn()
+  onChatDialogRequest(asked)()
+  expect(asked).toHaveBeenCalledWith('new-chat')
 })

@@ -2,10 +2,29 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_PROJECT } from '@/lib/backend/projects'
+import {
+  backgroundNotices,
+  dismissBackgroundNotice,
+} from '@/lib/background-notices'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
-import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
+import { beginChatStart } from '@/lib/chat-start'
+import {
+  claimDraftSend,
+  onComposerFocusRequest,
+  sendDraftWhenReady,
+} from '@/lib/composer-insert'
+import { GOING_MS } from '@/lib/going-chats'
+import {
+  forgetPageForTests,
+  heldMessages,
+  holdMessage,
+  holdOn,
+  returnMessage,
+} from '@/lib/held-message'
 import { getIiiClient } from '@/lib/iii-client'
 import { onDraftReplaced } from '@/lib/live-drafts'
+import { placeWasChosen } from '@/lib/new-chat-places'
 import {
   deleteAttachment,
   ensureSession,
@@ -17,16 +36,22 @@ import {
   setSessionDraft,
   setSessionMeta,
 } from '@/lib/sessions/api'
+import { deleteSessionTree } from '@/lib/sessions/delete-tree'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
+import { listedRows } from '@/lib/starting-rows'
 import {
   saveLastModel,
   saveLastSpeed,
   saveLastThinkingLevel,
 } from '@/lib/storage'
-import { isOnlyInTab } from '@/lib/unsent-chats'
-import type { Attachment } from '@/types/chat'
-import { type ConversationsApi, useConversations } from './use-conversations'
+import { hearUnsentChat, isOnlyInTab } from '@/lib/unsent-chats'
+import type { Attachment, Conversation } from '@/types/chat'
+import {
+  type ConversationsApi,
+  newSessionProjectId,
+  useConversations,
+} from './use-conversations'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
@@ -40,6 +65,10 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   setSessionDraft: vi.fn(),
   putAttachment: vi.fn(),
   setSessionMeta: vi.fn(),
+}))
+vi.mock('@/lib/sessions/delete-tree', async (original) => ({
+  ...(await original<typeof import('@/lib/sessions/delete-tree')>()),
+  deleteSessionTree: vi.fn(async () => ({ deleted_session_ids: [] })),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: vi.fn(() => () => {}),
@@ -101,6 +130,7 @@ function Probe() {
 /** A fresh mount of the store: what a browser restart does to it. */
 async function boot() {
   if (root) await act(async () => root?.unmount())
+  forgetPageForTests()
   const host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -131,6 +161,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   localStorage.clear()
+  sessionStorage.clear()
+  forgetPageForTests()
   vi.mocked(getIiiClient).mockResolvedValue({
     addConnectionStateListener: (listener: (state: string) => void) => {
       listener('connected')
@@ -139,6 +171,7 @@ beforeEach(() => {
   } as never)
   vi.mocked(subscribeSessionDirectory).mockImplementation(() => () => {})
   vi.mocked(listSessions).mockResolvedValue([])
+  vi.mocked(setSessionDraft).mockResolvedValue(undefined as never)
   vi.mocked(putAttachment).mockImplementation(
     async ({ name }) =>
       ({ block: { attachment_id: `at-${name}`, name } }) as never,
@@ -150,6 +183,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  for (const { chatId } of backgroundNotices()) dismissBackgroundNotice(chatId)
   if (root) await act(async () => root?.unmount())
   root = null
   // The tests share chat ids: nothing of one is due in the next.
@@ -196,6 +230,100 @@ describe('unsent chats', () => {
       model: 'openai::gpt-6-astra',
       workingDir: '/work/acme',
     })
+  })
+
+  it('keeps a worktree picked for it, or the folder it goes on in', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => {
+      api.setDraftText(id, 'fix the build')
+      api.pickWorktree(id, false)
+    })
+    let other = ''
+    await act(async () => {
+      other = api.createNew({ text: '' })
+      api.setWorkingDir(other, '/w/acme.chat-1', { keep: true })
+    })
+    await act(async () => api.setDraftText(other, 'and this'))
+    await boot()
+    expect(drafts().find((c) => c.id === id)?.pickedWorktree).toBe(false)
+    expect(drafts().find((c) => c.id === other)).toMatchObject({
+      workingDir: '/w/acme.chat-1',
+      keepFolder: true,
+    })
+  })
+
+  it('does not offer what another tab is sending, unless that comes to nothing', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'fix the build'))
+    await act(async () => void api.createNew())
+    const key = `iii-unsent-going:${id}`
+    const tell = (value: string | null) => {
+      if (value === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, value)
+      window.dispatchEvent(new StorageEvent('storage', { key }))
+    }
+    const offered = () => drafts().some((c) => c.id === id)
+    tell(String(Date.now()))
+    await wait(2_000)
+    expect(offered()).toBe(false)
+    // Nor in a tab that is opened meanwhile.
+    await boot()
+    expect(offered()).toBe(false)
+    // It could not start there.
+    tell(null)
+    await wait(2_000)
+    expect(offered()).toBe(true)
+    expect(api.getDraftText(id)).toBe('fix the build')
+    // Or that tab is gone without a word.
+    localStorage.setItem(key, String(Date.now()))
+    await boot()
+    expect(offered()).toBe(false)
+    await wait(GOING_MS)
+    expect(offered()).toBe(true)
+  })
+
+  it('leaves a chat that is open here as it is while another tab sends it', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'fix the build'))
+    let leave = () => {}
+    await act(async () => {
+      leave = api.watchConversation(id)
+    })
+    const key = `iii-unsent-going:${id}`
+    localStorage.setItem(key, String(Date.now()))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    await wait(2_000)
+    expect(api.getDraftText(id)).toBe('fix the build')
+    // That tab writes the next words: they are followed, as always.
+    const record = `iii-unsent-chat:${id}`
+    const kept = JSON.parse(localStorage.getItem(record) ?? '{}')
+    localStorage.setItem(record, JSON.stringify({ ...kept, text: 'and then' }))
+    window.dispatchEvent(new StorageEvent('storage', { key: record }))
+    await wait(2_000)
+    expect(api.getDraftText(id)).toBe('and then')
+    await act(async () => leave())
+  })
+
+  it('brings back its own message after a crash, whatever it told the others', async () => {
+    hold('c-held', 'First')
+    localStorage.setItem('iii-unsent-going:c-held', String(Date.now()))
+    await boot()
+    await wait(2_000)
+    expect(api.getDraftText('c-held')).toBe('First')
+    expect(localStorage.getItem('iii-unsent-going:c-held')).toBeNull()
+  })
+
+  it('takes no chat away by its row while its message is on its way', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'the next words'))
+    const begun = beginChatStart(id)
+    expect(api.discardDraft(id)).toBeNull()
+    begun?.end()
+    expect(api.getDraftText(id)).toBe('the next words')
   })
 
   it('discards one, leaves an empty chat open, and brings it back whole', async () => {
@@ -1337,6 +1465,20 @@ describe('unsent text in a started chat', () => {
   })
   const fileIds = () => api.getDraftAttachments('s_1')?.map((a) => a.id)
 
+  it('is taken over as it was written on elsewhere, with a file in its words', async () => {
+    const written = (draft: string) => ({
+      ...session(draft),
+      draft_attachments: [parked('a_1')],
+    })
+    const draft = 'make @attachment(id="a_1") red'
+    vi.mocked(listSessions).mockResolvedValue([written(draft)])
+    await boot()
+    expect(api.getDraftText('s_1')).toBe('make  red')
+    await sentElsewhere('plums', written(`${draft}, please`))
+    expect(api.getDraftText('s_1')).toBe('make  red, please')
+    expect(fileIds()).toEqual(['a_1'])
+  })
+
   it.each([
     ['words and a file', 'my draft'],
     ['a lone file', ''],
@@ -1481,6 +1623,16 @@ describe('unsent text in a started chat', () => {
   })
 })
 
+const hold = (
+  id: string,
+  text: string,
+  choices: Partial<Conversation> = {},
+) => {
+  // These ids are reused across tests. Start with this browser's record.
+  hearUnsentChat(id)
+  holdMessage({ id, ...choices } as Conversation, text, [])
+}
+
 describe('the new chat across a browser restart', () => {
   it('comes back with what was typed in it', async () => {
     await boot()
@@ -1513,6 +1665,446 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBe('same words')
   })
 
+  it('stores a chat that starts in a worktree there, in its own project', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setWorkingDir(id, '/w/acme'))
+    // The engine keeps what the session is created with, as it is.
+    vi.mocked(ensureSession).mockImplementation(async (input) => {
+      const { session_id, title, metadata } = input as {
+        session_id: string
+        title: string
+        metadata: Record<string, unknown>
+      }
+      return {
+        meta: {
+          session_id,
+          title,
+          description: '',
+          status: 'idle',
+          metadata,
+          created_at: 1,
+          updated_at: 1,
+          message_count: 0,
+        },
+      } as never
+    })
+    setChatCapabilitiesForTests({ projects: true })
+    await act(async () =>
+      api.ensureSession(id, 'go', {
+        workingDir: '/w/acme.chat-1',
+        projectId: 'prj_a',
+        keepFolder: true,
+      }),
+    )
+    setChatCapabilitiesForTests(null)
+    const stored = vi.mocked(ensureSession).mock.calls[0][0].metadata
+    expect(JSON.stringify(stored)).toContain('/w/acme.chat-1')
+    expect(JSON.stringify(stored)).not.toContain('"/w/acme"')
+    expect(stored).toMatchObject({ project_id: 'prj_a', keep_folder: true })
+    const chat = api.conversations.find((c) => c.id === id)
+    expect(chat).toMatchObject({
+      workingDir: '/w/acme.chat-1',
+      projectId: 'prj_a',
+    })
+  })
+
+  /** The engine keeps what the session is created with, as it is. */
+  const engineKeeps = () =>
+    vi.mocked(ensureSession).mockImplementation(async (input) => {
+      const { session_id, title, metadata } = input as {
+        session_id: string
+        title: string
+        metadata: Record<string, unknown>
+      }
+      const meta = {
+        session_id,
+        title,
+        description: '',
+        status: 'idle',
+        metadata,
+        created_at: 1,
+        updated_at: 1,
+        message_count: 0,
+      }
+      return { meta } as never
+    })
+
+  it('keeps a name picked and text typed while the chat was starting', async () => {
+    await boot()
+    engineKeeps()
+    const { id } = newChat()
+    // The send holds on to what it had when it began.
+    const { ensureSession: send } = api
+    await act(async () => {
+      api.rename(id, 'Fix the parser')
+      api.setDraftText(id, 'and then')
+    })
+    await act(async () => send(id, 'go'))
+    expect(vi.mocked(ensureSession).mock.calls[0][0]).toMatchObject({
+      title: 'Fix the parser',
+    })
+    await vi.waitFor(() =>
+      expect(vi.mocked(setSessionDraft)).toHaveBeenCalledWith(
+        id,
+        'and then',
+        undefined,
+      ),
+    )
+  })
+
+  it('does not hand out a chat that is starting, but one whose send failed', async () => {
+    await boot()
+    const { id } = newChat()
+    const begun = beginChatStart(id)
+    let other = ''
+    await act(async () => {
+      other = api.createNew()
+    })
+    expect(other).not.toBe(id)
+    begun?.end()
+    await act(async () => {
+      api.select(id)
+      api.appendMessage(id, {
+        id: 'n',
+        role: 'system',
+        content: 'could not start this chat',
+        createdAt: 1,
+      })
+    })
+    let again = ''
+    await act(async () => {
+      again = api.createNew()
+    })
+    expect(again).toBe(id)
+  })
+
+  it('takes no worktree picked for one question along to the next', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.pickWorktree(id, true))
+    // Still the same new chat.
+    await act(async () => api.createNew())
+    expect(newChat()).toMatchObject({ id, pickedWorktree: true })
+    await act(async () => api.select('somewhere-else'))
+    await act(async () => api.createNew())
+    expect(newChat().id).toBe(id)
+    expect(newChat().pickedWorktree).toBeUndefined()
+  })
+
+  it("does not start a plain new chat in another chat's worktree", async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => {
+      api.setWorkingDir(id, '/w/acme.chat-1', { keep: true, remember: false })
+      void api.moveToProject(id, 'prj_a')
+    })
+    await act(async () => api.select('somewhere-else'))
+    await act(async () => api.createNew())
+    expect(newChat()).toMatchObject({ id, workingDir: null })
+    expect(newChat().keepFolder).toBeUndefined()
+    // Nor in its project, which the session would be filed under.
+    expect(newChat().projectId).toBeUndefined()
+    expect(newChat().sessionMetadata?.project_id).toBeUndefined()
+  })
+
+  it('brings back a first message once that was typed with a blank at its end', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'Fix the build '))
+    holdMessage({ id } as Conversation, 'Fix the build', [])
+    forgetPageForTests()
+    await boot()
+    expect(api.getDraftText(id)).toBe('Fix the build')
+  })
+
+  it('brings back a first message a reload stopped, before what was typed since', async () => {
+    hold('c-held', 'Go', { workingDir: '/w/acme', harness: 'alpha' })
+    await boot()
+    expect(newChat()).toMatchObject({
+      id: 'c-held',
+      draftText: 'Go',
+      workingDir: '/w/acme',
+      harness: 'alpha',
+    })
+    // Still held: a second reload brings it back once, not twice.
+    await boot()
+    expect(api.getDraftText('c-held')).toBe('Go')
+    await act(async () => api.setDraftText('c-held', 'Go on'))
+    await boot()
+    expect(api.getDraftText('c-held')).toBe('Go on')
+    // Another tab, or the browser opened again.
+    sessionStorage.clear()
+    await boot()
+    expect(api.getDraftText(newChat().id)).toBe('Go on')
+  })
+
+  it("keeps the next chat's words apart from a message that was starting", async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'typed in the next one'))
+    hold('c-held', 'Go')
+    await boot()
+    expect(api.getDraftText('c-held')).toBe('Go')
+    expect(api.conversations.map((c) => api.getDraftText(c.id)).sort()).toEqual(
+      ['Go', 'typed in the next one'],
+    )
+  })
+
+  it('lists a message that is held, and hands out another new chat', async () => {
+    hold('c-held', 'Go')
+    await boot()
+    expect(listedRows(api.conversations).map((c) => c.id)).toEqual(['c-held'])
+    let other = ''
+    await act(async () => {
+      other = api.createNew()
+    })
+    expect(other).not.toBe('c-held')
+    expect(listedRows(api.conversations)[0].title).toBe('Go')
+    // Emptied and written anew it stays there; empty at a reload, it goes.
+    await act(async () => api.setDraftText('c-held', ''))
+    await act(async () => api.setDraftText('c-held', 'Stop'))
+    await boot()
+    expect(api.getDraftText('c-held')).toBe('Stop')
+    await act(async () => api.setDraftText('c-held', ''))
+    await boot()
+    await vi.waitFor(() => expect(heldMessages()).toEqual([]))
+    expect(listedRows(api.conversations)).toEqual([])
+  })
+
+  it('never takes the place of what is typed in the new chat', async () => {
+    hold('c-held', 'Go')
+    await boot()
+    let next = ''
+    await act(async () => {
+      next = api.createNew()
+    })
+    await act(async () => api.setDraftText(next, 'typed in the next one'))
+    await act(async () => api.setDraftText('c-held', 'Go on'))
+    await boot()
+    expect(api.conversations.map((c) => api.getDraftText(c.id))).toEqual([
+      'typed in the next one',
+      'Go on',
+    ])
+  })
+
+  it('knows whose the typed words are after a change of its place', async () => {
+    hold('c-held', 'Go')
+    await boot()
+    await act(async () => api.setDraftText('c-held', 'Go on'))
+    await act(async () => api.chooseNoProject('c-held'))
+    await boot()
+    // Not a second chat with the same words.
+    expect(
+      api.conversations.map((c) => [c.id, api.getDraftText(c.id), c.noProject]),
+    ).toEqual([['c-held', 'Go on', true]])
+  })
+
+  it('forgets the words of a held message with the message', async () => {
+    hold('c-one', 'First')
+    hold('c-two', 'Second')
+    await boot()
+    await act(async () => api.remove('c-two'))
+    await boot()
+    expect(api.conversations.map((c) => api.getDraftText(c.id))).toEqual([
+      'First',
+    ])
+  })
+
+  it('takes a draft again that a column brings back', async () => {
+    await boot()
+    engineKeeps()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'old words'))
+    await act(async () => api.remove(id))
+    await act(async () => api.restoreDraft(id, { text: 'the seed' }))
+    expect(api.conversations.find((c) => c.id === id)?.draftText).toBe(
+      'the seed',
+    )
+    await act(async () => api.ensureSession(id, 'Go'))
+    expect(vi.mocked(ensureSession)).toHaveBeenCalledOnce()
+  })
+
+  it('keeps what was picked for a held message since', async () => {
+    hold('c-held', 'Go', { model: 'a::gone', workingDir: '/w/acme' })
+    await boot()
+    await act(async () => api.setModel('c-held', 'b::two'))
+    await boot()
+    expect(api.conversations.find((c) => c.id === 'c-held')).toMatchObject({
+      model: 'b::two',
+      workingDir: '/w/acme',
+    })
+  })
+
+  it('lets go of a message once a chat read from the engine has saved it', async () => {
+    hold('c-held', 'Go')
+    holdOn('c-held')
+    vi.mocked(listSessions).mockResolvedValue([
+      {
+        session_id: 'c-held',
+        title: 'Go',
+        description: '',
+        status: 'idle',
+        metadata: {},
+        created_at: 1,
+        updated_at: 1,
+        message_count: 0,
+      },
+    ])
+    await boot()
+    await vi.waitFor(() =>
+      expect(api.conversations.some((c) => c.id === 'c-held')).toBe(true),
+    )
+    // As opening it does, after the reload.
+    returnMessage('c-held')
+    await act(async () => api.setDraftText('c-held', 'Go'))
+    await vi.waitFor(() => expect(heldMessages(true)).toEqual([]))
+  })
+
+  it('says which message was stopped, but for the one it opens on', async () => {
+    hold('c-one', 'First')
+    hold('c-two', 'Second')
+    // A chat from the engine: not in the list yet, so the page opens on another.
+    localStorage.setItem('iii-chat-active', 'c-from-the-engine')
+    await boot()
+    expect(backgroundNotices().map(({ chatId }) => chatId)).toEqual(['c-two'])
+  })
+
+  it('keeps the project of a held message after a chat without one', async () => {
+    hold('c-held', 'Go', { workingDir: '/w/acme' })
+    localStorage.setItem('iii-chat-new-no-project', '1')
+    await boot()
+    const chat = api.conversations.find((c) => c.id === 'c-held')
+    expect(chat?.workingDir).toBe('/w/acme')
+    expect(chat?.noProject).toBeUndefined()
+  })
+
+  it('hands a held message to its session, once there is one after all', async () => {
+    hold('c-held', 'Go')
+    await boot()
+    engineKeeps()
+    // The connection is gone: it stays held until the draft is saved.
+    vi.mocked(setSessionDraft).mockRejectedValueOnce(new Error('offline'))
+    await act(async () => api.ensureSession('c-held', 'Go'))
+    await vi.waitFor(() =>
+      expect(vi.mocked(setSessionDraft)).toHaveBeenCalled(),
+    )
+    expect(heldMessages(true)).toMatchObject([{ text: 'Go' }])
+    await act(async () => api.setDraftText('c-held', 'Go'))
+    await vi.waitFor(() => expect(heldMessages(true)).toEqual([]))
+    expect(api.getDraftText('c-held')).toBe('Go')
+    await vi.waitFor(() =>
+      expect(vi.mocked(setSessionDraft).mock.lastCall?.slice(0, 2)).toEqual([
+        'c-held',
+        'Go',
+      ]),
+    )
+  })
+
+  it('takes away the session of a chat deleted while the engine made it', async () => {
+    await boot()
+    const { id } = newChat()
+    let made = (_: unknown) => {}
+    vi.mocked(ensureSession).mockReturnValue(
+      new Promise((resolve) => (made = resolve)) as never,
+    )
+    const events = vi.mocked(subscribeSessionDirectory).mock.calls.at(-1)?.[1]
+    const ensured = api.ensureSession(id, 'Go')
+    await act(async () => api.remove(id))
+    // The engine tells everybody before it answers.
+    await act(async () =>
+      events?.onCreated?.({ session_id: id, created_at: 1 } as never),
+    )
+    made({ meta: { session_id: id, metadata: {} } })
+    await expect(ensured).rejects.toThrow('deleted')
+    expect(vi.mocked(deleteSessionTree)).toHaveBeenCalledWith(id)
+    expect(api.conversations.some((c) => c.id === id)).toBe(false)
+  })
+
+  it('stops a chat that is deleted while it starts', async () => {
+    await boot()
+    const { id } = newChat()
+    const begun = beginChatStart(id)
+    hold(id, 'Go')
+    await act(async () => api.remove(id))
+    await expect(begun?.stopped).resolves.toBe('stopped')
+    begun?.end()
+    expect(api.conversations.some((c) => c.id === id)).toBe(false)
+    expect(heldMessages()).toEqual([])
+    await expect(api.ensureSession(id, 'Go')).rejects.toThrow('deleted')
+    expect(vi.mocked(ensureSession)).not.toHaveBeenCalled()
+  })
+
+  it('brings back the messages of two chats that were starting', async () => {
+    hold('c-one', 'First')
+    hold('c-two', 'Second')
+    await boot()
+    await act(async () => {})
+    expect(api.getDraftText('c-one')).toBe('First')
+    expect(api.getDraftText('c-two')).toBe('Second')
+    expect(heldMessages().map((held) => held.chatId)).toEqual([
+      'c-one',
+      'c-two',
+    ])
+  })
+
+  it("opens a chat in another chat's folder and project, set in one go", async () => {
+    await boot()
+    let id = ''
+    await act(async () => {
+      id = api.createNew({ text: '' })
+      api.setWorkingDir(id, '/w/acme.chat-1', { keep: true, remember: false })
+      void api.moveToProject(id, 'prj_a')
+    })
+    expect(api.conversations.find((c) => c.id === id)).toMatchObject({
+      workingDir: '/w/acme.chat-1',
+      keepFolder: true,
+      projectId: 'prj_a',
+    })
+  })
+
+  it('gives a chat in a kept folder a fresh start when a place is picked', async () => {
+    await boot()
+    const { id } = newChat()
+    const goOn = () => api.setWorkingDir(id, '/w/acme.chat-1', { keep: true })
+    await act(async () => goOn())
+    expect(newChat().keepFolder).toBe(true)
+    await act(async () => api.setWorkingDir(id, '/w/acme.chat-1'))
+    expect(newChat()).toMatchObject({ workingDir: '/w/acme.chat-1' })
+    expect(newChat().keepFolder).toBeUndefined()
+    await act(async () => goOn())
+    await act(async () => api.chooseNoProject(id))
+    expect(newChat().keepFolder).toBeUndefined()
+  })
+
+  it('brings a stopped message back as one whose place was chosen', async () => {
+    hold('c-held', 'Go', {
+      workingDir: '/w/acme',
+      workingDirPrefilled: true,
+      projectId: 'prj_a',
+    })
+    await boot()
+    expect(newChat()).toMatchObject({
+      workingDir: '/w/acme',
+      projectId: 'prj_a',
+    })
+    expect(placeWasChosen(newChat())).toBe(true)
+    expect(newChat().workingDirPrefilled).toBeUndefined()
+  })
+
+  it('keeps a message that was stopped without a project so, twice too', async () => {
+    hold('c-held', 'Go', { noProject: true })
+    await boot()
+    expect(newChat().noProject).toBe(true)
+    await boot()
+    expect(newChat()).toMatchObject({ draftText: 'Go', noProject: true })
+    // The browser was closed: only the new chat's saved text is left.
+    sessionStorage.clear()
+    await boot()
+    expect(heldMessages()).toEqual([])
+    expect(newChat()).toMatchObject({ draftText: 'Go', noProject: true })
+  })
+
   it('stays open while a chat picked before it is still being read', async () => {
     await boot()
     await act(async () => api.select('still-reading'))
@@ -1543,6 +2135,164 @@ describe('the new chat across a browser restart', () => {
     await act(async () => api.ensureSession(id, 'send me'))
     await boot()
     expect(api.getDraftText(newChat().id)).toBeUndefined()
+  })
+
+  it('has a project again after a chat that had none', async () => {
+    localStorage.setItem('iii-chat-new-no-project', '1')
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('comes back without a project when it was set to none', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'half a thought'))
+    await act(async () => api.chooseNoProject(id))
+    await boot()
+    expect(newChat()).toMatchObject({
+      draftText: 'half a thought',
+      noProject: true,
+    })
+    // Said first and written then, too.
+    await act(async () => api.setDraftText(newChat().id, 'more'))
+    await boot()
+    expect(newChat().noProject).toBe(true)
+    await act(async () => api.setWorkingDir(newChat().id, '/w/api'))
+    await boot()
+    expect(newChat().draftText).toBe('more')
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  // Prevents: "What should we build in shop?" over a chat that is then filed
+  // under "No project" and has none of the shop's settings.
+  it('goes by its folder again when one is picked after "no project"', async () => {
+    await boot()
+    const { id } = newChat()
+    const shop = [{ id: 'shop', folders: ['/w/shop'] }]
+    const goesTo = () => newSessionProjectId(newChat(), shop)
+    await act(async () => api.moveToProject(id, 'web'))
+    expect(goesTo()).toBe('web')
+    await act(async () => {
+      await api.moveToProject(id, NO_PROJECT)
+      api.chooseNoProject(id)
+    })
+    expect(goesTo()).toBe(NO_PROJECT)
+    await act(async () => api.setWorkingDir(id, '/w/shop'))
+    expect(goesTo()).toBe('shop')
+    expect(newChat().sessionMetadata).not.toHaveProperty('project_id')
+  })
+
+  it('comes back as an older version left it', async () => {
+    localStorage.setItem('iii-chat-new-draft', 'half a thought')
+    localStorage.setItem('iii-chat-new-no-project', '1')
+    await boot()
+    expect(newChat()).toMatchObject({
+      draftText: 'half a thought',
+      noProject: true,
+    })
+    // Another chat's pick changes nothing about it any more.
+    localStorage.removeItem('iii-chat-new-no-project')
+    await boot()
+    expect(newChat().noProject).toBe(true)
+    // From here on it goes by its own place, not by the last pick.
+    await act(async () => api.setWorkingDir(newChat().id, '/w/api'))
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('has its session in the folder it was given while the send began', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setWorkingDir(id, '/w/link'))
+    const { ensureSession: begun } = api
+    await act(async () => api.setWorkingDir(id, '/w/real'))
+    vi.mocked(ensureSession).mockRejectedValue(new Error('stop here'))
+    await act(async () => begun(id, 'hi').catch(() => {}))
+    const sent = JSON.stringify(vi.mocked(ensureSession).mock.calls[0]?.[0])
+    expect(sent).toContain('/w/real')
+    expect(sent).not.toContain('/w/link')
+  })
+
+  it('is made without a project when the draft says so', async () => {
+    await boot()
+    let id = ''
+    await act(async () => {
+      id = api.createNew({ text: 'pasted', noProject: true })
+      // The last used folder is not filled in behind it.
+      api.prefillWorkingDir(id, '/w/api')
+    })
+    expect(api.conversations.find((c) => c.id === id)).toMatchObject({
+      noProject: true,
+      workingDir: null,
+    })
+  })
+
+  it('leaves the next new chat its project once that text is gone', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.chooseNoProject(id))
+    await act(async () => api.setDraftText(id, 'half a thought'))
+    await act(async () => api.setDraftText(id, ''))
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('knows a folder that was filled in from one that was picked', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.prefillWorkingDir(id, '/w/api', 'prj_api'))
+    expect(newChat()).toMatchObject({
+      workingDir: '/w/api',
+      workingDirPrefilled: true,
+      workingDirAwaits: 'prj_api',
+    })
+    await act(async () => api.setWorkingDir(id, '/w/api'))
+    expect(newChat().workingDir).toBe('/w/api')
+    expect(newChat().workingDirPrefilled).toBeUndefined()
+    expect(newChat().workingDirAwaits).toBeUndefined()
+  })
+
+  // Prevents: a first message refused because a folder nobody picked is gone.
+  it('still knows a filled-in folder from a picked one after a reload', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => {
+      api.prefillWorkingDir(id, '/w/api', 'prj_api')
+      api.setDraftText(id, 'half a thought')
+    })
+    await boot()
+    expect(newChat()).toMatchObject({
+      id,
+      workingDir: '/w/api',
+      workingDirPrefilled: true,
+      workingDirAwaits: 'prj_api',
+    })
+  })
+
+  it('keeps text, files and model when its project changes', async () => {
+    await boot()
+    const { id } = newChat()
+    const file = {
+      id: 'a',
+      name: 'a.txt',
+      file: new File(['a'], 'a.txt'),
+    } as never
+    await act(async () => {
+      api.setDraftText(id, 'half a thought')
+      api.setDraftAttachments(id, [file])
+      api.setModel(id, 'maker::model')
+    })
+    await act(async () => api.setWorkingDir(id, '/w/web'))
+    await act(async () => api.chooseNoProject(id))
+    await act(async () => api.setWorkingDir(id, '/w/api'))
+    expect(newChat()).toMatchObject({
+      id,
+      workingDir: '/w/api',
+      model: 'maker::model',
+    })
+    expect(newChat().noProject).toBeUndefined()
+    expect(api.getDraftText(id)).toBe('half a thought')
+    expect(api.getDraftAttachments(id)).toEqual([file])
   })
 
   it('records the harness the person picked when it creates the session (D14)', async () => {
@@ -1748,8 +2498,47 @@ describe('something unsent in a chat that was started', () => {
     off()
   })
 
+  it('keeps each file where it stood in its own words', async () => {
+    const at = (id: string, offset: number) => ({
+      id,
+      name: `${id}.txt`,
+      size: 1,
+      type: 'text/plain',
+      offset,
+    })
+    await act(async () => {
+      api.setDraftText('s1', '  look here first')
+      api.setDraftAttachments('s1', [at('old', 7)])
+    })
+    const discarded = await discard()
+    await act(async () => {
+      api.setDraftText('s1', 'something new')
+      api.setDraftAttachments('s1', [at('new', 10)])
+    })
+    await act(async () => discarded.undo())
+    expect(api.getDraftText('s1')).toBe('look here first\n\nsomething new')
+    expect(api.getDraftAttachments('s1')).toMatchObject([
+      { id: 'old', offset: 5 },
+      { id: 'new', offset: 'look here first\n\n'.length + 10 },
+    ])
+  })
+
   it('has nothing to discard when its composer is empty', async () => {
     await discard()
     expect(await discard()).toBeNull()
   })
+})
+
+it.each([
+  ['puts the caret in it with a mouse', true, 1],
+  ['leaves the keyboard down with touch', false, 0],
+])('hands the unsent chat back, and %s', async (_what, matches, times) => {
+  vi.stubGlobal('matchMedia', () => ({ matches }))
+  await boot()
+  const focused = vi.fn()
+  const off = onComposerFocusRequest(focused)
+  const before = newChat().id
+  await act(async () => expect(api.createNew()).toBe(before))
+  expect(focused).toHaveBeenCalledTimes(times)
+  off()
 })
