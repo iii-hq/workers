@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
@@ -303,6 +304,31 @@ describe('what a model lists', () => {
     expect(
       resolveEffortGlyph(list('off', 'high', 'medium', 'low'), 'off')?.filled,
     ).toBe(0)
+  })
+
+  it('draws bars for a level the console has never heard of, and a word where bars say nothing', () => {
+    const shown = (ids: string[], value: string) => {
+      const options = ids.map((id) => ({ id, label: `Level ${id}` }))
+      const effort = { ...EFFORT, type: 'select' as const, options }
+      const traits = traitsOf([effort], {
+        modelOptions: [{ id: 'effort', value }],
+      })
+      const { suffix, detail } = describeComposerEffort(traits, 'bars', 'sm')
+      expect(detail).toBe(`Level ${value}`)
+      const button = renderToStaticMarkup(suffix)
+      return button.match(/<rect/g)?.length ?? button.replace(/<[^>]*>/g, '')
+    }
+    expect(shown(['low', 'deep', 'high'], 'deep')).toBe(3)
+    expect(shown(['only'], 'only')).toBe('Level only')
+    const many = [...'abcdefgh']
+    expect(shown(many, 'c')).toBe('Level c')
+    expect(shown(many.slice(1), 'c')).toBe(7)
+    expect(shown(['low', 'high', 'max'], 'max')).toBe('Level max')
+    // Off gets no bar, so High would be a single one.
+    const offOrHigh = ['default', 'off', 'high', 'max']
+    expect(shown(offOrHigh, 'high')).toBe('Level high')
+    expect(shown(offOrHigh, 'off')).toBe('Level off')
+    expect(shown(['off', 'low', 'high'], 'off')).toBe(2)
   })
 
   it('goes on from the level in use when none was chosen', () => {

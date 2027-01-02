@@ -13,6 +13,7 @@ import * as ReactDOMClient from 'react-dom/client'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ConsoleDateTime } from '@/hooks/use-console-date-time'
+import { EffortDisplaySync } from '@/hooks/use-effort-display'
 import {
   normalizeLegacyControlPlaneHash,
   replaceHash,
@@ -150,6 +151,7 @@ createRoot(root).render(
     <QueryClientProvider client={queryClient}>
       <ConsoleDateTime />
       <ModelPickerLookSync />
+      <EffortDisplaySync />
       <HiddenModelsSync />
       <TooltipProvider>
         <Root injectableUiRuntime={injectableUiRuntime} />

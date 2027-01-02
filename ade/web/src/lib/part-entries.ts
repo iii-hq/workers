@@ -7,6 +7,7 @@ import {
 /** The picker preferences registered in parts.rs. */
 export const partEntries = {
   modelPicker: 'console-model-picker',
+  effortDisplay: 'console-effort-display',
   hiddenModels: 'console-hidden-models',
 } as const
 
@@ -17,6 +18,8 @@ export function isPartConfiguration(entry: { id: string; metadata?: unknown }) {
     'iii_console' in entry.metadata &&
     ((entry.id === partEntries.modelPicker &&
       entry.metadata.iii_console === 'part') ||
+      (entry.id === partEntries.effortDisplay &&
+        entry.metadata.iii_console === 'effort-display') ||
       (entry.id === partEntries.hiddenModels &&
         entry.metadata.iii_console === 'hidden-models'))
   )

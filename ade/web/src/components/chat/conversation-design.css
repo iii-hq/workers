@@ -889,6 +889,12 @@
   overflow-x: clip;
 }
 
+/* Bars are never cut: with one missing they would say another level. */
+.composer-desktop-toolbar [data-model-picker-trigger]
+  .composer-model-effort:has([data-composer-effort-glyph]) {
+  flex-shrink: 0;
+}
+
 .composer-desktop-toolbar
   [data-model-picker-name]:has(~ .composer-model-effort) {
   flex-basis: auto;

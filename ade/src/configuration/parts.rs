@@ -57,8 +57,25 @@ fn hidden_models() -> Value {
     })
 }
 
+fn effort_display() -> Value {
+    json!({
+        "id": "console-effort-display",
+        "name": "Effort display",
+        "description": "Show effort beside the model as a word or as bars in every browser on this engine. The default is a word.",
+        "initial_value": null,
+        "metadata": { "iii_console": "effort-display" },
+        "schema": {
+            "type": ["string", "null"],
+            "enum": ["word", "bars", null],
+            "default": null
+        }
+    })
+}
+
 fn entries() -> impl Iterator<Item = Value> {
-    looks().into_iter().chain([hidden_models()])
+    looks()
+        .into_iter()
+        .chain([hidden_models(), effort_display()])
 }
 
 // ensure preserves the value but replaces the schema. Don't take over a
@@ -132,6 +149,16 @@ mod tests {
         let mut other = entry.clone();
         other["metadata"]["iii_console"] = json!(MARK);
         assert!(!can_register(&entry, &[other]));
+    }
+
+    #[test]
+    fn keeps_the_effort_display() {
+        let entry = entries()
+            .find(|e| e["id"] == "console-effort-display")
+            .unwrap();
+        assert_eq!(entry["metadata"]["iii_console"], "effort-display");
+        assert_eq!(entry["initial_value"], Value::Null);
+        assert_eq!(entry["schema"]["enum"], json!(["word", "bars", null]));
     }
 
     #[test]

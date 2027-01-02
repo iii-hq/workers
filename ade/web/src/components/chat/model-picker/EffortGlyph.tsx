@@ -68,6 +68,8 @@ export function resolveEffortGlyph(
   const levels = fromTheLeast(listed)
   const startsAtOff = OFF_LEVELS.has(levels[0]!.id)
   const count = startsAtOff ? levels.length - 1 : levels.length
+  // Off gets no bar, and one bar alone is no scale.
+  if (count < 2) return null
   if (special.has(current)) {
     const label =
       descriptor.options.find((option) => option.id === current)?.label ??
@@ -120,7 +122,7 @@ export function EffortGlyph(props: {
           '--glyph-h': `${height}px`,
         } as CSSProperties
       }
-      className="h-(--glyph-h) w-(--glyph-w) shrink-0 text-current"
+      className="h-(--glyph-h)! w-(--glyph-w)! shrink-0 text-current"
       data-composer-effort-glyph
       // Opts out of the control's negative icon margins, so the row's gaps stay true.
       data-composer-control-icon

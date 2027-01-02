@@ -56,3 +56,22 @@ it("keeps only the console's hidden models out of Workers", () => {
     }),
   ).toBe(true)
 })
+
+it("keeps only the console's effort display out of Workers", () => {
+  const id = partEntries.effortDisplay
+  expect(
+    isOperatorConfiguration({
+      id,
+      metadata: { iii_console: 'effort-display' },
+    }),
+  ).toBe(false)
+  expect(
+    isOperatorConfiguration({ id, metadata: { iii_console: 'part' } }),
+  ).toBe(true)
+  expect(
+    isOperatorConfiguration({
+      ...ours,
+      metadata: { iii_console: 'effort-display' },
+    }),
+  ).toBe(true)
+})

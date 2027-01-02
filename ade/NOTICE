@@ -34,6 +34,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The words of "Effort display" in web/src/pages/Configuration/tabs/EffortDisplayRow.tsx
+come from T3 Code (commit 65724f4a03d), under the same license.
+
 web/src/components/chat/model-picker comes from T3 Code as well (commit
 72387102edd, its ModelListRow.tsx from 4deac15de1a) and is under the same license: the model picker, its search and
 the options of a model, changed to read this console's data.

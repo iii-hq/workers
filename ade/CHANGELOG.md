@@ -160,6 +160,13 @@
 
 ### Added
 
+- **The effort beside the model as bars.** Choose "Effort display" in General settings: the level's
+  name, as before, or bars that rise from the model's lowest level and are filled up to the chosen
+  one. The tooltip with a mouse and the button's name for screen readers still say the level.
+  Default has no bars. Max and Ultra keep their names, so Extra High fills all bars even where
+  the model has Max above it. Off is all bars faint. A model with fewer than two levels that get a
+  bar, or with more than seven levels, not counting those that always stay a word, keeps the names.
+
 - **A Claude Code session that starts in a terminal can go on in the chat.** Above the usage at the
   end of the chat list, the ADE says that Claude Code is open in a terminal, with what the session is
   about, and asks once: **Continue here** opens it as a chat, **Not now** leaves it. With the list

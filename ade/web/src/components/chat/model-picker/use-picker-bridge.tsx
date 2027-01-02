@@ -3,6 +3,7 @@
  * options out. The picker itself is T3 Code's and knows none of this.
  */
 import { useRef } from 'react'
+import { useEffortDisplay } from '@/hooks/use-effort-display'
 import { useHarnessModels } from '@/hooks/use-harness-models'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -152,6 +153,7 @@ export function usePickerBridge(
   const ctx = useConversationsCtxOptional()
   const stored = usePinnedModels()
   const hidden = useHiddenModels()
+  const { display } = useEffortDisplay()
   const ownProviders = input.providers ?? ctx?.presentProviders ?? []
   const accounts = useModelAccounts(ownProviders)
   const own = ownEntry(harness, choice)
@@ -316,7 +318,11 @@ export function usePickerBridge(
   }
   const { suffix, detail } =
     showReasoningEffort && value
-      ? describeComposerEffort(traits, 'label', 'sm')
+      ? describeComposerEffort(
+          traits,
+          display === 'bars' ? 'bars' : 'label',
+          'sm',
+        )
       : { suffix: null, detail: null }
 
   /** The effort a model starts at: where it was here, else its favorite's. */

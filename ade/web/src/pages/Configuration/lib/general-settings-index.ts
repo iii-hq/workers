@@ -11,6 +11,7 @@ export const GENERAL_ANCHOR = {
   theme: 'settings-general-theme',
   date: 'settings-general-date',
   clock: 'settings-general-clock',
+  effortDisplay: 'settings-general-effort-display',
   modelPicker: 'settings-general-model-picker',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
@@ -79,6 +80,15 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'How the model picker looks.',
     keywords: ['style', 'look', 'T3 Code', 'harness', 'effort'],
     anchor: A.modelPicker,
+  },
+  {
+    key: 'effort-display',
+    label: 'Effort display',
+    trail: ['Appearance'],
+    description:
+      'Show the effort beside the model as its name, such as High, or as bars.',
+    keywords: ['reasoning', 'thinking', 'level', 'word', 'bars', 'composer'],
+    anchor: A.effortDisplay,
   },
   {
     key: 'notifications',

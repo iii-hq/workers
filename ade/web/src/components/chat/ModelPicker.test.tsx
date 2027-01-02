@@ -11,6 +11,7 @@ import {
   vi,
 } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { chooseEffortDisplay } from '@/hooks/use-effort-display'
 import { resetHarnessModelsForTests } from '@/hooks/use-harness-models'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import { resetHiddenModelsForTests, setModelsHidden } from '@/lib/hidden-models'
@@ -101,6 +102,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  chooseEffortDisplay('word')
 })
 
 const props = {
@@ -167,6 +169,30 @@ describe.each(EVERY)('in the look %s', (drawn) => {
       expect(trigger().getAttribute('aria-label')).toMatch(
         /^model: Luna, .*High.*, iii$/,
       )
+    })
+
+    it('shows the effort as bars where that is chosen, and still names it', async () => {
+      const bars = () => [
+        ...trigger().querySelectorAll('[data-composer-effort-glyph] rect'),
+      ]
+      await render({ thinkingLevel: 'low' })
+      expect(bars()).toHaveLength(0)
+      await act(async () => chooseEffortDisplay('bars'))
+      expect(bars().map((bar) => bar.getAttribute('opacity'))).toEqual([
+        '1',
+        '0.4',
+      ])
+      expect(trigger().textContent).not.toContain('Low')
+      expect(trigger().getAttribute('aria-label')).toContain('Low')
+      expect(trigger().title).toContain('Low')
+
+      // Nothing chosen: the model decides, so there is no level to draw.
+      await render({ thinkingLevel: 'default' })
+      expect(bars()).toHaveLength(0)
+      expect(trigger().textContent).not.toContain('Default')
+      // A model without effort levels.
+      await render({ value: OPUS.id })
+      expect(trigger().querySelector('.composer-model-effort')).toBeNull()
     })
 
     it('says what there is to choose while nothing is chosen', async () => {
