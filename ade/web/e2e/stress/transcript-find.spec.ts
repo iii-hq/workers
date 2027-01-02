@@ -19,16 +19,21 @@ import {
  */
 
 const count = (page: Page) => page.locator('[data-chat-find-count]')
-const find = async (page: Page, text: string) => {
+/** The bar has the keys. The search is a file of its own, so the first time it
+ *  can take a moment. */
+const openBar = async (page: Page) => {
   await page.evaluate(() => window.__transcript?.find())
+  await expect(page.locator('[data-chat-find] input')).toBeFocused()
+}
+const find = async (page: Page, text: string) => {
+  await openBar(page)
   await page.keyboard.type(text)
   await expect(count(page)).toHaveText(/of|No results/)
   await atRest(page)
 }
 /** All at once: letter by letter, it would go to other hits on the way. */
 const findPasted = async (page: Page, text: string) => {
-  await page.evaluate(() => window.__transcript?.find())
-  await frames(page, 2)
+  await openBar(page)
   await page.keyboard.insertText(text)
   await expect(count(page)).toHaveText('1 of 1')
   await atRest(page)

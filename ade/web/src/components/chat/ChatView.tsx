@@ -8,6 +8,7 @@ import {
 import {
   memo,
   type ReactNode,
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -327,9 +328,7 @@ import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
 import { bindComposerHandoff } from './composer-handoff'
-import { ChatFindBar } from './find/ChatFindBar'
-import { entriesInView } from './find/spots'
-import { useChatFind } from './find/use-chat-find'
+import { ChatFind, useFindInChat } from './find/use-find-in-chat'
 import type { ReturnFromFind } from './find/use-find-marks'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
@@ -4786,30 +4785,14 @@ export function ChatView({
     [messageBlockRenderers, sideQuotes, summarizes],
   )
   const returnFromFindRef = useRef<ReturnFromFind>(null)
-  const find = useChatFind({
-    sessionId: conversation.id,
-    messages: shownMessages,
-    wordsOf,
-    history:
-      conversation.hydrated === false
-        ? OPENING
-        : ((side ? undefined : conversation.history) ?? NO_HISTORY),
-    loadBackTo: useMemo(() => {
-      const load = conversationsCtx?.loadOlderMessages
-      return load
-        ? (untilEntryId: string) => load(conversation.id, { untilEntryId })
-        : undefined
-    }, [conversationsCtx?.loadOlderMessages, conversation.id]),
-    inView: () => entriesInView(viewRef.current),
-  })
+  const find = useFindInChat(shownMessages.length > 0)
   const showFind = find.show
-  const showFindAt = find.showAt
-  const showFindRef = useRef(showFind)
-  const showFindAtRef = useRef(showFindAt)
-  useEffect(() => {
-    showFindRef.current = showFind
-    showFindAtRef.current = showFindAt
-  })
+  const loadBackTo = useMemo(() => {
+    const load = conversationsCtx?.loadOlderMessages
+    return load
+      ? (untilEntryId: string) => load(conversation.id, { untilEntryId })
+      : undefined
+  }, [conversationsCtx?.loadOlderMessages, conversation.id])
   // A hit of the palette's search opens this chat at its message.
   useEffect(() => {
     let timer: number | undefined
@@ -4823,7 +4806,7 @@ export function ChatView({
         return
       }
       const hit = takeFindRequest(conversation.id)
-      if (hit) showFindAtRef.current(hit)
+      if (hit) showFind(hit)
     }
     const soon = () => {
       window.clearTimeout(timer)
@@ -4851,7 +4834,7 @@ export function ChatView({
       )
         return
       event.preventDefault()
-      showFindRef.current()
+      showFind()
     }
     view.addEventListener('keydown', onKeyDown)
     return () => view.removeEventListener('keydown', onKeyDown)
@@ -4946,7 +4929,7 @@ export function ChatView({
             (!chat || chat === viewRef.current)
           )
         },
-        run: () => showFindRef.current(),
+        run: () => showFind(),
       },
       {
         id: 'next-message',
@@ -5586,12 +5569,24 @@ export function ChatView({
         className="chat-conversation-body relative flex min-h-0 flex-1 flex-col"
         data-welcome={welcome || undefined}
       >
-        {find.open ? (
-          <ChatFindBar
-            find={find}
-            listRef={viewRef}
-            onEscape={() => returnFromFindRef.current?.()}
-          />
+        {find.asked ? (
+          <Suspense fallback={null}>
+            <ChatFind
+              asked={find.asked}
+              onFound={find.onFound}
+              viewRef={viewRef}
+              onEscape={() => returnFromFindRef.current?.()}
+              sessionId={conversation.id}
+              messages={shownMessages}
+              wordsOf={wordsOf}
+              history={
+                conversation.hydrated === false
+                  ? OPENING
+                  : ((side ? undefined : conversation.history) ?? NO_HISTORY)
+              }
+              loadBackTo={loadBackTo}
+            />
+          </Suspense>
         ) : null}
         <WelcomeHandoff
           bodyRef={conversationBodyRef}
@@ -5623,7 +5618,7 @@ export function ChatView({
                           turnStepRef={turnStepRef}
                           followEndRef={followEndRef}
                           jumpToEndRef={jumpToEndRef}
-                          finding={find.open}
+                          finding={find.asked ? find.open : undefined}
                           findMarks={find.marks}
                           returnFromFindRef={returnFromFindRef}
                           messages={shownMessages}

@@ -29,6 +29,7 @@ import {
   type CSSProperties,
   type Ref,
   StrictMode,
+  Suspense,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -39,9 +40,7 @@ import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import type { Conversation, FunctionCallMessage, Message } from '@/types/chat'
-import { ChatFindBar } from '../components/chat/find/ChatFindBar'
-import { entriesInView } from '../components/chat/find/spots'
-import { useChatFind } from '../components/chat/find/use-chat-find'
+import { ChatFind, useFindInChat } from '../components/chat/find/use-find-in-chat'
 import type { ReturnFromFind } from '../components/chat/find/use-find-marks'
 import { MessageList } from '../components/chat/MessageList'
 import { useLoadReadingPlace } from '../components/chat/use-load-reading-place'
@@ -286,6 +285,7 @@ const initialMessages = (): Message[] => [
 /** One for all draws, as the chat's own is: a new one would redraw every row. */
 const resolveApproval = async () => undefined
 
+const NO_HISTORY = { hasMore: false }
 const wordsOf = (message: Message) =>
   message.role === 'user' || message.role === 'assistant'
     ? message.content
@@ -312,27 +312,28 @@ function Chat({
   })
   const viewRef = useRef<HTMLDivElement>(null)
   const returnRef = useRef<ReturnFromFind>(null)
-  const find = useChatFind({
-    sessionId: props.sessionId,
-    messages: props.messages,
-    wordsOf,
-    history: { hasMore: false },
-    loadBackTo: undefined,
-    inView: () => entriesInView(viewRef.current),
-  })
+  const find = useFindInChat(props.messages.length > 0)
   useImperativeHandle(findRef, () => find.show)
   return (
     <div ref={viewRef} className="relative flex min-h-0 flex-1 flex-col">
-      {find.open ? (
-        <ChatFindBar
-          find={find}
-          listRef={viewRef}
-          onEscape={() => returnRef.current?.()}
-        />
+      {find.asked ? (
+        <Suspense fallback={null}>
+          <ChatFind
+            asked={find.asked}
+            onFound={find.onFound}
+            viewRef={viewRef}
+            onEscape={() => returnRef.current?.()}
+            sessionId={props.sessionId}
+            messages={props.messages}
+            wordsOf={wordsOf}
+            history={NO_HISTORY}
+            loadBackTo={undefined}
+          />
+        </Suspense>
       ) : null}
       <MessageList
         {...props}
-        finding={find.open}
+        finding={find.asked ? find.open : undefined}
         findMarks={find.marks}
         returnFromFindRef={returnRef}
         transcriptHydrated={!loadingPlace}

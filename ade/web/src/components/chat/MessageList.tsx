@@ -102,7 +102,8 @@ import type { WorktreePickerOptions } from './DirectoryPicker'
 import { EmptyState, type EmptyStateProps } from './EmptyState'
 import { LetGoOfEndContext } from './FoldedText'
 import type { FindMarks } from './find/use-chat-find'
-import { type ReturnFromFind, useFindMarks } from './find/use-find-marks'
+import { FindInList } from './find/use-find-in-chat'
+import type { ReturnFromFind } from './find/use-find-marks'
 import { functionCallGroups } from './function-call-groups'
 import { imageZoomTarget } from './image-zoom-target'
 import { KeptRow, later, useKept } from './kept-row'
@@ -660,7 +661,7 @@ export function MessageList({
   focusMessageId,
   onFocusMessageHandled,
   findMarks = null,
-  finding = false,
+  finding,
   returnFromFindRef,
   awaitingQuestionIds = NO_QUESTIONS,
   onQuestionsOffscreen,
@@ -1790,28 +1791,10 @@ export function MessageList({
     handleJumpToLatest,
   ])
 
-  useFindMarks({
-    open: finding,
-    mounted: flatRows.length > 0,
-    marks: findMarks,
-    returnRef: returnFromFindRef,
-    containerRef,
-    contentRef,
-    rowKeyOf: (messageId) => {
-      const index = rowIndexById.get(messageId)
-      return index === undefined ? undefined : flatRows[index]?.key
-    },
-    mountRow: setSteppedRow,
-    onVisit: (opened) => {
-      // Also a chat still opening: the hit is where it opens.
-      giveUpPlace()
-      pauseTailFollow()
-      if (opened) takeHeights()
-    },
-    scrollTo: writeScrollTop,
-    followEnd: handleJumpToLatest,
-    isFollowing: useCallback(() => tailStateRef.current === 'following', []),
-  })
+  const isFollowing = useCallback(
+    () => tailStateRef.current === 'following',
+    [],
+  )
 
   // Without the focus: the person goes on typing.
   useImperativeHandle(
@@ -2346,6 +2329,32 @@ export function MessageList({
         onTouchEnd={clearTouchPosition}
         onTouchCancel={clearTouchPosition}
       >
+        {finding === undefined ? null : (
+          <Suspense fallback={null}>
+            <FindInList
+              open={finding}
+              mounted={flatRows.length > 0}
+              marks={findMarks}
+              returnRef={returnFromFindRef}
+              containerRef={containerRef}
+              contentRef={contentRef}
+              rowKeyOf={(messageId) => {
+                const index = rowIndexById.get(messageId)
+                return index === undefined ? undefined : flatRows[index]?.key
+              }}
+              mountRow={setSteppedRow}
+              onVisit={(opened) => {
+                // Also a chat still opening: the hit is where it opens.
+                giveUpPlace()
+                pauseTailFollow()
+                if (opened) takeHeights()
+              }}
+              scrollTo={writeScrollTop}
+              followEnd={handleJumpToLatest}
+              isFollowing={isFollowing}
+            />
+          </Suspense>
+        )}
         {windowed && !opening && !sideChat ? (
           <Suspense fallback={null}>
             <TranscriptMinimap
