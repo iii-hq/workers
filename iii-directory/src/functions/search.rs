@@ -414,6 +414,21 @@ directory::skills::get { id: \"<id>\" }. Do not search for intrinsic reasoning, 
 summarization, planning, or formatting. Always write every `capabilities` entry in English, \
 even when the user writes in another language; preserve proper names, URLs, and function IDs.";
 
+/// With every answer that lists no installed function: an event source is private,
+/// so the corpus has none, and the agent would take the event for impossible.
+const SEARCH_EVENTS_NOTE: &str = "Events are never listed here, so this does NOT mean that \
+something cannot be observed: to hear when something happens, list the functions of the worker it \
+would come from with engine::functions::list { prefix: \"<worker>::\" } \
+(engine::workers::list names the workers) and observe its `::on-…` function.";
+
+fn nothing_installed(installable: bool) -> String {
+    let guidance = match installable {
+        true => SEARCH_INSTALL_GUIDANCE,
+        false => SEARCH_REFINE_GUIDANCE,
+    };
+    format!("{SEARCH_EVENTS_NOTE} {guidance}")
+}
+
 const SEARCH_SKILLS_NOTE: &str = "The `skills` entries are installed how-to documents whose \
 content matches the requested capabilities: before acting on such a capability, read the \
 relevant one with directory::skills::get { \"id\": \"<id>\" } and follow it.";
@@ -1655,8 +1670,7 @@ Search again without `namespace` to search every namespace."
                     format!("{filtered} {SEARCH_INSTALL_NOTE}")
                 }
             }
-            _ if installable.is_empty() => SEARCH_REFINE_GUIDANCE.to_string(),
-            _ => SEARCH_INSTALL_GUIDANCE.to_string(),
+            _ => nothing_installed(!installable.is_empty()),
         }
     } else {
         let mut guidance = if first_send("guidance") {
@@ -4868,6 +4882,20 @@ mod tests {
         assert_eq!(section[0].name, "email");
         assert_eq!(section[0].functions.len(), 2);
         assert_eq!(section[1].name, "telegram-bot");
+    }
+
+    /// Prevents: an agent that takes an event for impossible because the search,
+    /// which has no events, found none.
+    #[test]
+    fn an_answer_without_a_function_says_where_events_are() {
+        for (installable, rest) in [
+            (false, "No functions matched"),
+            (true, "No INSTALLED function matched"),
+        ] {
+            let guidance = nothing_installed(installable);
+            assert!(guidance.contains("engine::functions::list { prefix:"));
+            assert!(guidance.contains(rest), "{guidance}");
+        }
     }
 
     #[test]
