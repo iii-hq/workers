@@ -2,19 +2,9 @@
   "schema": "iii.fx/1",
   "worker": "provider-opencode-go",
   "source": {
-    "iii.worker.yaml": "sha256:22bd0617243afde3a45e3e83c77feedbe46234603d72751eb63edd2f624aacc8",
-    "src/chat.iii": "sha256:010f9c12b3c3c763b07f7216caa5f2759c802e8035a03fd3945fc50da6abee07",
-    "src/count.iii": "sha256:056269c392ac0f98424d61b6c24b60ef9a5606ad1f474e566862145b28b2ebde",
-    "src/counting.iii": "sha256:ef2eef0a0039c583d2fd0b7de2da91779030a6858446531277aa9653322e1123",
-    "src/http.iii": "sha256:b489b6730927d44c1fa3c7c26914b908b5c636bf18a6aacf2e02a9720dabad6b",
-    "src/line.iii": "sha256:48824ee3ef417724f13d77e14d762b2bebec2ede917db5097e2fb92e280dd659",
-    "src/models.iii": "sha256:109a49ca6e370cb24c085ecc6708dc4a205679fd69c0ffe762362d58ea0e4862",
-    "src/provider.iii": "sha256:504f4fc3963ecbad80963d5b1acb2ddbfcaf1e8bafd263793863faf87efd6b68",
-    "src/reading.iii": "sha256:b517a01991cd648329d9ace9c08b08b228d3c78bae63155d22455e0d0d89fe8e",
-    "src/router.iii": "sha256:e442bcc819cfa8fbf27319039c04637b66ca6b47934267306dce819e43d2ca72",
-    "src/rows.iii": "sha256:ddbf403735f3678083bb4d07c52351297e3f3851489bc2187ca0f13f4e13917a",
-    "src/salvage.iii": "sha256:d5c71e18f53c9c1ab5b9d97eec7cbb709f99c155eca546a8ba863ffbe9d3ace7",
-    "src/stream.iii": "sha256:31859108a406c2adbd96d580463bef57a6706e84bef577a701d537f2e4490edf",
+    "iii.worker.yaml": "sha256:c354df6e94609f3f80dca1f5485d14adf5e5a1c61e2a4f6ded0b5a560cdca5a5",
+    "src/models.iii": "sha256:eab37160bc72bbb75a9803692453ce38a95fac13a30b8116131a1ed8845478fe",
+    "src/provider.iii": "sha256:5bebf0fc08ea6e812f7af66951eb282ee2f2dac12cf615dadd4dec132fb26374",
     "icon.svg": "sha256:cee1c448588ceeabdce6d3bdcbf6e21adb1c78d66ff9b1fe3eca3f711e833f29"
   },
   "functions": [
@@ -40,832 +30,11 @@
         "type": "object",
         "properties": {
           "aborted": {
-            "type": "boolean",
-            "description": "False when it was over, never there, or stopped before."
+            "type": "boolean"
           }
         },
         "required": [
           "aborted"
-        ]
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
-        ],
-        "varies": false
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:Runs",
-          "place": {
-            "memory": "Runs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:Runs",
-          "place": {
-            "memory": "Runs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "provider/invalid_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/upstream_unavailable",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "id": "provider::opencode_go::count_tokens",
-      "description": "Count prompt tokens for {model, system_prompt?, tools?, messages, thinking_level?, response_format?} locally with each model family's own published vocabulary; never runs the model and costs nothing.",
-      "request": {
-        "type": "object",
-        "properties": {
-          "model": {
-            "type": "string",
-            "description": "Model id the prompt targets; its family selects the vocabulary."
-          },
-          "system_prompt": {
-            "type": "string",
-            "description": "System prompt counted as its own wire message when present."
-          },
-          "tools": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "name": {
-                  "type": "string"
-                },
-                "description": {
-                  "type": "string"
-                },
-                "parameters": {}
-              },
-              "required": [
-                "name",
-                "description",
-                "parameters"
-              ],
-              "title": "Callable"
-            },
-            "description": "Function invocation schemas; each counts as the tool entry the wire sends."
-          },
-          "messages": {
-            "type": "array",
-            "items": {
-              "title": "Message",
-              "oneOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "title": "Block",
-                        "oneOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "text"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "mime": {
-                                "type": "string"
-                              },
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "image"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "mime",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "file"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "audio"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "video"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "document"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "signature": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "redacted_thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "function_id": {
-                                "type": "string"
-                              },
-                              "arguments": {},
-                              "type": {
-                                "type": "string",
-                                "const": "function_call"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "id",
-                              "function_id",
-                              "arguments"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "function_call_id": {
-                                "type": "string"
-                              },
-                              "content": {
-                                "type": "array",
-                                "items": {
-                                  "title": "Block"
-                                }
-                              },
-                              "is_error": {
-                                "type": "boolean"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "function_result"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "function_call_id",
-                              "content"
-                            ]
-                          }
-                        ]
-                      }
-                    },
-                    "role": {
-                      "type": "string",
-                      "const": "user"
-                    }
-                  },
-                  "required": [
-                    "role",
-                    "content"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "title": "Block",
-                        "oneOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "text"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "mime": {
-                                "type": "string"
-                              },
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "image"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "mime",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "file"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "audio"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "video"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "document"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "signature": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "redacted_thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "function_id": {
-                                "type": "string"
-                              },
-                              "arguments": {},
-                              "type": {
-                                "type": "string",
-                                "const": "function_call"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "id",
-                              "function_id",
-                              "arguments"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "function_call_id": {
-                                "type": "string"
-                              },
-                              "content": {
-                                "type": "array",
-                                "items": {
-                                  "title": "Block"
-                                }
-                              },
-                              "is_error": {
-                                "type": "boolean"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "function_result"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "function_call_id",
-                              "content"
-                            ]
-                          }
-                        ]
-                      }
-                    },
-                    "provider": {
-                      "type": "string"
-                    },
-                    "role": {
-                      "type": "string",
-                      "const": "assistant"
-                    }
-                  },
-                  "required": [
-                    "role",
-                    "content",
-                    "provider"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "function_call_id": {
-                      "type": "string"
-                    },
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "title": "Block",
-                        "oneOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "text"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "mime": {
-                                "type": "string"
-                              },
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "image"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "mime",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "file"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "audio"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "video"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "document"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "signature": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "redacted_thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "function_id": {
-                                "type": "string"
-                              },
-                              "arguments": {},
-                              "type": {
-                                "type": "string",
-                                "const": "function_call"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "id",
-                              "function_id",
-                              "arguments"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "function_call_id": {
-                                "type": "string"
-                              },
-                              "content": {
-                                "type": "array",
-                                "items": {
-                                  "title": "Block"
-                                }
-                              },
-                              "is_error": {
-                                "type": "boolean"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "function_result"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "function_call_id",
-                              "content"
-                            ]
-                          }
-                        ]
-                      }
-                    },
-                    "details": {},
-                    "is_error": {
-                      "type": "boolean"
-                    },
-                    "role": {
-                      "type": "string",
-                      "const": "function_result"
-                    }
-                  },
-                  "required": [
-                    "role",
-                    "function_call_id",
-                    "content",
-                    "is_error"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "role": {
-                      "type": "string",
-                      "const": "custom"
-                    }
-                  },
-                  "required": [
-                    "role"
-                  ]
-                }
-              ]
-            },
-            "description": "Wire agent messages, the same shape `provider::opencode_go::stream` accepts. Must be non-empty."
-          },
-          "thinking_level": {
-            "title": "Level",
-            "type": "string",
-            "enum": [
-              "off",
-              "minimal",
-              "low",
-              "medium",
-              "high",
-              "xhigh"
-            ],
-            "description": "The turn's thinking level. DeepSeek-V4 models count the prompt at the effort `stream` sends for it; other families ignore it."
-          },
-          "response_format": {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string"
-              },
-              "schema": {}
-            },
-            "required": [
-              "type"
-            ],
-            "title": "ReplyAs",
-            "description": "The turn's response format. DeepSeek-V4 models render the body it becomes into the system message, so it is billed as prompt; other families ignore it."
-          }
-        },
-        "required": [
-          "model",
-          "messages"
-        ],
-        "title": "count_tokens input",
-        "x-iii-args": [
-          "model",
-          "system_prompt",
-          "tools",
-          "messages",
-          "thinking_level",
-          "response_format"
-        ]
-      },
-      "response": {
-        "type": "object",
-        "properties": {
-          "model": {
-            "type": "string"
-          },
-          "tokens": {
-            "type": "integer",
-            "description": "Prompt tokens for the assembled request."
-          },
-          "estimator": {
-            "type": "string",
-            "description": "`tokenizer` when the model's own vocabulary produced the count, `tiktoken` for the gpt models."
-          }
-        },
-        "required": [
-          "model",
-          "tokens",
-          "estimator"
         ]
       },
       "earned_by": {
@@ -877,88 +46,100 @@
       },
       "grade": "confirmed",
       "laws": [],
-      "effects": [],
-      "error_codes": [
+      "effects": [
         {
-          "code": "provider/invalid_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "call",
+          "function": "provider-base::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         },
         {
-          "code": "provider/upstream_unavailable",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "write",
+          "name": "provider-base:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         },
         {
-          "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "call",
+          "function": "http-client::cancel",
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         },
         {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "read",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         },
         {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "delete",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         }
       ]
     },
     {
-      "id": "provider::opencode_go::on_router_ready",
-      "description": "Internal: re-declares this provider and refreshes its catalog on every router::on-ready event.",
+      "id": "provider::opencode_go::join_router",
+      "description": "Internal: registers this provider with the router, again each time that starts.",
       "request": {
         "type": "object",
         "properties": {},
         "required": [],
-        "title": "on_router_ready input",
+        "title": "join_router input",
         "x-iii-args": []
       },
       "response": {
@@ -977,13 +158,11 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::register` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
+          "nobody says what `state::set` does"
         ],
         "varies": true
       },
@@ -991,56 +170,290 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "provider-opencode-go:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
+          "kind": "call",
+          "function": "provider-base::join",
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "provider-opencode-go:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "router::provider::register",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-opencode-go:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::set",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
+          "function": "state::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -1051,155 +464,682 @@
           "evidence": "in code"
         },
         {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "provider::opencode_go::refresh_models",
+      "description": "Refresh the OpenCode Go catalog slice from the live model list and reconcile it through the router; returns the model count written.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "refresh_models input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "discovery": {
+            "title": "Outcome",
+            "type": "string",
+            "enum": [
+              "success",
+              "empty",
+              "not_configured",
+              "billing",
+              "authentication",
+              "permission",
+              "rate_limit",
+              "unavailable",
+              "invalid_response"
+            ]
+          }
+        },
+        "required": [
+          "ok",
+          "count"
+        ],
+        "title": "Offered"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
           "kind": "call",
-          "function": "router::models::reconcile",
+          "function": "provider-base::look",
           "evidence": "in code"
         },
         {
+          "kind": "call",
+          "function": "router::provider::resolve",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "read",
-          "name": "provider-opencode-go:env.NO_PROXY",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
           "place": {
             "variable": "NO_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:env.no_proxy",
+          "name": "http-client:env.no_proxy",
           "place": {
             "variable": "no_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:env.ALL_PROXY",
+          "name": "http-client:env.ALL_PROXY",
           "place": {
             "variable": "ALL_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:env.all_proxy",
+          "name": "http-client:env.all_proxy",
           "place": {
             "variable": "all_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:env.HTTPS_PROXY",
+          "name": "http-client:env.HTTPS_PROXY",
           "place": {
             "variable": "HTTPS_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:env.https_proxy",
+          "name": "http-client:env.https_proxy",
           "place": {
             "variable": "https_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:env.REQUEST_METHOD",
+          "name": "http-client:env.REQUEST_METHOD",
           "place": {
             "variable": "REQUEST_METHOD"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:env.HTTP_PROXY",
+          "name": "http-client:env.HTTP_PROXY",
           "place": {
             "variable": "HTTP_PROXY"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:env.http_proxy",
+          "name": "http-client:env.http_proxy",
           "place": {
             "variable": "http_proxy"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:Idle",
+          "name": "http-client:Idle",
           "place": {
             "memory": "Idle"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-opencode-go:Idle",
+          "name": "http-client:Idle",
           "place": {
             "memory": "Idle"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-opencode-go:Machines",
+          "name": "http-client:Machines",
           "place": {
             "protocol": "tls",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-opencode-go:PlainMachines",
+          "name": "http-client:PlainMachines",
           "place": {
             "protocol": "tcp",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
+            "env": "HTTP_CLIENT_REACHES",
             "default": "*"
+          },
+          "from": {
+            "function": "provider-base::look",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider-base::offer",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::models::reconcile",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-opencode-go:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
           },
           "evidence": "in code"
         },
         {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "*",
           "from": {
-            "function": "router::models::reconcile",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::provider::register",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::provider::resolve",
-          "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         },
@@ -1226,243 +1166,13 @@
               "why"
             ]
           }
-        }
-      ]
-    },
-    {
-      "id": "provider::opencode_go::refresh_models",
-      "description": "Refresh the OpenCode Go catalog slice from GET /v1/models and reconcile it through the router; returns the model count written.",
-      "request": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "title": "refresh_models input",
-        "x-iii-args": []
-      },
-      "response": {
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "count": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "ok",
-          "count"
-        ]
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-opencode-go:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.OPENCODE_GO_API_KEY",
-          "place": {
-            "variable": "OPENCODE_GO_API_KEY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::reconcile",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "router::models::reconcile",
-          "from": {
-            "function": "router::models::reconcile",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::provider::resolve",
-          "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "provider/invalid_request",
+          "code": "provider/not_local",
           "payload": {
             "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+            "properties": {},
+            "required": []
           }
         },
         {
@@ -1492,40 +1202,12 @@
               "why"
             ]
           }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
         }
       ]
     },
     {
       "id": "provider::opencode_go::stream",
-      "description": "Stream an OpenCode Go response: resolve credentials, call the configured Chat Completions endpoint, and relay AssistantMessageEvent frames to writer_ref.",
+      "description": "Stream an OpenCode Go chat completion to `writer_ref`.",
       "request": {
         "type": "object",
         "properties": {
@@ -2306,11 +1988,12 @@
             "title": "Known"
           },
           "resolution_key": {
-            "type": "string"
+            "type": "string",
+            "description": "The router's name for this answer, which `abort` uses."
           },
           "local_only": {
             "type": "boolean",
-            "description": "Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`)."
+            "description": "Send this call only to an endpoint on this machine, and fail it otherwise."
           }
         },
         "required": [
@@ -2318,24 +2001,7 @@
           "model",
           "messages"
         ],
-        "title": "stream input",
-        "x-iii-args": [
-          "writer_ref",
-          "session_id",
-          "system_prompt",
-          "system_sections",
-          "cache_intent",
-          "model",
-          "messages",
-          "tools",
-          "response_format",
-          "thinking_level",
-          "max_output_tokens",
-          "provider_options",
-          "model_meta",
-          "resolution_key",
-          "local_only"
-        ]
+        "title": "ChatRequest"
       },
       "response": {
         "type": "object",
@@ -2353,11 +2019,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::get` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -2365,62 +2028,570 @@
       "laws": [],
       "effects": [
         {
+          "kind": "call",
+          "function": "provider-base::chat",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
-          "name": "provider-opencode-go:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "delete",
-          "name": "provider-opencode-go:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "provider-opencode-go:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "router::provider::resolve",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-opencode-go:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::get",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-opencode-go:Token",
+          "name": "provider-base:Tokens",
           "place": {
-            "memory": "Token"
+            "memory": "Tokens"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::events",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:env.PROVIDER_READ_TIMEOUT_SECS",
+          "place": {
+            "variable": "PROVIDER_READ_TIMEOUT_SECS"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -2431,163 +2602,18 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-opencode-go:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::get",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::get",
+          "function": "*",
           "from": {
-            "function": "router::models::get",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }
@@ -2605,6 +2631,14 @@
             "required": [
               "why"
             ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
           }
         },
         {
@@ -2634,56 +2668,8 @@
               "why"
             ]
           }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
         }
       ]
-    }
-  ],
-  "places": [
-    {
-      "name": "provider-opencode-go:Machines",
-      "place": {
-        "protocol": "tls",
-        "env": "PROVIDER_OPENCODE_GO_HOSTS",
-        "default": "*"
-      },
-      "access": "all"
-    },
-    {
-      "name": "provider-opencode-go:PlainMachines",
-      "place": {
-        "protocol": "tcp",
-        "env": "PROVIDER_OPENCODE_GO_HOSTS",
-        "default": "*"
-      },
-      "access": "all"
     }
   ],
   "life": {
@@ -2691,39 +2677,289 @@
       "effects": [
         {
           "kind": "call",
-          "function": "router::provider::register",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:Token",
-          "place": {
-            "memory": "Token"
-          },
+          "function": "provider-base::join",
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
+          "function": "*",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-opencode-go:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::set",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
+          "function": "state::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -2734,155 +2970,34 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "router::models::reconcile",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-opencode-go:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-opencode-go:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_OPENCODE_GO_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "*",
           "from": {
-            "function": "router::models::reconcile",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "configuration::register",
           "from": {
-            "function": "router::provider::resolve",
+            "function": "configuration::register",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "state::get",
+          "function": "configuration::set",
           "from": {
-            "function": "state::get",
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -2901,19 +3016,17 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::register` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "nobody says what `state::set` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
+          "nobody says what `state::set` does"
         ],
         "varies": true
       }
     }
   },
   "observes": [
-    "router::on-ready"
+    "provider-base::on_ready"
   ]
 }

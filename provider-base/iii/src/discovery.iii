@@ -1,0 +1,77 @@
+// The models of a provider: how the look at its list went, and what the router hears of it.
+
+/// No words of the service, no name of an account and no address are in it.
+enum Outcome {
+  Success "success", Empty "empty", NotConfigured "not_configured", Billing "billing", Authentication "authentication", Permission "permission", RateLimit "rate_limit",
+  Unavailable "unavailable", InvalidResponse "invalid_response",
+}
+enum Reason {
+  PermissionDenied "permission-denied", InvalidApiKey "invalid-api-key", InsufficientCredits "insufficient-credits", SpendingLimitExceeded "spending-limit-exceeded",
+  RateLimitExceeded "rate-limit-exceeded",
+}
+/// `list`: what the service said, when it said a list. `ids`: the names in it.
+type Look = { attempt: String?, outcome: Outcome, http_status: Int?, code: Reason?, list: Json?, ids: String[] = [] }
+
+/// Looks at the list of models that the service of a provider has. What goes wrong is in `outcome`, for `offer`.
+export fn look(provider: String, route: String = "models", own: Access, timeout_ms: Int = 60000): Look execution { unobservable } throws Refusal {
+  const r = resolved(provider, Some(true))
+  const a = access_from(r, own)
+  const attempt = r.discovery_attempt
+  if !can_ask(a) { return { attempt, outcome: NotConfigured } }
+  const said = sent(a, route, None, None, [], timeout_ms) ?> {
+    Ok(s) => s
+    Err(e) => {
+      log.warn("the models could not be listed", { provider, why: e.message })
+      return { attempt, outcome: Unavailable }
+    }
+  }
+  return Look { ..looked(said), attempt }
+}
+fn looked(s: Sent): Look {
+  const body = s.json.or(null)
+  const http_status = Some(s.status)
+  if !is_good(s) { return refused_list(s.status, body) }
+  return body.get("data") ?> {
+    Some(List(rows)) => { outcome: if rows.is_empty() { Empty } else { Success }, http_status, list: Some(body), ids: rows.map(r => dig_text(r, "id")).compact() }
+    _ => { outcome: InvalidResponse, http_status }
+  }
+}
+const NO_MONEY = ["no credits", "out of credits", "insufficient credits", "credits exhausted", "used all available credits", "spending limit", "spend limit"]
+/// What an error says of itself, in itself or beside it, or as nothing but a text.
+fn refusal_says(body: Json, field: String): String {
+  const e = body.get("error").or(body)
+  return [e.get(field), body.get(field)].compact().map(t => t.string()).compact().first().or(e.string().or(""))
+}
+fn refused_list(status: Int, body: Json): Look {
+  const said = refusal_says(body, "code").lower().replace("_", "-")
+  const word: Json = said
+  const code = word.read<Reason>()
+  const unpaid = code == Some(InsufficientCredits) || code == Some(SpendingLimitExceeded) || says_one_of(refusal_says(body, "message"), NO_MONEY)
+  const outcome = status ?> {
+    401 => Authentication
+    402 | 403 if unpaid => Billing
+    403 => Permission
+    429 => RateLimit
+    _ => Unavailable
+  }
+  return { outcome, http_status: Some(status), code }
+}
+
+type Offered = { ok: Bool, count: Int, discovery: Outcome? }
+/// Gives the router the models of a provider. What is not among them goes, unless `look` says that it failed for now.
+export fn offer(provider: String, models: Json, look: Look?): Offered throws Refusal {
+  const outcome = look.map(l => if l.outcome == Success && models.items().is_empty() { Empty } else { l.outcome })
+  const ok = outcome.map(o => [Success, Empty, NotConfigured].contains(o)).or(true)
+  const report = look.then(l => l.attempt.map(attempt => ({ attempt, outcome, http_status: l.http_status, code: l.code })))
+  // A router from before these reports. Its last good list stays.
+  if !ok && report == None { throw UpstreamUnavailable { why: "the models of ${provider} could not be listed" } }
+  const said = call("router::models::reconcile", { provider, models, token: token_of(provider), discovery: report }) with { timeout: ROUTER_PATIENCE }
+  return { ok, count: dig_count(said, "count").or(0), discovery: outcome }
+}
+
+test "a refusal tells only what it is" {
+  expect refused_list(403, { code: "permission-denied", error: "Your team abc has used all available credits" }) == Look { outcome: Billing, http_status: Some(403), code: Some(PermissionDenied) }
+  expect refused_list(403, { error: { code: "permission_denied", message: "no" } }).outcome == Permission
+  expect refused_list(401, null).outcome == Authentication && refused_list(402, null).outcome == Unavailable
+  expect looked({ status: 200, json: Some({}) }).outcome == InvalidResponse && looked({ status: 200, json: Some({ data: [] }) }).outcome == Empty
+}

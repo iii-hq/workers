@@ -1,0 +1,14 @@
+iii: v1
+name: provider-base
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [llm, provider, chat-completions]
+description: What the model providers share. Registers a provider with llm-router, and asks a service that speaks chat completions and streams its answer to the router.
+scripts:
+  build: iiic build .
+  start: ./build/provider-base
+dependencies:
+  http-client: "latest"
+  llm-router: "latest"
+  state: "latest"

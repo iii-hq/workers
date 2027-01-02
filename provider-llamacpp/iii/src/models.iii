@@ -1,98 +1,69 @@
 // The models: what the server lists, with the size of its context. Nothing is filtered: any name can be a model that chats.
 
+import { look, offer, place_of, send, Look, Offered } from provider-base
+import { Model } from router
+
 /// What `llama-server` takes for `--ctx-size` when nobody says otherwise.
 const SMALLEST_WINDOW = 4096
 
-type Model = {
-  id: String,
-  provider: String,
-  context_window: Int,
-  max_output_tokens: Int,
-  supports_tools: Bool,
-  supports_vision: Bool?,
-  supports_structured_output: Bool,
-}
 /// What the server says of itself. One that runs many models says a window of 0, which is none.
 type Props = { window: Int?, sees: Bool? }
-fn props_in(j: Json): Props = { window: size_at(j, "default_generation_settings.n_ctx") ?> { Some(n) => Some(n), None => size_at(j, "n_ctx") }, sees: dig(j, "modalities.vision").then(v => v.bool()) }
-fn size_at(j: Json, path: String): Int? = dig_count(j, path).filter(n => n > 0)
+fn props_in(j: Json): Props = { window: size_at(j, "default_generation_settings.n_ctx") ?> { Some(n) => Some(n), None => size_at(j, "n_ctx") }, sees: j.dig("modalities.vision").then(v => v.bool()) }
+fn size_at(j: Json, path: String): Int? = j.dig(path).then(n => n.int()).filter(n => n > 0)
 
 /// The prompt and the answer share the window. With all of it for the answer, nothing would be left to ask.
 fn model_of(id: String, window: Int): Model = {
   id,
   provider: PROVIDER,
   context_window: window,
-  max_output_tokens: min(window / 2, MOST_TOKENS),
+  max_output_tokens: min(window / 2, 8192),
   supports_tools: true,
-  supports_structured_output: true,
+  supports_structured_output: Some(true),
 }
 /// The window that the list itself says: some servers write it there, vLLM and SGLang call it `max_model_len`, and one that runs
 /// many models shows how it starts each.
 fn window_in(row: Json): Int? = [size_at(row, "context_length"), size_at(row, "max_model_len"), window_argument(row)].compact().first()
 fn window_argument(row: Json): Int? {
-  const all = dig(row, "status.args").or(null).items()
+  const all = row.dig("status.args").or(null).items()
   const flag = all.find_index(a => ["--ctx-size", "-c"].contains(a.string().or("")))?
   return all.get(flag + 1).then(a => a.string()).then(a => a.int()).filter(n => n > 0)
 }
 fn models_of(list: Json, p: Props): Model[] =
   rows_in(list).map(r => Model { ..model_of(r.id, window_in(r.row).or(p.window.or(SMALLEST_WINDOW))), supports_vision: p.sees })
-fn rows_in(list: Json): { id: String, row: Json }[] = list.get("data").or(null).items().map(row => dig_text(row, "id").map(id => ({ id, row }))).compact()
+fn rows_in(list: Json): { id: String, row: Json }[] = list.get("data").or(null).items().map(row => row.dig("id").then(x => x.string()).filter(x => x != "").map(id => ({ id, row }))).compact()
 
 /// How many billions of parameters it has, as its name says: `Qwen3.8-27B-GGUF:Q8_0` has 27.
 fn billions(id: String): Float? = id.split_match(r"[^A-Za-z0-9.]").map(w => w.find_match(r"(^|\.)(?<size>\d[\d.]*)[bB]($|\.)")).compact().map(m => m.size.float()).compact().first()
 /// Which one to start with: those that are loaded, and of these the largest.
 fn ranked(list: Json): String[] =
-  rows_in(list).filter(r => !says_one_of(r.id, NO_CHAT)).sorted_by(r => -billions(r.id).or(-1.0)).sorted_by(r => if is_loaded(r.row) { 0 } else { 1 }).map(r => r.id)
+  rows_in(list).filter(r => !NO_CHAT.any(w => r.id.lower().contains(w))).sorted_by(r => -billions(r.id).or(-1.0)).sorted_by(r => if is_loaded(r.row) { 0 } else { 1 }).map(r => r.id)
 /// A server with one model says nothing of it: it is there.
-fn is_loaded(row: Json): Bool = dig(row, "status.value").then(v => v.string()).map(v => v == "loaded").or(true)
+fn is_loaded(row: Json): Bool = row.dig("status.value").then(v => v.string()).map(v => v == "loaded").or(true)
 /// What is in the name of one that only gives vectors. It stays in the list, and nobody starts with it.
 const NO_CHAT = ["embed", "rerank", "bge-", "minilm", "e5-", "gte-"]
 
 /// Discover the resolved llama.cpp server's live model catalog (GET /v1/models + /props) and reconcile it through the router; returns the model count written.
-export fn refresh_models(): { ok: Bool, count: Int } throws Refusal {
-  const r = resolve()
-  const own = configured(r)
-  const places = own ?> { Some(u) => [u], None => [API, DESKTOP_API] }
-  let why = ""
-  for place in places {
-    const u = url_of(place) ?> { Some(u) => chat_endpoint(u), None => { why = "models fetch failed: \"${place}\" is no http(s) URL"; continue } }
-    const list = listed_by(u, key_of(r)) ?> { Ok(l) => l, Err(UpstreamUnavailable { why: w }) => { why = w; continue }, Err(e) => throw e }
-    // Later calls go to the one that answered.
-    if own == None { Found.set("", place) }
-    // It wants another key than ours, so none of its models can be used.
-    const all = list ?> { Some(l) => l, None => { reconcile([]); return { ok: true, count: 0 } } }
-    rank(ranked(all))
-    const models = models_of(all, props_of(u, key_of(r)))
-    reconcile(models)
-    return { ok: true, count: models.len() }
-  }
-  throw UpstreamUnavailable { why: if places.len() > 1 { "${why} (tried ${places.join(" and ")})" } else { why } }
+export fn refresh_models(): Offered {
+  const found = looked()
+  const list = found.list.or(null)
+  rank(ranked(list))
+  // Not every server has this route, and the list is good without it.
+  const props = if found.outcome != Success { None } else { send({ provider: PROVIDER, route: "/props", own: own() }) ?> { Ok(Some(s)) if s.status == 200 => s.json, _ => None } }
+  return offer({ provider: PROVIDER, look: found, models: models_of(list, props_in(props.or(null))) })
 }
-/// Tells the router which one to start with, when that changed, and before it hears of the models.
+/// At the address that somebody configured, or else at the first of the usual ones that answers. Later calls go there.
+fn looked(): Look {
+  const first = look({ provider: PROVIDER, own: at(USUAL[0]) })
+  if first.outcome != Unavailable || place_of({ provider: PROVIDER, own: at(USUAL[0]) }).url != USUAL[0] { return first }
+  const second = look({ provider: PROVIDER, own: at(USUAL[1]) })
+  Found.set("", if second.outcome == Unavailable { USUAL[0] } else { USUAL[1] })
+  return second
+}
+/// Tells the router which one to start with, when that changed.
 fn rank(names: String[]) {
-  const before = Ranked.get("")
-  if names.is_empty() || before == Some(names) { return }
+  if names.is_empty() || Ranked.get("") == Some(names) { return }
   Ranked.set("", names)
-  declare() ?> {
-    Ok(_) => {}
-    Err(e) => {
-      before ?> { Some(b) => { Ranked.set("", b) }, None => { Ranked.delete("") } }
-      log.warn("the router did not take the models to start with", { why: e.message })
-    }
-  }
-}
-fn asked_as(key: String): Header[] = if key == "" { [] } else { [bearer(key)] }
-/// The list, and None when the server does not take the key.
-fn listed_by(u: Url, key: String): Json? throws Refusal {
-  const said = ask({ method: "GET", url: route(u, "models"), headers: asked_as(key), body: "" }, silence()) ?> { Ok(s) => s, Err(e) => throw UpstreamUnavailable { why: "models fetch failed: ${e.message}" } }
-  if said.head.status == 401 || said.head.status == 403 { return None }
-  if !is_good(said.head) { throw UpstreamUnavailable { why: "models fetch http ${said.head.status}" } }
-  return Some(json_of(said.body) ?> { Some(j) => j, None => throw UpstreamUnavailable { why: "models response not json" } })
-}
-/// Not every server has this route, and the list is good without it.
-fn props_of(u: Url, key: String): Props {
-  const said = ask({ method: "GET", url: root_route(u, "props"), headers: asked_as(key), body: "" }, silence()) ?> { Ok(s) => s, Err(_) => { return {} } }
-  return if is_good(said.head) { json_of(said.body).map(props_in).or({}) } else { {} }
+  join_router()
 }
 
 test "the size is read from the name" {

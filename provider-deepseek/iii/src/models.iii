@@ -2,27 +2,11 @@
 //
 // From https://api-docs.deepseek.com/quick_start/pricing, 14 December 2026. Check it before a release.
 
-type Pricing = { input: Float, output: Float, cache_read: Float }
-type EffortCard = { effort: String, description: String }
-type Model = {
-  id: String,
-  provider: String,
-  display_name: String?,
-  context_window: Int,
-  max_output_tokens: Int,
-  supports_thinking: Bool?,
-  supports_xhigh: Bool?,
-  supports_thinking_off: Bool?,
-  reasoning_efforts: EffortCard[]?,
-  supports_tools: Bool,
-  supports_vision: Bool?,
-  supports_cache: Bool,
-  /// It writes some JSON, and keeps to no schema.
-  supports_structured_output: Bool,
-  pricing: Pricing?,
-}
+import { look, offer, Offered } from provider-base
+import { Model, ReasoningEffort } from router
+
 /// What the level of a call becomes.
-fn efforts(): EffortCard[] = [{ effort: "low", description: "thinking_level minimal / low" }, { effort: "high", description: "thinking_level medium / high; the API default" }, { effort: "max", description: "thinking_level xhigh" }]
+fn efforts(): ReasoningEffort[] = [{ effort: "low", description: "thinking_level minimal / low" }, { effort: "high", description: "thinking_level medium / high; the API default" }, { effort: "max", description: "thinking_level xhigh" }]
 /// Old names, which Flash answers at its price.
 const FLASH = ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"]
 /// One that is not known gets little, so that a wrong guess cuts an answer and breaks none. The price is the one of the busy
@@ -44,26 +28,14 @@ fn model_of(id: String): Model {
     pricing: Some({ input: 0.30, output: 1.20, cache_read: 0.006 }),
   }
 }
-fn models_of(list: Json): Model[] = list.get("data").or(null).items().map(r => dig_text(r, "id")).compact().map(model_of)
 
 /// Reconcile the DeepSeek catalog slice through the router: list the upstream models, enrich each with local metadata, and return the model count written.
-export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
-  const r = resolve()
-  const key = r.credential ?> {
-    Some(ApiKey { key }) => key
-    Some(Oauth { access_token }) => access_token
-    // Somebody took the key away, and its models go with it.
-    None => { reconcile([]); return { ok: true, count: 0 } }
-  }
-  const said = r.api_url.map(u => u.trim()).filter(u => u != "").or(API)
-  const url = url_of(said).then(u => sibling(u, ["/chat/completions"], "models")) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no models endpoint for the configured api_url: it must end in /chat/completions" } }
-  const models = models_at(url, key).map(models_of).or([])
-  reconcile(models)
-  return { ok: true, count: models.len() }
+export fn refresh_models(): Offered metadata { internal: true } {
+  const found = look({ provider: PROVIDER, own: own() })
+  return offer({ provider: PROVIDER, look: found, models: found.ids.or([]).map(model_of) })
 }
 
 test "an old name is described as what answers it" {
-  const all = models_of({ data: [{ id: "deepseek-v4-flash" }, { id: "deepseek-next" }, { id: "" }, {}] })
-  expect all.map(m => m.id) == ["deepseek-v4-flash", "deepseek-next"]
+  const all = ["deepseek-v4-flash", "deepseek-next"].map(model_of)
   expect all[0].display_name == Some("DeepSeek V4.1 Flash") && all[1].context_window == 65536 && all[1].pricing == None
 }

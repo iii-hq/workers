@@ -1,0 +1,191 @@
+// The router: who a provider is, the key it may use, and its models.
+
+import { request, Part } from http-client
+
+/// The router asks others itself.
+const ROUTER_PATIENCE = 15000
+
+/// What a provider says of itself. It names no models: they come from its service right after.
+type Declaration = {
+  id: String,
+  display_name: String,
+  credential_env_var: String,
+  credential_optional: Bool?,
+  defaults: { api_url: String?, max_tokens: Int },
+  supports_model_listing: Bool = true,
+  supports_voice_listing: Bool?,
+  /// For who names no model: the best one first.
+  default_models: String[] = [],
+  default_thinking_level: Level?,
+  context_overflow_hint: String?,
+  /// `local` when what is asked stays on this machine.
+  locality: String?,
+  worker_id: String,
+  icon_svg: String,
+}
+
+type Registration = Declaration & { token: String? }
+
+/// A provider can join now: this worker started, or the router did.
+export event on_ready()
+fn start() { on_ready() }
+/// The router started and knows no provider yet.
+export fn on_router_ready() metadata { internal: true } {
+  for k in Tokens.keys() { Tokens.delete(k) }
+  on_ready()
+}
+router::on-ready ~> on_router_ready
+
+/// Registers a provider with the router, until it takes it, and then has it list its models. Returns at once.
+export fn join(provider: Declaration): { ok: Bool } {
+  take_in(provider) with { wait: false }
+  return { ok: true }
+}
+/// A token that the router does not know does not change by itself, so each try is in the log for who has to clear it.
+fn take_in(provider: Declaration) {
+  using t = turn(provider.id) then t.give()
+  let wait = 500
+  while true {
+    const why = declare(provider) ?> { Ok(_) => break, Err(e) => e.message }
+    log.warn("the router did not take the provider; trying again", { provider: provider.id, why, in_ms: wait })
+    sleep(wait)
+    wait = min(wait * 2, 10000)
+  }
+  call("provider::${provider.id}::refresh_models", {}) ?> {
+    Ok(said) => log.info("the provider is there", { provider: provider.id, models: said.get("count") })
+    Err(e) => log.warn("the models could not be listed", { provider: provider.id, why: e.message })
+  }
+}
+fn declare(provider: Declaration) {
+  const said = call("router::provider::register", Registration { ..provider, token: token_of(provider.id) }) with { timeout: ROUTER_PATIENCE }
+  const token = said.get("registration_token").then(t => t.string()) ?> { Some(t) => t, None => throw BadAnswer { why: "it gave no registration token" } }
+  Tokens.set(provider.id, token)
+  // When this fails, the whole is done again, as the same provider.
+  call("state::set", { scope: "provider-${provider.id}", key: "registration_token", value: token })
+}
+
+/// What shows the router that this is the same provider as before, by its name. They stay while `state` is away.
+resource Tokens = memory<String>() aside
+fn token_of(provider: String): String? {
+  const t = Tokens.get(provider)
+  if t != None { return t }
+  const kept = call("state::get", { scope: "provider-${provider}", key: "registration_token" }) ?> { Ok(v) => v.string(), Err(_) => None }
+  kept ?> { Some(k) => { Tokens.set(provider, k) }, None => {} }
+  return kept
+}
+
+type Secret = String
+/// Where the service of a provider is, and how it takes the key.
+type Access = {
+  url: String,
+  /// An empty key is none.
+  key: Secret,
+  max_tokens: Int?,
+  /// It answers without a key.
+  keyless: Bool = false,
+  /// A header that takes the key too.
+  key_header: String?,
+}
+enum Credential by "type" {
+  ApiKey "api_key" { key: String, .. }
+  Oauth "oauth" { access_token: String, .. }
+}
+/// `credential_source` is `secret` when somebody named one. `discovery_attempt`: what the router calls this look at the models.
+type Resolved = { credential: Credential?, api_url: String?, max_tokens: Int?, credential_source: String?, discovery_attempt: String?, .. }
+
+fn resolved(provider: String, begin_discovery: Bool? = None): Resolved throws Refusal {
+  const said = call("router::provider::resolve", { id: provider, token: token_of(provider), begin_discovery }) with { timeout: ROUTER_PATIENCE }
+  return said.read<Resolved>() ?> { Some(r) => r, None => throw BadAnswer { why: said.misread<Resolved>().or("") } }
+}
+/// What the router says counts more than what the provider brings itself, which is `own`.
+fn access_from(r: Resolved, own: Access): Access {
+  const key = r.credential ?> {
+    Some(ApiKey { key }) => key
+    Some(Oauth { access_token }) => access_token
+    // No other key takes the place of a secret that somebody named and that is not there.
+    None => if r.credential_source == Some("secret") { "" } else { "${own.key}" }
+  }
+  const url = r.api_url.map(u => u.trim()).filter(u => u != "")
+  return { ..own, url: url.map(u => whole_url(u, own.url)).or(own.url), key: Secret(key.trim()), max_tokens: if r.max_tokens == None { own.max_tokens } else { r.max_tokens } }
+}
+fn access_to(provider: String, own: Access): Access throws Refusal = access_from(resolved(provider), own)
+fn can_ask(a: Access): Bool = a.key != "" || a.keyless
+
+/// Where the service of a provider is, as the router has it, and whether it can be asked. The key itself stays here.
+export fn place_of(provider: String, own: Access): { url: String, usable: Bool } execution { unobservable } throws Refusal {
+  const a = access_to(provider, own)
+  return { url: a.url, usable: can_ask(a) }
+}
+/// Asks the service of a provider on a route of its own and returns its answer, whatever its status. None when its key is missing.
+export fn send(
+  provider: String,
+  /// What takes the place of `chat/completions` or `responses` in its address, such as `models`. With a slash in front, it is a route of the whole machine, beside the `/v1`.
+  route: String,
+  /// Sent with POST when it is there.
+  body: Json?,
+  /// Sent as `multipart/form-data` in the place of `body`.
+  form: Part[]?,
+  own: Access,
+  headers: Header[] = [],
+  timeout_ms: Int = 60000,
+  /// Refuse when the service is not on this machine.
+  local_only: Bool = false,
+): Sent? execution { unobservable } throws Refusal {
+  const a = access_to(provider, own)
+  return if can_ask(a) { Some(sent(a, route, body, form, headers, timeout_ms, local_only)) } else { None }
+}
+/// `json`: the answer when it is JSON, and otherwise it is in `text`.
+type Sent = { status: Int, json: Json?, text: String? }
+fn in_short(s: Sent): String = s.text.or(s.json.map(j => j.text()).or("")).chars().take(300).join("")
+fn sent(a: Access, route: String, body: Json?, form: Part[]?, headers: Header[], timeout_ms: Int, local_only: Bool = false): Sent throws Refusal {
+  const url = beside(a.url, route) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "no ${route} endpoint for the configured api_url: it must end in /chat/completions" } }
+  const all = headers_with(a, headers).filter(h => form == None || h.name != "content-type")
+  const said = request({ method: if body == None && form == None { "GET" } else { "POST" }, url, headers: all, body: body.map(b => b.text()).or(""), form, timeout_ms, local_only }) ?> { Ok(s) => s, Err(e) if e.code == "http-client/not_local" => throw NotLocal, Err(e) => throw UpstreamUnavailable { why: "${route} fetch failed: ${e.message}" } }
+  const json = json_of(said.body)
+  return { status: said.status, json, text: if json == None { Some(said.body) } else { None } }
+}
+/// The JSON that the service of a provider answers there. None when its key is missing or not good any more.
+export fn ask(provider: String, route: String, body: Json?, own: Access, headers: Header[] = [], timeout_ms: Int = 60000): Json? execution { unobservable } throws Refusal {
+  const said = send(provider, route, body, None, own, headers, timeout_ms) ?> { Ok(Some(s)) => s, Ok(None) => { return None }, Err(e) => throw e }
+  if said.status == 401 || said.status == 403 { return None }
+  if !is_good(said) { throw UpstreamUnavailable { why: "${route} fetch http ${said.status}: ${in_short(said)}" } }
+  if said.json == None { throw UpstreamUnavailable { why: "${route} response not json" } }
+  return said.json
+}
+fn is_good(s: Sent): Bool = s.status >= 200 && s.status < 300
+
+/// The address as people write it: the machine alone, or with `/v1`, or all of it. Any other path is a gateway's own.
+fn whole_url(said: String, own: String): String {
+  const m = said.find_match(r"^(?<machine>https?://[^/?#]+)(?<path>[^?#]*)$") ?> { Some(m) => m, None => { return said } }
+  const path = m.path.replace_match(r"/+$", "")
+  const known = own.replace_match(r"^https?://[^/]+", "")
+  if path == "" { return "${m.machine}${known}" }
+  return if path.ends_with("/v1") && known.contains("/v1/") { "${m.machine}${path}/${known.after("/v1/")}" } else { said }
+}
+/// It never names another host: the key goes with it.
+fn beside(url: String, route: String): String? {
+  const path = url.before("?").replace_match(r"/+$", "")
+  const end = ["/chat/completions", "/responses"].find(e => path.ends_with(e))?
+  const base = path.slice(0, path.len() - end.len())
+  return Some(if route.starts_with("/") { "${base.replace_match(r"/v\d+$", "")}${route}" } else { "${base}/${route}" })
+}
+type Header = { name: String, value: String }
+fn headers_with(a: Access, more: Header[]): Header[] {
+  let all: Header[] = [{ name: "content-type", value: "application/json" }]
+  if a.key != "" {
+    all.push({ name: "authorization", value: "Bearer ${a.key}" })
+    a.key_header ?> { Some(name) => { all.push({ name, value: a.key }) }, None => {} }
+  }
+  return all.concat(more)
+}
+
+test "an address can be written in three ways" {
+  const own = "http://127.0.0.1:8080/v1/chat/completions"
+  for a in ["http://box:8080", "http://box:8080/", "http://box:8080/v1", "http://box:8080/v1/", "http://box:8080/v1/chat/completions"] { expect whole_url(a, own) == "http://box:8080/v1/chat/completions" }
+  for a in ["https://gw.example/own/route", "http://box:8080/v1?x=1", "box"] { expect whole_url(a, own) == a }
+}
+test "another route is beside the one for chats" {
+  expect beside("https://a.b/v1/chat/completions/?x=1", "models") == Some("https://a.b/v1/models")
+  expect beside("https://a.b/gw/v1/chat/completions", "/props") == Some("https://a.b/gw/props")
+  expect beside("https://a.b/other", "models") == None
+}

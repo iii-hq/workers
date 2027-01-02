@@ -1,94 +1,49 @@
-// llama.cpp: a server of the user's own, mostly on this machine and mostly without a key.
+// llama.cpp behind the router: a server of the user's own, mostly on this machine and mostly without a key. `provider-base` speaks
+// with it; what is its own is here.
 
-/// Every machine, unless the environment names some: `127.0.0.1:8080, models.lan:8080`. Where the server is says the router's
-/// configuration, so it is not known here. A proxy of this machine's environment has to be among them too.
-resource Machines = tls(env "PROVIDER_LLAMACPP_HOSTS", "*")
-/// The same without TLS, as most of these servers are reached.
-resource PlainMachines = tcp(env "PROVIDER_LLAMACPP_HOSTS", "*")
+import { chat, join, stop, ChatRequest, Access, Declaration, Dialect, Level } from provider-base
 
+/// Its name with the router, in `provider::llamacpp::..` and in the router's configuration.
 const PROVIDER = "llamacpp"
-/// Where `llama-server` listens when nobody says otherwise.
-const API = "http://127.0.0.1:8080/v1/chat/completions"
-/// Where the Llama desktop app does.
-const DESKTOP_API = "http://127.0.0.1:9931/v1/chat/completions"
-const KEY_NAME = "LLAMACPP_API_KEY"
-fn own_key(): String? = env("LLAMACPP_API_KEY")
-const MOST_TOKENS = 8192
-
-fn ways(): Ways = {
-  thinks_in: ["reasoning_content"],
-  text_first: false,
-  order: OneOfEach,
-  most_calls: 129,
-  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"],
-  missed_in: [],
-  written_in: [],
-  reasoned_in: ["completion_tokens_details.reasoning_tokens"],
-  wants_something: false,
-  ping_every: 2000,
-  // A large prompt on a small machine takes as long as it takes. The router says when it is enough.
-  waits_for_ever: true,
-  remembers: true,
-  looks_first: true,
-  secret_stands: true,
-}
-/// Without a key, none is sent.
-fn headers_for(a: Access): Header[] = if a.secret == "" { [AS_JSON] } else { [AS_JSON, bearer(a.secret)] }
-fn own_event(mut a: Answering, e: Json): Frame[]? = None
-fn limit_reached(model: String, status: Int, body: String): Frame? = None
-fn other_try(mut q: Ask, status: Int, body: String): Bool = false
-
-// ── what the router knows of it
-
+/// Where `llama-server` listens when nobody says otherwise, and where the Llama desktop app does.
+const USUAL = ["http://127.0.0.1:8080/v1/chat/completions", "http://127.0.0.1:9931/v1/chat/completions"]
+/// Which of them answered the last look, while nobody configured an address.
+resource Found = memory<String>() aside
+fn at(url: String): Access = { url, key: env("LLAMACPP_API_KEY").or(""), max_tokens: 8192, keyless: true }
+fn own(): Access = at(Found.get("").or(USUAL[0]))
 /// The models that the server has, the best one to start with first, as the last look at it found them.
 resource Ranked = memory<String[]>() aside
 
-type ServerDeclaration = {
-  id: String,
-  display_name: String,
-  credential_env_var: String,
-  /// It has no `api_url`: the router would give that one back as the configured one, and then nobody looks at both ports.
-  defaults: { max_tokens: Int },
-  supports_model_listing: Bool,
-  default_models: String[]?,
-  context_overflow_hint: String,
-  credential_optional: Bool,
-  locality: String,
-  worker_id: String,
-  icon_svg: String,
-  token: String?,
+fn start() {
+  join_router() ?> { Ok(_) => {}, Err(e) => log.info("provider-base is not there yet", { why: e.message }) }
 }
-const OVERFLOW_HINT = "llama.cpp serves each model with the context size it was started with (--ctx-size) and rejects anything larger, so compacting cannot fix this. Raise it on the server or in the per-model configuration options in the desktop app (see the llama.cpp server docs: https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md), then restart the llama.cpp provider so it picks up the new size: run `iii call compose::restart --json '{\"worker\":\"provider-llamacpp\"}'`, or restart it from the Workers page."
-fn declaration(): ServerDeclaration = {
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: declaration() })
+fn declaration(): Declaration = {
   id: PROVIDER,
   display_name: "llama.cpp",
-  credential_env_var: KEY_NAME,
-  defaults: { max_tokens: MOST_TOKENS },
-  supports_model_listing: true,
-  default_models: Ranked.get(""),
-  context_overflow_hint: OVERFLOW_HINT,
+  credential_env_var: "LLAMACPP_API_KEY",
   credential_optional: true,
+  // No `api_url`: the router would give it back as the configured one, and then nobody looks at both ports.
+  defaults: { max_tokens: 8192 },
+  default_models: Ranked.get("").or([]),
+  context_overflow_hint: OVERFLOW_HINT,
   locality: "local",
   worker_id: "provider-llamacpp",
   icon_svg: embed("icon.svg"),
-  token: token(),
 }
-fn start() {
-  spawn declare_and_list()
-}
+const OVERFLOW_HINT = "llama.cpp serves each model with the context size it was started with (--ctx-size) and rejects anything larger, so compacting cannot fix this. Raise it on the server or in the per-model configuration options in the desktop app (see the llama.cpp server docs: https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md), then restart the llama.cpp provider so it picks up the new size: run `iii call compose::restart --json '{\"worker\":\"provider-llamacpp\"}'`, or restart it from the Workers page."
 
-// ── how it goes wrong
-
-fn code_means(code: String): ErrorKind? = code ?> {
-  "context_length_exceeded" => Some(ContextOverflow)
-  "insufficient_quota" => Some(Permanent)
-  "invalid_api_key" | "account_deactivated" => Some(AuthExpired)
-  _ => None
+/// Stream a llama.cpp server chat completion to `writer_ref`. Most local servers run without a key.
+export fn stream(all request: ChatRequest): { ok: Bool } {
+  const warnings = if request.thinking_level == None { [] } else { [BEST_EFFORT] }
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more: template_words(request.thinking_level), dialect: dialect() })
 }
-fn type_means(type: String): ErrorKind? = type ?> {
-  "authentication_error" | "permission_error" => Some(AuthExpired)
-  "rate_limit_error" => Some(RateLimited)
-  "server_error" => Some(Transient)
-  _ => None
-}
-fn kind_of_error(status: Int?, body: String): ErrorKind = kind_from(status, body, code_means, type_means, _ => None, TOO_LONG.concat(["maximum prompt length", "prompt is too long"]))
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
+/// A large prompt on a small machine takes as long as it takes. The router says when it is enough.
+fn dialect(): Dialect = { json: PlainSchema, patient: true }
+/// The only way to turn the thinking of a model on and off: a template that does not know the word leaves it alone.
+fn template_words(level: Level?): { chat_template_kwargs: { enable_thinking: Bool } } = { chat_template_kwargs: { enable_thinking: level.map(l => l != Off).or(false) } }
+const BEST_EFFORT = "thinking_level applied best-effort via chat_template_kwargs.enable_thinking; effective only if the model's chat template gates reasoning on that key (otherwise controlled by the server's --reasoning-format)"

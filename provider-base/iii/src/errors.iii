@@ -1,0 +1,64 @@
+// How it goes wrong, and what an error of a service means.
+
+enum Refusal {
+  InvalidRequest "provider/invalid_request" { why: String } says "${why}"
+  NotLocal "provider/not_local" says "the call is local_only and this provider's endpoint is not on this machine"
+  /// The list of models stays as it was.
+  UpstreamUnavailable "provider/upstream_unavailable" { why: String } says "${why}"
+  /// The router said something that is no answer.
+  BadAnswer "provider/bad_resolve_response" { why: String } says "${why}"
+}
+
+enum ErrorKind { AuthExpired "auth_expired", RateLimited "rate_limited", ContextOverflow "context_overflow", Transient "transient", Permanent "permanent" }
+
+/// What the codes and types of an error mean. The services copy them from each other, and none gives one of them another meaning.
+fn kind_of_word(word: String): ErrorKind? = word ?> {
+  "context_length_exceeded" => Some(ContextOverflow)
+  // A bill, and not a limit that passes: trying again helps nobody. `1113` is how Z.AI says it.
+  "insufficient_quota" | "insufficient_balance" | "insufficient_credits" | "exceeded_current_quota_error" | "credit_balance_exhausted" | "1113" => Some(Permanent)
+  "invalid_api_key" | "authentication_error" | "invalid_authentication_error" | "account_deactivated" | "permission_error" | "permission_denied_error" => Some(AuthExpired)
+  "rate_limit_error" | "rate_limit_reached_error" => Some(RateLimited)
+  "engine_overloaded_error" | "server_error" | "internal_server_error" => Some(Transient)
+  _ => None
+}
+/// 402: the balance is used up. 408: it lost its patience.
+fn kind_of_status(status: Int): ErrorKind = status ?> {
+  401 | 403 => AuthExpired
+  408 => Transient
+  413 => ContextOverflow
+  429 => RateLimited
+  _ => if status >= 500 { Transient } else { Permanent }
+}
+const TOO_LONG = ["context length", "maximum context", "too many tokens", "exceeds context", "context window", "maximum prompt length", "prompt is too long"]
+fn is_too_long(text: String): Bool = says_one_of(text, TOO_LONG)
+fn says_one_of(text: String, all: String[]): Bool {
+  const t = text.lower()
+  return all.any(w => t.contains(w))
+}
+
+/// What an error means, from its code, then its type, then the status. `status`: None when it came in the middle of an answer.
+fn kind_of_error(status: Int?, body: String, d: Dialect): ErrorKind {
+  const e = json_of(body).then(j => j.get("error")).or(null)
+  // OpenRouter says the status again in `code`, also in the middle of an answer, and that one counts.
+  const s = dig_count(e, "code").filter(c => c >= 400 && c < 600)
+  const at = if s != None { s } else { status }
+  const word = ["code", "type"].map(f => dig_text(e, f).then(kind_of_word)).compact().first()
+  const said = if e == null { body } else { dig_text(e, "message").or(e.string().or("")) }
+  if word != None { return word.or(Permanent) }
+  if at.map(s => s < 500 && ![401, 403, 429].contains(s)).or(false) && is_too_long(said) { return ContextOverflow }
+  return at ?> { Some(403) => d.forbidden, Some(s) => kind_of_status(s), None => Transient }
+}
+
+fn of(status: Int?, body: String): ErrorKind = kind_of_error(status, body, {})
+test "what an error means" {
+  expect of(Some(402), "") == Permanent && of(Some(408), "") == Transient && of(Some(429), "") == RateLimited
+  expect of(Some(400), "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"This model's maximum context length is 1000\"}}") == ContextOverflow
+  expect of(Some(422), "{\"error\":{\"message\":\"Prompt is too long\"}}") == ContextOverflow
+  expect of(Some(400), "{\"error\":\"This model's maximum prompt length is 256000\"}") == ContextOverflow
+  expect of(Some(401), "{\"error\":{\"code\":\"invalid_api_key\"}}") == AuthExpired
+  expect of(Some(429), "{\"error\":{\"code\":\"1113\",\"message\":\"Insufficient balance\"}}") == Permanent
+  expect of(Some(429), "{\"error\":{\"type\":\"engine_overloaded_error\"}}") == Transient
+  expect of(Some(400), "{\"error\":{\"code\":\"1210\",\"message\":\"bad\"}}") == Permanent
+  expect of(Some(403), "<html>") == AuthExpired && kind_of_error(Some(403), "flagged", { forbidden: Permanent }) == Permanent
+  expect of(None, "{\"error\":{\"code\":429,\"message\":\"slow down\"}}") == RateLimited && of(None, "{}") == Transient
+}

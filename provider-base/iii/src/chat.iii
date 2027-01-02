@@ -1,0 +1,251 @@
+// One answer: asked of the service, and told to the router as it is written.
+
+import { events, cancel } from http-client
+
+/// How a service takes a chat completion. What it says nothing of, it does as most do.
+type Dialect = {
+  /// What stands for a picture where it takes only text.
+  picture_as: String?,
+  /// A message with calls goes back with its thinking.
+  wants_thinking_back: Bool = false,
+  /// The field that says how long the answer may be.
+  most_in: String = "max_tokens",
+  /// It knows `stream_options`.
+  counts_tokens: Bool = true,
+  json: JsonMode = Schema,
+  /// What its 403 means. To some it is about what was asked, and not about the key.
+  forbidden: ErrorKind = AuthExpired,
+  /// An answer with nothing in it is a failure, and worth another try.
+  never_empty: Bool = false,
+  /// The model has to write something by then, whatever else comes to keep the line open.
+  first_word_ms: Int?,
+  /// However long it says nothing, its answer is waited for.
+  patient: Bool = false,
+  /// The field for what brings conversations that start the same to the same cache.
+  cache_key_in: String?,
+  /// The field, or the header, that says which conversation it is.
+  session_in: String?,
+  session_header: String?,
+  /// It holds back what the longest answer would cost, so `max_tokens` has to fit the window and the credits.
+  holds_back: Bool = false,
+}
+/// What a service makes of a reply that has to be JSON: it keeps to a schema, it takes the schema as llama.cpp does, or it only promises some object.
+enum JsonMode { Schema "schema", PlainSchema "plain_schema", Object "object" }
+
+/// A service says something all the time, and a line that is silent for this long is dead.
+fn silence(): Int = env("PROVIDER_READ_TIMEOUT_SECS").then(s => s.int()).filter(s => s > 0).or(120) * 1000
+
+/// Asks the service of a provider for a chat completion and streams the answer to the router's `writer_ref`. Returns when the answer is over; what goes wrong is its last frame.
+export fn chat(
+  /// Its name with the router.
+  provider: String,
+  request: ChatRequest,
+  dialect: Dialect = {},
+  /// Where the service is and its key, for what the router does not know.
+  own: Access,
+  /// Fields for the body beside those that every chat completion has.
+  more: Json = {},
+  headers: Header[] = [],
+  /// What the caller should know, such as an option that the model does not take.
+  warnings: String[] = [],
+): { ok: Bool } execution { unobservable } throws Refusal {
+  // Before the first wait: it can be stopped while it is still being prepared.
+  using run = begin(request.resolution_key) then finish(run)
+  refused_part(request.messages) ?> { Some(why) => throw InvalidRequest { why: "bad ProviderStreamInput: ${why}" }, None => {} }
+  const out = request.writer_ref
+  using o = out then o.close()
+  let a = answering(provider, request.model, warnings)
+  a.fast = speed_for(request, mut a)
+  const to = access_to(provider, own) ?> {
+    Ok(to) => to
+    Err(e) => {
+      out.send(broke(a, if e.code == "router/registration_rejected" { Permanent } else { Transient }, "router::provider::resolve failed: remote error (${e.code}): ${e.message}"))
+      return { ok: true }
+    }
+  }
+  if to.key == "" && !to.keyless {
+    out.send(broke(a, Permanent, "provider ${provider} not configured (no api_key in the llm-router entry and its environment variable unset)"))
+    return { ok: true }
+  }
+  relay(run, mut a, call_of(request, dialect, to, more, headers, mut a), dialect) ?> { Some(f) => { out.send(f) }, None => {} }
+  return { ok: true }
+}
+/// Ends the answer that the router calls by this name, at once. The service hears that nobody reads on, and bills no more.
+export fn stop(
+  /// The `resolution_key` of its request.
+  run: String,
+): {
+  /// False when it was over, never there, or stopped before.
+  aborted: Bool,
+} {
+  const r = Runs.get(run).filter(r => !r.stopped) ?> { Some(r) => r, None => { return { aborted: false } } }
+  Runs.set(run, Running { ..r, stopped: true })
+  cancel(r.id)
+  return { aborted: true }
+}
+
+/// What is being answered, by the router's name for it. `id`: the name that `http` knows it by.
+type Running = { id: String, stopped: Bool }
+resource Runs = memory<Running>() aside
+type Run = { key: String, id: String }
+/// One that the router has no name for cannot be stopped by it.
+fn begin(key: String?): Run {
+  const id = uuid()
+  const r = Run { key: key.or(id), id }
+  Runs.set(r.key, { id, stopped: false })
+  return r
+}
+fn finish(r: Run) { if Runs.get(r.key).map(x => x.id) == Some(r.id) { Runs.delete(r.key) } }
+fn is_stopped(r: Run): Bool = Runs.get(r.key).map(x => x.stopped || x.id != r.id).or(true)
+
+// ── what is sent
+
+/// `lowered`: how often its answer was made shorter.
+type Call = { out: Sink<Frame>, url: String, headers: Header[], body: Json, local_only: Bool, lowered: Int = 0 }
+fn call_of(r: ChatRequest, d: Dialect, to: Access, more: Json, headers: Header[], mut a: Answering): Call {
+  const most = if r.max_output_tokens == None { to.max_tokens } else { r.max_output_tokens }
+  let body: Map<String, Json> = map()
+  body.set("model", r.model)
+  most ?> { Some(n) => { body.set(d.most_in, n) }, None => {} }
+  body.set("messages", rows_of(r.messages, r.system_prompt.or(""), d))
+  body.set("stream", true)
+  if d.counts_tokens { body.set("stream_options", { include_usage: true }) }
+  tools_of(r.tools.or([])) ?> { Some(t) => { body.set("tools", t) }, None => {} }
+  format_of(r.response_format, d.json, mut a) ?> { Some(f) => { body.set("response_format", f) }, None => {} }
+  if a.fast != None { body.set("service_tier", "priority") }
+  d.cache_key_in ?> { Some(f) => { cache_key(r, f) ?> { Some(k) => { body.set(f, k) }, None => {} } }, None => {} }
+  const session = r.session_id.then(affinity)
+  d.session_in ?> { Some(f) => { own_word(r, f).or(session.or("")) ?> { "" => {}, s => { body.set(f, s) } } }, None => {} }
+  // What the provider says counts more: OpenRouter has its own names for models.
+  more ?> { Object(all) => { for e in all.entries() { body.set(e.key, e.value) } }, _ => {} }
+  const which = d.session_header.then(name => session.map(value => Header { name, value }))
+  const c = Call { out: r.writer_ref, url: to.url, headers: headers_with(to, headers.concat([which].compact())), body, local_only: r.local_only.or(false) }
+  return if d.holds_back { in_window(c, r.model_meta.then(k => k.context_window)) } else { c }
+}
+/// What the caller says itself.
+fn own_word(r: ChatRequest, option: String): String? = dig_text(r.provider_options.or(null), option).filter(w => w.trim() != "")
+/// What the caller says, or else what the harness says of the start of the conversation, or else the conversation itself.
+fn cache_key(r: ChatRequest, option: String): String? {
+  const own = own_word(r, option)
+  if own != None { return own }
+  const shared = dig_text(r.cache_intent.or(null), "surface_digest").then(affinity)
+  return if shared != None { shared } else { r.session_id.then(affinity) }
+}
+/// A name for a conversation that says nothing about it, in the form of a UUID.
+fn affinity(id: String): String? {
+  if id.trim() == "" { return None }
+  const b = id.sha256()
+  const hex = (0..16).map(i => b.at(i)).indexed().map(x => (if x.index == 6 { x.value % 16 + 64 } else if x.index == 8 { x.value % 64 + 128 } else { x.value }).text(16).pad_start(2, "0")).join("")
+  return Some("${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}")
+}
+/// The speed that was asked for, where the catalog has it for this model. Otherwise it runs as always, and says so.
+fn speed_for(r: ChatRequest, mut a: Answering): Fast? {
+  const want = own_word(r, "speed").map(s => s.trim()).filter(s => s.lower() != "standard")?
+  const speed = r.model_meta.then(k => k.speeds).or([]).find(s => s.speed == want)
+  if speed == None { a.warnings.push("speed \"${want}\" is not available for ${r.model}; ran at standard speed") }
+  return speed.map(s => Fast { pricing: s.pricing })
+}
+/// The messages and functions of a conversation as this service reads them, for who counts their tokens.
+export fn prompt(messages: Message[], system_prompt: String?, tools: Callable[] = [], dialect: Dialect = {}): { messages: Row[], tools: Tool[]? } execution { unobservable } throws Refusal {
+  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
+  return { messages: rows_of(messages, system_prompt.or(""), dialect), tools: tools_of(tools) }
+}
+/// Without a schema it is some object, and the caller's messages have to say `JSON`.
+fn format_of(as: ReplyAs?, mode: JsonMode, mut a: Answering): Json? {
+  const schema = as?.schema ?> { Some(s) => s, None => { return Some({ type: "json_object" }) } }
+  return Some(mode ?> {
+    Schema => { type: "json_schema", json_schema: { name: "response", strict: true, schema } }
+    PlainSchema => { type: "json_schema", schema }
+    Object => {
+      a.warnings.push("response_format schema unsupported: ${a.provider} promises some JSON object and keeps to no schema")
+      { type: "json_object" }
+    }
+  })
+}
+
+// ── what comes back
+
+/// Tells the router all that comes. What it gives is the last frame, and None when nobody wants one any more.
+fn relay(run: Run, mut a: Answering, c: Call, d: Dialect): Frame? throws Never {
+  const started = uptime()
+  let refused: Int? = None
+  for p in events({ url: c.url, headers: c.headers, body: c.body.text(), id: run.id, local_only: c.local_only }) {
+    if is_stopped(run) { return None }
+    const frames = p ?> {
+      Started { status, reason } => if status >= 200 && status < 300 {
+        a.started = true
+        [Start { partial: said(a) }]
+      } else {
+        refused = Some(status)
+        a.native_stop = Some("${status} ${reason}".trim())
+        []
+      }
+      Event { data } => on_data(mut a, data, d)
+      Body { text } => {
+        if goes_without_priority(mut a, refused.or(0), text) { return relay(run, mut a, Call { ..c, body: without(c.body, "service_tier") }, d) }
+        const shorter = if d.holds_back { shorter_after(c, refused.or(0), text, mut a) } else { None }
+        shorter ?> { Some(c) => { return relay(run, mut a, c, d) }, None => {} }
+        const status = a.native_stop.or("")
+        a.native_stop = None
+        [limit_reached(a, refused.or(0), text).or(broke(a, kind_of_error(refused, text, d), if text == "" { "${a.provider} http ${status}" } else { text }))]
+      }
+      Silence { ms } => if ms >= silence() && !d.patient { [broke(a, Transient, "stream read failed: nothing came for ${ms / 1000} seconds")] } else { [Ping] }
+      Over { rest } => on_rest(mut a, rest, d)
+      Unasked { code, why } => [broke(a, Permanent, code ?> {
+        "http-client/not_local" => "provider/not_local: the call is local_only and this provider's endpoint is not on this machine"
+        "http-client/invalid_url" => "provider ${a.provider} has an invalid endpoint url: \"${c.url}\" (must be an absolute http(s) URL)"
+        _ => why
+      })]
+      CutOff { why } => [broke(a, Transient, if a.started { "stream read failed: ${why}" } else { "${a.provider} fetch failed: ${why}" })]
+    }
+    for f in frames {
+      if is_last(f) { return Some(f) }
+      // Nobody reads it any more, and nobody wants the tokens that are being paid for.
+      if !c.out.send(f) { return None }
+    }
+    const late = d.first_word_ms.filter(ms => a.parts.is_empty() && uptime() - started >= ms)
+    late ?> { Some(ms) => { return Some(broke(a, Transient, "${a.provider} model ${a.model} did not start generating within ${ms}ms. The request may be queued upstream. Try again or choose another model.")) }, None => {} }
+  }
+  return None
+}
+/// The last event can come without its empty line. When it is not whole, it was cut off.
+fn on_rest(mut a: Answering, rest: String, d: Dialect): Frame[] {
+  const data = if rest.starts_with("data:") { rest.after(":").trim() } else { "" }
+  if data != "[DONE]" && json_of(data) == None { return [at_the_end(a, rest, d)] }
+  const frames = on_data(mut a, data, d)
+  return if frames.any(is_last) { frames } else { frames.concat([at_the_end(a, "", d)]) }
+}
+
+/// The plan of a subscription is used up, as a gateway to one says it. Trying again helps only when it starts again.
+fn limit_reached(a: Answering, status: Int, body: String): Frame? {
+  const e = json_of(body).then(j => j.get("error")).or(null)
+  if status != 429 || e.get("type") != Some("usage_limit_reached") { return None }
+  const at = in_ms(e.get("resets_at"))
+  const resets_at_ms = if at != None { at } else { in_ms(e.get("resets_in_seconds")).map(after => now() + after) }
+  const reason = dig_text(e, "message").map(r => " (${r})").or("")
+  return Some(broke(a, RateLimited, "This ${a.provider} account has reached its usage limit.${reason}", Some(ErrorDetails { usage_limit: true, resets_at_ms })))
+}
+fn in_ms(seconds: Json?): Int? = seconds.then(s => s.float()).filter(s => s > 0.0).map(s => int((s * 1000.0).round()))
+
+/// True when it was refused for its priority, and is worth another try without.
+fn goes_without_priority(mut a: Answering, status: Int, body: String): Bool {
+  if a.fast == None || status != 400 && status != 403 || !says_one_of(body, ["speed", "fast mode", "service_tier", "service tier"]) { return false }
+  log.warn("the provider refused the priority tier; trying again at standard", { provider: a.provider, model: a.model, status, upstream: body.take(300) })
+  a.warnings.push("speed \"fast\" was refused for ${a.model} (fast mode not available); retried at standard speed")
+  a.fast = None
+  a.native_stop = None
+  return true
+}
+fn without(body: Json, field: String): Json = body ?> {
+  Object(all) => {
+    let rest = all
+    rest.delete(field)
+    rest
+  }
+  _ => body
+}
+
+test "the same conversation has the same name, which says nothing" {
+  expect affinity("s-1") == affinity("s-1") && affinity("s-1") != affinity("s-2") && affinity(" ") == None
+  expect affinity("s-1")?.matches(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+}

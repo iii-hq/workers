@@ -1,80 +1,66 @@
-// DeepSeek: where it is, how it speaks, and what its errors mean. The files from `provider-openai/iii` take all of that from here.
+// DeepSeek behind the router. `provider-base` speaks with it; what is DeepSeek's own is here.
 
-/// Every machine, unless the environment names some: `api.deepseek.com:443, gateway.example.com:443`. Where a call goes the
-/// router says with each one, so it is not known here. A proxy of this machine's environment has to be among them too.
-resource Machines = tls(env "PROVIDER_DEEPSEEK_HOSTS", "*")
-/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
-resource PlainMachines = tcp(env "PROVIDER_DEEPSEEK_HOSTS", "*")
+import { chat, join, stop, ChatRequest, Access, Declaration, Dialect, Known, Level } from provider-base
 
 /// Its name with the router, in `provider::deepseek::..` and in the router's configuration.
 const PROVIDER = "deepseek"
 /// Right under the host, without a `/v1`.
-const API = "https://api.deepseek.com/chat/completions"
-const KEY_NAME = "DEEPSEEK_API_KEY"
-fn own_key(): String? = env("DEEPSEEK_API_KEY")
-const MOST_TOKENS = 8192
+fn own(): Access = { url: "https://api.deepseek.com/chat/completions", key: env("DEEPSEEK_API_KEY").or(""), max_tokens: 8192 }
 
-fn ways(): Ways = {
-  thinks_in: ["reasoning_content"],
-  text_first: false,
-  order: AsTheyCame,
-  most_calls: 129,
-  filters_as: Some("deepseek"),
-  cached_in: ["prompt_cache_hit_tokens", "prompt_tokens_details.cached_tokens", "input_tokens_details.cached_tokens"],
-  missed_in: ["prompt_cache_miss_tokens"],
-  written_in: [],
-  reasoned_in: ["completion_tokens_details.reasoning_tokens"],
-  breaks_with: Some({ reason: "insufficient_system_resource", says: "deepseek ran out of system resources mid-generation (finish_reason: insufficient_system_resource)" }),
-  wants_something: false,
-  ping_every: 2000,
-  waits_for_ever: false,
-  remembers: true,
-  looks_first: true,
-  secret_stands: true,
+fn start() {
+  join_router() ?> { Ok(_) => {}, Err(e) => log.info("provider-base is not there yet", { why: e.message }) }
 }
-fn headers_for(a: Access): Header[] = [bearer(a.secret), AS_JSON]
-fn own_event(mut a: Answering, e: Json): Frame[]? = None
-
-fn declaration(): Declaration = {
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {
   id: PROVIDER,
   display_name: "DeepSeek",
-  credential_env_var: KEY_NAME,
-  defaults: { api_url: API, max_tokens: MOST_TOKENS },
-  supports_model_listing: true,
+  credential_env_var: "DEEPSEEK_API_KEY",
+  defaults: { api_url: own().url, max_tokens: 8192 },
   default_models: ["deepseek-flash", "deepseek-v4-flash"],
-  default_thinking_level: Some(Minimal),
+  default_thinking_level: Minimal,
   worker_id: "provider-deepseek",
   icon_svg: embed("icon.svg"),
-  token: token(),
-}
-fn start() {
-  spawn declare_and_list()
-}
+} })
 
-// ── how it goes wrong
-
-fn code_means(code: String): ErrorKind? = code ?> {
-  "context_length_exceeded" => Some(ContextOverflow)
-  // A bill, and not a limit that passes: trying again helps nobody.
-  "insufficient_quota" | "insufficient_balance" => Some(Permanent)
-  "invalid_api_key" | "authentication_error" | "account_deactivated" => Some(AuthExpired)
-  _ => None
+/// Stream a DeepSeek chat completion to `writer_ref`.
+export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true, chat_inputs: [{ route: "chat_completions", kind: "text", transport: "inline" }] } {
+  let warnings: String[] = []
+  const t = thinks(request, mut warnings)
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { thinking: t.type.map(type => ({ type })), reasoning_effort: t.effort }, dialect: Dialect {
+    picture_as: "[image omitted: DeepSeek takes text input only]",
+    // Without it a turn with calls is refused.
+    wants_thinking_back: true,
+    json: Object,
+    first_word_ms: 120000,
+  } })
 }
-fn type_means(type: String): ErrorKind? = type ?> {
-  "authentication_error" | "permission_error" => Some(AuthExpired)
-  "rate_limit_error" => Some(RateLimited)
-  "server_error" => Some(Transient)
-  _ => None
-}
-/// 402: the balance is used up.
-fn kind_of_error(status: Int?, body: String): ErrorKind = kind_from(status, body, code_means, type_means, s => if s == 402 { Some(Permanent) } else { None }, TOO_LONG.concat(["maximum prompt length", "prompt is too long"]))
-fn other_try(mut q: Ask, status: Int, body: String): Bool = false
-fn limit_reached(model: String, status: Int, body: String): Frame? = None
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
 
-test "what an error means" {
-  expect kind_of_error(Some(402), "") == Permanent
-  expect kind_of_error(Some(400), "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"This model's maximum context length is 1000\"}}") == ContextOverflow
-  expect kind_of_error(Some(422), "{\"error\":{\"message\":\"Prompt is too long\"}}") == ContextOverflow
-  expect kind_of_error(Some(401), "{\"error\":{\"code\":\"invalid_api_key\"}}") == AuthExpired
-  expect kind_of_error(Some(503), "busy") == Transient && kind_of_error(Some(429), "") == RateLimited
+// ── thinking
+
+enum ThinkingError { Misspelt "provider/invalid_request" { word: String } says "provider_options.thinking must be \"enabled\" or \"disabled\", got ${word}" }
+/// How it thinks. Nothing of it is said when nobody chose a level: then each model does as it always does.
+type Thinks = { type: String?, effort: String? }
+fn thinks(r: ChatRequest, mut warnings: String[]): Thinks {
+  // The catalog says it, and otherwise the name: another server behind the address gets none of DeepSeek's words.
+  const can = r.model_meta.then(k => k.supports_thinking).or(r.model.lower().starts_with("deepseek"))
+  const switch = r.provider_options.then(o => o.get("thinking")).map(t => t.string().or(t.text()))
+  // One that is misspelt must not run at full effort without a word.
+  if !["enabled", "disabled"].contains(switch.or("enabled")) { throw Misspelt { word: switch.or("") } }
+  if r.thinking_level != None && (!can || switch == Some("disabled")) { warnings.push("thinking_level ignored: ${if can { "provider_options.thinking is \"disabled\"" } else { "${r.model} is not a reasoning model" }}") }
+  return if can { said_as(r.thinking_level, switch) } else { {} }
+}
+/// `switch`: the caller's own word for it, which counts more. It has three efforts, and `high` is its own choice.
+fn said_as(level: Level?, switch: String?): Thinks {
+  const type = if switch != None { switch } else { level.map(l => if l == Off { "disabled" } else { "enabled" }) }
+  const effort = level.filter(_ => type != Some("disabled")).then(l => l ?> { Off => None, Minimal | Low => Some("low"), Medium | High => Some("high"), Xhigh => Some("max") })
+  return { type, effort }
+}
+test "a level is DeepSeek's words for it" {
+  expect said_as(Some(Xhigh), None) == { type: Some("enabled"), effort: Some("max") }
+  expect said_as(Some(Off), None) == { type: Some("disabled") }
+  expect said_as(None, None) == {}
+  expect said_as(Some(High), Some("disabled")) == { type: Some("disabled") }
 }

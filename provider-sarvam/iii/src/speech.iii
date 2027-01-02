@@ -1,6 +1,8 @@
 // Speech to text with Saaras, and text to speech with Bulbul. Their routes are at the root of the machine that has the chats,
 // and not under its `/v1`.
 
+import { send, Part, Sent } from provider-base
+
 const MOST_RECORDING = 52428800
 const WRITE_PATIENCE = 280000
 const SPEAK_PATIENCE = 110000
@@ -33,31 +35,29 @@ export fn transcribe(
   /// Accepted for the shared contract; Saaras takes no prompt.
   prompt: String?,
   ..
-): Transcript metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+): Transcript metadata { internal: true } {
   const sound = recording(audio_base64)?
   const with_ = model.filter(m => m.trim() != "").or("saaras:v3")
-  const a = key_for_speech()?
   const kind = mime.or("audio/wav")
   const plain = kind.before(";").trim()
   if !plain.matches(r"^[!#$&^_.+A-Za-z0-9-]+/[!#$&^_.+A-Za-z0-9-]+$") { throw invalid("mime `${kind}`: it is none") }
-  let form = [Part { name: "file", data: sound, file: Some("audio.${extension_for(plain)}"), kind: Some(plain) }, said_as("model", with_), said_as("with_timestamps", "true")]
-  if with_.starts_with("saaras") { form.push(said_as("mode", "transcribe")) }
-  language_code(language) ?> { Some(l) => { form.push(said_as("language_code", l)) }, None => {} }
-  const mark = uuid().replace("-", "")
-  const reply = spoken_to(a, "/speech-to-text", "multipart/form-data; boundary=${mark}", form_of(form, mark), WRITE_PATIENCE)?
+  let form: Part[] = [{ name: "file", data: sound, file: "audio.${extension_for(plain)}", type: plain }, { name: "model", text: with_ }, { name: "with_timestamps", text: "true" }]
+  if with_.starts_with("saaras") { form.push({ name: "mode", text: Some("transcribe") }) }
+  language_code(language) ?> { Some(l) => { form.push({ name: "language_code", text: Some(l) }) }, None => {} }
+  const reply = speech_reply(send({ provider: PROVIDER, route: "/speech-to-text", form, own: own(), timeout_ms: WRITE_PATIENCE }))
   const wire = reply.read<WireTranscript>() ?> { Some(t) => t, None => throw NotDone { why: "provider/bad_response: ${reply.misread<WireTranscript>().or("")}" } }
   const times = wire.timestamps.or({})
   const segments = segments_of(times)
   return { model: with_, text: wire.transcript.or("").trim(), segments: if segments.is_empty() { None } else { Some(segments) }, language: wire.language_code, duration_secs: times.end_time_seconds.or([]).max() }
 }
-fn invalid(why: String): Refusal = NotDone { why: "provider/invalid_input: ${why}" }
-fn recording(audio_base64: String): Bytes throws Refusal {
+enum NoSpeech { NotDone "provider/speech" { why: String } says "${why}" }
+fn invalid(why: String): NoSpeech = NotDone { why: "provider/invalid_input: ${why}" }
+/// What the file is without its base64. `http-client` takes that off.
+fn recording(audio_base64: String): String throws NoSpeech {
   const encoded = audio_base64.trim()
+  if encoded == "" { throw invalid("audio is empty") }
   if encoded.len() > MOST_RECORDING / 3 * 4 + 4 { throw invalid("audio_base64 is ${encoded.len()} characters, more than a ${MOST_RECORDING}-byte file encodes to") }
-  const sound = encoded.from_base64() ?> { Some(b) => b, None => throw invalid("audio_base64 is not base64") }
-  if sound.len() == 0 { throw invalid("audio is empty") }
-  if sound.len() > MOST_RECORDING { throw invalid("audio is ${sound.len()} bytes, over the ${MOST_RECORDING}-byte limit") }
-  return sound
+  return encoded
 }
 fn extension_for(mime: String): String = mime ?> {
   "audio/mpeg" | "audio/mp3" => "mp3"
@@ -118,22 +118,21 @@ export fn speak(
   /// Speaking-rate multiplier, 0.5 to 2.0; 1.0 is the voice's own pace.
   speed: Float?,
   ..
-): Spoken metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+): Spoken metadata { internal: true } {
   const words_ = text.trim()
   if words_ == "" { throw invalid("text is empty") }
   const with_ = model.filter(m => m.trim() != "").or("bulbul:v3")
   const speaker = voice.map(v => v.trim()).filter(v => v != "").or(if with_.starts_with("bulbul:v2") { "anushka" } else { "shubh" })
   const c = codec(format)?
-  const a = key_for_speech()?
-  const body: Json = SpeechAsk { text: words_, target_language_code: language_code(language).or("en-IN"), speaker, model: with_, speech_sample_rate: c.rate, output_audio_codec: c.name, pace: speed }
-  const reply = spoken_to(a, "/text-to-speech", "application/json", body.text().bytes(), SPEAK_PATIENCE)?
+  const body = SpeechAsk { text: words_, target_language_code: language_code(language).or("en-IN"), speaker, model: with_, speech_sample_rate: c.rate, output_audio_codec: c.name, pace: speed }
+  const reply = speech_reply(send({ provider: PROVIDER, route: "/text-to-speech", body, own: own(), timeout_ms: SPEAK_PATIENCE }))
   const wire = reply.read<WireSpeech>() ?> { Some(w) => w, None => throw NotDone { why: "provider/bad_response: ${reply.misread<WireSpeech>().or("")}" } }
   const audio = wire.audios.or([]).find(s => s != "") ?> { Some(s) => s, None => throw NotDone { why: "provider/bad_response: no audio in the reply" } }
   return { model: with_, audio_base64: audio, mime: c.mime, voice: speaker }
 }
 type SpeechAsk = { text: String, target_language_code: String, speaker: String, model: String, speech_sample_rate: Int, output_audio_codec: String, pace: Float? }
 type Codec = { name: String, rate: Int, mime: String }
-fn codec(format: String?): Codec throws Refusal = format.map(f => f.trim()).filter(f => f != "").or("mp3") ?> {
+fn codec(format: String?): Codec throws NoSpeech = format.map(f => f.trim()).filter(f => f != "").or("mp3") ?> {
   "mp3" => { name: "mp3", rate: 24000, mime: "audio/mpeg" }
   "wav" => { name: "wav", rate: 24000, mime: "audio/wav" }
   "pcm16" | "pcm" => { name: "linear16", rate: 16000, mime: "audio/pcm" }
@@ -141,23 +140,14 @@ fn codec(format: String?): Codec throws Refusal = format.map(f => f.trim()).filt
   other => throw invalid("format `${other}` is not one of mp3, wav, pcm16, opus")
 }
 
-// ── the line to Sarvam
-
-fn key_for_speech(): Access throws Refusal = access(resolved()?, None) ?> {
-  Ok(a) => a
-  Err(NotConfigured) => throw NotDone { why: "provider/not_configured: no api_key in the llm-router entry for sarvam (set SARVAM_API_KEY or paste the key in Settings)" }
-  Err(e) => throw NotDone { why: "provider/config: ${e.message}" }
+/// What it answered, or why it did not.
+fn speech_reply(said: Sent?): Json throws NoSpeech {
+  const s = said ?> { Some(s) => s, None => throw NotDone { why: "provider/not_configured: no api_key in the llm-router entry for sarvam (set SARVAM_API_KEY or paste the key in Settings)" } }
+  if s.status < 200 || s.status >= 300 { throw speech_refused(s.status, s.json.or(null), s.text.or("")) }
+  return s.json ?> { Some(j) => j, None => throw NotDone { why: "provider/bad_response: it is not JSON" } }
 }
-fn at_root(u: Url, path: String): Url = Url { ..u, path }
-fn spoken_to(a: Access, path: String, kind: String, body: Bytes, within: Int): Json throws Refusal {
-  const url = at_root(a.url, path)
-  const said = send_bytes(url, [own_header(a), { name: "content-type", value: kind }], body, uptime() + within) ?> { Ok(s) => s, Err(e) => throw NotDone { why: "provider/upstream: ${e.message}" } }
-  if !is_good(said.head) { throw speech_refused(said.head.status, said.body) }
-  return json_of(said.body) ?> { Some(j) => j, None => throw NotDone { why: "provider/bad_response: it is not JSON" } }
-}
-fn speech_refused(code: Int, body: String): Refusal {
-  const j = json_of(body).or(null)
-  const detail = ["error.message", "detail", "message"].map(p => dig(j, p)).compact().first().then(d => d.string()).or(start_of(body, 300))
+fn speech_refused(code: Int, j: Json, body: String): NoSpeech {
+  const detail = [j.get("error").then(e => e.get("message")), j.get("detail"), j.get("message")].compact().first().then(d => d.string()).or(body.chars().take(300).join(""))
   const name = code ?> {
     401 | 403 => "auth_expired"
     402 => "quota_exceeded"
@@ -166,34 +156,6 @@ fn speech_refused(code: Int, body: String): Refusal {
     _ => if code >= 500 { "upstream_transient" } else { "upstream_status" }
   }
   return NotDone { why: "provider/${name}: HTTP ${code}: ${detail}" }
-}
-/// As `ask` of `http.iii`, for a body that is no text.
-fn send_bytes(url: Url, headers: Header[], body: Bytes, until: Int): { head: Head, body: String } throws NetError | HttpError {
-  const to = connection_to(url)
-  return on_line(to.c, to.place, to.proxied, { method: "POST", url, headers, body: "" }, body, until) ?> { Ok(a) => a, Err(e) => { to.c.close(); throw e } }
-}
-fn on_line(c: Connection, place: String, proxied: Bool, r: Request, body: Bytes, until: Int): { head: Head, body: String } throws NetError | HttpError {
-  // `send_to` writes the length of its own body, which is a text. This one goes out in pieces with their sizes.
-  for h in r.headers { if h.value.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]") { throw BadHeader { name: h.name } } }
-  const lines = ["POST ${if proxied { text(r.url) } else { r.url.path }} HTTP/1.1", "host: ${authority(r.url)}", "accept: */*", "content-length: ${body.len()}"].concat(r.headers.map(h => "${h.name}: ${h.value}"))
-  c.write("${lines.join("\r\n")}\r\n\r\n".bytes().concat(body))
-  let a = begun(c, place, max(until - uptime(), 0))
-  const head = a.head
-  return { head, body: rest_of(mut a, until) }
-}
-type Part = { name: String, data: Bytes, file: String?, kind: String? }
-fn said_as(name: String, value: String): Part = { name, data: value.bytes() }
-fn form_of(parts: Part[], mark: String): Bytes {
-  let all: Bytes[] = []
-  for p in parts {
-    const file = p.file.map(f => "; filename=\"${f}\"").or("")
-    const kind = p.kind.map(k => "\r\nContent-Type: ${k}").or("")
-    all.push("--${mark}\r\nContent-Disposition: form-data; name=\"${p.name}\"${file}${kind}\r\n\r\n".bytes())
-    all.push(p.data)
-    all.push("\r\n".bytes())
-  }
-  all.push("--${mark}--\r\n".bytes())
-  return joined(all)
 }
 
 test "a hint becomes Sarvam's name of the language" {
@@ -206,9 +168,8 @@ test "words become sentences at their end and at a pause" {
   expect s.map(x => x.text) == ["नमस्ते दुनिया।", "How are you?", "Late", "but here"]
   expect s[0].end_secs == Some(0.9) && s[2].start_secs == Some(4.0) && s[3].end_secs == Some(6.2)
 }
-test "speech is beside the chats, and its errors have their own names" {
-  expect text(at_root(url_of("https://api.in.sarvam.ai/v1/chat/completions")?, "/text-to-speech")) == "https://api.in.sarvam.ai/text-to-speech"
-  expect speech_refused(402, "{\"detail\":\"no credits\"}") == NotDone { why: "provider/quota_exceeded: HTTP 402: no credits" }
+test "errors of speech have their own names" {
+  expect speech_refused(402, { detail: "no credits" }, "") == NotDone { why: "provider/quota_exceeded: HTTP 402: no credits" }
   expect codec(Some("aiff")) throws NotDone
   expect codec(None)?.rate == 24000
 }

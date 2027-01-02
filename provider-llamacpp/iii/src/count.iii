@@ -1,5 +1,7 @@
 // How many tokens a prompt has, counted by the server with the words of the model that it has loaded. No model runs for it.
 
+import { prompt, send, Callable, Message, ReplyAs } from provider-base
+
 const COUNTING = 20000
 
 /// Count prompt tokens for {model, system_prompt?, tools?, messages, thinking_level?, response_format?} through the llama-server's own count endpoint, using the loaded model's tokenizer; never runs the model and costs nothing.
@@ -23,41 +25,25 @@ export fn count_tokens(
   tokens: Int,
   /// Always `metered`: the server that holds the model produced the count.
   estimator: String,
-} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
-  refused_part(messages) ?> { Some(why) => throw InvalidRequest { why: "bad CountTokensRequest: ${why}" }, None => {} }
-  if messages.is_empty() { throw NotDone { why: "invalid_input: messages must not be empty" } }
-  const a = server(resolved()?, None) ?> { Ok(a) => a, Err(e) => throw NotDone { why: e.message } }
-  const x = Asked { model, prompt: system_prompt.or(""), messages, tools: tools.or([]), response_format, level: thinking_level }
-  return { model, tokens: metered(a, x), estimator: "metered" }
-}
-/// The route that takes the body of a chat. A server from before June 2026 does not have it, and is asked in the way of
-/// Anthropic, which loses functions, calls and pictures, so that the count is low.
-fn metered(a: Access, x: Asked): Int throws Refusal {
-  const first = count_at(a, "v1/chat/completions/input_tokens", prompt_body(x)) ?> {
-    Ok(n) => { return n }
-    Err(NotDone { why }) if why.starts_with("provider/upstream_status: 404") => why
-    Err(e) => throw e
-  }
-  const old = OldCount { model: x.model, messages: rows_of(x.messages, x.prompt, as_it_is()), tools: tools_of(x.tools) }
-  // The 404 may have meant the model and not the route, so both are told.
-  return count_at(a, "v1/messages/count_tokens", old) ?> {
-    Ok(n) => n
-    Err(NotDone { why }) => throw NotDone { why: "${why} (after /v1/chat/completions/input_tokens answered ${first})" }
-    Err(e) => throw e
+} metadata { internal: true } {
+  if messages.is_empty() { throw NotCounted { why: "invalid_input: messages must not be empty" } }
+  const p = prompt({ messages, system_prompt, tools: tools.or([]), dialect: dialect() })
+  const body: Json = { model, messages: p.messages, tools: p.tools, response_format: response_format.map(as_llamacpp), chat_template_kwargs: template_words(thinking_level).chat_template_kwargs }
+  const first = count_at("/v1/chat/completions/input_tokens", body) ?> { Ok(tokens) => { return { model, tokens, estimator: "metered" } }, Err(NoRoute { why }) => why, Err(e) => throw e }
+  // A server from before June 2026 does not have that route, and is asked in the way of Anthropic, which loses functions, calls and
+  // pictures, so that the count is low.
+  return count_at("/v1/messages/count_tokens", { model, messages: p.messages, tools: p.tools }) ?> {
+    Ok(tokens) => { model, tokens, estimator: "metered" }
+    // The 404 may have meant the model and not the route, so both are told.
+    Err(e) => throw NotCounted { why: "${e.message} (after /v1/chat/completions/input_tokens answered ${first})" }
   }
 }
-type OldCount = { model: String, messages: Row[], tools: Tool[]? }
-fn count_at(a: Access, name: String, body: Json): Int throws Refusal {
-  const reply = posted(root_route(a.url, name), headers_for(a), body, COUNTING)
-  return dig_count(reply, "input_tokens") ?> { Some(n) => n, None => throw no_count_in(reply) }
-}
-
-test "a count is asked with what the model reads, and no more" {
-  const x = Asked { model: "m", prompt: "be brief", messages: user_says([{ type: "text", text: "hi" }]), tools: [], level: Some(Low) }
-  const b: Json = prompt_body(x)
-  for k in ["stream", "stream_options", "max_tokens"] { expect b.get(k) == None }
-  expect dig(b, "chat_template_kwargs.enable_thinking") == Some(true)
-  const whole = body_of(x, 5)
-  expect whole.get("max_tokens") == Some(5) && dig(whole, "stream_options.include_usage") == Some(true)
-  expect !thinks(None) && !thinks(Some(Off))
+fn as_llamacpp(r: ReplyAs): Json = r.schema ?> { Some(schema) => { type: "json_schema", schema }, None => { type: "json_object" } }
+enum NoCount { NotCounted "provider/count" { why: String } says "${why}", NoRoute "provider/no_route" { why: String } says "${why}" }
+fn count_at(route: String, body: Json): Int throws NoCount {
+  const said = send({ provider: PROVIDER, route, body, own: own(), timeout_ms: COUNTING }) ?> { Ok(Some(s)) => s, Ok(None) => throw NotCounted { why: "provider/not_configured: no usable credential" }, Err(e) => throw NotCounted { why: e.message } }
+  const reply = said.json.or(null)
+  const why = "provider/upstream_status: ${said.status}: ${said.text.or(reply.text()).take(300)}"
+  if said.status == 404 { throw NoRoute { why } }
+  return reply.get("input_tokens").then(n => n.int()).filter(_ => said.status == 200) ?> { Some(tokens) => tokens, None => throw NotCounted { why } }
 }

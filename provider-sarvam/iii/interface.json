@@ -2,21 +2,10 @@
   "schema": "iii.fx/1",
   "worker": "provider-sarvam",
   "source": {
-    "iii.worker.yaml": "sha256:f2aba9537b29becf6cb16931df78a170f23178d0d3708d93e6022e8f153a7fda",
-    "src/chat.iii": "sha256:010f9c12b3c3c763b07f7216caa5f2759c802e8035a03fd3945fc50da6abee07",
-    "src/count.iii": "sha256:1afa85858ca53715498d9437ef0ad83de41b4726ff76658affa1db53ad8f4e81",
-    "src/counting.iii": "sha256:ef2eef0a0039c583d2fd0b7de2da91779030a6858446531277aa9653322e1123",
-    "src/http.iii": "sha256:b489b6730927d44c1fa3c7c26914b908b5c636bf18a6aacf2e02a9720dabad6b",
-    "src/line.iii": "sha256:48824ee3ef417724f13d77e14d762b2bebec2ede917db5097e2fb92e280dd659",
-    "src/models.iii": "sha256:0ea4cf174fa822c9caf6aad6fa914f1fffe9457c667207b6b9e9103a30add399",
-    "src/provider.iii": "sha256:79ef988fa1a0441d7aab0441b187343e3f137592acb4c1d4f2bd2fa52c186fe6",
-    "src/reading.iii": "sha256:b517a01991cd648329d9ace9c08b08b228d3c78bae63155d22455e0d0d89fe8e",
-    "src/router.iii": "sha256:427f4bc6777ac86b026434ed9e2fa8a5363c360b97849f72616eae86b7817f19",
-    "src/rows.iii": "sha256:ddbf403735f3678083bb4d07c52351297e3f3851489bc2187ca0f13f4e13917a",
-    "src/salvage.iii": "sha256:d5c71e18f53c9c1ab5b9d97eec7cbb709f99c155eca546a8ba863ffbe9d3ace7",
-    "src/speech.iii": "sha256:8f10ab26a5f1be257acc2ed505e0f6f72b0ee5a1d0825ffd7582054b82034690",
-    "src/stream.iii": "sha256:9b93594caec03c8d45cfb57aaed4218ea0a0fcabe32e3b839cb25fefe0ec7a4c",
-    "golden/sarvam_prompts.json": "sha256:6a1bf70cef7fb76ca091c12c35593a95914292a2f173835bffea6c14a782a6e6",
+    "iii.worker.yaml": "sha256:34ae4765e0ee3487f149f80f6476d21f38c1446a070262bbe154006e2e6d7512",
+    "src/models.iii": "sha256:12eb0273035205d7d476aa10c7a37c945f5b8786e85f912625b33c361c39e627",
+    "src/provider.iii": "sha256:f4eab055a2f60e8f02680bf358315fb52f05d2e59c307fe21b73a2450ebaa4a4",
+    "src/speech.iii": "sha256:37456f4b95de1a12fd593a19c414b279820d020ec909ff5caf09691228152c6f",
     "icon.svg": "sha256:3c6e468ca2210bce7d7042382380f9db99ab5b1b4fa453391e736e210b2d24d9"
   },
   "functions": [
@@ -42,803 +31,11 @@
         "type": "object",
         "properties": {
           "aborted": {
-            "type": "boolean",
-            "description": "False when it was over, never there, or stopped before."
+            "type": "boolean"
           }
         },
         "required": [
           "aborted"
-        ]
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
-        ],
-        "varies": false
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "provider-sarvam:Runs",
-          "place": {
-            "memory": "Runs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:Runs",
-          "place": {
-            "memory": "Runs"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_SARVAM_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_SARVAM_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "provider/invalid_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/upstream_unavailable",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "id": "provider::sarvam::count_tokens",
-      "description": "Count prompt tokens for {model, system_prompt?, tools?, messages} locally with Sarvam's own published vocabulary and chat template; never runs the model and costs nothing.",
-      "request": {
-        "type": "object",
-        "properties": {
-          "model": {
-            "type": "string",
-            "description": "Model id the prompt targets; reported back unchanged."
-          },
-          "system_prompt": {
-            "type": "string",
-            "description": "System prompt counted as its own wire message when present."
-          },
-          "tools": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "name": {
-                  "type": "string"
-                },
-                "description": {
-                  "type": "string"
-                },
-                "parameters": {}
-              },
-              "required": [
-                "name",
-                "description",
-                "parameters"
-              ],
-              "title": "Callable"
-            },
-            "description": "Function invocation schemas; each serialized schema counts toward the total."
-          },
-          "messages": {
-            "type": "array",
-            "items": {
-              "title": "Message",
-              "oneOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "title": "Block",
-                        "oneOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "text"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "mime": {
-                                "type": "string"
-                              },
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "image"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "mime",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "file"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "audio"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "video"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "document"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "signature": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "redacted_thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "function_id": {
-                                "type": "string"
-                              },
-                              "arguments": {},
-                              "type": {
-                                "type": "string",
-                                "const": "function_call"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "id",
-                              "function_id",
-                              "arguments"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "function_call_id": {
-                                "type": "string"
-                              },
-                              "content": {
-                                "type": "array",
-                                "items": {
-                                  "title": "Block"
-                                }
-                              },
-                              "is_error": {
-                                "type": "boolean"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "function_result"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "function_call_id",
-                              "content"
-                            ]
-                          }
-                        ]
-                      }
-                    },
-                    "role": {
-                      "type": "string",
-                      "const": "user"
-                    }
-                  },
-                  "required": [
-                    "role",
-                    "content"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "title": "Block",
-                        "oneOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "text"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "mime": {
-                                "type": "string"
-                              },
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "image"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "mime",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "file"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "audio"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "video"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "document"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "signature": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "redacted_thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "function_id": {
-                                "type": "string"
-                              },
-                              "arguments": {},
-                              "type": {
-                                "type": "string",
-                                "const": "function_call"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "id",
-                              "function_id",
-                              "arguments"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "function_call_id": {
-                                "type": "string"
-                              },
-                              "content": {
-                                "type": "array",
-                                "items": {
-                                  "title": "Block"
-                                }
-                              },
-                              "is_error": {
-                                "type": "boolean"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "function_result"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "function_call_id",
-                              "content"
-                            ]
-                          }
-                        ]
-                      }
-                    },
-                    "provider": {
-                      "type": "string"
-                    },
-                    "role": {
-                      "type": "string",
-                      "const": "assistant"
-                    }
-                  },
-                  "required": [
-                    "role",
-                    "content",
-                    "provider"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "function_call_id": {
-                      "type": "string"
-                    },
-                    "content": {
-                      "type": "array",
-                      "items": {
-                        "title": "Block",
-                        "oneOf": [
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "text"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "mime": {
-                                "type": "string"
-                              },
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "image"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "mime",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "file"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "audio"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "video"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "type": {
-                                "type": "string",
-                                "const": "document"
-                              }
-                            },
-                            "required": [
-                              "type"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "text": {
-                                "type": "string"
-                              },
-                              "signature": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "text"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "data": {
-                                "type": "string"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "redacted_thinking"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "data"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "id": {
-                                "type": "string"
-                              },
-                              "function_id": {
-                                "type": "string"
-                              },
-                              "arguments": {},
-                              "type": {
-                                "type": "string",
-                                "const": "function_call"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "id",
-                              "function_id",
-                              "arguments"
-                            ]
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "function_call_id": {
-                                "type": "string"
-                              },
-                              "content": {
-                                "type": "array",
-                                "items": {
-                                  "title": "Block"
-                                }
-                              },
-                              "is_error": {
-                                "type": "boolean"
-                              },
-                              "type": {
-                                "type": "string",
-                                "const": "function_result"
-                              }
-                            },
-                            "required": [
-                              "type",
-                              "function_call_id",
-                              "content"
-                            ]
-                          }
-                        ]
-                      }
-                    },
-                    "details": {},
-                    "is_error": {
-                      "type": "boolean"
-                    },
-                    "role": {
-                      "type": "string",
-                      "const": "function_result"
-                    }
-                  },
-                  "required": [
-                    "role",
-                    "function_call_id",
-                    "content",
-                    "is_error"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "role": {
-                      "type": "string",
-                      "const": "custom"
-                    }
-                  },
-                  "required": [
-                    "role"
-                  ]
-                }
-              ]
-            },
-            "description": "Wire agent messages, the same shape `provider::sarvam::stream` accepts. Must be non-empty."
-          }
-        },
-        "required": [
-          "model",
-          "messages"
-        ],
-        "title": "count_tokens input",
-        "x-iii-args": [
-          "model",
-          "system_prompt",
-          "tools",
-          "messages"
-        ]
-      },
-      "response": {
-        "type": "object",
-        "properties": {
-          "model": {
-            "type": "string"
-          },
-          "tokens": {
-            "type": "integer",
-            "description": "Prompt tokens for the assembled request."
-          },
-          "estimator": {
-            "type": "string",
-            "description": "`tokenizer` when Sarvam's own vocabulary and template produced the count; `tiktoken` for the estimate kept for other ids and a cold offline cache."
-          }
-        },
-        "required": [
-          "model",
-          "tokens",
-          "estimator"
         ]
       },
       "earned_by": {
@@ -850,88 +47,100 @@
       },
       "grade": "confirmed",
       "laws": [],
-      "effects": [],
-      "error_codes": [
+      "effects": [
         {
-          "code": "provider/invalid_request",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "call",
+          "function": "provider-base::stop",
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         },
         {
-          "code": "provider/upstream_unavailable",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "write",
+          "name": "provider-base:Runs",
+          "place": {
+            "memory": "Runs"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         },
         {
-          "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "call",
+          "function": "http-client::cancel",
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         },
         {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "read",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         },
         {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+          "kind": "delete",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::stop",
+            "grade": "confirmed"
           }
         }
       ]
     },
     {
-      "id": "provider::sarvam::on_router_ready",
-      "description": "Internal: re-declares this provider and refreshes its catalog on every router::on-ready event.",
+      "id": "provider::sarvam::join_router",
+      "description": "Internal: registers this provider with the router, again each time that starts.",
       "request": {
         "type": "object",
         "properties": {},
         "required": [],
-        "title": "on_router_ready input",
+        "title": "join_router input",
         "x-iii-args": []
       },
       "response": {
@@ -950,10 +159,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::register` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
           "nobody says what `state::set` does"
         ],
         "varies": true
@@ -962,56 +171,290 @@
       "laws": [],
       "effects": [
         {
-          "kind": "delete",
-          "name": "provider-sarvam:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
+          "kind": "call",
+          "function": "provider-base::join",
           "evidence": "in code"
         },
         {
-          "kind": "delete",
-          "name": "provider-sarvam:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "router::provider::register",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-sarvam:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::set",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
+          "function": "state::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -1022,39 +465,527 @@
           "evidence": "in code"
         },
         {
+          "kind": "unknown",
+          "function": "*",
+          "from": {
+            "function": "*",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::get",
+          "from": {
+            "function": "configuration::get",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::register",
+          "from": {
+            "function": "configuration::register",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "configuration::set",
+          "from": {
+            "function": "configuration::set",
+            "grade": "unknown"
+          }
+        },
+        {
+          "kind": "unknown",
+          "function": "state::set",
+          "from": {
+            "function": "state::set",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "id": "provider::sarvam::refresh_models",
+      "description": "Refresh the Sarvam catalog slice, which is known here, and reconcile it through the router; returns the model count written.",
+      "request": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "title": "refresh_models input",
+        "x-iii-args": []
+      },
+      "response": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "discovery": {
+            "title": "Outcome",
+            "type": "string",
+            "enum": [
+              "success",
+              "empty",
+              "not_configured",
+              "billing",
+              "authentication",
+              "permission",
+              "rate_limit",
+              "unavailable",
+              "invalid_response"
+            ]
+          }
+        },
+        "required": [
+          "ok",
+          "count"
+        ],
+        "title": "Offered"
+      },
+      "earned_by": {
+        "tool": "iiic 0.1.0",
+        "method": "compiled",
+        "language": "iii",
+        "gaps": [
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does",
+          "nobody says what `state::set` does"
+        ],
+        "varies": true
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "call",
+          "function": "provider-base::place_of",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::resolve",
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::place_of",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "provider-base::offer",
+          "evidence": "in code"
+        },
+        {
           "kind": "call",
           "function": "router::models::reconcile",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::set",
+          "from": {
+            "function": "provider-base::offer",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-sarvam:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
           "evidence": "in code"
         },
         {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "*",
           "from": {
-            "function": "router::models::reconcile",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::provider::register",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::provider::resolve",
-          "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         },
@@ -1081,125 +1012,13 @@
               "why"
             ]
           }
-        }
-      ]
-    },
-    {
-      "id": "provider::sarvam::refresh_models",
-      "description": "Reconcile the curated Sarvam catalog slice, chat and speech models, through the router (Sarvam has no models-listing endpoint); returns the count written.",
-      "request": {
-        "type": "object",
-        "properties": {},
-        "required": [],
-        "title": "refresh_models input",
-        "x-iii-args": []
-      },
-      "response": {
-        "type": "object",
-        "properties": {
-          "ok": {
-            "type": "boolean"
-          },
-          "count": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "ok",
-          "count"
-        ]
-      },
-      "earned_by": {
-        "tool": "iiic 0.1.0",
-        "method": "compiled",
-        "language": "iii",
-        "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does"
-        ],
-        "varies": true
-      },
-      "grade": "declared",
-      "laws": [],
-      "effects": [
-        {
-          "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-sarvam:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:Token",
-          "place": {
-            "memory": "Token"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.SARVAM_API_KEY",
-          "place": {
-            "variable": "SARVAM_API_KEY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::reconcile",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "router::models::reconcile",
-          "from": {
-            "function": "router::models::reconcile",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "router::provider::resolve",
-          "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
-            "grade": "unknown"
-          }
-        }
-      ],
-      "error_codes": [
-        {
-          "code": "provider/invalid_request",
+          "code": "provider/not_local",
           "payload": {
             "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
+            "properties": {},
+            "required": []
           }
         },
         {
@@ -1218,34 +1037,6 @@
         },
         {
           "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
           "payload": {
             "type": "object",
             "properties": {
@@ -1334,10 +1125,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -1346,29 +1135,503 @@
       "effects": [
         {
           "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:Token",
-          "place": {
-            "memory": "Token"
-          },
+          "function": "provider-base::send",
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
+          "function": "router::provider::resolve",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-sarvam:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -1379,147 +1642,37 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-sarvam:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_SARVAM_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_SARVAM_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "*",
           "from": {
-            "function": "router::provider::resolve",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "state::get",
+          "function": "secrets::resolve",
           "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }
       ],
       "error_codes": [
+        {
+          "code": "provider/speech",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
         {
           "code": "provider/invalid_request",
           "payload": {
@@ -1532,6 +1685,14 @@
             "required": [
               "why"
             ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
           }
         },
         {
@@ -1561,40 +1722,12 @@
               "why"
             ]
           }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
         }
       ]
     },
     {
       "id": "provider::sarvam::stream",
-      "description": "Stream a Sarvam chat completion: resolve credentials, call the upstream Chat Completions API, and relay AssistantMessageEvent frames to writer_ref.",
+      "description": "Stream a Sarvam chat completion to `writer_ref`.",
       "request": {
         "type": "object",
         "properties": {
@@ -2375,11 +2508,12 @@
             "title": "Known"
           },
           "resolution_key": {
-            "type": "string"
+            "type": "string",
+            "description": "The router's name for this answer, which `abort` uses."
           },
           "local_only": {
             "type": "boolean",
-            "description": "Send this call only to an endpoint on this machine, and fail it otherwise (`provider_scaffold::http::require_local`)."
+            "description": "Send this call only to an endpoint on this machine, and fail it otherwise."
           }
         },
         "required": [
@@ -2387,24 +2521,7 @@
           "model",
           "messages"
         ],
-        "title": "stream input",
-        "x-iii-args": [
-          "writer_ref",
-          "session_id",
-          "system_prompt",
-          "system_sections",
-          "cache_intent",
-          "model",
-          "messages",
-          "tools",
-          "response_format",
-          "thinking_level",
-          "max_output_tokens",
-          "provider_options",
-          "model_meta",
-          "resolution_key",
-          "local_only"
-        ]
+        "title": "ChatRequest"
       },
       "response": {
         "type": "object",
@@ -2422,11 +2539,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::get` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -2434,62 +2548,570 @@
       "laws": [],
       "effects": [
         {
+          "kind": "call",
+          "function": "provider-base::chat",
+          "evidence": "in code"
+        },
+        {
           "kind": "write",
-          "name": "provider-sarvam:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-sarvam:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "delete",
-          "name": "provider-sarvam:Runs",
+          "name": "provider-base:Runs",
           "place": {
             "memory": "Runs"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "provider-sarvam:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "router::provider::resolve",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
-          "name": "provider-sarvam:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::get",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-sarvam:Token",
+          "name": "provider-base:Tokens",
           "place": {
-            "memory": "Token"
+            "memory": "Tokens"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::events",
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Streams",
+          "place": {
+            "memory": "Streams"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:env.PROVIDER_READ_TIMEOUT_SECS",
+          "place": {
+            "variable": "PROVIDER_READ_TIMEOUT_SECS"
+          },
+          "from": {
+            "function": "provider-base::chat",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -2500,163 +3122,18 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-sarvam:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "router::models::get",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.PROVIDER_READ_TIMEOUT_SECS",
-          "place": {
-            "variable": "PROVIDER_READ_TIMEOUT_SECS"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_SARVAM_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_SARVAM_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::get",
+          "function": "*",
           "from": {
-            "function": "router::models::get",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "secrets::resolve",
           "from": {
-            "function": "router::provider::resolve",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "unknown",
-          "function": "state::get",
-          "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }
@@ -2677,6 +3154,14 @@
           }
         },
         {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
+          }
+        },
+        {
           "code": "provider/upstream_unavailable",
           "payload": {
             "type": "object",
@@ -2692,34 +3177,6 @@
         },
         {
           "code": "provider/bad_resolve_response",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
           "payload": {
             "type": "object",
             "properties": {
@@ -2823,10 +3280,8 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
-          "`Machines` is every machine",
-          "`PlainMachines` is every machine"
+          "nobody says what `*` does",
+          "nobody says what `secrets::resolve` does"
         ],
         "varies": true
       },
@@ -2835,29 +3290,503 @@
       "effects": [
         {
           "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:Token",
-          "place": {
-            "memory": "Token"
-          },
+          "function": "provider-base::send",
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
+          "function": "router::provider::resolve",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Current",
+          "place": {
+            "memory": "Current"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-sarvam:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "secrets::resolve",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Secrets",
+          "place": {
+            "memory": "Secrets"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ANTHROPIC_API_KEY",
+          "place": {
+            "variable": "ANTHROPIC_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.COMMAND_CODE_API_KEY",
+          "place": {
+            "variable": "COMMAND_CODE_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.DEEPSEEK_API_KEY",
+          "place": {
+            "variable": "DEEPSEEK_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ELEVENLABS_API_KEY",
+          "place": {
+            "variable": "ELEVENLABS_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GEMINI_API_KEY",
+          "place": {
+            "variable": "GEMINI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.GITHUB_COPILOT_OAUTH_TOKEN",
+          "place": {
+            "variable": "GITHUB_COPILOT_OAUTH_TOKEN"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.LLAMACPP_API_KEY",
+          "place": {
+            "variable": "LLAMACPP_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.MOONSHOT_API_KEY",
+          "place": {
+            "variable": "MOONSHOT_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENAI_API_KEY",
+          "place": {
+            "variable": "OPENAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENCODE_GO_API_KEY",
+          "place": {
+            "variable": "OPENCODE_GO_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.OPENROUTER_API_KEY",
+          "place": {
+            "variable": "OPENROUTER_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.SARVAM_API_KEY",
+          "place": {
+            "variable": "SARVAM_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.XAI_API_KEY",
+          "place": {
+            "variable": "XAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.ZAI_API_KEY",
+          "place": {
+            "variable": "ZAI_API_KEY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Asked",
+          "place": {
+            "memory": "Asked"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "llm-router:Due",
+          "place": {
+            "memory": "Due"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "*",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "http-client::request",
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.NO_PROXY",
+          "place": {
+            "variable": "NO_PROXY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.no_proxy",
+          "place": {
+            "variable": "no_proxy"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.ALL_PROXY",
+          "place": {
+            "variable": "ALL_PROXY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.all_proxy",
+          "place": {
+            "variable": "all_proxy"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTPS_PROXY",
+          "place": {
+            "variable": "HTTPS_PROXY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.https_proxy",
+          "place": {
+            "variable": "https_proxy"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.REQUEST_METHOD",
+          "place": {
+            "variable": "REQUEST_METHOD"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.HTTP_PROXY",
+          "place": {
+            "variable": "HTTP_PROXY"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:env.http_proxy",
+          "place": {
+            "variable": "http_proxy"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Idle",
+          "place": {
+            "memory": "Idle"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:Machines",
+          "place": {
+            "protocol": "tls",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "http-client:PlainMachines",
+          "place": {
+            "protocol": "tcp",
+            "env": "HTTP_CLIENT_REACHES",
+            "default": "*"
+          },
+          "from": {
+            "function": "provider-base::send",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -2868,147 +3797,37 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
-          "name": "provider-sarvam:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:LastResolved",
-          "place": {
-            "memory": "LastResolved"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.NO_PROXY",
-          "place": {
-            "variable": "NO_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.no_proxy",
-          "place": {
-            "variable": "no_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.ALL_PROXY",
-          "place": {
-            "variable": "ALL_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.all_proxy",
-          "place": {
-            "variable": "all_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.HTTPS_PROXY",
-          "place": {
-            "variable": "HTTPS_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.https_proxy",
-          "place": {
-            "variable": "https_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.REQUEST_METHOD",
-          "place": {
-            "variable": "REQUEST_METHOD"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.HTTP_PROXY",
-          "place": {
-            "variable": "HTTP_PROXY"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:env.http_proxy",
-          "place": {
-            "variable": "http_proxy"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:Idle",
-          "place": {
-            "memory": "Idle"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:Machines",
-          "place": {
-            "protocol": "tls",
-            "env": "PROVIDER_SARVAM_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "provider-sarvam:PlainMachines",
-          "place": {
-            "protocol": "tcp",
-            "env": "PROVIDER_SARVAM_HOSTS",
-            "default": "*"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "*",
           "from": {
-            "function": "router::provider::resolve",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "state::get",
+          "function": "secrets::resolve",
           "from": {
-            "function": "state::get",
+            "function": "secrets::resolve",
             "grade": "unknown"
           }
         }
       ],
       "error_codes": [
+        {
+          "code": "provider/speech",
+          "payload": {
+            "type": "object",
+            "properties": {
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "why"
+            ]
+          }
+        },
         {
           "code": "provider/invalid_request",
           "payload": {
@@ -3021,6 +3840,14 @@
             "required": [
               "why"
             ]
+          }
+        },
+        {
+          "code": "provider/not_local",
+          "payload": {
+            "type": "object",
+            "properties": {},
+            "required": []
           }
         },
         {
@@ -3050,56 +3877,8 @@
               "why"
             ]
           }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
-        },
-        {
-          "code": "invocation_failed",
-          "payload": {
-            "type": "object",
-            "properties": {
-              "why": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "why"
-            ]
-          }
         }
       ]
-    }
-  ],
-  "places": [
-    {
-      "name": "provider-sarvam:Machines",
-      "place": {
-        "protocol": "tls",
-        "env": "PROVIDER_SARVAM_HOSTS",
-        "default": "*"
-      },
-      "access": "all"
-    },
-    {
-      "name": "provider-sarvam:PlainMachines",
-      "place": {
-        "protocol": "tcp",
-        "env": "PROVIDER_SARVAM_HOSTS",
-        "default": "*"
-      },
-      "access": "all"
     }
   ],
   "life": {
@@ -3107,39 +3886,289 @@
       "effects": [
         {
           "kind": "call",
-          "function": "router::provider::register",
-          "evidence": "in code"
-        },
-        {
-          "kind": "read",
-          "name": "provider-sarvam:Token",
-          "place": {
-            "memory": "Token"
-          },
+          "function": "provider-base::join",
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "state::get",
-          "evidence": "in code"
+          "function": "*",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::provider::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "router::models::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Records",
+          "place": {
+            "memory": "Records"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::get",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:env.III_CONFIG_NAME",
+          "place": {
+            "variable": "III_CONFIG_NAME"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::register",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::register",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "name": "namespace:default",
+          "function": "configuration::set",
+          "place": {
+            "engine": "namespace:default"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::set",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "write",
-          "name": "provider-sarvam:Token",
+          "name": "llm-router:Records",
           "place": {
-            "memory": "Token"
+            "memory": "Records"
           },
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "llm-router:Slices",
+          "place": {
+            "memory": "Slices"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
           "function": "state::set",
-          "evidence": "in code"
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Owners",
+          "place": {
+            "memory": "Owners"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Iii_config",
+          "place": {
+            "memory": "Iii_config"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Open",
+          "place": {
+            "memory": "Open"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:State",
+          "place": {
+            "memory": "State"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Order",
+          "place": {
+            "memory": "Order"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Dirty",
+          "place": {
+            "memory": "Dirty"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "call",
-          "function": "router::provider::resolve",
-          "evidence": "in code"
+          "function": "state::on-changed",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "provider-base:Tokens",
+          "place": {
+            "memory": "Tokens"
+          },
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "state::get",
+          "from": {
+            "function": "provider-base::join",
+            "grade": "declared"
+          }
         },
         {
           "kind": "read",
@@ -3150,39 +4179,34 @@
           "evidence": "in code"
         },
         {
-          "kind": "call",
-          "function": "router::models::reconcile",
-          "evidence": "in code"
-        },
-        {
           "kind": "unknown",
-          "function": "router::models::reconcile",
+          "function": "*",
           "from": {
-            "function": "router::models::reconcile",
+            "function": "*",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::register",
+          "function": "configuration::get",
           "from": {
-            "function": "router::provider::register",
+            "function": "configuration::get",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "router::provider::resolve",
+          "function": "configuration::register",
           "from": {
-            "function": "router::provider::resolve",
+            "function": "configuration::register",
             "grade": "unknown"
           }
         },
         {
           "kind": "unknown",
-          "function": "state::get",
+          "function": "configuration::set",
           "from": {
-            "function": "state::get",
+            "function": "configuration::set",
             "grade": "unknown"
           }
         },
@@ -3201,10 +4225,10 @@
         "method": "compiled",
         "language": "iii",
         "gaps": [
-          "nobody says what `router::models::reconcile` does",
-          "nobody says what `router::provider::register` does",
-          "nobody says what `router::provider::resolve` does",
-          "nobody says what `state::get` does",
+          "nobody says what `*` does",
+          "nobody says what `configuration::get` does",
+          "nobody says what `configuration::register` does",
+          "nobody says what `configuration::set` does",
           "nobody says what `state::set` does"
         ],
         "varies": true
@@ -3212,6 +4236,6 @@
     }
   },
   "observes": [
-    "router::on-ready"
+    "provider-base::on_ready"
   ]
 }

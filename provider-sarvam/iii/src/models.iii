@@ -1,27 +1,15 @@
 // The models. Sarvam has no route that lists them, so this is the list: the models for chats (docs.sarvam.ai,
 // getting-started/models, as of 2026-09) and the ones for speech.
 
-type Speech = { modality: String, languages: String[], streaming: Bool }
-type Model = {
-  id: String,
-  provider: String,
-  display_name: String,
-  context_window: Int,
-  max_output_tokens: Int,
-  supports_thinking: Bool?,
-  supports_xhigh: Bool?,
-  supports_thinking_off: Bool?,
-  supports_tools: Bool?,
-  supports_vision: Bool?,
-  supports_structured_output: Bool?,
-  speech: Speech?,
-}
 /// The most an answer can have is that of the Pro plan. There is no price: Sarvam has them in rupees only, and the catalog in
 /// dollars.
+import { offer, place_of, Offered } from provider-base
+import { Model, SpeechModality } from router
+
 fn chats(id: String, display_name: String, context_window: Int): Model = {
   id,
   provider: PROVIDER,
-  display_name,
+  display_name: Some(display_name),
   context_window,
   max_output_tokens: 8192,
   supports_thinking: Some(true),
@@ -31,8 +19,8 @@ fn chats(id: String, display_name: String, context_window: Int): Model = {
   supports_vision: Some(false),
   supports_structured_output: Some(false),
 }
-fn speaks(id: String, display_name: String, modality: String, languages: String[]): Model =
-  { id, provider: PROVIDER, display_name, context_window: 0, max_output_tokens: 0, speech: Some({ modality, languages, streaming: false }) }
+fn speaks(id: String, display_name: String, modality: SpeechModality, languages: String[]): Model =
+  { id, provider: PROVIDER, display_name: Some(display_name), context_window: 0, max_output_tokens: 0, speech: Some({ modality, languages, streaming: false }) }
 
 /// The 22 languages of the constitution of India, and English, as Saaras names them.
 const HEARD = [
@@ -44,17 +32,16 @@ fn all_models(): Model[] = [
   chats("sarvam-105b", "Sarvam 105B", 128000),
   chats("sarvam-30b", "Sarvam 30B", 64000),
   chats("sarvam-m", "Sarvam-M", 32768),
-  speaks("saaras:v3", "Saaras v3", "stt", HEARD),
-  speaks("saaras:v4", "Saaras v4", "stt", HEARD),
-  speaks("saarika:v2.5", "Saarika v2.5 (legacy)", "stt", HEARD),
-  speaks("bulbul:v3", "Bulbul v3", "tts", SPOKEN),
-  speaks("bulbul:v2", "Bulbul v2 (legacy)", "tts", SPOKEN),
+  speaks("saaras:v3", "Saaras v3", Stt, HEARD),
+  speaks("saaras:v4", "Saaras v4", Stt, HEARD),
+  speaks("saarika:v2.5", "Saarika v2.5 (legacy)", Stt, HEARD),
+  speaks("bulbul:v3", "Bulbul v3", Tts, SPOKEN),
+  speaks("bulbul:v2", "Bulbul v2 (legacy)", Tts, SPOKEN),
 ]
 
-/// Reconcile the curated Sarvam catalog slice, chat and speech models, through the router (Sarvam has no models-listing endpoint); returns the count written.
-export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
+/// Refresh the Sarvam catalog slice, which is known here, and reconcile it through the router; returns the model count written.
+export fn refresh_models(): Offered metadata { internal: true } {
   // Without a key nobody can use them, so nobody sees them.
-  const models = if resolve().credential == None { [] } else { all_models() }
-  reconcile(models)
-  return { ok: true, count: models.len() }
+  const usable = place_of({ provider: PROVIDER, own: own() }).usable
+  return offer({ provider: PROVIDER, models: if usable { all_models() } else { [] } })
 }

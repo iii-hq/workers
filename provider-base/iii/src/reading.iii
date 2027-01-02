@@ -1,0 +1,258 @@
+// What the router hears while an answer is written, and how the chunks of a chat completion become that.
+
+enum Stop { End "end", Length "length", FunctionCall "function_call", Aborted "aborted", Failed "error" }
+/// What a kind alone does not say: the limit of the account is reached, so trying again in a moment helps nobody.
+type ErrorDetails = { usage_limit: Bool, window: String?, resets_at_ms: Int? }
+/// `input` is what did not come from the cache.
+type Usage = { input: Int?, output: Int?, cache_read: Int?, cache_write: Int?, reasoning: Int?, cost_usd: Float? }
+/// An answer as far as it has come.
+type Said = {
+  role: String,
+  content: Block[],
+  stop_reason: Stop,
+  native_stop_reason: String?,
+  error_message: String?,
+  error_kind: ErrorKind?,
+  error_details: ErrorDetails?,
+  warnings: String[]?,
+  usage: Usage?,
+  model: String,
+  provider: String,
+  timestamp: Int,
+}
+/// One thing that is told. Where a part starts or ends comes all there is so far, and in between only what is new.
+enum Frame by "type" {
+  Start "start" { partial: Said }
+  TextStart "text_start" { partial: Said }
+  TextDelta "text_delta" { delta: String }
+  TextEnd "text_end" { partial: Said }
+  ThinkingStart "thinking_start" { partial: Said }
+  ThinkingDelta "thinking_delta" { delta: String }
+  ThinkingEnd "thinking_end" { partial: Said }
+  CallStart "functioncall_start" { partial: Said }
+  CallDelta "functioncall_delta" { delta: String, id: String }
+  CallEnd "functioncall_end" { partial: Said }
+  Uses "usage" { usage: Usage }
+  Ping "ping"
+  Stopped "stop" { stop_reason: Stop, error_message: String? }
+  Done "done" { message: Said }
+  Broke "error" { error: Said }
+}
+fn is_last(f: Frame): Bool = f ?> { Done | Broke => true, _ => false }
+
+enum PartKind { IsText, IsThought, IsCall }
+/// A part of the answer. `pieces`: what came of it, put together where it is shown.
+type Written = { kind: PartKind, index: Int, pieces: String[], id: String, name: String }
+/// The answer was asked for with priority. `pricing`: what that costs, when it is known.
+type Fast = { pricing: Rates?, .. }
+type Answering = {
+  provider: String,
+  model: String,
+  parts: Written[],
+  /// Which part is being written.
+  open: Int?,
+  usage: Usage?,
+  stop: Stop,
+  native_stop: String?,
+  error: String?,
+  warnings: String[],
+  fast: Fast?,
+  /// It was served with priority.
+  served_fast: Bool,
+  /// It answers, and did not refuse.
+  started: Bool,
+  /// The provider said why it stopped.
+  finished: Bool,
+}
+fn answering(provider: String, model: String, warnings: String[], fast: Fast? = None): Answering = { provider, model, parts: [], open: None, usage: None, stop: End, warnings, fast, served_fast: false, started: false, finished: false }
+
+// ── the parts
+
+fn content(a: Answering): Block[] = a.parts.map(block_of).compact()
+fn block_of(p: Written): Block? {
+  const text = p.pieces.join("")
+  return p.kind ?> {
+    IsThought => if text == "" { None } else { Some(Thought { text }) }
+    IsText => if text == "" { None } else { Some(Words { text }) }
+    IsCall => if p.name == "" { None } else { Some(Calls { id: p.id, function_id: p.name, arguments: arguments_of(text) }) }
+  }
+}
+fn said(a: Answering): Said = {
+  role: "assistant",
+  content: content(a),
+  stop_reason: a.stop,
+  native_stop_reason: a.native_stop,
+  error_message: a.error,
+  warnings: if a.warnings.is_empty() { None } else { Some(a.warnings) },
+  usage: a.usage,
+  model: a.model,
+  provider: a.provider,
+  timestamp: now(),
+}
+/// The last frame of an answer that went wrong, with what there is of it.
+fn broke(a: Answering, kind: ErrorKind, message: String, details: ErrorDetails? = None): Frame =
+  Broke { error: Said { ..said(a), stop_reason: Failed, error_message: Some(message), error_kind: Some(kind), error_details: details } }
+
+/// Ends what is being written.
+fn close_part(mut a: Answering): Frame[] {
+  const k = a.open ?> { Some(k) => k, None => { return [] } }
+  a.open = None
+  a.parts[k].pieces = [a.parts[k].pieces.join("")]
+  const partial = said(a)
+  return [a.parts[k].kind ?> { IsText => TextEnd { partial }, IsThought => ThinkingEnd { partial }, IsCall => CallEnd { partial } }]
+}
+/// Makes it what is being written, and ends what was. A call that started before goes on; text and thinking that come again are
+/// a new part, where they stand.
+fn open_part(mut a: Answering, kind: PartKind, index: Int): Frame[] {
+  if a.open.map(k => a.parts[k].kind == kind && a.parts[k].index == index).or(false) { return [] }
+  const ended = close_part(mut a)
+  const before = if kind == IsCall { a.parts.find_index(p => p.kind == kind && p.index == index) } else { None }
+  if before == None { a.parts.push({ kind, index, pieces: [], id: "", name: "" }) }
+  a.open = Some(before.or(a.parts.len() - 1))
+  const partial = said(a)
+  return ended.concat([kind ?> { IsText => TextStart { partial }, IsThought => ThinkingStart { partial }, IsCall => CallStart { partial } }])
+}
+/// Puts more to a text or to thinking.
+fn write_part(mut a: Answering, kind: PartKind, delta: String): Frame[] {
+  const started = open_part(mut a, kind, 0)
+  a.open ?> { Some(k) => { a.parts[k].pieces.push(delta) }, None => {} }
+  return started.concat([if kind == IsText { TextDelta { delta } } else { ThinkingDelta { delta } }])
+}
+
+// ── a chunk
+
+/// What is at a path of an object.
+fn dig(j: Json, path: String): Json? = path.split(".").fold(Some(j), (at, key) => at.then(x => x.get(key)))
+/// The text there, when there is some.
+fn dig_text(j: Json, path: String): String? = dig(j, path).then(x => x.string()).filter(s => s != "")
+fn dig_count(j: Json, path: String): Int? = dig(j, path).then(x => x.int()).filter(n => n >= 0)
+fn first_count(j: Json, paths: String[]): Int? = paths.map(p => dig_count(j, p)).compact().first()
+
+/// What the data of one event changes, and what the router hears of it.
+fn on_data(mut a: Answering, data: String, d: Dialect): Frame[] {
+  if data == "[DONE]" {
+    if is_nothing(a, d) { return [nothing_came(a)] }
+    return close_part(mut a).concat([Stopped { stop_reason: a.stop }, Done { message: said(a) }])
+  }
+  const chunk = json_of(data) ?> { Some(j) => j, None => { return [] } }
+  // Some gateways tell in the middle of an answer that it broke.
+  chunk.get("error").filter(e => e != null) ?> { Some(e) => { return [broke(a, kind_of_error(None, data, d), dig_text(e, "message").or("upstream error"))] }, None => {} }
+  note_tier(mut a, chunk.get("service_tier"))
+  let out = count_usage(mut a, chunk.get("usage"))
+  const choice = chunk.get("choices").then(c => c.at(0)) ?> { Some(c) => c, None => { return out } }
+  const delta = choice.get("delta").or(null)
+  const thought = ["reasoning_content", "reasoning"].map(f => dig_text(delta, f)).compact().first()
+  thought ?> { Some(t) => { out = out.concat(write_part(mut a, IsThought, t)) }, None => {} }
+  dig_text(delta, "content") ?> { Some(t) => { out = out.concat(write_part(mut a, IsText, t)) }, None => {} }
+  for call in delta.get("tool_calls").or(null).items() { out = out.concat(on_call(mut a, call)) }
+  const why = choice.get("finish_reason").then(f => f.string()) ?> { Some(w) => w, None => { return out } }
+  return out.concat(on_finish(mut a, why))
+}
+/// The index is whatever the other side says, so it has an end.
+const MOST_CALLS = 256
+fn on_call(mut a: Answering, call: Json): Frame[] {
+  const index = dig_count(call, "index").or(0)
+  if index >= MOST_CALLS { return [] }
+  const started = open_part(mut a, IsCall, index)
+  const k = a.open ?> { Some(k) => k, None => { return started } }
+  dig_text(call, "id") ?> { Some(id) => { a.parts[k].id = id }, None => {} }
+  dig_text(call, "function.name") ?> { Some(name) => { a.parts[k].name = inside(name) }, None => {} }
+  const delta = dig_text(call, "function.arguments") ?> { Some(d) => d, None => { return started } }
+  a.parts[k].pieces.push(delta)
+  return started.concat([CallDelta { delta, id: a.parts[k].id }])
+}
+fn on_finish(mut a: Answering, why: String): Frame[] {
+  a.finished = true
+  a.native_stop = Some(why)
+  a.stop = why ?> { "length" => Length, "tool_calls" | "function_call" => FunctionCall, _ => End }
+  if why == "content_filter" { a.warnings.push("${a.provider} filtered the completion (finish_reason: content_filter)") }
+  const ended = close_part(mut a)
+  return if why == "insufficient_system_resource" { ended.concat([broke(a, Transient, "${a.provider} ran out of system resources mid-generation (finish_reason: ${why})")]) } else { ended }
+}
+
+// ── what it uses
+
+/// Where the services say it. The first one that is there counts.
+const CACHED = ["prompt_cache_hit_tokens", "input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens", "cached_tokens"]
+const WRITTEN = ["input_tokens_details.cache_write_tokens", "prompt_tokens_details.cache_write_tokens"]
+const REASONED = ["completion_tokens_details.reasoning_tokens", "output_tokens_details.reasoning_tokens"]
+/// Each usage is the sum so far, so the last one counts.
+fn count_usage(mut a: Answering, usage: Json?): Frame[] {
+  const u = usage ?> { Some(Object(_)) => usage.or(null), _ => { return [] } }
+  const was = a.usage.or({})
+  const cached = first_count(u, CACHED)
+  const written = first_count(u, WRITTEN)
+  const missed = first_count(u, ["prompt_cache_miss_tokens"])
+  const whole = first_count(u, ["prompt_tokens", "input_tokens"]).map(t => max(t - cached.or(0) - written.or(0), 0))
+  const now_ = Usage {
+    input: later(was.input, later(whole, missed)),
+    output: later(was.output, first_count(u, ["completion_tokens", "output_tokens"])),
+    cache_read: later(was.cache_read, cached),
+    cache_write: later(was.cache_write, written),
+    reasoning: later(was.reasoning, first_count(u, REASONED)),
+    cost_usd: dig(u, "cost").then(c => c.float()),
+  }
+  const fast_cost = a.fast.filter(_ => a.served_fast).then(f => f.pricing).then(p => cost_of(now_, p))
+  const n = if fast_cost == None { now_ } else { Usage { ..now_, cost_usd: fast_cost } }
+  a.usage = Some(n)
+  return [Uses { usage: n }]
+}
+fn later(was: Int?, now_: Int?): Int? = if now_ == None { was } else { now_ }
+/// What it costs, as far as the prices say it.
+fn cost_of(u: Usage, card: Rates): Float? {
+  const parts = [{ n: u.input, rate: card.input }, { n: u.output, rate: card.output }, { n: u.cache_read, rate: card.cache_read }, { n: u.cache_write, rate: card.cache_write }]
+  const known = parts.map(p => p.n.then(n => p.rate.map(r => float(n) * r / 1000000.0))).compact()
+  return if known.is_empty() { None } else { Some(known.sum()) }
+}
+/// Under load a provider serves what was asked with priority as anything else, and charges only that.
+fn note_tier(mut a: Answering, tier: Json?) {
+  if a.fast == None { return }
+  const t = tier.then(t => t.string()).map(t => t.trim().lower()) ?> { Some(t) => t, None => { return } }
+  a.served_fast = t == "priority" || t == "fast"
+  const warning = "fast mode was downgraded to standard by the provider (service tier \"${t}\"); billed at standard rates"
+  if !a.served_fast && !a.warnings.contains(warning) { a.warnings.push(warning) }
+}
+
+// ── where it ends
+
+/// It ended as it should, and there is nothing in it. What was cut or filtered is something the caller has to know.
+fn is_nothing(a: Answering, d: Dialect): Bool = d.never_empty && content(a).is_empty() && a.stop != Length && a.native_stop != Some("content_filter")
+fn nothing_came(a: Answering): Frame = broke(a, Transient, "${a.provider} returned an empty completion (finish_reason: ${a.native_stop.or("none")}) [phase=sse-decode reason=empty]")
+/// The last frame when the service ended without its last word, which some gateways leave out. `tail`: what came after the last
+/// whole event.
+fn at_the_end(a: Answering, tail: String, d: Dialect): Frame {
+  cut_short(a, tail) ?> {
+    Some(cut) => {
+      log.warn("the stream was cut short", { provider: a.provider, model: a.model, why: cut })
+      return broke(a, Transient, "${a.provider} stream truncated: ${cut}")
+    }
+    None => {}
+  }
+  return if is_nothing(a, d) { nothing_came(a) } else { Done { message: said(a) } }
+}
+fn cut_short(a: Answering, tail: String): String? {
+  if a.finished { return None }
+  if tail != "" { return Some("the body ended inside an event frame (${tail.len()} undecoded bytes) [phase=sse-decode reason=partial_frame]") }
+  const open_call = a.open.map(k => a.parts[k].kind == IsCall).or(false)
+  if open_call || a.parts.any(p => p.kind == IsCall && is_unfinished(p.pieces.join(""))) { return Some("the body ended inside a function call's arguments [phase=sse-decode reason=open_function_call]") }
+  if a.parts.is_empty() { return Some("the body ended before any output [phase=sse-decode reason=empty]") }
+  return None
+}
+fn is_unfinished(arguments: String): Bool = arguments.trim() != "" && (json_of(arguments) ?> { Some(Object(_)) => false, _ => true })
+
+/// The frames and the answer for these chunks, for the tests.
+fn read_all(chunks: Json[]): Answering {
+  let a = answering("p", "m", [])
+  for c in chunks { on_data(mut a, c.text(), {}) }
+  return a
+}
+test "a chunk can hold thinking and text, and what was written to the cache is no input" {
+  const a = read_all([{ choices: [{ delta: { reasoning_content: "hm", content: "Hi" } }], usage: { prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 60, cache_write_tokens: 10 } } }])
+  expect content(a) == [Thought { text: "hm" }, Words { text: "Hi" }]
+  expect a.usage == Some(Usage { input: Some(30), cache_read: Some(60), cache_write: Some(10) })
+}
+fn called(index: Int, id: String, name: String, arguments: String): Json = { choices: [{ delta: { tool_calls: [{ index, id, function: { name, arguments } }] } }] }
+test "calls that come in turns stay apart" {
+  const a = read_all([called(0, "a", "x__y", "{\"n\":"), called(1, "b", "z", "{}"), called(0, "", "", "1}")])
+  expect content(a) == [Calls { id: "a", function_id: "x::y", arguments: { n: 1 } }, Calls { id: "b", function_id: "z", arguments: {} }]
+}

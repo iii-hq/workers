@@ -1,5 +1,7 @@
 // Texts as vectors, for who searches by meaning, without anything leaving this machine.
 
+import { send } from provider-base
+
 type Embedded = { index: Int, embedding: Float[], .. }
 type EmbedReply = { data: Embedded[], model: String?, .. }
 
@@ -16,24 +18,20 @@ export fn embed_texts as "embed"(
   model: String,
   /// One embedding per input, in input order.
   embeddings: Float[][],
-} metadata { internal: true } throws Refusal misread (why) => Unreadable { why } {
+} metadata { internal: true } {
   if input.is_empty() || input.len() > 512 { throw NotDone { why: "invalid_input: input must contain 1..=512 texts" } }
   const named = model.filter(m => m.trim() != "")
-  const a = server(resolved()?, None) ?> { Ok(a) => a, Err(BadUrl { url }) => throw NotDone { why: "provider/config: invalid endpoint url \"${url}\"" }, Err(e) => throw NotDone { why: e.message } }
-  if local_only.or(false) && !is_here(a.url) { throw NotDone { why: NOT_HERE } }
   const body = EmbedAsk { model: named, input }
-  const reply = posted(route(a.url, "embeddings"), headers_for(a), body, 20000) ?> { Ok(r) => r, Err(NotDone { why }) => throw not_embedded(why), Err(e) => throw e }
+  const said = send({ provider: PROVIDER, route: "embeddings", body, own: own(), timeout_ms: 20000, local_only: local_only.or(false) }) ?> { Ok(Some(s)) => s, Ok(None) => throw NotDone { why: "provider/not_configured: no usable credential" }, Err(e) => throw e }
+  const reply = said.json.or(null)
+  if said.status != 200 { throw NotDone { why: "provider/upstream_status: ${said.status}: ${said.text.or(reply.text()).take(300)} (llama-server needs --embeddings and an embedding-capable model)" } }
   const r = reply.read<EmbedReply>() ?> { Some(r) => r, None => throw NotDone { why: "provider/bad_response: ${reply.misread<EmbedReply>().or("")}" } }
   return { model: r.model.or(named.or("default")), embeddings: in_order(r.data, input.len()) }
 }
 type EmbedAsk = { model: String?, input: String[] }
-fn not_embedded(why: String): Refusal {
-  if !why.starts_with("provider/upstream_status: ") { return NotDone { why } }
-  if why.starts_with("provider/upstream_status: 401") || why.starts_with("provider/upstream_status: 403") { forget_resolved() }
-  return NotDone { why: "${why} (llama-server needs --embeddings and an embedding-capable model)" }
-}
+enum NoVectors { NotDone "provider/embed" { why: String } says "${why}" }
 /// One for each text. A gap that nobody sees would give a text the vector of another one.
-fn in_order(all: Embedded[], expected: Int): Float[][] throws Refusal {
+fn in_order(all: Embedded[], expected: Int): Float[][] throws NoVectors {
   if all.len() != expected { throw NotDone { why: "provider/bad_response: ${all.len()} embeddings for ${expected} inputs" } }
   const sorted = all.sorted_by(d => d.index)
   if sorted.indexed().any(d => d.value.index != d.index) { throw NotDone { why: "provider/bad_response: duplicate or out-of-range embedding indices" } }

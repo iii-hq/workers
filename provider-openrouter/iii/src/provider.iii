@@ -1,87 +1,74 @@
-// OpenRouter, one key for the models of everybody: where it is, how it speaks, and what its errors mean. The files from `provider-openai/iii` take all of that from here.
+// OpenRouter behind the router: one key for the models of everybody. `provider-base` speaks with it; what is its own is here.
 
-/// Every machine, unless the environment names some: `openrouter.ai:443, gateway.example.com:443`. Where a call goes the
-/// router says with each one, so it is not known here. A proxy of this machine's environment has to be among them too.
-resource Machines = tls(env "PROVIDER_OPENROUTER_HOSTS", "*")
-/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
-resource PlainMachines = tcp(env "PROVIDER_OPENROUTER_HOSTS", "*")
+import { chat, join, stop, ChatRequest, Access, Declaration, Dialect, Header, Known, Level } from provider-base
 
 /// Its name with the router, in `provider::openrouter::..` and in the router's configuration.
 const PROVIDER = "openrouter"
-const API = "https://openrouter.ai/api/v1/chat/completions"
-const KEY_NAME = "OPENROUTER_API_KEY"
-fn own_key(): String? = env("OPENROUTER_API_KEY")
-const MOST_TOKENS = 8192
+fn own(): Access = { url: "https://openrouter.ai/api/v1/chat/completions", key: env("OPENROUTER_API_KEY").or(""), max_tokens: 8192 }
+/// For its list of apps. They say what this is, and never who uses it.
+fn headers(): Header[] = [{ name: "http-referer", value: "https://iii.dev" }, { name: "x-openrouter-title", value: "iii" }]
 
-fn ways(): Ways = {
-  thinks_in: ["reasoning", "reasoning_content"],
-  text_first: false,
-  order: OneOfEach,
-  most_calls: 256,
-  filters_as: Some("openrouter"),
-  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"],
-  missed_in: [],
-  written_in: ["input_tokens_details.cache_write_tokens", "prompt_tokens_details.cache_write_tokens"],
-  reasoned_in: ["completion_tokens_details.reasoning_tokens"],
-  cost_in: Some("cost"),
-  wants_something: true,
-  ping_every: 30000,
-  waits_for_ever: true,
-  remembers: false,
-  looks_first: false,
-  secret_stands: false,
+fn start() {
+  join_router() ?> { Ok(_) => {}, Err(e) => log.info("provider-base is not there yet", { why: e.message }) }
 }
-/// The last two are for its list of apps. They say what this is, and never who uses it.
-fn headers_for(a: Access): Header[] = [bearer(a.secret), AS_JSON, { name: "http-referer", value: "https://iii.dev" }, { name: "x-openrouter-title", value: "iii" }]
-fn own_event(mut a: Answering, e: Json): Frame[]? = None
-
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: declaration() })
 fn declaration(): Declaration = {
   id: PROVIDER,
   display_name: "OpenRouter",
-  credential_env_var: KEY_NAME,
-  defaults: { api_url: API, max_tokens: MOST_TOKENS },
-  supports_model_listing: true,
+  credential_env_var: "OPENROUTER_API_KEY",
+  defaults: { api_url: own().url, max_tokens: 8192 },
   default_models: ["sonnet-5.5", "sonnet-5", "opus-5.5", "opus-5", "fable-5.1", "haiku-5.5", "haiku-4.5"].map(m => "openrouter/anthropic/claude-${m}"),
-  default_thinking_level: Some(Minimal),
+  default_thinking_level: Minimal,
   worker_id: "provider-openrouter",
   icon_svg: embed("icon.svg"),
-  token: token(),
-}
-fn start() {
-  spawn declare_and_list()
 }
 
-// ── how it goes wrong
+/// Stream an OpenRouter chat completion to `writer_ref`.
+export fn stream(all request: ChatRequest): { ok: Bool } {
+  let warnings: String[] = []
+  const effort = reasoning_for(request, mut warnings)
+  const keeps_schema = request.model_meta.then(k => k.supports_structured_output) != Some(false)
+  // `usage`: with what it cost in the end.
+  return chat({ provider: PROVIDER, request, own: own(), headers: headers(), warnings, more: { model: upstream_id(request.model), usage: { include: true }, reasoning: effort.map(effort => ({ effort })) }, dialect: Dialect {
+    json: if keeps_schema { Schema } else { Object },
+    // What was asked is not allowed there, which is no matter of the key.
+    forbidden: Permanent,
+    never_empty: true,
+    patient: true,
+    session_in: "session_id",
+    holds_back: true,
+  } })
+}
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
 
-fn code_means(code: String): ErrorKind? = code ?> {
-  "context_length_exceeded" => Some(ContextOverflow)
-  // A bill, and not a limit that passes: trying again helps nobody.
-  "insufficient_quota" | "insufficient_credits" => Some(Permanent)
-  "invalid_api_key" | "invalid_authentication_error" | "account_deactivated" => Some(AuthExpired)
-  _ => None
-}
-fn type_means(type: String): ErrorKind? = type ?> {
-  "invalid_authentication_error" | "invalid_api_key" | "authentication_error" | "permission_error" | "permission_denied_error" => Some(AuthExpired)
-  "rate_limit_reached_error" | "rate_limit_error" => Some(RateLimited)
-  "insufficient_quota" => Some(Permanent)
-  "engine_overloaded_error" | "server_error" | "internal_server_error" => Some(Transient)
-  _ => None
-}
-/// 402: the credits are used up. 403: what was asked is not allowed there, which is no matter of the key. 408: its own patience.
-fn status_means(status: Int): ErrorKind? = status ?> { 402 | 403 => Some(Permanent), 408 => Some(Transient), _ => None }
-/// It says the status again in `error.code`, also in the middle of an answer, and that one counts.
-fn kind_of_error(status: Int?, body: String): ErrorKind {
-  const e = json_of(body).then(j => j.get("error")).or(null)
-  const code = dig_count(e, "code")
-  if code != None { return kind_by_status(code, dig_text(e, "message").or(""), status_means, TOO_LONG) }
-  return kind_from(status, body, code_means, type_means, status_means, TOO_LONG)
-}
-fn other_try(mut q: Ask, status: Int, body: String): Bool = without_priority(mut q, status, body) || with_smaller_budget(mut q, status, body)
-fn limit_reached(model: String, status: Int, body: String): Frame? = None
+// ── thinking
 
-test "what an error means" {
-  expect kind_of_error(None, "{\"error\":{\"code\":429,\"message\":\"slow down\"}}") == RateLimited
-  expect kind_of_error(Some(403), "flagged") == Permanent && kind_of_error(Some(408), "") == Transient && kind_of_error(Some(401), "") == AuthExpired
-  expect kind_of_error(Some(400), "{\"error\":{\"code\":400,\"message\":\"maximum context length is 10\"}}") == ContextOverflow
-  expect kind_of_error(Some(400), "{\"error\":{\"code\":\"insufficient_credits\"}}") == Permanent
+fn reasoning_for(r: ChatRequest, mut warnings: String[]): String? {
+  const level = r.thinking_level?
+  if r.model_meta.then(k => k.supports_thinking) == Some(false) {
+    warnings.push("thinking_level ignored: ${upstream_id(r.model)} does not support the reasoning parameter")
+    return None
+  }
+  const effort = effort_for(level, r.model_meta)
+  if effort == None { warnings.push("thinking_level ignored: no advertised reasoning effort matches the request") }
+  return effort
+}
+/// The effort for a level among those that the model names, or the nearest below it: nobody gets more than they asked for. Where
+/// it names none, OpenRouter drops what the model does not take.
+fn effort_for(level: Level, known: Known?): String? {
+  const all = known.then(k => k.reasoning_efforts).map(l => l.map(e => e.effort))
+  if level == Off { return if all.or([]).contains("none") && known.then(k => k.supports_thinking_off) != Some(false) { Some("none") } else { None } }
+  const wanted = level ?> { Minimal => ["minimal", "low"], Low => ["low", "minimal"], Medium => ["medium", "low"], High => ["high", "medium"], _ => ["xhigh", "high", "medium"] }
+  return all ?> { Some(all) => wanted.find(e => all.contains(e)), None => wanted.first() }
+}
+
+fn knows(efforts: String[]): Known? = Some({ id: "m", reasoning_efforts: Some(efforts.map(effort => ({ effort }))) })
+test "a level never becomes more than it is" {
+  expect effort_for(Xhigh, knows(["low", "medium"])) == Some("medium")
+  expect effort_for(Minimal, knows(["high"])) == None
+  expect effort_for(High, None) == Some("high")
+  expect effort_for(Off, knows(["none", "low"])) == Some("none") && effort_for(Off, None) == None
 }

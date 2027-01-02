@@ -1,16 +1,12 @@
 # provider-openrouter in iii
 
-The same functions, with the same fields, errors and limits, as the worker in Rust beside it. It keeps the registration token
-in `state` at the same place, so it can take its place.
+The functions of the worker in Rust beside it, with the same fields, errors, limits and registration token, so it can take its
+place. What all providers share is in [`provider-base`](../../provider-base/iii), which it calls. What is here is this
+provider's own: its models and prices, its address, and its words for a level of thinking.
 
-`http.iii`, `chat.iii`, `salvage.iii`, `reading.iii`, `line.iii`, `rows.iii`, `router.iii` and `counting.iii` are copies from
-`provider-openai/iii/src`. Change them there. What is this provider's own is in the other files.
+The integration tests of the Rust worker run against this one: see `provider-base/iii/tests/rust`.
 
 ## What differs
 
-- `PROVIDER_OPENROUTER_HOSTS` can name the machines it may reach. Without it every one is allowed, as before.
-- Redirects are not followed.
-
-## Not there yet
-
-Nothing is missing. As before, it has no `count_tokens`.
+- It connects to nothing itself. `HTTP_CLIENT_REACHES` of `http-client` can name the machines that all providers may reach.
+- Redirects are not followed, and the service is asked with HTTP/1.1.

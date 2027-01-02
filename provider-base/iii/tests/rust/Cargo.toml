@@ -1,0 +1,26 @@
+# The tests of the Rust providers, as they are, against the providers in iii.
+[workspace]
+
+[package]
+name = "provider-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "provider_shim"
+path = "src/lib.rs"
+
+[dependencies]
+llm-router = { path = "../../../../llm-router", default-features = false }
+iii-sdk = "=0.27.0"
+libc = "0.2"
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+futures = "0.3"
+parking_lot = "0.12"
+serde = "1"
+tokio-tungstenite = "0.28"
+uuid = { version = "1", features = ["v4"] }

@@ -1,0 +1,10 @@
+iii: v1
+name: http-client
+language: iii
+edition: 1
+license: Apache-2.0
+tags: [http, https, client, sse]
+description: HTTP and HTTPS to services, for other workers. Gives one whole answer, or the events of an answer as they arrive.
+scripts:
+  build: iiic build .
+  start: ./build/http-client

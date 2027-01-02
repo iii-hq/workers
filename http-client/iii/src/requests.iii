@@ -1,0 +1,209 @@
+// What other workers ask of a service: one request with its whole answer, or an answer that is told as it comes.
+//
+// Nobody can observe these calls: their headers carry keys.
+
+enum Trouble {
+  InvalidUrl "http-client/invalid_url" says "it has to be an absolute http or https URL"
+  /// It may only go to this machine, and the URL is somewhere else.
+  NotLocal "http-client/not_local" says "the call is local_only and the URL is not on this machine"
+  InvalidHeader "http-client/invalid_header" { why: String } says "${why}"
+  /// Nothing came back, or the answer broke off.
+  Unreached "http-client/unreachable" { why: String } says "${why}"
+  /// A part of the form is no base64, or has neither text nor data.
+  InvalidForm "http-client/invalid_form" { name: String } says "the part ${name} of the form needs either a text or data in base64"
+  TooSlow "http-client/timeout" { ms: Int } says "no whole answer after ${ms} ms"
+}
+
+/// Sends one request to a service and returns its whole answer, whatever its status. Goes through the proxy of this machine's environment; follows no redirects.
+export fn request(
+  method: String = "GET",
+  /// Absolute http or https URL.
+  url: String,
+  headers: Header[] = [],
+  /// Sent as it is. Set `content-type` in `headers`.
+  body: String = "",
+  /// Sent as `multipart/form-data` in the place of `body`.
+  form: Part[]?,
+  /// Milliseconds for all of it.
+  timeout_ms: Int = 30000,
+  /// Refuse a URL that is not on this machine.
+  local_only: Bool = false,
+): { status: Int, reason: String, headers: Header[], body: String } execution { unobservable } throws Trouble {
+  const r = form ?> {
+    Some(parts) => {
+      const mark = uuid()
+      request_to(method, url, headers.concat([{ name: "content-type", value: "multipart/form-data; boundary=${mark}" }]), form_of(parts, mark), local_only)
+    }
+    None => request_to(method, url, headers, body.bytes(), local_only)
+  }
+  const until = uptime() + timeout_ms
+  return exchange(r, until) ?> { Ok(a) => a, Err(NoAnswer) => throw TooSlow { ms: timeout_ms }, Err(e) => throw Unreached { why: e.message } }
+}
+fn exchange(r: Request, until: Int): { status: Int, reason: String, headers: Header[], body: String } throws NetError | HttpError {
+  const to = connection_to(r.url)
+  // One that was given back stays open.
+  using c = to.c then done_with(c)
+  send_to(c, r, to.proxied)
+  let a = begun(c, to.place, left_until(until))
+  const head = a.head
+  return { status: head.status, reason: head.reason, headers: head.headers, body: rest_of(mut a, until) }
+}
+
+/// What is told of an answer, in this order.
+enum Piece by "type" {
+  /// It starts.
+  Started "started" { status: Int, reason: String, headers: Header[] }
+  /// One server-sent event. `data`: its lines of data, joined.
+  Event "event" { event: String?, data: String }
+  /// The whole body of an answer that is no success.
+  Body "body" { text: String }
+  /// Nothing came for so long. It comes again every `quiet_ms` until something does.
+  Silence "silence" { ms: Int }
+  /// It is over. `rest`: what came after the last whole event.
+  Over "over" { rest: String }
+  /// Nothing was asked: what `request` throws, with the same `code`.
+  Unasked "unasked" { code: String, why: String }
+  /// It broke off, or never started.
+  CutOff "cut_off" { why: String }
+}
+/// What `cancel` can end, by the name that the caller gave it.
+resource Streams = memory<Connection>() aside
+
+/// Sends one request and streams the server-sent events of its answer as they arrive. The pieces are `started`, then `event` for each event, or one `body` when the status is no success, then `over` or `cut_off`; `silence` comes while nothing does. Whoever stops reading ends the request.
+export fn events(
+  method: String = "POST",
+  /// Absolute http or https URL.
+  url: String,
+  headers: Header[] = [],
+  body: String = "",
+  /// Milliseconds of silence after which a `silence` piece is sent, again and again.
+  quiet_ms: Int = 2000,
+  /// A name to end it by, with `http-client::cancel`.
+  id: String?,
+  /// Refuse a URL that is not on this machine.
+  local_only: Bool = false,
+): Stream<Piece> execution { unobservable } {
+  const r = request_to(method, url, headers, body.bytes(), local_only) ?> { Ok(r) => r, Err(e) => { yield Unasked { code: e.code, why: e.message }; return } }
+  const to = connection_to(r.url) ?> { Ok(to) => to, Err(e) => { yield CutOff { why: e.message }; return } }
+  using c = to.c then done_with(c)
+  const name = id.or("${c.id}")
+  using n = name then Streams.delete(n)
+  Streams.set(name, c)
+  let heard = uptime()
+  send_to(c, r, to.proxied) ?> { Ok(_) => {}, Err(e) => { yield CutOff { why: e.message }; return } }
+  let start: Answer? = None
+  while start == None {
+    begun(c, to.place, quiet_ms) ?> { Ok(a) => { start = Some(a) }, Err(NoAnswer) => { yield Silence { ms: uptime() - heard } }, Err(e) => { yield CutOff { why: e.message }; return } }
+  }
+  let a = start ?> { Some(a) => a, None => { return } }
+  yield Started { status: a.head.status, reason: a.head.reason, headers: a.head.headers }
+  const good = is_good(a.head)
+  let text = EventText { bytes: "".bytes(), text: "" }
+  while true {
+    const piece = next_piece(mut a, quiet_ms) ?> {
+      Ok(Some(p)) => p
+      Ok(None) => break
+      Err(NoAnswer) => { yield Silence { ms: uptime() - heard }; continue }
+      Err(e) => { yield CutOff { why: e.message }; return }
+    }
+    heard = uptime()
+    const whole = take_in(mut text, piece)
+    if good { for e in whole { event_in(e) ?> { Some(e) => { yield e }, None => {} } } }
+  }
+  give_back(a)
+  if !good { yield Body { text: all_of(text) } }
+  yield Over { rest: if good { all_of(text).trim() } else { "" } }
+}
+/// Ends a request of `http-client::events` by its name, at once. The service hears that nobody reads on.
+export fn cancel(id: String): { cancelled: Bool } execution { unobservable } {
+  const c = Streams.get(id) ?> { Some(c) => c, None => { return { cancelled: false } } }
+  Streams.delete(id)
+  c.close()
+  return { cancelled: true }
+}
+
+fn request_to(method: String, url: String, headers: Header[], body: Bytes, local_only: Bool): Request throws Trouble {
+  const to = url_of(url) ?> { Some(u) => u, None => throw InvalidUrl }
+  if local_only && !is_here(to) { throw NotLocal }
+  headers.find(h => !is_header(h)) ?> { Some(h) => throw InvalidHeader { why: "the header ${h.name} holds a character that no header can hold" }, None => {} }
+  return { method: method.upper(), url: to, headers: headers.map(h => Header { name: h.name.lower(), value: h.value }), body }
+}
+fn left_until(until: Int): Int = max(until - uptime(), 0)
+/// Closes it, unless it waits for the next call.
+fn done_with(c: Connection) { if !Idle.list().any(all => all.any(i => i.c == c)) { c.close() } }
+
+// ── events in a body
+
+/// What came and is no whole event yet. `bytes`: the start of a character that is not whole.
+type EventText = { bytes: Bytes, text: String }
+/// Puts a piece to it, and takes out the blocks that are whole: an empty line ends each of them.
+fn take_in(mut t: EventText, piece: Bytes): String[] {
+  const all = t.bytes.concat(piece)
+  const whole = whole_characters(all)
+  t.bytes = all.slice(whole, all.len())
+  const more = lossy(all.slice(0, whole))
+  t.text = "${t.text}${more}"
+  if t.text.contains("\r\n") { t.text = t.text.replace("\r\n", "\n") }
+  if !t.text.contains("\n\n") { return [] }
+  let blocks = t.text.split("\n\n")
+  t.text = blocks.pop().or("")
+  return blocks
+}
+fn all_of(t: EventText): String = "${t.text}${lossy(t.bytes)}"
+/// None for a block without data, such as a comment that only keeps the line open.
+fn event_in(block: String): Piece? {
+  const fields = block.lines().filter(l => !l.starts_with(":"))
+  const data = fields.filter(l => l.starts_with("data:")).map(l => value_in(l))
+  return if data.is_empty() { None } else { Some(Event { event: fields.find(l => l.starts_with("event:")).map(l => value_in(l)), data: data.join("\n") }) }
+}
+fn value_in(line: String): String {
+  const v = line.after(":")
+  return if v.starts_with(" ") { v.slice(1, v.len()) } else { v }
+}
+/// How many of these bytes are whole characters: the last one can be cut.
+fn whole_characters(b: Bytes): Int {
+  for back in 1..4 {
+    const at = b.len() - back
+    if at < 0 { return b.len() }
+    const x = b.at(at)
+    if x >= 192 { return if x >= 240 || x >= 224 && back < 3 || back < 2 { at } else { b.len() } }
+    if x < 128 { return b.len() }
+  }
+  return b.len()
+}
+
+test "events come whole, however the pieces are cut" {
+  const raw = ": hi\n\nevent: a\r\ndata: gr\u{FC}n\r\ndata: two\r\n\r\ndata:x\n\ndata: cut".bytes()
+  for cut in 1..raw.len() {
+    let t = EventText { bytes: "".bytes(), text: "" }
+    const all = take_in(mut t, raw.slice(0, cut)).concat(take_in(mut t, raw.slice(cut, raw.len())))
+    expect all.map(event_in).compact() == [Event { event: Some("a"), data: "gr\u{FC}n\ntwo" }, Event { event: None, data: "x" }]
+    expect all_of(t) == "data: cut"
+  }
+}
+test "what is for this machine goes nowhere else" {
+  expect request_to("get", "http://127.0.0.1:1/x", [], "".bytes(), true).method == "GET"
+  expect request_to("GET", "https://api.example.com", [], "".bytes(), true) throws NotLocal
+  expect request_to("GET", "ftp://x", [], "".bytes(), false) throws InvalidUrl
+  expect request_to("GET", "http://x", [{ name: "a", value: "b\r\nc: d" }], "".bytes(), false) throws InvalidHeader
+}
+
+/// A part of a form: a `text`, or a file as `data` in base64.
+type Part = { name: String, text: String?, data: String?, file: String?, type: String? }
+fn form_of(parts: Part[], mark: String): Bytes throws Trouble {
+  let all = "".bytes()
+  for p in parts {
+    const inside = (p.text ?> { Some(t) => Some(t.bytes()), None => p.data.then(d => d.from_base64()) }) ?> { Some(b) => b, None => throw InvalidForm { name: p.name } }
+    const head = ["--${mark}", "Content-Disposition: form-data; name=\"${quoted(p.name)}\"${p.file.map(f => "; filename=\"${quoted(f)}\"").or("")}"].concat(p.type.map(t => ["Content-Type: ${in_line(t)}"]).or([]))
+    all = all.concat("${head.join("\r\n")}\r\n\r\n".bytes()).concat(inside).concat("\r\n".bytes())
+  }
+  return all.concat("--${mark}--\r\n".bytes())
+}
+/// As browsers write it: a name cannot end the line it is in.
+fn quoted(name: String): String = name.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+fn in_line(text: String): String = text.replace("\r", "").replace("\n", "")
+test "a form has its parts between its marks" {
+  const f = form_of([{ name: "model", text: Some("m") }, { name: "file", data: Some("aGk="), file: Some("a\".wav"), type: Some("audio/wav\r\nx: y") }], "MARK")?
+  expect f.text() == Some("--MARK\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm\r\n--MARK\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a%22.wav\"\r\nContent-Type: audio/wavx: y\r\n\r\nhi\r\n--MARK--\r\n")
+  expect form_of([{ name: "file", data: Some("?") }], "M") throws InvalidForm
+}

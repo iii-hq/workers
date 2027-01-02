@@ -1,24 +1,10 @@
 // The models. Z.AI lists them nowhere, so this is the list: https://docs.z.ai/guides/overview/pricing, read in August and on
 // 5 October 2026. Check it before a release.
 
-type Pricing = { input: Float, output: Float, cache_read: Float }
-type Model = {
-  id: String,
-  provider: String,
-  display_name: String,
-  context_window: Int,
-  max_output_tokens: Int,
-  supports_thinking: Bool,
-  supports_xhigh: Bool,
-  supports_thinking_off: Bool,
-  supports_tools: Bool,
-  supports_vision: Bool,
-  supports_cache: Bool,
-  /// It writes some JSON, and keeps to no schema.
-  supports_structured_output: Bool,
-  pricing: Pricing,
-}
 /// A price of zero is one that costs nothing.
+import { offer, place_of, Offered } from provider-base
+import { Model } from router
+
 type Glm = { id: String, name: String, window: Int, most: Int, sees: Bool, input: Float, cached: Float, output: Float }
 fn all_glm(): Glm[] = [
   { id: "glm-5.3", name: "GLM 5.3", window: 1000000, most: 128000, sees: false, input: 1.4, cached: 0.26, output: 4.4 },
@@ -44,32 +30,30 @@ const IN_THE_PLAN = ["glm-5.3", "glm-5.2", "glm-5.1", "glm-5", "glm-5-turbo", "g
 fn model_of(g: Glm): Model = {
   id: g.id,
   provider: PROVIDER,
-  display_name: g.name,
+  display_name: Some(g.name),
   context_window: g.window,
   max_output_tokens: g.most,
-  supports_thinking: true,
-  supports_xhigh: g.id.starts_with("glm-5.2") || g.id.starts_with("glm-5.3"),
-  supports_thinking_off: !always_reasons(g.id),
+  supports_thinking: Some(true),
+  supports_xhigh: Some(g.id.starts_with("glm-5.2") || g.id.starts_with("glm-5.3")),
+  supports_thinking_off: Some(!always_reasons(g.id)),
   supports_tools: true,
-  supports_vision: g.sees,
-  supports_cache: true,
-  supports_structured_output: false,
-  pricing: { input: g.input, output: g.output, cache_read: g.cached },
+  supports_vision: Some(g.sees),
+  supports_cache: Some(true),
+  supports_structured_output: Some(false),
+  pricing: Some({ input: g.input, output: g.output, cache_read: g.cached }),
 }
 fn models_at_url(url: String): Model[] = all_glm().filter(g => !url.contains("/api/coding/") || IN_THE_PLAN.contains(g.id)).map(model_of)
 
-/// Reconcile the curated Z.AI catalog slice through the router (Z.AI has no models-listing endpoint); returns the model count written.
-export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
-  const r = resolve()
-  // Somebody took the key away, and its models go with it.
-  const models = if r.credential == None { [] } else { models_at_url(r.api_url.map(u => u.trim()).filter(u => u != "").or(API)) }
-  reconcile(models)
-  return { ok: true, count: models.len() }
+/// Refresh the Z.AI catalog slice, which is known here, and reconcile it through the router; returns the model count written.
+export fn refresh_models(): Offered metadata { internal: true } {
+  const at = place_of({ provider: PROVIDER, own: own() })
+  // Without a key nobody can use them, so nobody sees them.
+  return offer({ provider: PROVIDER, models: if at.usable { models_at_url(at.url) } else { [] } })
 }
 
 test "the plan has fewer models than who pays as they go" {
-  expect models_at_url(API).map(m => m.id) == IN_THE_PLAN
+  expect models_at_url(own().url).map(m => m.id) == IN_THE_PLAN
   const all = models_at_url("https://api.z.ai/api/paas/v4/chat/completions")
-  expect all.len() == 17 && all.filter(m => m.supports_vision).len() == 3
-  expect !all[0].supports_thinking_off && all[0].supports_xhigh && all[2].supports_thinking_off
+  expect all.len() == 17 && all.filter(m => m.supports_vision == Some(true)).len() == 3
+  expect all[0].supports_thinking_off == Some(false) && all[0].supports_xhigh == Some(true) && all[2].supports_thinking_off == Some(true)
 }

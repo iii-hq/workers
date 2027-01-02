@@ -10,5 +10,5 @@ scripts:
   build: iiic build .
   start: ./build/provider-sarvam
 dependencies:
-  state: "latest"
+  provider-base: "latest"
   llm-router: "latest"

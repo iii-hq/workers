@@ -1,6 +1,9 @@
 // The models: what `GET /v1/models` lists, which is only names, with what is known of them here: from models.dev as of
 // 2026-08-03, and `hy3-preview` from the list of the subscription.
 
+import { look, offer, Offered } from provider-base
+import { Model } from router
+
 type Facts = {
   window: Int,
   most: Int,
@@ -38,27 +41,14 @@ fn facts(id: String): Facts? = id ?> {
   _ => None
 }
 
-type Model = {
-  id: String,
-  provider: String,
-  display_name: String,
-  context_window: Int,
-  max_output_tokens: Int,
-  supports_thinking: Bool?,
-  supports_xhigh: Bool?,
-  supports_thinking_off: Bool?,
-  reasoning_efforts: { effort: String }[]?,
-  supports_tools: Bool,
-  supports_structured_output: Bool?,
-}
 /// True, or nothing said.
 fn yes(x: Bool): Bool? = if x { Some(true) } else { None }
 fn model_of(id: String): Model {
-  const f = facts(id) ?> { Some(f) => f, None => { return { id, provider: PROVIDER, display_name: id, context_window: 128000, max_output_tokens: 4096, supports_tools: true } } }
+  const f = facts(id) ?> { Some(f) => f, None => { return { id, provider: PROVIDER, display_name: Some(id), context_window: 128000, max_output_tokens: 4096, supports_tools: true } } }
   return {
     id,
     provider: PROVIDER,
-    display_name: id,
+    display_name: Some(id),
     context_window: f.window,
     max_output_tokens: f.most,
     supports_thinking: yes(f.thinks),
@@ -69,28 +59,15 @@ fn model_of(id: String): Model {
     supports_structured_output: yes(f.keeps_schema),
   }
 }
-fn models_of(list: Json): Model[] = list.get("data").or(null).items().map(r => dig_text(r, "id")).compact().map(model_of)
 
-/// Refresh the OpenCode Go catalog slice from GET /v1/models and reconcile it through the router; returns the model count written.
-export fn refresh_models(): { ok: Bool, count: Int } metadata { internal: true } throws Refusal {
-  const r = resolve()
-  const key = r.credential ?> {
-    Some(ApiKey { key }) => key
-    Some(Oauth { access_token }) => access_token
-    // Somebody took the key away, and its models go with it.
-    None => { reconcile([]); return { ok: true, count: 0 } }
-  }
-  const u = url_of(r.api_url.or(API)) ?> { Some(u) => u, None => throw UpstreamUnavailable { why: "models fetch failed: the api_url is no http(s) URL" } }
-  // Where another address keeps its list nobody can know, and the list stays as it was.
-  const url = (if u.path.contains("?") { None } else { sibling(u, ["/chat/completions"], "models") }) ?> { Some(u) => u, None => { return { ok: true, count: 0 } } }
-  const models = models_at(url, key).map(models_of).or([])
-  reconcile(models)
-  return { ok: true, count: models.len() }
+/// Refresh the OpenCode Go catalog slice from the live model list and reconcile it through the router; returns the model count written.
+export fn refresh_models(): Offered metadata { internal: true } {
+  const found = look({ provider: PROVIDER, own: own() })
+  return offer({ provider: PROVIDER, look: found, models: found.ids.or([]).map(model_of) })
 }
 
 test "a model is described as far as it is known" {
-  const m = models_of({ data: [{ id: "gpt-5.6-luna" }, { id: "kimi-k2.6" }, { id: "new" }, { id: "" }] })
-  expect m.len() == 3
+  const m = ["gpt-5.6-luna", "kimi-k2.6", "new"].map(model_of)
   expect m[0].supports_xhigh == Some(true) && m[0].supports_thinking_off == Some(true) && m[0].reasoning_efforts?.len() == 6
   expect m[1].reasoning_efforts == None && m[1].supports_thinking_off == Some(false) && m[1].supports_structured_output == None
   expect m[2].context_window == 128000 && m[2].max_output_tokens == 4096 && m[2].supports_thinking == None

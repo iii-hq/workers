@@ -1,69 +1,60 @@
-// Sarvam AI: models of the languages of India, for chats and for speech.
+// Sarvam AI behind the router: models of the languages of India, for chats and for speech. `provider-base` speaks with it; what is
+// Sarvam's own is here.
 
-/// Every machine, unless the environment names some: `api.sarvam.ai:443, gateway.example.com:443`. Where a call goes the
-/// router says with each one, so it is not known here. A proxy of this machine's environment has to be among them too.
-resource Machines = tls(env "PROVIDER_SARVAM_HOSTS", "*")
-/// The same without TLS, for a gateway on this machine or in its network, and for the way to a proxy.
-resource PlainMachines = tcp(env "PROVIDER_SARVAM_HOSTS", "*")
+import { chat, join, stop, ChatRequest, Access, Declaration, Dialect, Level } from provider-base
 
+/// Its name with the router, in `provider::sarvam::..` and in the router's configuration.
 const PROVIDER = "sarvam"
-const API = "https://api.sarvam.ai/v1/chat/completions"
-const KEY_NAME = "SARVAM_API_KEY"
-fn own_key(): String? = env("SARVAM_API_KEY")
-const MOST_TOKENS = 8192
-
-fn ways(): Ways = {
-  thinks_in: ["reasoning_content"],
-  text_first: false,
-  order: OneOfEach,
-  most_calls: 129,
-  filters_as: Some("sarvam"),
-  cached_in: ["input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"],
-  missed_in: [],
-  written_in: [],
-  reasoned_in: ["completion_tokens_details.reasoning_tokens"],
-  wants_something: false,
-  ping_every: 2000,
-  waits_for_ever: false,
-  remembers: true,
-  looks_first: true,
-  secret_stands: true,
-}
 /// Chats take the key as a bearer and speech takes it in a header of its own. With both, a gateway for either is content.
-fn headers_for(a: Access): Header[] = [bearer(a.secret), own_header(a), AS_JSON]
-fn own_header(a: Access): Header = { name: "api-subscription-key", value: a.secret }
-fn own_event(mut a: Answering, e: Json): Frame[]? = None
-fn limit_reached(model: String, status: Int, body: String): Frame? = None
-fn other_try(mut q: Ask, status: Int, body: String): Bool = false
+fn own(): Access = { url: "https://api.sarvam.ai/v1/chat/completions", key: env("SARVAM_API_KEY").or(""), max_tokens: 8192, key_header: "api-subscription-key" }
 
-fn declaration(): Declaration = {
+fn start() {
+  join_router() ?> { Ok(_) => {}, Err(e) => log.info("provider-base is not there yet", { why: e.message }) }
+}
+provider-base::on_ready ~> join_router
+/// Internal: registers this provider with the router, again each time that starts.
+export fn join_router(): { ok: Bool } metadata { internal: true } = join({ provider: Declaration {
   id: PROVIDER,
   display_name: "Sarvam AI",
-  credential_env_var: KEY_NAME,
-  defaults: { api_url: API, max_tokens: MOST_TOKENS },
-  supports_model_listing: true,
+  credential_env_var: "SARVAM_API_KEY",
+  defaults: { api_url: own().url, max_tokens: 8192 },
   default_models: ["sarvam-105b"],
-  default_thinking_level: Some(Minimal),
+  default_thinking_level: Minimal,
   worker_id: "provider-sarvam",
   icon_svg: embed("icon.svg"),
-  token: token(),
+} })
+
+/// Stream a Sarvam chat completion to `writer_ref`.
+export fn stream(all request: ChatRequest): { ok: Bool } metadata { internal: true } {
+  let warnings: String[] = []
+  const reasoning_effort = effort_for(request.thinking_level, request.model, request.model_meta.then(k => k.supports_thinking), mut warnings)
+  return chat({ provider: PROVIDER, request, own: own(), warnings, more: { reasoning_effort }, dialect: Dialect { json: Object, counts_tokens: false } })
 }
-fn start() {
-  spawn declare_and_list()
+/// Cancel the in-flight upstream stream for a request_id (router::abort fan-out), stopping billed generation immediately.
+export fn abort(request_id: String, ..): { aborted: Bool } metadata { internal: true } = stop({ run: request_id })
+
+/// How much the model thinks. It always does: there are three steps and no way to turn it off. A model that is not Sarvam's,
+/// at another address, hears nothing of it. `thinks`: what the catalog says, which counts more than the name.
+fn effort_for(level: Level?, model: String, thinks: Bool?, mut warnings: String[]): String? {
+  const l = level?
+  const own = model.lower().starts_with("sarvam-")
+  if !thinks.or(own) {
+    warnings.push("thinking_level ignored: ${model} is not a reasoning model")
+    return None
+  }
+  if !own || l == Off {
+    warnings.push("thinking_level ignored: ${model} has no reasoning-off switch")
+    return None
+  }
+  return Some(l ?> { Medium => "medium", High | Xhigh => "high", _ => "low" })
 }
 
-// ── how it goes wrong
-
-fn code_means(code: String): ErrorKind? = code ?> {
-  "context_length_exceeded" => Some(ContextOverflow)
-  "insufficient_quota" => Some(Permanent)
-  "invalid_api_key" | "account_deactivated" => Some(AuthExpired)
-  _ => None
+fn effort(level: Level?, model: String, thinks: Bool? = None): String? {
+  let all: String[] = []
+  return effort_for(level, model, thinks, mut all)
 }
-fn type_means(type: String): ErrorKind? = type ?> {
-  "authentication_error" | "permission_error" => Some(AuthExpired)
-  "rate_limit_error" => Some(RateLimited)
-  "server_error" => Some(Transient)
-  _ => None
+test "the levels become three steps" {
+  expect [Minimal, Low, Medium, High, Xhigh].map(l => effort(Some(l), "sarvam-105b")).compact() == ["low", "low", "medium", "high", "high"]
+  expect effort(None, "sarvam-105b") == None && effort(Some(Off), "sarvam-105b") == None
+  expect effort(Some(High), "llama-3-8b") == None && effort(Some(High), "sarvam-m", Some(false)) == None
 }
-fn kind_of_error(status: Int?, body: String): ErrorKind = kind_from(status, body, code_means, type_means, _ => None, TOO_LONG.concat(["maximum prompt length", "prompt is too long"]))

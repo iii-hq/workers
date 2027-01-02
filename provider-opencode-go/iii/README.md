@@ -1,26 +1,17 @@
-# provider-opencode-go, in iii
+# provider-opencode-go in iii
 
-The `provider-opencode-go` worker written in the iii language: the same functions, requests, limits, error codes and registration token as the Rust worker in the folder above, which stays the one that
-is released.
+The functions of the worker in Rust beside it, with the same fields, errors, limits and registration token, so it can take its
+place. What all providers share is in [`provider-base`](../../provider-base/iii), which it calls. What is here is this
+provider's own: its models and prices, its address, and its words for a level of thinking.
 
-```bash
-iiic build .
-iiic test .     # its own tests
-```
+The integration tests of the Rust worker run against this one: see `provider-base/iii/tests/rust`.
 
-What is NOT there yet:
+## What differs
 
-- `provider::opencode-go::count_tokens` fails with `router/no_token_counter` for the models that have a vocabulary too. iii
-  cannot yet read one (`tokenizer.json` from Hugging Face, or o200k_base). The prompt of DeepSeek-V4 that is to be counted is not written
-  either.
+- It connects to nothing itself. `HTTP_CLIENT_REACHES` of `http-client` can name the machines that all providers may reach.
+- Redirects are not followed, and the service is asked with HTTP/1.1.
 
-What differs:
+## Not there yet
 
-- `PROVIDER_OPENCODE_GO_HOSTS` (default: every host) limits which machines it may connect to, for example
-  `opencode.ai:443`. A proxy or a gateway has to be in it too.
-- The texts of a broken connection and of JSON that cannot be read are its own, and not those of the Rust libraries.
-- It speaks HTTP/1.1 only, and follows no redirects.
-- It has no `--manifest` and no `--config`.
-
-`chat`, `counting`, `http`, `line`, `reading`, `rows` and `salvage` in `src` are copies of the files of `provider-openai/iii`.
-`router` is one with another scope for the registration token.
+- `count_tokens` is not registered, because iii can not read this vocabulary yet. Callers estimate, as they do for a provider
+  without it.
