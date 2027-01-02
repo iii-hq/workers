@@ -104,7 +104,7 @@ fn body_of(c: Connection, a: Asked, most: Int): Bytes throws BadRequest {
       all.push(b)
       left -= b.len()
     }
-    return joined(all)
+    return all.joined()
   }
   let size = 0
   while true {
@@ -119,18 +119,12 @@ fn body_of(c: Connection, a: Asked, most: Int): Bytes throws BadRequest {
     all.push(b.slice(0, n))
   }
   // What can follow are headers, which nobody here reads.
-  for _ in 0..HEADERS_MOST { if line_of(c, 8192)? == "" { return joined(all) } }
+  for _ in 0..HEADERS_MOST { if line_of(c, 8192)? == "" { return all.joined() } }
   throw HeadTooLarge
 }
 fn line_of(c: Connection, most: Int): String throws BadRequest {
   const b = c.read_until("\r\n".bytes(), most, within: STEP) ?> { Ok(b) => b, Err(Disconnected { why }) if why == "it is longer than it may be" => throw NoRequest { why: "a line of the body is too long" }, Err(_) => throw Gone }
   return readable(b.slice(0, b.len() - 2))
-}
-fn joined(all: Bytes[]): Bytes {
-  // Two by two, so that many pieces do not cost their square.
-  let now_ = all
-  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
-  return now_.first().or("".bytes())
 }
 /// Each name of a query once, with the last value it was given. A `+` is a blank.
 fn query_of(a: Asked): Map<String, String> {
@@ -187,7 +181,7 @@ fn begin_answer(c: Connection, a: Asked, status: Int, headers: Header[]): Bool =
 /// One more part of it. False when nobody takes it any more.
 fn add_answer(c: Connection, a: Asked, part: Bytes): Bool {
   if part.len() == 0 || a.method == "HEAD" { return true }
-  return sent(c, if a.minor == 0 { part } else { joined(["${part.len().text(16)}\r\n".bytes(), part, "\r\n".bytes()]) })
+  return sent(c, if a.minor == 0 { part } else { ["${part.len().text(16)}\r\n".bytes(), part, "\r\n".bytes()].joined() })
 }
 fn end_answer(c: Connection, a: Asked): Bool = if a.minor == 0 || a.method == "HEAD" { true } else { sent(c, "0\r\n\r\n".bytes()) }
 /// Says what was wrong with a request that could not be read, and ends the connection: where the next one would start,

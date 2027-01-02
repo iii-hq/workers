@@ -27,35 +27,35 @@ fn gcs_call(method: String, path: String, query: Pair[]): GcsCall = { method, pa
 fn object_path(b: GcsBucket, key: String): String = "/storage/v1/b/${b.name.url_encode()}/o/${key.url_encode()}"
 /// Where nobody answered is told apart from what the server said.
 enum NoGcs { Unheard { why: String } says "${why}", Unsigned { fault: Fault } says "${said(fault)}" }
-fn ask_gcs(b: GcsBucket, c: GcsCall): S3Answer throws NoGcs {
+fn ask_gcs(b: GcsBucket, c: GcsCall): Answer throws NoGcs {
   const token = gcs_token(b) ?> { Ok(t) => t, Err(Trouble { fault }) => throw Unsigned { fault } }
   const query = if c.query.len() == 0 { "" } else { "?${query_text(c.query)}" }
   const url = url_of("${b.endpoint}${c.path}${query}") ?> { Some(u) => u, None => throw Unheard { why: "`endpoint_url` is not a valid url" } }
   const headers = c.headers.concat([{ name: "authorization", value: "Bearer ${token}" }])
-  const a = ask({ method: c.method, url, headers, body: c.body }, patience(c.body), c.most) ?> { Ok(a) => a, Err(e) => throw Unheard { why: net_words(e.code, e.message, authority(url)) } }
-  return { head: a.head, body: a.body }
+  const a = ask(c.method, url, headers, c.body, patience(c.body), c.most) ?> { Ok(a) => a, Err(e) => throw Unheard { why: e.message } }
+  return a
 }
-fn heard_gcs(b: GcsBucket, c: GcsCall): S3Answer throws BackendError = ask_gcs(b, c) ?> {
+fn heard_gcs(b: GcsBucket, c: GcsCall): Answer throws BackendError = ask_gcs(b, c) ?> {
   Ok(a) => a
   Err(Unheard { why }) => throw provider_fault(None, why)
   Err(Unsigned { fault }) => throw Trouble { fault }
 }
-fn gcs_words(a: S3Answer): String {
+fn gcs_words(a: Answer): String {
   const text = a.body.text().or("")
   return text.json().then(j => filled(j, "error.message")) ?> { Some(m) => m, None => if text.trim() == "" { "HTTP ${a.head.status}" } else { text.trim().take(300) } }
 }
-fn gcs_fault(a: S3Answer): Fault = a.head.status ?> {
+fn gcs_fault(a: Answer): Fault = a.head.status ?> {
   404 => NotFound
   401 | 403 => AuthFailed { message: gcs_words(a) }
   status => Provider { inner_code: Some("${status}"), message: gcs_words(a) }
 }
-fn do_gcs(b: GcsBucket, c: GcsCall, if_none_match: Bool = false): S3Answer throws BackendError {
+fn do_gcs(b: GcsBucket, c: GcsCall, if_none_match: Bool = false): Answer throws BackendError {
   const a = heard_gcs(b, c)
   if if_none_match && a.head.status == 412 { throw Trouble { fault: Taken } }
   if !is_good(a.head) { throw Trouble { fault: gcs_fault(a) } }
   return a
 }
-fn gcs_object(a: S3Answer): GcsObject throws BackendError = a.body.text().then(t => t.json()).then(j => object_in(j)) ?> { Some(o) => o, None => throw provider_fault(None, "gcs answered something that is no object") }
+fn gcs_object(a: Answer): GcsObject throws BackendError = a.body.text().then(t => t.json()).then(j => object_in(j)) ?> { Some(o) => o, None => throw provider_fault(None, "gcs answered something that is no object") }
 /// Google writes its 64-bit numbers as texts.
 fn number_in(j: Json, field: String): Int? = j.get(field).then(v => whole_in(v))
 fn whole_in(v: Json): Int? = v ?> { Text(t) => t.int(), Int(n) => Some(n), _ => None }
@@ -83,7 +83,7 @@ fn upload_gcs(b: GcsBucket, fields: Json, content_type: String, body: Bytes, if_
   const mark_ = "iii-${uuid()}"
   const start = "--${mark_}\r\ncontent-type: application/json; charset=utf-8\r\n\r\n${fields.text()}\r\n--${mark_}\r\ncontent-type: ${content_type}\r\n\r\n"
   const c = gcs_call("POST", "/upload/storage/v1/b/${b.name.url_encode()}/o", [Pair { key: "uploadType", value: "multipart" }].concat(absent(if_none_match)))
-  const whole = joined([start.bytes(), body, "\r\n--${mark_}--\r\n".bytes()])
+  const whole = [start.bytes(), body, "\r\n--${mark_}--\r\n".bytes()].joined()
   return gcs_object(do_gcs(b, { ..c, headers: [{ name: "content-type", value: "multipart/related; boundary=${mark_}" }], body: whole }, if_none_match))
 }
 fn put_gcs(b: GcsBucket, r: PutRequest): Written throws BackendError {
@@ -212,8 +212,8 @@ fn sign_blob(b: GcsBucket, email: String, text: String): Bytes throws BackendErr
   const token = gcs_token(b) ?> { Ok(t) => t, Err(e) => throw unsupported("gcs signed_url: ${e.message}") }
   const url = url_of("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${email.url_encode()}:signBlob") ?> { Some(u) => u, None => throw unsupported("gcs signed_url: the account has no usable name") }
   const json: Json = { payload: text.bytes().base64() }
-  const a = ask({ method: "POST", url, headers: [{ name: "authorization", value: "Bearer ${token}" }, { name: "content-type", value: "application/json" }], body: json.text().bytes() }, 30000) ?> { Ok(a) => a, Err(e) => throw unsupported("gcs signed_url: ${net_words(e.code, e.message, authority(url))}") }
+  const a = ask("POST", url, [{ name: "authorization", value: "Bearer ${token}" }, { name: "content-type", value: "application/json" }], json.text().bytes(), 30000) ?> { Ok(a) => a, Err(e) => throw unsupported("gcs signed_url: ${e.message}") }
   const j = a.body.text().then(t => t.json()).or(null)
-  if !is_good(a.head) { throw unsupported("gcs signed_url: ${gcs_words({ head: a.head, body: a.body })}") }
+  if !is_good(a.head) { throw unsupported("gcs signed_url: ${gcs_words(a)}") }
   return filled(j, "signedBlob").then(s => s.from_base64()) ?> { Some(s) => s, None => throw unsupported("gcs signed_url: Google gave no signature") }
 }

@@ -22,7 +22,7 @@ fn login_in(json: Json): Login? {
     _ => None
   }
 }
-fn is_google(uri: String): Bool = url_of(uri).map(u => u.tls && u.port == 443 && (u.host == "accounts.google.com" || u.host.ends_with(".googleapis.com"))).or(false)
+fn is_google(uri: String): Bool = url_of(uri).map(u => u.scheme == "https" && u.port == 443 && (u.host == "accounts.google.com" || u.host.ends_with(".googleapis.com"))).or(false)
 /// Of the engine's machine. What is no key file is never echoed, and no token goes to another place than Google.
 fn login_in_file(path: String): Login throws BackendError {
   const f = KeyFiles.at(path)
@@ -66,7 +66,7 @@ fn assertion(email: String, key: String, uri: String): String throws BackendErro
 fn bare_base64(b: Bytes): String = b.base64url().replace("=", "")
 fn ask_token(uri: String, form: Pair[]): Json throws BackendError {
   const url = url_of(uri) ?> { Some(u) => u, None => throw auth_fault("token source failed: token_uri is no url") }
-  const a = ask({ method: "POST", url, headers: [{ name: "content-type", value: "application/x-www-form-urlencoded" }], body: query_text(form).bytes() }, 30000) ?> { Ok(a) => a, Err(e) => throw auth_fault("token source failed: ${net_words(e.code, e.message, authority(url))}") }
+  const a = ask("POST", url, [{ name: "content-type", value: "application/x-www-form-urlencoded" }], query_text(form).bytes(), 30000) ?> { Ok(a) => a, Err(e) => throw auth_fault("token source failed: ${e.message}") }
   const json = a.body.text().then(t => t.json()).or(null)
   if !is_good(a.head) { throw auth_fault("token source failed: HTTP ${a.head.status} ${text_in(json, "error")}".trim()) }
   return json

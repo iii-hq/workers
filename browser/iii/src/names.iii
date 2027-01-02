@@ -59,8 +59,8 @@ fn pair_at(b: Bytes, at: Int): Int = b.at(at) * 256 + b.at(at + 1)
 fn question(id: Int, name: String, kind: Int): Bytes throws NoName {
   const labels = name.split(".")
   if name.len() > 253 || labels.any(l => l == "" || l.len() > 63) { throw NoName { why: NOT_KNOWN } }
-  const named = together(labels.map(l => l.len().text(16).pad_start(2, "0").from_hex().or("".bytes()).concat(l.bytes())))
-  return together([two(id), "01000001000000000000".from_hex().or("".bytes()), named, "00".from_hex().or("".bytes()), two(kind), two(1)])
+  const named = labels.map(l => l.len().text(16).pad_start(2, "0").from_hex().or("".bytes()).concat(l.bytes())).joined()
+  return [two(id), "01000001000000000000".from_hex().or("".bytes()), named, "00".from_hex().or("".bytes()), two(kind), two(1)].joined()
 }
 fn answer_in(b: Bytes, id: Int, kind: Int): Ip[]? throws NoName {
   if b.len() < 12 || pair_at(b, 0) != id || b.at(2) < 128 { throw NoName { why: "the name server's answer can not be read" } }

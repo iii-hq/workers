@@ -53,7 +53,7 @@ fn rest(c: Connection, length: Int?, until: Int): Bytes throws NetError | WebErr
     left -= b.len()
   }
   if length != None && left > 0 || length == None && left <= 0 { throw no_registry("the answer broke off") }
-  return joined(all)
+  return all.joined()
 }
 fn chunks(c: Connection, until: Int): Bytes throws NetError | WebError {
   let all: Bytes[] = []
@@ -62,18 +62,12 @@ fn chunks(c: Connection, until: Int): Bytes throws NetError | WebError {
     const line = c.read_until("\r\n".bytes(), most: 4096, within: max(until - uptime(), 1)).text().or("").before(";").trim()
     const size = line.int_of(16).or(-1)
     if size < 0 { throw no_registry("the answer is no HTTP") }
-    if size == 0 { return joined(all) }
+    if size == 0 { return all.joined() }
     total += size
     if total > MOST_ANSWER { throw no_registry("the answer is too long") }
     all.push(rest(c, Some(size), until))
     c.read_until("\r\n".bytes(), most: 2, within: max(until - uptime(), 1))
   }
-}
-/// Two by two, so that many pieces do not cost their square.
-fn joined(pieces: Bytes[]): Bytes {
-  let all = pieces
-  while all.len() > 1 { all = all.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
-  return all.first().or("".bytes())
 }
 
 test "an address and its question" {

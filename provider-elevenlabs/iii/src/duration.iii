@@ -276,28 +276,28 @@ fn ogg_length(b: Bytes): Float? {
 fn a_frame(): Bytes = "fffb9000".from_hex().or("".bytes()).concat("00".repeat(413).from_hex().or("".bytes()))
 fn near(a: Float?, b: Float): Bool = a.map(x => abs(x - b) < 0.000001).or(false)
 test "an MP3 is as long as its frames" {
-  const ten = joined((0..10).map(_ => a_frame()))
+  const ten = (0..10).map(_ => a_frame()).joined()
   const frame = 1152.0 / 44100.0
   expect near(duration_of("ID3".bytes().concat("04000000000005".from_hex()?).concat("hello".bytes()).concat(ten), "audio/mpeg"), 10.0 * frame)
   expect near(duration_of(ten.concat("TAG".bytes()).concat("00".repeat(125).from_hex()?), "audio/mpeg"), 10.0 * frame)
   // The index says how much the encoder added: 576 in front, 1000 behind.
-  const index = joined([a_frame().slice(0, 36), "Info".bytes(), "000000010000000a".from_hex()?, "LAME3.100".bytes(), "00".repeat(12).from_hex()?, "2403e8".from_hex()?])
+  const index = [a_frame().slice(0, 36), "Info".bytes(), "000000010000000a".from_hex()?, "LAME3.100".bytes(), "00".repeat(12).from_hex()?, "2403e8".from_hex()?].joined()
   const first = index.concat("00".repeat(417 - index.len()).from_hex()?)
   expect near(duration_of(first.concat(ten), "audio/mpeg"), (11520.0 - 1576.0) / 44100.0)
   // Cut short, it has lost less at its end.
   expect near(duration_of(first.concat(a_frame()).concat(a_frame()), "audio/mpeg"), (2304.0 - 576.0 - 529.0) / 44100.0)
   expect duration_of("just a page of text".bytes(), "audio/mpeg") == None
 }
-fn a_page(flags: Int, granule: Int, packet: Bytes): Bytes = joined(["OggS".bytes(), little(0, 1), little(flags, 1), little(granule, 8), little(7, 4), little(0, 8), little(1, 1), little(packet.len(), 1), packet])
+fn a_page(flags: Int, granule: Int, packet: Bytes): Bytes = ["OggS".bytes(), little(0, 1), little(flags, 1), little(granule, 8), little(7, 4), little(0, 8), little(1, 1), little(packet.len(), 1), packet].joined()
 test "an Opus sound is as long as its last page says" {
-  const head = a_page(2, 0, joined(["OpusHead".bytes(), little(1, 1), little(1, 1), little(312, 2), little(48000, 4), little(0, 3)]))
+  const head = a_page(2, 0, ["OpusHead".bytes(), little(1, 1), little(1, 1), little(312, 2), little(48000, 4), little(0, 3)].joined())
   const tags = a_page(0, 0, "OpusTags".bytes())
   // 20 ms in one packet.
   const packet = little(8, 1).concat("x".bytes())
-  const file = joined([head, tags, a_page(0, 960, packet), a_page(4, 1920, packet)])
+  const file = [head, tags, a_page(0, 960, packet), a_page(4, 1920, packet)].joined()
   expect near(duration_of(file, "audio/ogg"), (1920.0 - 312.0) / 48000.0)
   // A piece of a longer one, and two after another.
-  expect near(duration_of(joined([head, tags, a_page(0, 480960, packet), a_page(4, 481920, packet)]), "audio/ogg"), (1920.0 - 312.0) / 48000.0)
+  expect near(duration_of([head, tags, a_page(0, 480960, packet), a_page(4, 481920, packet)].joined(), "audio/ogg"), (1920.0 - 312.0) / 48000.0)
   expect near(duration_of(file.concat(file), "audio/ogg"), 2.0 * (1920.0 - 312.0) / 48000.0)
   expect duration_of(file.concat("junk".bytes()), "audio/ogg") == None
 }

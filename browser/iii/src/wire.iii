@@ -39,7 +39,7 @@ fn ask(r: Asking, ip: Ip, within: Int, most: Int): Got throws NetError | HttpErr
     piece ?> { None => break, Some(b) => { all.push(b); size += b.len() } }
   }
   c.close()
-  const body = together(all)
+  const body = all.joined()
   return { head: a.head, body: if size > most { body.slice(0, most) } else { body }, cut: size > most }
 }
 fn talked(c: Connection, r: Asking, text: String, until: Int): Answer throws NetError | HttpError {
@@ -108,10 +108,4 @@ fn next_piece(mut a: Answer, within: Int): Bytes? throws NetError | HttpError {
     return Some(b)
   }
   return Some(b.slice(0, if a.left >= 2 { b.len() } else { max(b.len() + a.left - 2, 0) }))
-}
-fn together(all: Bytes[]): Bytes {
-  // Two by two, so that many pieces do not cost their square.
-  let now_ = all
-  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
-  return now_.first().or("".bytes())
 }

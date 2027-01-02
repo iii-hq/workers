@@ -89,13 +89,7 @@ fn fetched(host: String, path: String, address: String, most: Int): Bytes throws
     all.push(b)
   }
   if length != None && length != Some(size) { throw Offline { why: "Google's answer broke off" } }
-  return joined(all)
-}
-/// Two by two, so many pieces don't cost their square.
-fn joined(pieces: Bytes[]): Bytes {
-  let all = pieces
-  while all.len() > 1 { all = all.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
-  return all.first().or("".bytes())
+  return all.joined()
 }
 
 const INTER = "/* cyrillic */\n@font-face {\n  font-family: 'Inter';\n  src: url(https://fonts.gstatic.com/s/inter/v20/cyr.woff2) format('woff2');\n  unicode-range: U+0301, U+0400-045F, U+2116;\n}\n@font-face {\n  font-family: 'Inter';\n  src: url(https://fonts.gstatic.com/s/inter/v20/lat.woff2) format('woff2');\n  unicode-range: U+0000-00FF, U+20AC;\n}"

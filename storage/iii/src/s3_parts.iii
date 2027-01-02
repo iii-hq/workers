@@ -24,12 +24,12 @@ fn send_part(b: S3Bucket, key: String, upload_id: String, number: Int, body: Byt
   const a = do_s3(b, { ..s3_call("PUT", key, [Pair { key: "partNumber", value: "${number}" }].concat(upload_query(upload_id)), []), body })
   return { number, etag: header(a.head, "etag").or("") }
 }
-fn finish_parts(b: S3Bucket, key: String, upload_id: String, parts: Sent[], headers: Header[], if_none_match: Bool): S3Answer throws BackendError {
+fn finish_parts(b: S3Bucket, key: String, upload_id: String, parts: Sent[], headers: Header[], if_none_match: Bool): Answer throws BackendError {
   const each = parts.map(p => "<Part><PartNumber>${p.number}</PartNumber><ETag>${escaped(p.etag)}</ETag>${p.checksum.map(c => "<ChecksumSHA256>${escaped(c)}</ChecksumSHA256>").or("")}</Part>").join("")
   const xml = "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">${each}</CompleteMultipartUpload>"
   return do_create(b, { ..s3_call("POST", key, upload_query(upload_id), headers.concat([{ name: "content-type", value: "application/xml" }])), body: xml.bytes() }, if_none_match)
 }
-fn done_in(a: S3Answer, size: Int): Written = { etag: tag(a.body.text().or(""), "ETag").or(""), size, version_id: header(a.head, "x-amz-version-id") }
+fn done_in(a: Answer, size: Int): Written = { etag: tag(a.body.text().or(""), "ETag").or(""), size, version_id: header(a.head, "x-amz-version-id") }
 /// An upload that is gone already is fine.
 fn drop_parts(b: S3Bucket, key: String, upload_id: String): Unit throws BackendError {
   const a = heard(b, { ..s3_call("DELETE", key, upload_query(upload_id), []), within: Some(ABORT_WITHIN) })

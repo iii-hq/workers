@@ -8,7 +8,7 @@
     "src/callers.iii": "sha256:4d2d16152c1aab80fd7816f8937beeada38a5f5fbd7f86cebc89c2206ea2250e",
     "src/check.iii": "sha256:b49742d20b87c28ff72ab732fdc90b88cad6bc5e1962ec5033da239ad15ed530",
     "src/check_types.iii": "sha256:d84b39657c670f1aaa77eeb46272560b7fd48d4bdb8341db95e291a076cc3f32",
-    "src/cloud.iii": "sha256:2bc63b812fa65f48342b0df80251c6505f7f172e186c7d925c3afacefc86f7e0",
+    "src/cloud.iii": "sha256:42883e93d4c36874247b668c36f3d2be0e00102416d7d3986c1f777cfa63a23c",
     "src/compose.iii": "sha256:07c5c30df628414f308f2d3ef4a79218a64cef7f68d5693da9bf6bdc0c255403",
     "src/connect.iii": "sha256:1e6ae94acf930976310c45a2fb229d6829b3a48472a2620433594d08e981eed6",
     "src/create.iii": "sha256:a500f78812a08b405252f6cad633d67308a0ac76a4148283b80232a7d7c886aa",

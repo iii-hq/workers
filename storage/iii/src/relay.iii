@@ -45,7 +45,7 @@ fn relay_write(mut r: Relay, b: Bytes): Unit throws BackendError {
 fn is_s3(b: Backend): Bool = b ?> { InS3 { b: _ } => true, _ => false }
 /// Sends this much of what waits here. R2 wants every part but the last to have the same size.
 fn send_first(mut r: Relay, count: Int, last: Bool): Written? throws BackendError {
-  const all = joined(r.buffer)
+  const all = r.buffer.joined()
   const now_ = all.slice(0, count)
   const done = r.b ?> {
     InS3 { b } => {
@@ -73,13 +73,13 @@ fn relay_prepare(mut r: Relay): Unit throws BackendError {
 }
 fn relay_finish(mut r: Relay): Written throws BackendError = r.b ?> {
   InS3 { b } => {
-    const id = r.upload_id ?> { Some(id) => id, None => { return put_s3(b, { key: r.key, body: joined(r.buffer), content_type: r.content_type, metadata: map(), if_none_match: r.if_none_match }) } }
+    const id = r.upload_id ?> { Some(id) => id, None => { return put_s3(b, { key: r.key, body: r.buffer.joined(), content_type: r.content_type, metadata: map(), if_none_match: r.if_none_match }) } }
     if r.held > 0 { send_first(mut r, r.held, true) }
     done_in(finish_parts(b, r.key, id, r.parts, only_new(r.if_none_match), r.if_none_match), r.size)
   }
   InGcs { b } => {
     if r.upload_id == None {
-      const o = upload_gcs(b, object_json(Some(r.key), Some(r.content_type), None, None), r.content_type, joined(r.buffer), r.if_none_match)
+      const o = upload_gcs(b, object_json(Some(r.key), Some(r.content_type), None, None), r.content_type, r.buffer.joined(), r.if_none_match)
       return wrote(o, o.size)
     }
     const done = send_first(mut r, r.held, true)
@@ -107,10 +107,10 @@ fn start_session(b: GcsBucket, r: Relay): String throws BackendError {
   return header(a.head, "location") ?> { Some(l) => l, None => throw provider_fault(None, "gcs gave no address for a resumable upload") }
 }
 /// The address is the credential, so nothing else goes with it.
-fn ask_session(method: String, session: String, headers: Header[], body: Bytes, within: Int): S3Answer throws BackendError {
+fn ask_session(method: String, session: String, headers: Header[], body: Bytes, within: Int): Answer throws BackendError {
   const url = url_of(session) ?> { Some(u) => u, None => throw provider_fault(None, "gcs gave no address for a resumable upload") }
-  const a = ask({ method, url, headers, body }, within) ?> { Ok(a) => a, Err(e) => throw provider_fault(None, net_words(e.code, e.message, authority(url))) }
-  return { head: a.head, body: a.body }
+  const a = ask(method, url, headers, body, within) ?> { Ok(a) => a, Err(e) => throw provider_fault(None, e.message) }
+  return a
 }
 /// Google can keep less than what was sent. Then the rest goes again. The object, after the last one.
 fn send_to_session(b: GcsBucket, r: Relay, piece: Bytes, last: Bool): Written? throws BackendError {

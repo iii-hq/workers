@@ -9,10 +9,10 @@
     "src/gate.iii": "sha256:393596dc7c3b5c10631a2e9ad2385a5874d2db824800d957a338af803eb9140d",
     "src/gate_test.iii": "sha256:18ff6c4b264b3eaa693ea99600c658890d209d74abd62ca48892a1f1023cf9cf",
     "src/rules.iii": "sha256:a137c1cebf7d22a987bd6f4b52b901b0d0ded3cdaa2b15e31922d945dc183039",
-    "src/serve.iii": "sha256:9604bf7ee5096406976597e776c5733da2cb208b13e88d3085e00a642579ea13",
+    "src/serve.iii": "sha256:521b4d04de96ca918966214af6d216e62a3a5c42d5f347d953653bded8b0e2af",
     "src/session.iii": "sha256:187f94d781519a0949ef4ec2b7a8b72af8fbada37066812a9c56bd127273ff4f",
     "src/settings.iii": "sha256:d9bdbbb5ca424f05060974c646be98f269a15c0cd76ce35429efac6f2e4fa9a8",
-    "src/sockets.iii": "sha256:d5f0364b532b640fd55baf957e936c968d229e552d5048d28846746b6278d6f3"
+    "src/sockets.iii": "sha256:e6f5a190dd6dd1025c1494bf003a86357abca4b012144a66270b908ab518a773"
   },
   "functions": [
     {"id":"rbac-proxy::observer-1","description":"Runs after engine::on-functions-changed","request":null,"response":{"type":"null"},"earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":[],"varies":false},"grade":"confirmed","laws":[],"effects":[{"kind":"delete","name":"rbac-proxy:Functions","place":{"memory":"Functions"},"evidence":"in code"}]},

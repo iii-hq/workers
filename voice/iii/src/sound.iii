@@ -18,10 +18,10 @@ fn little(n: Int, count: Int): Bytes {
   for i in 0..count { out.push(u8(left % 256)); left = left / 256 }
   return out.bytes()
 }
-fn wav_of(pcm: Bytes): Bytes = joined([
+fn wav_of(pcm: Bytes): Bytes = [
   "RIFF".bytes(), little(36 + pcm.len(), 4), "WAVEfmt ".bytes(), little(16, 4), little(1, 2), little(1, 2),
   little(RATE, 4), little(RATE * 2, 4), little(2, 2), little(16, 2), "data".bytes(), little(pcm.len(), 4), pcm,
-])
+].joined()
 type Wav = { kind: Int, channels: Int, rate: Int, bits: Int, from: Int, len: Int }
 /// The format of a WAV file and where its samples are. A streamed one declares a length it never had.
 fn wav_in(b: Bytes): Wav? {
@@ -228,7 +228,7 @@ fn voice_sound(ms: Int, silence_ms: Int): Bytes {
     const s = if loud { if i / 36 % 2 == 0 { 2600 } else { 62936 } } else { 0 }
     all.push(little(s, 2))
   }
-  return joined(all)
+  return all.joined()
 }
 test "silence closes a sentence, and a knock is none" {
   let d = Detector { silence: 12800, longest: 320000, carry: "".bytes() }

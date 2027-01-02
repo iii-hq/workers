@@ -7,7 +7,7 @@
     "src/imap.iii": "sha256:b3e569851444a445e6066ade637388b562c557bdfa8add5d390f66a2cb0bc084",
     "src/letter.iii": "sha256:7e56cd01f2e84f8bef07498775983ef2b67d08a6c7bf895c127f6e4e5629ea09",
     "src/letters.iii": "sha256:c0f3d5f3872154db96b5a178f76073471bb92cdfd903de21e1b254a0a941b3f8",
-    "src/reading.iii": "sha256:dc832cb295518906be98d4cdd221967ab6192d53291c6ce8e43a7a9d6d54d1a8",
+    "src/reading.iii": "sha256:bccebbf433e9254d9a364aee6750cb2c0aae947994c88f4c51d5f7a99970c3d2",
     "src/settings.iii": "sha256:c252634467f58c795e09bd8f7c43c44ab31e175a98681da5e4f568890a44a548",
     "src/smtp.iii": "sha256:b1a8471cc3a93cfab166eda268d28e86b2bee797cf6dbe7ab4f8a19bee25736c",
     "src/watching.iii": "sha256:e03c93676a7841f744367a6b359f79a99f8ac04890d302cb58e0a03d07c84f68"

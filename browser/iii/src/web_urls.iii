@@ -104,7 +104,7 @@ fn host_of(raw: String): String? {
 }
 fn bytes_of_percent(t: String): Bytes {
   if !t.contains("%") { return t.bytes() }
-  return together(t.match_all(r"%(?<hex>[0-9a-fA-F]{2})|[^%]+|%").map(m => m.hex ?> { Some(h) => h.from_hex().or("".bytes()), None => m.text.bytes() }))
+  return t.match_all(r"%(?<hex>[0-9a-fA-F]{2})|[^%]+|%").map(m => m.hex ?> { Some(h) => h.from_hex().or("".bytes()), None => m.text.bytes() }).joined()
 }
 /// A label with other letters in the letters that names have: RFC 3492.
 fn punycode(label: String): String {

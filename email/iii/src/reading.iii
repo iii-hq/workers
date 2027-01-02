@@ -85,12 +85,7 @@ fn unquoted(text: String): Bytes {
   const parts = t.split("=")
   let out: Bytes[] = [parts[0].bytes()]
   for p in parts.skip(1) { out.push(p.slice(0, min(2, p.len())).from_hex().filter(b => b.len() == 1).map(b => b.concat(p.slice(2, p.len()).bytes())).or("=${p}".bytes())) }
-  return joined(out)
-}
-fn joined(all: Bytes[]): Bytes {
-  let now_ = all
-  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
-  return now_.first().or("".bytes())
+  return out.joined()
 }
 /// What the bytes 0x80 to 0x9f are in the character set of Windows for the west. The rest is that of ISO 8859-1.
 const OF_WINDOWS = ["€", "\u{81}", "‚", "ƒ", "„", "…", "†", "‡", "ˆ", "‰", "Š", "‹", "Œ", "\u{8d}", "Ž", "\u{8f}", "\u{90}", "‘", "’", "“", "”", "•", "–", "—", "˜", "™", "š", "›", "œ", "\u{9d}", "ž", "Ÿ"]

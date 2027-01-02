@@ -185,13 +185,7 @@ fn rest_of(mut a: Answer, until: Int, most: Int?, in_part: Bool = false): { body
     }
   }
   give_back(a)
-  return { body: joined(all), whole: left >= 0 }
+  return { body: all.joined(), whole: left >= 0 }
 }
 type Header = { name: String, value: String }
 fn is_header(h: Header): Bool = h.name.matches(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$") && !h.value.matches(r"[\x00-\x08\x0a-\x1f\x7f]")
-fn joined(all: Bytes[]): Bytes {
-  // Two by two, so that many pieces do not cost their square.
-  let now_ = all
-  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
-  return now_.first().or("".bytes())
-}

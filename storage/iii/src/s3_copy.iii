@@ -19,7 +19,7 @@ fn pinned(source: S3Bucket, key: String, s: CopySource): Header[] {
   const from = Header { name: "x-amz-copy-source", value: "${source.name}/${path_encoded(key)}" }
   return if s.etag == "" { [from] } else { [from, { name: "x-amz-copy-source-if-match", value: s.etag }] }
 }
-fn copied(b: S3Bucket, c: S3Call): S3Answer throws BackendError {
+fn copied(b: S3Bucket, c: S3Call): Answer throws BackendError {
   const a = heard(b, c)
   if a.head.status == 412 { throw Trouble { fault: SourceChanged } }
   if is_refused(a) { throw Trouble { fault: s3_fault(a) } }

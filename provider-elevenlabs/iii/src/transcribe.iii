@@ -100,7 +100,7 @@ fn text_part(name: String, text: String): Part = { name, text }
 /// 16-bit samples of one channel, in a WAV file.
 fn wav_of(pcm: Bytes, rate: Int): Bytes {
   const head = ["RIFF".bytes(), little(36 + pcm.len(), 4), "WAVEfmt ".bytes(), little(16, 4), little(1, 2), little(1, 2), little(rate, 4), little(rate * 2, 4), little(2, 2), little(16, 2), "data".bytes(), little(pcm.len(), 4)]
-  return joined(head).concat(pcm)
+  return head.joined().concat(pcm)
 }
 /// The last byte counts most.
 fn little(n: Int, count: Int): Bytes {

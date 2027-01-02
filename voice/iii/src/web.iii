@@ -163,12 +163,6 @@ fn next_piece(mut a: Answer, within: Int): Bytes? throws NetError | HttpError {
   }
   return Some(b.slice(0, if a.left >= 2 { b.len() } else { max(b.len() + a.left - 2, 0) }))
 }
-fn joined(all: Bytes[]): Bytes {
-  // Two by two, so that many pieces do not cost their square.
-  let now_ = all
-  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
-  return now_.first().or("".bytes())
-}
 
 /// An answer, or what of it came. `whole`: false when it is longer than it may be. `broke`: why the rest of it did not come.
 type Got = { head: Head, body: Bytes, whole: Bool, broke: String? }
@@ -189,19 +183,19 @@ fn fetch(r: Request, most: Int, most_refusal: Int, within: Int): Got throws NoAn
       Ok(None) => break
       Err(e) => {
         a.c.close()
-        return { head: a.head, body: joined(all), whole: false, broke: Some(e.message) }
+        return { head: a.head, body: all.joined(), whole: false, broke: Some(e.message) }
       }
     }
     came += b.len()
     if came > room {
       all.push(b.slice(0, b.len() - (came - room)))
       a.c.close()
-      return { head: a.head, body: joined(all), whole: false }
+      return { head: a.head, body: all.joined(), whole: false }
     }
     all.push(b)
   }
   give_back(a)
-  return { head: a.head, body: joined(all), whole: true }
+  return { head: a.head, body: all.joined(), whole: true }
 }
 fn asked_on(c: Connection, place: String, proxied: Bool, r: Request, until: Int): Answer throws NetError | HttpError {
   send_to(c, r, proxied)

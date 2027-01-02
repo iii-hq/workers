@@ -104,7 +104,7 @@ fn written_to(partial: File, m: ModelSpec, f: ModelFile): { bytes: Int, sha256: 
     const b = next_piece(mut a, SILENT) ?> { Ok(b) => b, Err(e) => { a.c.close(); throw Said { why: "read ${f.url}: ${e.message}" } } }
     b ?> { Some(piece) => { hash.add(piece); held.push(piece); held_bytes += piece.len(); received += piece.len() }, None => {} }
     if held_bytes >= PIECE || b == None && held_bytes > 0 {
-      partial.append(joined(held)) ?> { Ok(_) => {}, Err(e) => { a.c.close(); throw Said { why: "write ${partial.path}: ${e.message}" } } }
+      partial.append(held.joined()) ?> { Ok(_) => {}, Err(e) => { a.c.close(); throw Said { why: "write ${partial.path}: ${e.message}" } } }
       held = []
       held_bytes = 0
     }

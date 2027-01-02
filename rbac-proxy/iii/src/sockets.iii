@@ -85,7 +85,7 @@ fn next_message(s: Socket, within: Int = -1): Message throws SocketError {
     all.push(f.data)
     if f.last { break }
   }
-  const data = joined(all)
+  const data = all.joined()
   if kind == 2 { return Raw { data } }
   return data.text() ?> { Some(text) => Words { text }, None => throw wrong(s, 1007, "a text that is none") }
 }

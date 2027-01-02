@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "mcp-server",
   "source": {
-    "iii.worker.yaml": "sha256:a87de23bf21a697d4a9b3b0355468a5857b6289dee9661d320f42248691f55ec",
+    "iii.worker.yaml": "sha256:6f95bcd37c35b93e960b6fd4988a86c2f1e0ba07be38f87b2def9fbcf2c90d19",
     "src/asks.iii": "sha256:5d4829a807d4d4f53a9b913609a73bfe9bc64e99fac39387320204520d8d5570",
     "src/bundle.iii": "sha256:e71de519a8c85daa147594e53e925c58f1647f1082e8233d6d8b24b55a5cbda7",
     "src/gateway.iii": "sha256:09f8db48c73593c37e182f7cf2fcf5b5e378f9b1e2aa3d31af77bc6c47dfcfcd",
@@ -10,7 +10,7 @@
     "src/handler.iii": "sha256:7376107d3290f38583b4beb28e441a89ad2a478a2369bc803de8616b1cbdca16",
     "src/locked.iii": "sha256:9f3e252c7b9d89cd7be1405662d05a6063dbfeba56a270e452b617cba35b5c36",
     "src/reads.iii": "sha256:f03b5ed08650c5fbb8697cdf7c10fe56023ea42b5e6daa54f933e87f04ee904f",
-    "src/serve.iii": "sha256:9604bf7ee5096406976597e776c5733da2cb208b13e88d3085e00a642579ea13",
+    "src/serve.iii": "sha256:521b4d04de96ca918966214af6d216e62a3a5c42d5f347d953653bded8b0e2af",
     "src/serving.iii": "sha256:58d4bb9ae93e8ebf569a23d463473e617ae42296a64c089030b5dc60026e4f72",
     "src/sessions.iii": "sha256:dfc5a7ed07282b52568325113583bc7c333d524bb1f269cf5612271de9952af4",
     "src/settings.iii": "sha256:89566edf99b7038bd04a7ca315bf4d58907bfec36cc38f479a4a9eb884a5a6b2",

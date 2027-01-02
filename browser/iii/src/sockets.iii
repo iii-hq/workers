@@ -45,12 +45,6 @@ fn asked_once(c: Connection, ask: String, within: Int): Bytes throws SocketError
     Err(e) => throw Broken { why: e.message }
   }
 }
-fn joined(all: Bytes[]): Bytes {
-  // Two by two, so that many pieces do not cost their square.
-  let now_ = all
-  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
-  return now_.first().or("".bytes())
-}
 
 // ── what comes
 
@@ -75,7 +69,7 @@ fn next_message(s: Socket, within: Int = -1): Message throws SocketError {
     all.push(f.data)
     if f.last { break }
   }
-  const data = joined(all)
+  const data = all.joined()
   if kind == 2 { return Raw { data } }
   return data.text() ?> { Some(text) => Words { text }, None => throw wrong(s, 1007, "a text that is none") }
 }

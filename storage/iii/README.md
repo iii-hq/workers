@@ -29,4 +29,5 @@ or Cloudflare, and never with a real service account. Moving a local object by a
 - A changed `providers.local.http.bind_address` counts after a restart. With a changed `data_dir`, local buckets are
   unavailable until a restart, with a clear message.
 - The five multipart functions without a description have one here, since iii asks for it.
-- The environment variables `STORAGE_HOSTS` and `STORAGE_KEY_FILES` narrow which hosts and key files the worker may reach.
+- The stores are asked through `http-client`, so what it may reach is the setting of that worker. The environment variable
+  `STORAGE_KEY_FILES` narrows which key files this one may read.

@@ -164,7 +164,7 @@ fn server_writes(s: Server, pcm: Bytes, language: String?, within: Int): Transcr
     f.value ?> { Some(v) => form.push("--${mark}\r\nContent-Disposition: form-data; name=\"${f.name}\"\r\n\r\n${v}\r\n".bytes()), None => {} }
   }
   form.push("--${mark}--\r\n".bytes())
-  const got = ask_server(s, "/audio/transcriptions", "multipart/form-data; boundary=${mark}", joined(form), "", "stt.openai.base_url and stt.openai.model (`${s.model}`)", within)
+  const got = ask_server(s, "/audio/transcriptions", "multipart/form-data; boundary=${mark}", form.joined(), "", "stt.openai.base_url and stt.openai.model (`${s.model}`)", within)
   const r = got.body.text().then(t => t.json()) ?> { Some(r) => r, None => throw Said { why: "transcription endpoint returned non-JSON" } }
   const text = r.get("text").then(t => t.string()) ?> { Some(t) => t.trim(), None => throw Said { why: "transcription endpoint returned no `text`" } }
   const parts = r.get("segments").map(x => x.items()).or([]).indexed().filter(p => word(p.value, "text").trim() != "")

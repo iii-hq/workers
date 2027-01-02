@@ -314,7 +314,7 @@ test "the sound leaves once, and its text is asked for at a pause and at the end
   expect a == { model: "scribe_v3_live", rate: 16000, language: Some("pt") }
   const short = pieces(a, loud(a, 2000))
   expect short.map(p => p.settle) == [false, true]
-  expect joined(short.map(p => p.data)) == loud(a, 2000)
+  expect short.map(p => p.data).joined() == loud(a, 2000)
   // Less than half a second is refused, so silence follows it.
   expect pieces(a, loud(a, 100)).map(p => p.data.len()) == [bytes_of(a, 500)]
   const long = pieces(a, loud(a, 21000).concat(silence_of(bytes_of(a, 200))).concat(loud(a, 1000)))

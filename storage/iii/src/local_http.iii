@@ -78,23 +78,50 @@ fn serve_browser(c: Connection) {
     if !goes_on { return }
   }
 }
+enum BadRequest { BadForm { why: String } says "the request is no HTTP: ${why}" }
+/// A body while it comes. `left`: how much is still to come; when it is `chunked`, of this piece.
+type Incoming = { c: Connection, left: Int, chunked: Bool, over: Bool }
+/// The next piece of it, and None after the last one.
+fn next_piece(mut a: Incoming, within: Int): Bytes? throws NetError | BadRequest {
+  if a.over { return None }
+  if a.chunked && a.left == 0 {
+    const line = a.c.read_until("\r\n".bytes(), most: 4096, within).text().or("").before(";").trim()
+    const size = line.int_of(16) ?> { Some(n) if n >= 0 => n, _ => throw BadForm { why: "a piece of ${line.take(40)}" } }
+    if size == 0 {
+      // What can follow are headers, up to an empty line.
+      while a.c.read_until("\r\n".bytes(), most: 65536, within: 5000).len() > 2 {}
+      a.over = true
+      return None
+    }
+    // The end of its line belongs to the piece.
+    a.left = size + 2
+  }
+  const b = a.c.read(min(a.left, 65536), within)
+  if b.len() == 0 { throw Disconnected { why: "it ended in the middle of its body" } }
+  a.left -= b.len()
+  if !a.chunked {
+    a.over = a.left == 0
+    return Some(b)
+  }
+  return Some(b.slice(0, if a.left >= 2 { b.len() } else { max(b.len() + a.left - 2, 0) }))
+}
 type Asked = { method: String, route: String, token: String, head: Head }
 /// True when the connection can serve another one.
-fn one_request(c: Connection): Bool throws NetError | HttpError {
+fn one_request(c: Connection): Bool throws NetError | BadRequest {
   const lines = c.read_until("\r\n\r\n".bytes(), most: 65536, within: 60000).text().or("").split("\r\n")
   const m = lines[0].find_match(r"^(?<method>[A-Z]+) (?<path>[^ ?]*)(\?(?<query>[^ ]*))? HTTP/1\.(?<minor>[01])$") ?> { Some(m) => m, None => { reply(c, 400, [], "".bytes()); return false } }
-  const head = Head { status: 0, reason: "", headers: lines.skip(1).filter(l => l.contains(":")).map(l => Header { name: l.before(":").trim().lower(), value: l.after(":").trim() }) }
+  const head = Head { status: 0, headers: lines.skip(1).filter(l => l.contains(":")).map(l => Header { name: l.before(":").trim().lower(), value: l.after(":").trim() }) }
   const token = m.query.or("").split("&").find(p => p.starts_with("token=")).map(p => p.after("=").url_decode().or("")).or("")
   const chunked = header(head, "transfer-encoding").or("").lower().contains("chunked")
   const left = if chunked { 0 } else { header(head, "content-length").then(n => n.int()).or(0) }
-  let body = Answer { c, place: "", head, left, chunked, over: !chunked && left == 0, reusable: true }
+  let body = Incoming { c, left, chunked, over: !chunked && left == 0 }
   const closes = header(head, "connection").or(if m.minor == "0" { "close" } else { "" }).lower().contains("close")
   if header(head, "expect").or("").lower() == "100-continue" { c.write_text("HTTP/1.1 100 Continue\r\n\r\n") }
   answer_browser(c, { method: m.method, route: m.path, token, head }, mut body)
   // What was not read would be taken for the next request.
   return body.over && !closes
 }
-fn answer_browser(c: Connection, a: Asked, mut body: Answer): Unit throws NetError | HttpError {
+fn answer_browser(c: Connection, a: Asked, mut body: Incoming): Unit throws NetError | BadRequest {
   if a.method == "OPTIONS" { reply(c, 200, [{ name: "access-control-allow-methods", value: "GET,HEAD,PUT,POST" }, { name: "access-control-allow-headers", value: "content-type,range,if-range" }], "".bytes()); return }
   const kind = a.route ?> {
     "/v1/objects/download" => if a.method == "GET" || a.method == "HEAD" { ForDownload } else { reply(c, 405, [{ name: "allow", value: "GET,HEAD" }], "".bytes()); return }
@@ -194,7 +221,7 @@ fn send_object(c: Connection, a: Asked, b: LocalBucket, o: Operation): Unit thro
 // Uploads
 
 enum Came { Done { s: Stored }, Refused { status: Int } }
-fn take_put(b: LocalBucket, o: Operation, h: Head, mut body: Answer): Came {
+fn take_put(b: LocalBucket, o: Operation, h: Head, mut body: Incoming): Came {
   const type_ = o.content_type.or(OCTETS)
   if header(h, "content-type") != Some(type_) { return Refused { status: 400 } }
   let p = start_upload(b, o) ?> { Ok(p) => p, Err(Trouble { fault }) => { return Refused { status: status_for(fault) } } }
@@ -212,7 +239,7 @@ fn finish_upload(b: LocalBucket, o: Operation, p: Pending): Came = commit(b, p, 
 fn drop_staged(p: Pending) { give_up(p) ?> { Ok(_) => {}, Err(e) => log.warn("a staging file stays", { error: e.message }) } }
 
 /// A `multipart/form-data` body while it comes. `mark` stands between its parts.
-type Form = { body: Answer, buf: Bytes, mark: Bytes }
+type Form = { body: Incoming, buf: Bytes, mark: Bytes }
 /// Where `what` starts in `b`, or -1.
 fn place_in(b: Bytes, what: Bytes): Int {
   const first = what.at(0)
@@ -223,9 +250,9 @@ fn place_in(b: Bytes, what: Bytes): Int {
   }
   return -1
 }
-fn fill(mut f: Form): Bool throws NetError | HttpError = next_piece(mut f.body, 60000) ?> { Ok(Some(b)) => { f.buf = f.buf.concat(b); true }, Ok(None) => false, Err(e) => throw e }
+fn fill(mut f: Form): Bool throws NetError | BadRequest = next_piece(mut f.body, 60000) ?> { Ok(Some(b)) => { f.buf = f.buf.concat(b); true }, Ok(None) => false, Err(e) => throw e }
 /// The next bytes of the part, as long as `last` is not said.
-fn next_of_part(mut f: Form): { b: Bytes, last: Bool } throws NetError | HttpError {
+fn next_of_part(mut f: Form): { b: Bytes, last: Bool } throws NetError | BadRequest {
   while true {
     const at = place_in(f.buf, f.mark)
     if at >= 0 {
@@ -239,30 +266,30 @@ fn next_of_part(mut f: Form): { b: Bytes, last: Bool } throws NetError | HttpErr
       f.buf = f.buf.slice(sure, f.buf.len())
       return { b, last: false }
     }
-    if !fill(mut f) { throw NotHttp { why: "the form ends in the middle" } }
+    if !fill(mut f) { throw BadForm { why: "the form ends in the middle" } }
   }
 }
 /// The name of the next part, and None after the last one.
-fn next_part(mut f: Form): String? throws NetError | HttpError {
-  while f.buf.len() < 2 { if !fill(mut f) { throw NotHttp { why: "the form ends in the middle" } } }
+fn next_part(mut f: Form): String? throws NetError | BadRequest {
+  while f.buf.len() < 2 { if !fill(mut f) { throw BadForm { why: "the form ends in the middle" } } }
   if f.buf.slice(0, 2).text() == Some("--") { return None }
-  while place_in(f.buf, "\r\n\r\n".bytes()) < 0 { if f.buf.len() > 65536 || !fill(mut f) { throw NotHttp { why: "a part without an end of its headers" } } }
+  while place_in(f.buf, "\r\n\r\n".bytes()) < 0 { if f.buf.len() > 65536 || !fill(mut f) { throw BadForm { why: "a part without an end of its headers" } } }
   const end = place_in(f.buf, "\r\n\r\n".bytes())
   const lines = f.buf.slice(0, end).text().or("").split("\r\n")
   f.buf = f.buf.slice(end + 4, f.buf.len())
   const says = lines.find(l => l.lower().starts_with("content-disposition:")).or("")
   return Some(says.find_match("[; ]name=\"(?<name>[^\"]*)\"").map(m => m.name).or(""))
 }
-fn text_of_part(mut f: Form): String throws NetError | HttpError {
+fn text_of_part(mut f: Form): String throws NetError | BadRequest {
   let all = "".bytes()
   while true {
     const p = next_of_part(mut f)
     all = all.concat(p.b)
-    if p.last { return all.text() ?> { Some(t) => t, None => throw NotHttp { why: "a field that is no text" } } }
-    if all.len() > 1048576 { throw NotHttp { why: "a field that is too long" } }
+    if p.last { return all.text() ?> { Some(t) => t, None => throw BadForm { why: "a field that is no text" } } }
+    if all.len() > 1048576 { throw BadForm { why: "a field that is too long" } }
   }
 }
-fn take_form(b: LocalBucket, o: Operation, h: Head, mut body: Answer): Came {
+fn take_form(b: LocalBucket, o: Operation, h: Head, mut body: Incoming): Came {
   const m = header(h, "content-type").or("").find_match("(?i)^multipart/form-data;.*boundary=\"?(?<mark>[^\";,]{1,70})\"?") ?> { Some(m) => m, None => { return Refused { status: 400 } } }
   let f = Form { body, buf: "\r\n".bytes(), mark: "\r\n--${m.mark}".bytes() }
   const came = read_form(b, o, mut f) ?> { Ok(c) => c, Err(_) => Refused { status: 400 } }
@@ -270,7 +297,7 @@ fn take_form(b: LocalBucket, o: Operation, h: Head, mut body: Answer): Came {
   return came
 }
 /// `key` and `Content-Type` come before the file and have to be the signed ones.
-fn read_form(b: LocalBucket, o: Operation, mut f: Form): Came throws NetError | HttpError {
+fn read_form(b: LocalBucket, o: Operation, mut f: Form): Came throws NetError | BadRequest {
   const type_ = o.content_type.or(OCTETS)
   let key = ""
   let said_type = ""

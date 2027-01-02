@@ -47,13 +47,7 @@ fn collected(coming: Stream<Bytes>, most: Int): Bytes? {
     if size > most { return None }
     all.push(b)
   }
-  return Some(joined(all))
-}
-fn joined(all: Bytes[]): Bytes {
-  // Two by two, so that many pieces do not cost their square.
-  let now_ = all
-  while now_.len() > 1 { now_ = now_.chunks(2).map(p => if p.len() == 2 { p[0].concat(p[1]) } else { p[0] }) }
-  return now_.first().or("".bytes())
+  return Some(all.joined())
 }
 fn is_good(s: Sent): Bool = s.status >= 200 && s.status < 300
 fn header(s: Sent, name: String): String? = s.headers.or([]).find(h => h.name == name).map(h => h.value)

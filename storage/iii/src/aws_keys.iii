@@ -54,7 +54,7 @@ fn keys_of_machine(): LentKeys? {
 }
 /// A question to this machine's own surroundings. They answer at once or not at all.
 fn asked_here(method: String, url: String, extra: Header?): String? {
-  const a = ask({ method, url: url_of(url)?, headers: [extra].compact(), body: "".bytes() }, 1000) ?> { Ok(a) => a, Err(_) => { return None } }
+  const a = ask(method, url_of(url)?, [extra].compact(), "".bytes(), 1000, direct: true) ?> { Ok(a) => a, Err(_) => { return None } }
   return if is_good(a.head) { a.body.text() } else { None }
 }
 fn lent(answer: String): LentKeys? {

@@ -12,7 +12,7 @@ fn filled(entry: Json, path: String): String? {
   return if v == "" { None } else { Some(v) }
 }
 /// Scheme, host and port. What is no URL stands for itself.
-fn same_place(endpoint: String): String = url_of(endpoint.trim()) ?> { Some(u) => "${if u.tls { "https" } else { "http" }}://${u.host}:${u.port}", None => "unparsed:${endpoint.trim().lower()}" }
+fn same_place(endpoint: String): String = url_of(endpoint.trim()) ?> { Some(u) => "${u.scheme}://${u.host}:${u.port}", None => "unparsed:${endpoint.trim().lower()}" }
 fn destination(entry: Json, field: String): String {
   if field == "notifications.api_token" { return "cloudflare-api" }
   filled(entry, "endpoint_url") ?> { Some(e) => { return same_place(e) }, None => {} }
