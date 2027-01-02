@@ -292,7 +292,8 @@ of the person's apps, and `iii call` is an agent's. A client chooses its name, s
 and not as a permission. An agent with a shell of its own says its conversation in `session_id`. For `cockpit::open` and
 for `apply`, `undo` and `show` of the Dashboard its harness fills that in (`caller_session_field`), and one that is no
 conversation's id counts as not said. So two conversations that give a change the same `change_id` are two: the second
-is refused, and is not told that it is done.
+is refused, and is not told that it is done. By an id of before (`home::apply`) the agent has to write it: a harness
+fills in only what agents can find.
 
 ## Agents
 

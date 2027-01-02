@@ -686,8 +686,12 @@ async fn a_conversation_that_is_filled_in_refuses_nothing() {
     let odd = defaults_of(&phone, "the shop of Ana").await;
     let shown = observe(&phone, "cockpit::dashboard::on-show").await;
     let show = json!({ "view": "Today" });
-    for id in ["cockpit::dashboard::show", "home::show"] {
-        assert_eq!(defaults["default"][id], json!({ "session_id": "s-2" }));
+    // The harness finds what an agent can find, and the id of before is not that.
+    for (id, given) in [
+        ("cockpit::dashboard::show", json!({ "session_id": "s-2" })),
+        ("home::show", Value::Null),
+    ] {
+        assert_eq!(defaults["default"][id], given);
         live.cli(true, id, &show).unwrap();
         live.cli_with(Some(&defaults), true, id, &show).unwrap();
         live.cli_with(Some(&odd), true, id, &show).unwrap();
@@ -697,7 +701,7 @@ async fn a_conversation_that_is_filled_in_refuses_nothing() {
     let shown = shown.lock().unwrap();
     let says: Vec<_> = shown.iter().map(|told| &told["by"]["session_id"]).collect();
     let (none, mine) = (&Value::Null, &json!("s-2"));
-    assert_eq!(says, [none, mine, none, none, mine, none]);
+    assert_eq!(says, [none, mine, none, none, none, none]);
 }
 
 /// The harness of an agent's shell fills in the conversation for each function
@@ -717,12 +721,10 @@ async fn the_change_is_its_conversations_when_its_shell_says_so() {
         .unwrap();
     let defaults = defaults_of(&phone, "s-2").await;
     for name in ["apply", "undo", "show"] {
-        for id in [
-            format!("cockpit::dashboard::{name}"),
-            format!("home::{name}"),
-        ] {
-            assert_eq!(defaults["default"][&id], json!({ "session_id": "s-2" }));
-        }
+        let now = &defaults["default"][format!("cockpit::dashboard::{name}")];
+        assert_eq!(now, &json!({ "session_id": "s-2" }));
+        let before = &defaults["default"][format!("home::{name}")];
+        assert!(before.is_null(), "{before}");
     }
     let changes = observe(&phone, "cockpit::dashboard::on-changed").await;
     let shown = observe(&phone, "cockpit::dashboard::on-show").await;
@@ -735,7 +737,10 @@ async fn the_change_is_its_conversations_when_its_shell_says_so() {
     let again = with(apply, &add("tmux", "tmux")).unwrap();
     assert_eq!(again["change"]["id"], first["change"]["id"]);
     with(apply, &add("engine", "engine")).unwrap();
-    with("home::apply", &add("storage", "storage")).unwrap();
+    // By its id of before the agent writes it.
+    let mut storage = add("storage", "storage");
+    storage["session_id"] = json!("s-2");
+    with("home::apply", &storage).unwrap();
     // One that it names, of before, and then its own last, which needs no name.
     let named = json!({ "change_id": "tmux" });
     let took = with(undo, &named).unwrap();

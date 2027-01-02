@@ -306,17 +306,13 @@ pub async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<
 }
 
 /// What the harness of an agent's shell puts in `III_CALL_DEFAULTS` for the
-/// conversation `session_id`: the field that each function says is the caller's.
+/// conversation `session_id`, found and written as it does.
 pub async fn defaults_of(iii: &IIIClient, session_id: &str) -> Value {
-    let ask = json!({ "include_internal": true });
-    let list = call(iii, "engine::functions::list", ask).await.unwrap();
-    let rows = list["functions"].as_array().unwrap().iter();
-    let fields = rows.filter_map(|row| {
-        let field = row["metadata"]["caller_session_field"].as_str()?;
-        let id = row["function_id"].as_str()?;
-        Some((id.to_string(), json!({ field: session_id })))
-    });
-    json!({ "default": fields.collect::<serde_json::Map<_, _>>() })
+    let ask = iii_caller_session::request();
+    let list = call(iii, iii_caller_session::LIST, ask).await.unwrap();
+    let takers = iii_caller_session::Takers::in_list(&list);
+    let defaults = takers.defaults(session_id, None).unwrap();
+    serde_json::from_str(&defaults).unwrap()
 }
 
 /// As the harness makes an agent's call.
