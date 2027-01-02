@@ -33,7 +33,7 @@ fn group_answer(r: Running, a: Ask, fits: (Json) => Bool): Json {
   if a.verb != Get && v == no_fields() || !fits(v) { throw answer_lost(a.verb, "Cloud API returned no valid group acknowledgement; inspect group state and lifecycle webhooks before retrying") }
   return clean(r.cloud, v)
 }
-fn about_group(id: GroupId, verb: Verb, path: String, query: Pair[], body: Json?, fits: (Json) => Bool): Json {
+fn about_group(id: GroupId, verb: Verb, path: String, query: Param[], body: Json?, fits: (Json) => Bool): Json {
   const r = with_phone("").r
   find_group(r, id)
   return group_answer(r, { verb, path: "${id.url_encode()}${path}", query, body, form: None }, fits)

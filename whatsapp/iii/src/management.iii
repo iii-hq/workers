@@ -18,11 +18,11 @@ const QR = ["code", "prefilled_message", "deep_link_url", "qr_image_url"]
 fn words(s: String, least: Int, most: Int): Bool = s.char_count() >= least && s.char_count() <= most && !s.contains("\u{0}")
 /// An address that others can reach, and that carries no secret.
 fn is_public_url(raw: String, only_https: Bool): Bool {
-  const u = web_of(raw) ?> { Some(u) if raw.len() <= 2048 => u, _ => { return false } }
-  if u.user || u.fragment.or("") != "" || u.scheme != "https" && (only_https || u.scheme != "http") { return false }
+  const u = raw.url() ?> { Some(u) if raw.len() <= 2048 => u, _ => { return false } }
+  if u.has_login() || u.fragment.or("") != "" || u.scheme != "https" && (only_https || u.scheme != "http") { return false }
   const host = if u.host.ends_with(".") { u.host.slice(0, u.host.len() - 1) } else { u.host }
-  if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || reach_of(host).map(r => r != Everybody).or(false) { return false }
-  return !pairs_of(u).any(p => p.name.lower().contains("token") || p.name.lower().contains("secret"))
+  if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ip().map(i => i.reach()).map(r => r != Everybody).or(false) { return false }
+  return !u.params().any(p => p.name.lower().contains("token") || p.name.lower().contains("secret"))
 }
 /// The configured number or account, once the Cloud API can be used at all.
 fn with_phone(path: String): { r: Running, path: String } throws WaError {
@@ -57,13 +57,13 @@ fn page_of(r: Running, a: Ask, fields: String[], is_blocklist: Bool): Page throw
   if after != None && after == a.query.find(p => p.name == "after").map(p => p.value) { throw BadAnswer { why: "Cloud API returned a repeated management cursor" } }
   return { items: clean(r.cloud, items.map(i => picked(i, fields))).items(), next_cursor: after }
 }
-fn only_record(r: Running, path: String, query: Pair[], fields: String[]): Json throws WaError {
+fn only_record(r: Running, path: String, query: Param[], fields: String[]): Json throws WaError {
   const all = ask(r, read_at(path, query)).get("data").or([]).items()
   if all.len() != 1 { throw BadAnswer { why: "Cloud API returned no unique business settings record" } }
   if !all[0].is_object() { throw BadAnswer { why: "Cloud API returned invalid business settings" } }
   return clean(r.cloud, picked(all[0], fields))
 }
-fn settings_in(r: Running, path: String, query: Pair[], key: String, what: String, fields: String[]): { settings: Json? } throws WaError {
+fn settings_in(r: Running, path: String, query: Param[], key: String, what: String, fields: String[]): { settings: Json? } throws WaError {
   const v = ask(r, read_at(path, query)).get(key).filter(s => s != null)
   if v.map(s => !s.is_object()).or(false) { throw BadAnswer { why: "Cloud API returned invalid ${what} settings" } }
   return { settings: v.map(s => clean(r.cloud, picked(s, fields))) }
@@ -229,7 +229,7 @@ fn check_figures(w: Wanted) throws WaError {
   const known = metrics_of(w.field)
   if w.end <= w.start || w.end > today_ + 300 || !spans || !only_theirs || !enough || w.metric_types.any(m => !known.contains(m)) { throw bad(UNFIT) }
 }
-fn list_pair(name: String, all: String[]): Pair[] = if all.len() == 0 { [] } else { [pair(name, "[${all.map(x => "\"${x}\"").join(",")}]")] }
+fn list_pair(name: String, all: String[]): Param[] = if all.len() == 0 { [] } else { [pair(name, "[${all.map(x => "\"${x}\"").join(",")}]")] }
 fn ids_fit(all: String[]?, most: Int, right: (String) => Bool): Bool = all.map(x => x.len() >= 1 && x.len() <= most && x.unique().len() == x.len() && x.all(right)).or(true)
 /// Read aggregate WABA analytics with validated field/time/granularity. UTC Unix seconds; messaging uses DAY/MONTH, other datasets DAILY/MONTHLY. Template/group datasets require IDs and DAILY. Dataset eligibility and lookback rules apply; see docs/cloud-management.md. Uses configured Cloud credentials and account only. No automatic retries; mutation timeout has an unknown outcome.
 export fn get_analytics as "cloud::analytics::get"(field: Figures, start: UnixSeconds, end: UnixSeconds, granularity: Granularity, template_ids: String[]?, template_group_ids: String[]?, group_ids: String[]?, metric_types: String[]?): { field: String, data: Json } throws WaError misread (why) => Bad { why: MISFIT } {

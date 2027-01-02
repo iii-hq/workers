@@ -4,7 +4,7 @@ enum Auth {
   NoAuth
   Bearer { token: String }
   Credentials { token_url: String, client_id: String, client_secret: String, scope: String? }
-  Oauth { scopes: String[], client_id: String?, client_secret: String?, client_metadata_url: String?, authorize_params: Pair[] }
+  Oauth { scopes: String[], client_id: String?, client_secret: String?, client_metadata_url: String?, authorize_params: Param[] }
 }
 type Named = { name: String, value: Word }
 enum Way {
@@ -114,16 +114,16 @@ fn wrong_in(o: Json, web: Bool): Issue[] {
 }
 /// Why an address can not be used, whoever wrote it.
 fn wrong_address(text: String): String? {
-  const u = web_of(text) ?> { Some(u) => u, None => { return Some("not a valid URL") } }
-  if !(u.scheme == "https" || u.scheme == "http" && is_here(u)) { return Some(LOOPBACK) }
-  return if u.user { Some("must not carry a user name or password") } else { None }
+  const u = text.url() ?> { Some(u) => u, None => { return Some("not a valid URL") } }
+  if !(u.scheme == "https" || u.scheme == "http" && u.is_here()) { return Some(LOOPBACK) }
+  return if u.has_login() { Some("must not carry a user name or password") } else { None }
 }
 fn wrong_url(at: String, v: Json?, https: Bool, ref: Bool): Issue[] {
   const s = v.then(v => v.string()) ?> { Some(s) => s, None => { return [issue(at, STRING)] } }
   if ref && ref_in(s) != None { return [] }
-  if https && web_of(s).map(u => u.scheme != "https").or(false) { return [issue(at, "must be https")] }
+  if https && s.url().map(u => u.scheme != "https").or(false) { return [issue(at, "must be https")] }
   wrong_address(s) ?> { Some(why) => { return [issue(at, why)] }, None => {} }
-  const secret = web_of(s).then(u => pairs_of(u).find(p => looks_secret(p.name)))
+  const secret = s.url().then(u => u.params().find(p => looks_secret(p.name)))
   return secret ?> { Some(p) => [issue(at, "query parameter `${p.name}` looks like a secret; make the whole value a reference (`secret://NAME`)")], None => [] }
 }
 fn wrong_auth_urls(a: Json): Issue[] = a.text_at("type") ?> {
@@ -309,7 +309,7 @@ fn effects_of(e: Entry): Effects = e.way ?> {
     Effects { runs: Some(None), sends: first.concat(own ?> { Some(s) => [s], None => [] }).unique_sends() }
   }
 }
-fn shown_host(url: String): String = web_of(url).map(u => u.host).or("")
+fn shown_host(url: String): String = url.url().map(u => u.host).or("")
 fn unique_sends(all: SendEffect[]): SendEffect[] = all.indexed().filter(s => all.index_of(s.value) == Some(s.index)).map(s => s.value)
 
 const LINEAR = "https://mcp.linear.app/mcp"

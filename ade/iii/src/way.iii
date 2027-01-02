@@ -1,0 +1,50 @@
+// The way to another engine, for a page whose connection this worker passes on. What is asked over HTTP goes through `http-client`.
+
+/// Where this worker goes outside. A proxy that the environment names, a registry of one's own and another cloud have to be
+/// among them.
+resource Outside = tcp(env "ADE_HOSTS", "iii.dev:443, *.iii.dev:443, *.workers.iii.dev:443, iii.cloud:443, *.iii.cloud:443")
+const CONNECT = 10000
+
+enum FetchError {
+  NoWay { why: String } says "${why}"
+  TooSlow says "operation timed out"
+}
+fn why_not(e: Failure): FetchError = if e.code == "NO_ANSWER" { TooSlow } else { NoWay { why: why_of(e) } }
+
+/// The proxy for it, as the environment says. This machine is never reached through one.
+fn proxy_for(u: Url): Url? {
+  const host = bare(u.host)
+  if is_direct(host) && (host == "localhost" || host.starts_with("127.") || host == "::1") { return None }
+  const direct = first_said(env("NO_PROXY"), env("no_proxy")).or("")
+  if direct.split(",").map(d => d.trim().lower()).any(d => d == "*" || d != "" && (host == d || host.ends_with(".${if d.starts_with(".") { d.after(".") } else { d }}"))) { return None }
+  const own = if u.scheme == "https" { first_said(env("HTTPS_PROXY"), env("https_proxy")) } else { first_said(env("HTTP_PROXY"), env("http_proxy")) }
+  const named = first_said(own, first_said(env("ALL_PROXY"), env("all_proxy")))?
+  return (if named.contains("://") { named } else { "http://${named}" }).url()
+}
+fn first_said(a: String?, b: String?): String? = a.filter(x => x != "") ?> { Some(x) => Some(x), None => b.filter(x => x != "") }
+fn bare(host: String): String = host.replace("[", "").replace("]", "")
+
+/// A connection to a machine outside, which hides what goes over it when the URL says so.
+fn way_to(u: Url, within: Int): Connection throws FetchError {
+  const proxy = proxy_for(u)
+  const first = proxy.or(u)
+  const c = Outside.connect("${first.host}:${first.port}", within) ?> { Ok(c) => c, Err(e) => throw why_not(e) }
+  secured(c, u, proxy, within) ?> { Ok(_) => {}, Err(e) => { c.close(); throw e } }
+  return c
+}
+fn is_secure(u: Url): Bool = u.scheme == "https" || u.scheme == "wss"
+fn secured(c: Connection, u: Url, proxy: Url?, within: Int) throws FetchError {
+  proxy ?> {
+    Some(p) => {
+      if is_secure(p) { hidden(c, p, within)? }
+      const there = "${u.host}:${u.port}"
+      const said_ = heard(c, "CONNECT ${there} HTTP/1.1\r\nhost: ${there}\r\n\r\n", within) ?> { Ok(b) => readable(b), Err(e) => throw why_not(e) }
+      if !said_.matches(r"^HTTP/1\.[01] 2\d\d") { throw NoWay { why: "the proxy says: ${said_.before("\r\n").take(100)}" } }
+    }
+    None => {}
+  }
+  if is_secure(u) { hidden(c, u, within)? }
+}
+fn hidden(c: Connection, u: Url, within: Int) throws FetchError { c.secure(bare(u.host), within) ?> { Ok(_) => {}, Err(e) => throw why_not(e) } }
+
+fn value_in(headers: Header[], name: String): String? = headers.find(h => h.name == name).map(h => h.value)

@@ -98,7 +98,7 @@ fn ended_as(conn: String): String? = Pipes.get(conn).then(p => p.exit.map(e => e
 fn program_up(name: String, run: Int, command: String, args: Word[], vars: Named[], cwd: String?, r: Resolved): Greeting throws NotUp {
   progress(name, run, AtConnect)
   const conn = uuid()
-  const url = web_of("http://program.invalid/") ?> { Some(u) => u, None => throw NotUp { wait: None } }
+  const url = "http://program.invalid/".url() ?> { Some(u) => u, None => throw NotUp { wait: None } }
   const c = Conn { id: conn, server: name, url, headers: [], signer: "", session: "", protocol: "", generation: None }
   Pipes.set(conn, { server: name, last: None, exit: None })
   Conns.set(conn, c)
@@ -161,7 +161,7 @@ fn end_pipe(conn: String) {
 
 test "what a program writes" {
   Pipes.set("c", { server: "s", last: None, exit: None })
-  Conns.set("c", { id: "c", server: "s", url: web_of("http://x/")?, headers: [], signer: "", session: "", protocol: "", generation: None })
+  Conns.set("c", { id: "c", server: "s", url: "http://x/".url()?, headers: [], signer: "", session: "", protocol: "", generation: None })
   Waited.set("c 1", true)
   hide("s", "s3cr3t")
   expect hear_program("c", Line { text: "no" }) && hear_program("c", Line { text: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"a\":\"é\"}}" })

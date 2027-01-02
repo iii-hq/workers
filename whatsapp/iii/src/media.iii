@@ -1,5 +1,7 @@
 // Files of the Cloud API. Nothing is converted or renamed: a file is what its name, its type and its first bytes say, all three.
 
+import { fetch, Header } from http-client
+
 enum MediaKind { ImageMedia "image", AudioMedia "audio", VideoMedia "video", StickerMedia "sticker", DocumentMedia "document" }
 type Caption = String where it.char_count() <= 1024
 type FileName = String where it.char_count() >= 1 && it.char_count() <= 255
@@ -229,13 +231,13 @@ fn decoded(data: String, most: Int, too_large: String, wrong: String): Bytes thr
   return t.from_base64().filter(b => b.len() > 0 && b.base64() == t) ?> { Some(b) => b, None => throw bad(wrong) }
 }
 /// A name has no line end in it by now, so a quote is all that could leave its place.
-fn form_of(file_name: String, mime: String, data: Bytes, fields: Pair[]): Form {
+fn form_of(file_name: String, mime: String, data: Bytes, fields: Param[]): Form {
   const edge = "iii${uuid().replace("-", "")}"
   const before = fields.map(f => "--${edge}\r\nContent-Disposition: form-data; name=\"${f.name}\"\r\n\r\n${f.value}\r\n").join("")
   const head = "${before}--${edge}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${file_name.replace("\"", "\\\"")}\"\r\nContent-Type: ${mime}\r\n\r\n"
   return { body: head.bytes().concat(data).concat("\r\n--${edge}--\r\n".bytes()), content_type: "multipart/form-data; boundary=${edge}" }
 }
-fn post_file(r: Running, file_name: String, mime: String, data: Bytes, more: Pair[]): String throws WaError {
+fn post_file(r: Running, file_name: String, mime: String, data: Bytes, more: Param[]): String throws WaError {
   const fields = [pair("messaging_product", "whatsapp"), pair("type", mime)].concat(more)
   const id = text_at(ask(r, { verb: Post, path: "${r.cloud.phone_number_id}/media", query: [], body: None, form: Some(form_of(file_name, mime, data, fields)) }), "id")
   if !id.matches("^[0-9]{1,128}$") || echoes(r.cloud, id) { throw OutcomeUnknown { why: "Cloud API returned no valid media ID; the upload may have completed. No automatic retry was made" } }
@@ -252,7 +254,7 @@ fn put_document(r: Running, data: String, mimetype: String, file_name: String): 
   check_document(b, k)
   return { media_id: post_file(r, file_name, k.mime, b, []), mimetype: k.mime, file_name, file_length: b.len() }
 }
-fn put_media(r: Running, kind: MediaKind, data: String, mimetype: String, file_name: String, more: Pair[]): UploadedMedia throws WaError {
+fn put_media(r: Running, kind: MediaKind, data: String, mimetype: String, file_name: String, more: Param[]): UploadedMedia throws WaError {
   ready(r)
   const k = kind_of(mimetype)
   if kind != k.kind || k.kind == DocumentMedia { throw BadMedia { why: "media_type must match the supported MIME type" } }
@@ -308,35 +310,23 @@ export fn delete_media as "cloud::media::delete"(media_id: MediaId): { media_id:
   return { media_id, deleted: true }
 }
 
-/// The token goes along with a download, so these three are the only places it may go to.
-resource MediaHosts = tcp("lookaside.fbsbx.com:443, mmg.whatsapp.net:443, *.fbcdn.net:443")
-fn download_url(raw: String): Web throws WaError {
-  const u = web_of(raw) ?> { Some(u) if raw.len() <= 16384 && u.scheme == "https" && !u.user && u.fragment == None && u.port == 443 => u, _ => throw UnsafeUrl { why: "Cloud API returned an unsafe media download URL" } }
+/// The token goes along with a download, so these are the only places it may go to.
+fn value_in(headers: Header[], name: String): String? = headers.find(h => h.name == name).map(h => h.value)
+fn download_url(raw: String): Url throws WaError {
+  const u = raw.url() ?> { Some(u) if raw.len() <= 16384 && u.scheme == "https" && !u.has_login() && u.fragment == None && u.port == 443 => u, _ => throw UnsafeUrl { why: "Cloud API returned an unsafe media download URL" } }
   if u.host != "lookaside.fbsbx.com" && u.host != "mmg.whatsapp.net" && !u.host.ends_with(".fbcdn.net") { throw UnsafeUrl { why: "Cloud API returned an unsupported media download host" } }
   return u
 }
-/// Addresses that the Internet does not route, besides those that `reach_of` knows.
-fn is_public_peer(peer: String): Bool {
-  const host = peer.slice(0, peer.last_index_of(":").or(peer.len()))
-  if reach_of(host) != Some(Everybody) { return false }
-  const a = v4_of(host) ?> { Some(a) => a, None => { return !host.matches("^\\[(2001:(0|[0-9a-f]{1,2}|1[0-9a-f]{2}|db8)?:|2002:|64:ff9b:|100:|::)") } }
-  const three = a.slice(0, 3)
-  return a[0] < 224 && ![[192, 0, 0], [192, 0, 2], [192, 88, 99], [198, 51, 100], [203, 0, 113]].contains(three)
-}
 /// Past every proxy, and to an address that was looked at before the token is sent.
-fn guarded(r: Running, u: Web, most: Int, mimes: String[], incomplete: String): Bytes throws WaError {
+fn guarded(r: Running, u: Url, most: Int, mimes: String[], incomplete: String): Bytes throws WaError {
   const failed = NoDownload { why: "Cloud API download failed or timed out; no automatic retry was made" }
-  const until = uptime() + patience(r)
-  using c = (MediaHosts.connect("${u.host}:443", within: min(patience(r), 15000)) ?> { Ok(c) => c, Err(_) => throw failed }) then c.close()
-  if !is_public_peer(c.peer()) { throw failed }
-  c.secure(u.host, within: left_of(until)) ?> { Ok(_) => {}, Err(_) => throw failed }
   const headers = [Header { name: "authorization", value: "Bearer ${r.cloud.access_token}" }, Header { name: "user-agent", value: AGENT }]
-  const got = fetch_on(c, { method: "GET", url: u, headers, body: None }, until, most) ?> { Ok(g) => g, Err(_) => throw failed }
+  const got = fetch(url: u.text(), headers: headers, timeout_ms: patience(r), only: [Everybody], direct: true, most_bytes: max(most, 0)) ?> { Ok(g) => g, Err(_) => throw failed }
   if got.status != 200 { throw NoDownload { why: "Cloud API download was not successful; the URL may have expired. No redirect or automatic retry was made" } }
   if most < 1 || value_in(got.headers, "content-length").then(n => n.int()).or(0) > most { throw TooLarge { why: "Download exceeds the configured byte limit" } }
   if !mimes.contains(value_in(got.headers, "content-type").or("").before(";").trim().lower()) { throw BadMedia { why: "Downloaded content type does not match the expected media type" } }
-  if got.cut && got.body.len() >= most { throw TooLarge { why: "Download exceeds the configured byte limit" } }
-  if got.cut { throw BadAnswer { why: incomplete } }
+  if !got.whole && got.body.len() >= most { throw TooLarge { why: "Download exceeds the configured byte limit" } }
+  if !got.whole { throw BadAnswer { why: incomplete } }
   return got.body
 }
 /// Download phone-scoped Cloud API media by ID, validating trusted HTTPS Meta hosts, MIME, SHA-256 and max_media_bytes; returns base64 bytes and never follows redirects.
@@ -418,6 +408,4 @@ test "base64 is strict and bounded" {
 test "where a download may go" {
   expect download_url("https://lookaside.fbsbx.com/x?y=1").host == "lookaside.fbsbx.com"
   for u in ["http://lookaside.fbsbx.com/", "https://evil.example/", "https://fbcdn.net.evil.example/", "https://a@mmg.whatsapp.net/", "https://mmg.whatsapp.net:444/"] { expect download_url(u) throws UnsafeUrl }
-  expect is_public_peer("157.240.1.1:443") && is_public_peer("[2a03:2880::1]:443")
-  for p in ["10.0.0.1:443", "127.0.0.1:443", "192.0.2.1:443", "203.0.113.9:443", "[::1]:443", "[2001:db8::1]:443", "[fd00::1]:443", "[2002:a00:1::1]:443"] { expect !is_public_peer(p) }
 }

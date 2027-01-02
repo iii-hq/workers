@@ -2,6 +2,8 @@
 // it never has it: this worker keeps it, and relays. It is in `~/.iii/ade/cloud-session.json`, one for each person on this
 // machine.
 
+import { request, fetch } from http-client
+
 const CLOUD_URL = "https://cloud.iii.dev"
 /// A page of another site can not send it without asking first, and nobody answers that.
 const CALLER_HEADER = "x-iii-ade"
@@ -69,14 +71,12 @@ fn summary(): Json {
 // ── its API
 
 fn cloud_call(method: String, path: String, body: Json?, token: String?): Json throws CloudError {
-  const url = web_of("${cloud_base()}/api/v1/${path}") ?> { Some(u) => u, None => throw failure(0, "OFFLINE", "Can't reach iii Cloud: III_CLOUD_URL is no address") }
   let headers = [head("accept", "application/json")]
   token ?> { Some(t) => headers.push(head("authorization", "Bearer ${t}")), None => {} }
   if method != "GET" { headers.push(head("idempotency-key", uuid())) }
   if method == "POST" { headers.push(head("content-type", "application/json")) }
-  const sent_ = if method == "POST" { Some(body.or({}).text()) } else { None }
-  const r = fetch({ method, url, headers, body: sent_ }, CLOUD_WITHIN, MOST_CLOUD) ?> { Ok(r) => r, Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
-  const v = r.body.text().then(t => t.json()).or(null)
+  const r = request(method: method, url: "${cloud_base()}/api/v1/${path}", headers: headers, body: if method == "POST" { body.or({}).text() } else { "" }, timeout_ms: CLOUD_WITHIN, most_bytes: MOST_CLOUD) ?> { Ok(r) => r, Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
+  const v = r.body.json().or(null)
   if r.status >= 200 && r.status < 300 { return v }
   if r.status == 401 && token != None { forget(token) }
   throw cloud_failure(r.status, v)
@@ -180,7 +180,7 @@ fn address_of(team: String, id: String): Address throws CloudError {
 fn is_cloud_id(id: String): Bool = id.matches(r"^[A-Za-z0-9_-]{1,64}$")
 /// The session goes over a hidden connection only, unless the cloud itself is one of this machine, for development.
 fn may_have_session(url: String, hidden_: String, open: String): Bool {
-  const scheme = web_of(url).map(u => u.scheme).or("")
+  const scheme = url.url().map(u => u.scheme).or("")
   return scheme == hidden_ || scheme == open && cloud_base().starts_with("http://")
 }
 
@@ -274,10 +274,10 @@ fn computer_console(a: Asked, team: String, id: String, path: String): Page thro
   if !is_plain_path(path) || !path.starts_with("ui/") && !path.starts_with("ui-files/") { return not_found() }
   const token = token_now()?
   const at = address_of(team, id)?
-  const base = web_of(at.console) ?> { Some(u) => u, None => throw failure(502, "BAD_ADDRESS", "iii Cloud gave no console address.") }
+  const base = at.console.url() ?> { Some(u) => u, None => throw failure(502, "BAD_ADDRESS", "iii Cloud gave no console address.") }
   if !may_have_session(at.console, "https", "http") { throw failure(502, "BAD_ADDRESS", "The console isn't on https.") }
-  const url = Web { ..base, path: "/${path.split("/").map(s => s.url_encode()).join("/")}", query: a.query.filter(q => q != ""), fragment: None }
-  const r = fetch({ method: "GET", url, headers: [head("authorization", "Bearer ${token}")], body: None }, CLOUD_WITHIN, MOST_CLOUD) ?> { Ok(r) if !r.cut => r, Ok(_) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: the answer broke off"), Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
+  const url = Url { ..base, path: "/${path.split("/").map(s => s.url_encode()).join("/")}", query: a.query.filter(q => q != ""), fragment: None }
+  const r = fetch(url: url.text(), headers: [head("authorization", "Bearer ${token}")], timeout_ms: CLOUD_WITHIN, most_bytes: MOST_CLOUD) ?> { Ok(r) if r.whole => r, Ok(_) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: the answer broke off"), Err(e) => throw failure(0, "OFFLINE", "Can't reach iii Cloud: ${e.message}") }
   if r.status == 401 { throw failure(401, "COMPUTER_REFUSED", "The computer refused this session.") }
   const kind = head("content-type", value_in(r.headers, "content-type").or("application/octet-stream"))
   return { status: r.status, headers: [kind, head("cache-control", "no-cache")].concat(if path.starts_with("ui-files/") { FRAMED } else { [] }), body: r.body }

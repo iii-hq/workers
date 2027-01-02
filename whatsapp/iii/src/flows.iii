@@ -138,6 +138,6 @@ export fn set_flow_key as "cloud::flows::encryption::set"(public_key: PublicKey?
     None => private_numbers(r.cloud.flow_private_key).map(k => public_pem(k)) ?> { Some(k) => k, None => throw NotConfigured { why: "Configure a Flow private key or provide its RSA-2048 public key" } }
   }
   misfit_flow(is_public_key(key))
-  const body = Form { body: form([pair("business_public_key", key)]).bytes(), content_type: "application/x-www-form-urlencoded" }
+  const body = Form { body: params_text([pair("business_public_key", key)]).bytes(), content_type: "application/x-www-form-urlencoded" }
   return flow_done(r, { verb: Post, path: "${r.cloud.phone_number_id}/whatsapp_business_encryption", query: [], body: None, form: Some(body) })
 }

@@ -33,10 +33,10 @@ fn redirect_uri(): String {
   return "http://127.0.0.1:${port.or(3111)}${CALLBACK_PATH}"
 }
 fn public_url_in(text: String): String throws CanNotStart {
-  const u = web_of(text.trim()) ?> { Some(u) => u, None => throw CanNotStart { why: "III_MCP_CLIENT_PUBLIC_URL is not a URL: ${text.trim()}" } }
-  if !(u.scheme == "https" || u.scheme == "http" && is_here(u)) { throw CanNotStart { why: "III_MCP_CLIENT_PUBLIC_URL must be https, or http on a loopback host" } }
-  if u.path != "/" || u.query != None || u.fragment != None || u.user { throw CanNotStart { why: "III_MCP_CLIENT_PUBLIC_URL is an origin only, with no path, query, fragment, user or password" } }
-  return origin_of(u)
+  const u = text.trim().url() ?> { Some(u) => u, None => throw CanNotStart { why: "III_MCP_CLIENT_PUBLIC_URL is not a URL: ${text.trim()}" } }
+  if !(u.scheme == "https" || u.scheme == "http" && u.is_here()) { throw CanNotStart { why: "III_MCP_CLIENT_PUBLIC_URL must be https, or http on a loopback host" } }
+  if u.path != "/" || u.query != None || u.fragment != None || u.has_login() { throw CanNotStart { why: "III_MCP_CLIENT_PUBLIC_URL is an origin only, with no path, query, fragment, user or password" } }
+  return u.origin()
 }
 
 type LoginStart = { authorize_url: String, redirect_uri: String, expires_at: Int }
@@ -56,17 +56,17 @@ fn login_start(name: String): LoginStart throws Unable {
     _ => Asks { scopes: [], client: None, secret: None, document: None, params: [] }
   }
   const l = begun(url, k, s.challenge, back, asks) ?> { Ok(l) => l, Err(e) => throw Unable { why: login_error_text(e.code, e.message) } }
-  const at = web_of(l.url) ?> { Some(u) => if asks.params.is_empty() { u } else { with_params(u, asks.params) }, None => throw Unable { why: "invalid authorization URL" } }
+  const at = l.url.url() ?> { Some(u) => if asks.params.is_empty() { u } else { with_params(u, asks.params) }, None => throw Unable { why: "invalid authorization URL" } }
   if !is_just(at, "redirect_uri", back) || k.ceiling.map(c => !permits_link(c, at)).or(false) { throw Unable { why: "authorization URL differs from the sign-in request" } }
   const state = first_pair(at, "state") ?> { Some(s) => s, None => throw Unable { why: "sign-in failed" } }
   drop_login(name)
   const expires_at = now() + LOGIN_TTL
   Logins.set(state, { server: name, state, began: uptime(), expires_at, managed: is_managed(s), url, started: l })
   emit(name, LoginOf)
-  return { authorize_url: web_text(at), redirect_uri: back, expires_at }
+  return { authorize_url: at.text(), redirect_uri: back, expires_at }
 }
 type WebWay = { url: Word, auth: Auth }
-type Asks = { scopes: String[], client: String?, secret: String?, document: String?, params: Pair[] }
+type Asks = { scopes: String[], client: String?, secret: String?, document: String?, params: Param[] }
 /// Looks up who signs in for this server, and has a client there: the one of the entry, its document, or a new one.
 fn begun(url: String, k: Keeper, challenge: String?, back: String, a: Asks): Begun throws OauthError {
   const s = constrained(found_grounds(new_signer(url, k)?, challenge)?, k.ceiling)?
@@ -77,7 +77,7 @@ fn begun(url: String, k: Keeper, challenge: String?, back: String, a: Asks): Beg
     Some(id) => with_client(s, id, a.secret, back)?
     None => a.document ?> {
       Some(d) if g.by_document => {
-        if !web_of(d).map(u => u.scheme == "https" && u.path != "/").or(false) { throw NoRegistration }
+        if !d.url().map(u => u.scheme == "https" && u.path != "/").or(false) { throw NoRegistration }
         with_client(s, d, None, back)?
       }
       _ => register_client(s, back, scopes, back.starts_with("https://"))?
@@ -96,7 +96,7 @@ fn session_of(name: String): Turn? = if is_managing() { Some(turn("session ${nam
 /// Finishes the sign-in that the address belongs to, and waits for the connection. `native`: this comes from our own
 /// callback route, and only that may finish a managed one. `refuse_code`: an answer that says no and yes at once.
 fn login_finish(address: String, until: Int?, refuse_code: Bool, native: Bool): LoginDone throws LoginFailed {
-  const u = web_of(address)
+  const u = address.url()
   const state = u.then(u => first_pair(u, "state")) ?> { Some(s) => s, None => throw LoginFailed { why: NO_STATE, refused: false } }
   const name = Logins.get(state).map(l => l.server) ?> { Some(n) => n, None => throw no_login() }
   const back = u ?> { Some(u) => u, None => throw no_login() }
@@ -105,7 +105,7 @@ fn login_finish(address: String, until: Int?, refuse_code: Bool, native: Bool): 
   while state_now(name) == Connecting && uptime() < limit { sleep(20) }
   return { server: name, state: state_now(name) }
 }
-fn exchange_login(name: String, state: String, back: Web, refuse_code: Bool, native: Bool) throws LoginFailed {
+fn exchange_login(name: String, state: String, back: Url, refuse_code: Bool, native: Bool) throws LoginFailed {
   using t = session_of(name) then free(t)
   const issuer = first_pair(back, "iss")
   if refuse_code {
@@ -120,7 +120,7 @@ fn exchange_login(name: String, state: String, back: Web, refuse_code: Bool, nat
   hand_over(l, signer)?
 }
 fn is_from(l: Login, issuer: String?): Bool = l.started.s.grounds.map(g => accepts(g, issuer)).or(false)
-fn exchanged(l: Login, back: Web): Signer throws OauthError {
+fn exchanged(l: Login, back: Url): Signer throws OauthError {
   using t = turn("oauth ${l.started.s.keeper.slot}") then t.give()
   return finished(l.started, back)?
 }
@@ -159,7 +159,7 @@ fn callback_page(o: Outcome): CallbackPage {
   const t = texts_of(o)
   return { status_code: 200, headers: { "cache-control": "no-store", "content-type": "text/html; charset=utf-8" }, body: CALLBACK_PAGE.replace("{{heading}}", t.heading).replace("{{next_step}}", t.next) }
 }
-fn callback_address(query: Map<String, String>, back: String): String = "${back}?${form(["code", "state", "iss"].map(k => query.get(k).map(v => pair(k, v))).compact())}"
+fn callback_address(query: Map<String, String>, back: String): String = "${back}?${params_text(["code", "state", "iss"].map(k => query.get(k).map(v => pair(k, v))).compact())}"
 fn answer_callback(query: Map<String, String>, native: Bool): CallbackPage {
   const until = uptime() + CALLBACK_WITHIN
   const denied = query.get("error") == Some("access_denied")

@@ -17,8 +17,8 @@ The original is in `../src`. `sh build.sh` builds it.
   on in its own folder.
 - **The console** is a folder beside the program, `dist/web`, or the one that `ADE_WEB_DIR` names. The original has it inside.
 - **The engine** is the one that `III_URL` names. A `--url` that names another one is refused.
-- **Outside**, it reaches the hosts in `ADE_HOSTS`: iii.dev and iii.cloud. Another `III_CLOUD_URL` has to be added there.
-- **Test requests** go to the HTTP worker at `ADE_HTTP_WORKER` (`127.0.0.1:3111`). Its settings have to name the same place.
+- **Outside**: what it asks over HTTP goes through `http-client`. The page's connection to a computer of iii Cloud goes straight
+  from here, to the hosts in `ADE_HOSTS`: iii.dev and iii.cloud. Another `III_CLOUD_URL` has to be added there.
 - **The token of `secrets`** is read from the folder `ADE_SECRETS_DIR` (`data/secrets`) only. From another folder it is not
   sent, and `secrets` refuses the change.
 - **An asset that is not served** (too large, no content, or replaced by a later one) is only told in the log. Its observer

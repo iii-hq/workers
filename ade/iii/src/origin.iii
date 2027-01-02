@@ -10,9 +10,9 @@ fn normal_origin(text: String): String throws BadOrigin {
   const shown: Json = text
   if !text.contains("://") { throw BadOrigin { why: origin_trouble(shown, "is not a URL") } }
   if !["http", "https"].contains(text.trim().before("://").lower()) { throw BadOrigin { why: origin_trouble(shown, "is not http or https") } }
-  const u = web_of(text.trim()) ?> { Some(u) => u, None => throw BadOrigin { why: origin_trouble(shown, "is not a URL") } }
-  if u.user || u.path != "/" || u.query != None || u.fragment != None { throw BadOrigin { why: origin_trouble(shown, "has more than a scheme, host and port") } }
-  return origin_of(u)
+  const u = text.trim().url() ?> { Some(u) => u, None => throw BadOrigin { why: origin_trouble(shown, "is not a URL") } }
+  if u.has_login() || u.path != "/" || u.query != None || u.fragment != None { throw BadOrigin { why: origin_trouble(shown, "has more than a scheme, host and port") } }
+  return u.origin()
 }
 fn origin_trouble(shown: Json, why: String): String = "allowed_origins entry ${shown} ${why}: use an origin such as \"https://console.example\""
 
@@ -27,14 +27,14 @@ fn host_header(host: String): At? {
 }
 /// A name that no DNS answer decides.
 fn is_direct(name: String): Bool = name == "localhost" || name.ends_with(".localhost") || is_address(name)
-fn is_address(name: String): Bool = v4_of(name) != None || v6_of(name) != None
+fn is_address(name: String): Bool = name.ip() != None
 
 /// A request without `Host` is no browser's.
 fn host_allowed(a: Asked, allowed: String[]): Bool {
   const hosts = a.headers.filter(h => h.name == "host")
   if hosts.is_empty() { return true }
   const at = host_header(hosts[0].value) ?> { Some(at) if hosts.len() == 1 => at, _ => { return false } }
-  return is_direct(at.name) || allowed.any(o => web_of(o).map(u => u.host.replace("[", "").replace("]", "") == at.name).or(false))
+  return is_direct(at.name) || allowed.any(o => o.url().map(u => u.host.replace("[", "").replace("]", "") == at.name).or(false))
 }
 /// Browsers always send `Origin` when they open a socket. It has to be one of the list, or a page of this ADE that was
 /// reached directly: `http`, since the ADE serves no TLS itself, and the same host and port as the request.
@@ -42,9 +42,9 @@ fn origin_allowed(a: Asked, allowed: String[]): Bool {
   const origins = a.headers.filter(h => h.name == "origin")
   if origins.is_empty() { return true }
   if origins.len() > 1 { return false }
-  const u = web_of(origins[0].value) ?> { Some(u) => u, None => { return false } }
+  const u = (origins[0].value).url() ?> { Some(u) => u, None => { return false } }
   if u.scheme != "http" && u.scheme != "https" { return false }
-  if allowed.any(o => o.lower() == origin_of(u)) { return true }
+  if allowed.any(o => o.lower() == u.origin()) { return true }
   const at = header(a, "host").then(h => host_header(h)) ?> { Some(at) => at, None => { return false } }
   return u.scheme == "http" && is_direct(at.name) && u.host.replace("[", "").replace("]", "") == at.name && u.port == at.port.or(80)
 }

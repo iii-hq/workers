@@ -1,7 +1,7 @@
 // What this worker asks of a server, and of who signs in for it, through `http-client`. What comes back is from outside, so
 // all of it has an end.
 
-import { events, request, cancel, Header, Piece, Reach } from http-client
+import { events, request, cancel, Header, Piece } from http-client
 
 /// The most that a server may say in one event, or in an answer that is none.
 const ANSWER_MOST = 16777216
@@ -9,7 +9,7 @@ const QUIET = 30000
 const CLOSED = "the session was closed"
 
 /// `of`: the connection to a server that it belongs to, whose end is its end too.
-type Going = { method: String, url: Web, headers: Header[], body: String, of: String }
+type Going = { method: String, url: Url, headers: Header[], body: String, of: String }
 /// How an answer starts. The rest of it is in the box of its `id`.
 type Coming = { id: String, status: Int, headers: Header[] }
 enum FetchError {
@@ -46,7 +46,7 @@ fn fetch(g: Going, until: Int): Coming throws FetchError {
   }
 }
 fn hear_answer(id: String, g: Going) {
-  const said = events({ id, method: g.method, url: web_text(g.url), headers: g.headers, body: g.body, quiet_ms: QUIET, most_bytes: ANSWER_MOST })
+  const said = events({ id, method: g.method, url: g.url.text(), headers: g.headers, body: g.body, quiet_ms: QUIET, most_bytes: ANSWER_MOST })
   while true {
     const p = said.next() ?> { Ok(Some(p)) => p, Ok(None) => { return }, Err(e) => CutOff { why: e.message } }
     const over = p ?> { CutOff { why: _ } => true, _ => false }
@@ -92,11 +92,14 @@ fn body_of(r: Coming, until: Int): String throws FetchError {
 
 /// A whole answer of somebody whose address came from outside. `only`: what it may lead to.
 type Page = { status: Int, headers: Header[], body: String }
-fn page_from(method: String, url: Web, headers: Header[], body: String, only: Reach[]?, most: Int, within: Int): Page throws FetchError {
-  const r = request({ method, url: web_text(url), headers, body, only, most_bytes: most, timeout_ms: within }) with { timeout: within + 5000 } ?> {
+fn page_from(method: String, url: Url, headers: Header[], body: String, only: Reach[]?, most: Int, within: Int): Page throws FetchError {
+  const r = request({ method, url: url.text(), headers, body, only, most_bytes: most, timeout_ms: within }) with { timeout: within + 5000 } ?> {
     Ok(r) => r
     Err(e) => if e.code == "http-client/kept" { throw Kept { host: url.host } } else if ["http-client/timeout", "TIMEOUT"].contains(e.code) { throw TooSlow } else { throw NoWay { why: e.message } }
   }
   if !r.whole { throw TooLong { most } }
   return { status: r.status, headers: r.headers, body: r.body }
 }
+
+fn pair(name: String, value: String): Param = { name, value }
+fn first_pair(u: Url, name: String): String? = u.params().find(p => p.name == name).map(p => p.value)

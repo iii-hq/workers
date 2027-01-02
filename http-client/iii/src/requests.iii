@@ -47,23 +47,53 @@ export fn request(
     }
     None => request_to(method, url, headers, body.bytes(), local_only, only)
   }
-  const until = uptime() + timeout_ms
-  return exchange(r, until, most_bytes, id, into) ?> { Ok(a) => a, Err(NoAnswer) => throw TooSlow { ms: timeout_ms }, Err(OutOfReach { address, reach }) => throw Kept { address, reach }, Err(e) => throw Unreached { why: e.message } }
+  const a = answer_to(r, timeout_ms, most_bytes, id, into, false)
+  const text = a.body.lossy()
+  return { ..a, body: if a.status >= 200 && a.status < 300 { text } else { without_keys(text, r.headers) } }
 }
 /// `whole`: false when the body goes on after `most_bytes`, or when one without success broke off. Its status is known by then.
 type Said = { status: Int, reason: String, headers: Header[], body: String, whole: Bool }
-fn exchange(r: Request, until: Int, most: Int?, id: String?, into: Sink<Bytes>?): Said throws NetError | HttpError {
-  const to = connection_to(r.url, r.only)
+type Fetched = { status: Int, reason: String, headers: Header[], body: Bytes, whole: Bool }
+/// Sends one request and returns its answer as bytes, for what is no text or is not known to be one. Else like `request`.
+/// `whole` is false when the body goes on after `most_bytes`, and when it broke off.
+export fn fetch(
+  method: String = "GET",
+  /// Absolute http or https URL.
+  url: String,
+  headers: Header[] = [],
+  body: Bytes?,
+  /// Milliseconds for all of it.
+  timeout_ms: Int = 30000,
+  only: Reach[]?,
+  /// Past the proxy of the environment, so that `only` counts for a name too.
+  direct: Bool = false,
+  /// The most bytes of a body that are read.
+  most_bytes: Int?,
+  /// A name to end it by, with `http-client::cancel`.
+  id: String?,
+): Fetched execution { unobservable } throws Trouble {
+  const r = request_to(method, url, headers, body.or("".bytes()), false, only)
+  return answer_to({ ..r, direct }, timeout_ms, most_bytes, id, None, true)
+}
+/// `in_part`: one that broke off counts as far as it came.
+fn answer_to(r: Request, ms: Int, most: Int?, id: String?, into: Sink<Bytes>?, in_part: Bool): Fetched throws Trouble = asked(r, uptime() + ms, most, id, into, in_part) ?> {
+  Ok(a) => a
+  Err(NoAnswer) => throw TooSlow { ms }
+  Err(OutOfReach { address, reach }) => throw Kept { address, reach }
+  Err(e) => throw Unreached { why: e.message }
+}
+fn asked(r: Request, until: Int, most: Int?, id: String?, into: Sink<Bytes>?, in_part: Bool): Fetched throws NetError | HttpError {
+  const to = connection_to(r.url, r.only, r.direct)
   // One that was given back stays open.
   using c = to.c then done_with(c)
   const name = id.or("${c.id}")
   using n = name then Streams.delete(n)
   Streams.set(name, c)
   send_to(c, r, to.proxied)
-  let a = begun(c, to.place, left_until(until))
+  let a = begun(c, to.place, left_until(until), r.method == "HEAD")
   const head = a.head
-  const b = into ?> { Some(o) if is_good(head) => { text: "", whole: pour(mut a, until, o) }, _ => rest_of(mut a, until, most) }
-  return { status: head.status, reason: head.reason, headers: head.headers, body: if is_good(head) { b.text } else { without_keys(b.text, r.headers) }, whole: b.whole }
+  const b = into ?> { Some(o) if is_good(head) => { body: "".bytes(), whole: pour(mut a, until, o) }, _ => rest_of(mut a, until, most, in_part) }
+  return { status: head.status, reason: head.reason, headers: head.headers, body: b.body, whole: b.whole }
 }
 /// True when all of it went there.
 fn pour(mut a: Answer, until: Int, into: Sink<Bytes>): Bool throws NetError | HttpError {
@@ -180,10 +210,13 @@ export fn cancel(id: String): { cancelled: Bool } execution { unobservable } {
 }
 
 fn request_to(method: String, url: String, headers: Header[], body: Bytes, local_only: Bool, only: Reach[]? = None): Request throws Trouble {
-  const to = url_of(url) ?> { Some(u) => u, None => throw InvalidUrl }
-  if local_only && !is_here(to) { throw NotLocal }
+  const to = url.url().filter(u => u.scheme == "https" || u.scheme == "http") ?> { Some(u) => u, None => throw InvalidUrl }
+  if local_only && !stays_here(to) { throw NotLocal }
   headers.find(h => !is_header(h)) ?> { Some(h) => throw InvalidHeader { why: "the header ${h.name} holds a character that no header can hold" }, None => {} }
-  return { method: method.upper(), url: to, headers: headers.map(h => Header { name: h.name.lower(), value: h.value }), body, only }
+  let all = headers.map(h => Header { name: h.name.lower(), value: h.value })
+  // A URL with a name and a password signs in with them.
+  if to.has_login() && !all.any(h => h.name == "authorization") { all.push({ name: "authorization", value: "Basic ${"${to.user.url_decode().or(to.user)}:${to.password.url_decode().or(to.password)}".bytes().base64()}" }) }
+  return { method: method.upper(), url: to, headers: all, body, only, direct: false }
 }
 fn left_until(until: Int): Int = max(until - uptime(), 0)
 /// Closes it, unless it waits for the next call.

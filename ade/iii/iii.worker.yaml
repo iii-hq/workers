@@ -10,5 +10,6 @@ scripts:
   start: ./build/ade
 dependencies:
   configuration: "latest"
+  http-client: "latest"
   # shell::program runs git and the coding agents, and reads the compose file.
   ide: "latest"

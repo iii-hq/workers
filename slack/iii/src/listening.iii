@@ -82,7 +82,7 @@ fn address_of_socket(key: String): String throws Failed {
 }
 /// The address, when it is one that a token may go to: Slack's over TLS, or a stand-in on this machine.
 fn socket_url(address: String): String throws Failed {
-  const u = url_of(address.replace_match("^ws", "http")).filter(u => u.tls || is_here(u) && loopback_is_fine())
+  const u = address.url().filter(u => u.scheme == "wss" || u.scheme == "ws" && u.is_here() && loopback_is_fine())
   return if u.is_some() { address } else { throw Failed { why: "socket connect: this is no address of a socket" } }
 }
 

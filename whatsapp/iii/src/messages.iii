@@ -90,7 +90,7 @@ type Contact = { name: ContactName, addresses: ContactAddress[]?, birthday: Stri
 
 fn is_email(s: String): Bool = s.matches("^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$") && !s.matches("\\.\\.|^\\.|\\.@")
 fn display_url(url: String) throws WaError {
-  const fits = url.len() <= 2048 && !has_space(url) && !has_control(url) && web_of(url).map(u => ["http", "https"].contains(u.scheme) && !u.user).or(false)
+  const fits = url.len() <= 2048 && !has_space(url) && !has_control(url) && url.url().map(u => ["http", "https"].contains(u.scheme) && !u.has_login()).or(false)
   if !fits { throw bad("url must be an absolute HTTP(S) display URL without embedded credentials, at most 2048 bytes") }
 }
 fn check_contact(c: Contact) throws WaError {

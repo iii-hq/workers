@@ -1,6 +1,8 @@
 // The project of `iii compose`, for the page of the workers: what its file says, one entry to edit, versions in the registry.
 // Starting and stopping is the daemon's, and the page asks it itself. Secrets in the file never leave this worker.
 
+import { request } from http-client
+
 const REGISTRY = "api.workers.iii.dev"
 const REGISTRY_WITHIN = 10000
 const MOST_REGISTRY = 33554432
@@ -55,7 +57,7 @@ fn key_of(line: String): String? = pair_in(line.trim()).then(p => bare_key(p.key
 fn worker_ref(ref: String): { source: ContainerSource, ref: String } = if ref.starts_with("path://") { { source: Path, ref: ref.slice(7, ref.len()) } } else if ref.starts_with("package://") { { source: Package, ref: ref.slice(10, ref.len()) } } else { { source: Unknown, ref } }
 fn project_in(file: String, text: String, v: Json, lock: Json): ComposeProject {
   const engine = v.get("engine").then(e => said_by_file(e.get("url")))
-  const at = engine.then(u => web_of(u))
+  const at = engine.then(u => u.url())
   const own_port = engine.map(u => u.matches(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]*:\d+([/?#]|$)")).or(false)
   const all = v.get("containers").or({})
   return {
@@ -237,10 +239,9 @@ fn package_in(ref: String): Package throws BadExample {
   return { host, name }
 }
 fn registry_json(address: String): Json throws ComposeError {
-  const url = web_of(address) ?> { Some(u) => u, None => throw compose_error("REGISTRY_ERROR", "${address}: no address") }
-  const r = fetch({ method: "GET", url, headers: [head("accept", "*/*")], body: None }, REGISTRY_WITHIN, MOST_REGISTRY) ?> { Ok(r) => r, Err(e) => throw compose_error("REGISTRY_ERROR", "${address}: ${e.message}") }
+  const r = request(url: address, timeout_ms: REGISTRY_WITHIN, most_bytes: MOST_REGISTRY) ?> { Ok(r) => r, Err(e) => throw compose_error("REGISTRY_ERROR", "${address}: ${e.message}") }
   if r.status < 200 || r.status > 299 { throw compose_error("REGISTRY_ERROR", "${address}: HTTP ${r.status}") }
-  return text_in(r.body).json() ?> { Some(v) if !r.cut => v, _ => throw compose_error("REGISTRY_ERROR", "${address}: error decoding response body") }
+  return r.body.json() ?> { Some(v) if r.whole => v, _ => throw compose_error("REGISTRY_ERROR", "${address}: error decoding response body") }
 }
 fn package_versions(p: Package): PackageVersion[] throws ComposeError {
   const v = registry_json("https://${p.host}/w/${p.name}/versions")?

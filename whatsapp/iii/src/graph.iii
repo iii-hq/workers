@@ -1,15 +1,15 @@
 // Meta's Graph API: one request, one connection, no redirect, and never a second try.
 
-resource Graph = tcp(env "WHATSAPP_CLOUD_HOSTS", "graph.facebook.com:443")
+import { fetch, Header } from http-client
 const GRAPH = "https://graph.facebook.com"
 const MOST_ANSWER = 2097152
 const AGENT = "iii-whatsapp-cloud/0.1"
 
 enum Verb { Get "GET", Post "POST", Delete "DELETE" }
-type Ask = { verb: Verb, path: String, query: Pair[], body: Json?, form: Form? }
+type Ask = { verb: Verb, path: String, query: Param[], body: Json?, form: Form? }
 /// A body in parts, as an upload has it.
 type Form = { body: Bytes, content_type: String }
-fn read_at(path: String, query: Pair[]): Ask = { verb: Get, path, query, body: None, form: None }
+fn read_at(path: String, query: Param[]): Ask = { verb: Get, path, query, body: None, form: None }
 fn sent_to(path: String, body: Json): Ask = { verb: Post, path, query: [], body: Some(body), form: None }
 
 /// After a request that changes something has left, nobody knows whether Meta did it.
@@ -27,16 +27,16 @@ fn ready(r: Running) throws WaError {
 }
 fn ask(r: Running, a: Ask): Json throws WaError {
   ready(r)
-  const url = web_of("${GRAPH}/${r.cloud.api_version}/${a.path}") ?> { Some(u) => u, None => throw bad("Invalid Cloud API request") }
+  const url = "${GRAPH}/${r.cloud.api_version}/${a.path}".url() ?> { Some(u) => u, None => throw bad("Invalid Cloud API request") }
   const kind = if a.form != None { a.form.map(f => f.content_type) } else { a.body.map(b => "application/json") }
   const headers = [Header { name: "authorization", value: "Bearer ${r.cloud.access_token}" }, Header { name: "user-agent", value: AGENT }].concat(kind.map(k => [Header { name: "content-type", value: k }]).or([]))
   const body = a.form ?> { Some(f) => Some(f.body), None => a.body.map(b => "${b}".bytes()) }
-  const got = fetch({ method: "${a.verb}", url: if a.query.len() > 0 { Web { ..url, query: Some(form(a.query)) } } else { url }, headers, body }, patience(r), MOST_ANSWER) ?> {
+  const got = fetch(method: "${a.verb}", url: url.with_params(a.query).text(), headers: headers, body: body, timeout_ms: patience(r), most_bytes: MOST_ANSWER) ?> {
     Ok(g) => g
     Err(_) => throw answer_lost(a.verb, "Cloud API request failed or timed out")
   }
-  if got.body.len() > MOST_ANSWER || got.cut && got.body.len() >= MOST_ANSWER { throw answer_lost(a.verb, "Cloud API response exceeds the size limit") }
-  if got.cut { throw answer_lost(a.verb, "Could not read Cloud API response") }
+  if !got.whole && got.body.len() >= MOST_ANSWER { throw answer_lost(a.verb, "Cloud API response exceeds the size limit") }
+  if !got.whole { throw answer_lost(a.verb, "Could not read Cloud API response") }
   return judged(a.verb, got.status, got.body.text().then(t => t.json()).filter(v => v.is_object()))
 }
 /// Meta's words may hold a credential in any spelling, so only its numbers are told.
@@ -67,7 +67,7 @@ fn next_cursor(page: Json): String? throws WaError {
 fn list_in(v: Json?): Json[] throws WaError = v ?> { Some(List(all)) => all, _ => throw plain("Cloud API returned an invalid collection") }
 /// The text of a field, and "" when it is not there or no text.
 fn text_at(v: Json, name: String): String = v.get(name).then(x => x.string()).or("")
-fn page_query(limit: Int, after: String?): Pair[] throws WaError {
+fn page_query(limit: Int, after: String?): Param[] throws WaError {
   if !is_cursor(said(after)) { throw plain("invalid Cloud API cursor") }
   return [pair("limit", "${limit}")].concat(told(after).map(a => [pair("after", a)]).or([]))
 }
@@ -96,7 +96,7 @@ fn picked(v: Json, fields: String[]): Json {
 /// The credentials in the spellings in which they come back, the long ones first.
 fn spellings(c: Cloud): String[] = [c.access_token, c.app_secret, c.verify_token, c.flow_private_key].filter(s => s != "").flat_map(s => {
   const b = s.bytes()
-  return [s, formed(s), s.url_encode(), b.base64(), b.base64().replace("=", ""), b.base64url(), b.base64().replace("+", "-").replace("/", "_"), b.hex()]
+  return [s, s.form_encode(), s.url_encode(), b.base64(), b.base64().replace("=", ""), b.base64url(), b.base64().replace("+", "-").replace("/", "_"), b.hex()]
 }).unique().sorted_by(s => 0 - s.len())
 const CREDENTIAL_KEYS = ["accesstoken", "systemuseraccesstoken", "appsecret", "appsecretproof", "verifytoken", "authorization", "pin", "password", "privatekey", "businessprivatekey", "flowprivatekey", "clientsecret", "refreshtoken", "bearertoken", "sipuserpassword", "sippassword", "sipauthpassword", "sipusername", "sipauthusername"]
 fn is_credential_key(k: String): Bool = CREDENTIAL_KEYS.contains(k.replace("_", "").replace("-", "").replace(".", "").lower())
@@ -119,11 +119,11 @@ fn clean_text(text: String, secrets: String[]): String {
   let t = text
   for s in secrets { t = if s.len() >= 8 { t.replace(s, "[redacted]") } else if t == s { "[redacted]" } else { t } }
   if !t.contains("://") { return t }
-  const u = web_of(t) ?> { Some(u) => u, None => { return t } }
-  const pairs = pairs_of(u)
+  const u = t.url() ?> { Some(u) => u, None => { return t } }
+  const pairs = u.params()
   const kept = pairs.filter(p => !is_credential_key(p.name))
-  if !u.user && kept.len() == pairs.len() { return t }
-  return web_text(Web { ..u, user: false, query: if kept.len() > 0 { Some(form(kept)) } else { None } })
+  if !u.has_login() && kept.len() == pairs.len() { return t }
+  return (Url { ..u, user: "", password: "", query: if kept.len() > 0 { Some(params_text(kept)) } else { None } }).text()
 }
 fn echoes(c: Cloud, v: String): Bool = spellings(c).any(s => v == s || s.len() >= 8 && v.contains(s))
 
@@ -140,3 +140,5 @@ test "no credential goes out" {
   const v: Json = { access_token: "x", next: "https://graph.facebook.com/?access_token=1", a: ["has token-123456 in it", "short", "shorter", "token-123456".bytes().hex()], url: "https://u:p@x.example/a?pin=1&b=2", cursors: { after: "ok" } }
   expect clean(c, v) == { a: ["has [redacted] in it", "[redacted]", "shorter", "[redacted]"], url: "https://x.example/a?b=2", cursors: { after: "ok" } }
 }
+
+fn pair(name: String, value: String): Param = { name, value }

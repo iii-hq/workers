@@ -13,7 +13,7 @@ const LOOK_EVERY = 500
 const FOREVER = 1000000000000
 
 /// `signer`: the sign-in whose token each request carries, or "". `session`: what the server calls this connection, or "".
-type Conn = { id: String, server: String, url: Web, headers: Header[], signer: String, session: String, protocol: String, generation: String? }
+type Conn = { id: String, server: String, url: Url, headers: Header[], signer: String, session: String, protocol: String, generation: String? }
 resource Conns = memory<Conn>() aside
 resource Numbers = memory<Int>() aside
 /// Where the answer to a request goes, by the connection and the number of the request. `null`: the connection is over.
@@ -62,7 +62,7 @@ fn followed(first: Going, until: Int): Coming throws McpError {
   let g = first
   for _ in 0..REDIRECTS + 1 {
     const r = asked_once(g, until)
-    const to = if r.status == 307 || r.status == 308 { header_in(r.headers, "location").then(l => joined_url(g.url, l)).filter(u => same_origin(u, first.url)) } else { None }
+    const to = if r.status == 307 || r.status == 308 { header_in(r.headers, "location").then(l => g.url.join(l)).filter(u => u.origin() == first.url.origin()) } else { None }
     to ?> { Some(u) => { let_go(r.id); g = Going { ..g, url: u } }, None => { return r } }
   }
   throw NotReached { why: "exceeded ${REDIRECTS} redirects" }

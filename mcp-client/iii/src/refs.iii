@@ -15,7 +15,7 @@ fn looks_secret(name: String): Bool = ["authorization", "cookie", "proxy-authori
 /// What the references of an entry hold, by the reference.
 type Resolved = Map<String, String>
 fn text_of(r: Resolved, w: Word): String = if w.kept { r.get(w.text).or("") } else { w.text }
-fn secrets_in(r: Resolved): String[] = r.values().flat_map(v => [v].concat(web_of(v).map(u => web_text(u)).filter(t => t != v) ?> { Some(t) => [t], None => [] }))
+fn secrets_in(r: Resolved): String[] = r.values().flat_map(v => [v].concat(v.url().map(u => u.text()).filter(t => t != v) ?> { Some(t) => [t], None => [] }))
 
 // ── the secrets worker
 

@@ -98,7 +98,7 @@ fn ask_socket(c: Connection, u: Url, headers: Header[], most: Int, within: Int):
   const key = uuid().md5().base64()
   const until = uptime() + within
   const ours = [Header { name: "connection", value: "Upgrade" }, Header { name: "upgrade", value: "websocket" }, Header { name: "sec-websocket-version", value: "13" }, Header { name: "sec-websocket-key", value: key }]
-  send_to(c, { method: "GET", url: u, headers: ours.concat(headers), body: "".bytes() }, false)
+  send_to(c, { method: "GET", url: u, headers: ours.concat(headers), body: "".bytes(), direct: false }, false)
   let a = begun(c, "", within)
   if a.head.status == 101 {
     if head_value(a.head, "sec-websocket-accept") != Some(key_answer(key)) { throw NotHttp { why: "the answer is none to this question" } }

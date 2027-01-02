@@ -98,9 +98,9 @@ fn api_root(raw: String, loopback: Bool): { root: String?, why: String } {
   const why = "must be ${SLACK_ROOT} or ${GOV_ROOT}; tokens (possibly from the secrets worker) are sent there"
   const said = raw.trim().replace_match(r"/+$", "")
   if said.matches(r"[?#@]") { return { root: None, why } }
-  const u = url_of(said) ?> { Some(u) => u, None => { return { root: None, why } } }
-  const root = text(u).replace_match(r"/+$", "")
-  const good = root == SLACK_ROOT || root == GOV_ROOT || loopback && !u.tls && is_loopback(u.host)
+  const u = said.url() ?> { Some(u) => u, None => { return { root: None, why } } }
+  const root = u.text().replace_match(r"/+$", "")
+  const good = root == SLACK_ROOT || root == GOV_ROOT || loopback && u.scheme == "http" && is_loopback(u.host)
   return { root: if good { Some(root) } else { None }, why }
 }
 fn is_loopback(host: String): Bool = host == "localhost" || host == "[::1]" || host.matches(r"^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$")

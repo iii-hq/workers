@@ -9,4 +9,5 @@ dependencies:
   database: latest
   configuration: latest
   http: latest
+  http-client: latest
   tunnel: latest

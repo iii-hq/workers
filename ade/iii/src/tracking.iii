@@ -39,7 +39,7 @@ fn check_snapshot(s: Snapshot) throws AgentError {
   if url.len() > 2048 { throw refused("source URL is too long") }
   if !url.trim().matches(r"^[a-zA-Z][a-zA-Z0-9+.-]*:") { throw refused("source URL must be an absolute HTTP(S) URL") }
   const has_login = url.trim().matches(r"^[a-zA-Z]+:[/\\]*[^/\\?#]*@")
-  if web_of(url.trim()).filter(u => (u.scheme == "http" || u.scheme == "https") && u.host != "") == None || has_login { throw refused("source URL must be HTTP(S) without credentials") }
+  if url.trim().url().filter(u => (u.scheme == "http" || u.scheme == "https") && u.host != "") == None || has_login { throw refused("source URL must be HTTP(S) without credentials") }
 }
 fn tracked(): Tracking[] throws AgentError {
   const text = Data.at(TRACKING_FILE).read_text() ?> { Ok(t) => t, Err(NoFile { path: _ }) => { return [] }, Err(e) => throw refused(e.message) }

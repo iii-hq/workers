@@ -28,24 +28,24 @@ fn shown_url(url: String): String = url.replace_match(r"^(?<scheme>[a-zA-Z][a-zA
 /// Where one end of a stream is: beside the worker socket of that engine. None when the id would name another place.
 fn stream_url(engine: String, id: String, key: String, dir: String): String? {
   if id == "" || id == "." || id == ".." || id.matches("[\\t\\n\\r]") { return None }
-  const u = web_of(engine)?
+  const u = engine.url()?
   const base = if u.path.ends_with("/") { u.path.slice(0, u.path.len() - 1) } else { u.path }
-  const at = Web { ..u, path: "${base}/ws/channels/${id.url_encode()}", fragment: None }
-  return Some(web_text(with_pairs(at, [pair("key", key), pair("dir", dir)])))
+  const at = Url { ..u, path: "${base}/ws/channels/${id.url_encode()}", fragment: None }
+  return Some(at.with_params([pair("key", key), pair("dir", dir)]).text())
 }
 
 enum DialError { NoEngine { why: String } says "${why}" }
 fn dial(way: Upstream): Socket throws DialError {
-  const u = web_of(way ?> { Worker => engine_url(), Stream { url, bearer: _ } => url, Cloud { url, bearer: _ } => url }) ?> { Some(u) if u.scheme == "ws" || u.scheme == "wss" => u, _ => throw NoEngine { why: "this is no address of an engine" } }
+  const u = (way ?> { Worker => engine_url(), Stream { url, bearer: _ } => url, Cloud { url, bearer: _ } => url }).url() ?> { Some(u) if u.scheme == "ws" || u.scheme == "wss" => u, _ => throw NoEngine { why: "this is no address of an engine" } }
   const bearer = way ?> { Worker => None, Stream { url: _, bearer } => bearer, Cloud { url: _, bearer } => Some(bearer) }
   const c = if bearer == None { own_engine(u)? } else { way_to(u, CONNECT) ?> { Ok(c) => c, Err(e) => throw NoEngine { why: e.message } } }
   const headers = bearer.map(b => [head("authorization", "Bearer ${b}")]).or([])
-  const s = ask_socket(c, authority(u), "${u.path}${u.query.map(q => "?${q}").or("")}", headers) ?> { Ok(s) => s, Err(e) => { c.close(); throw NoEngine { why: e.message } } }
+  const s = ask_socket(c, u.authority(), "${u.path}${u.query.map(q => "?${q}").or("")}", headers) ?> { Ok(s) => s, Err(e) => { c.close(); throw NoEngine { why: e.message } } }
   // A large answer of an engine must go through, or the page comes back and asks for it again without end.
   return way ?> { Stream { url: _, bearer: _ } => s, _ => Socket { ..s, most: NO_LIMIT, most_frame: NO_LIMIT } }
 }
-fn own_engine(u: Web): Connection throws DialError {
-  const named = web_of(Engine.at)
+fn own_engine(u: Url): Connection throws DialError {
+  const named = Engine.at.url()
   if named.map(n => n.host == u.host && n.port == u.port) != Some(true) { throw NoEngine { why: "this worker reaches the engine that III_URL names" } }
   const c = Engine.connect() ?> { Ok(c) => c, Err(e) => throw NoEngine { why: why_of(e) } }
   if u.scheme == "wss" { c.secure(bare(u.host)) ?> { Ok(_) => {}, Err(e) => { c.close(); throw NoEngine { why: why_of(e) } } } }
@@ -192,3 +192,5 @@ test "a page joins the namespace of this worker" {
   expect in_space(v, Some("project"))?.get("data") == Some({ namespace: "project", name: "b" })
   expect in_space(v, None)?.get("data") == Some({ name: "b" })
 }
+
+fn pair(name: String, value: String): Param = { name, value }

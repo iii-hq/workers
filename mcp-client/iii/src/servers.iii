@@ -289,7 +289,7 @@ fn open_web(a: Attempt, token: String?, renew: Bool, signer: String): Greeting t
     None => {}
   }
   progress(a.name, a.run, AtConnect)
-  const url = web_of(text) ?> { Some(u) => u, None => { fail(a.name, a.run, Unavailable, AtConnect, ConnectFailed, "could not reach ${target_of(a.entry)}: not a valid URL"); throw NotUp { wait: None } } }
+  const url = text.url() ?> { Some(u) => u, None => { fail(a.name, a.run, Unavailable, AtConnect, ConnectFailed, "could not reach ${target_of(a.entry)}: not a valid URL"); throw NotUp { wait: None } } }
   const c = Conn { id: uuid(), server: a.name, url, headers, signer, session: "", protocol: "", generation: Servers.get(a.name).then(s => s.generation) }
   return tried(Open { c }) ?> { Opened { greeting } => greeting, Wrong_ { e } => not_open(a, e, renew, signer)?, _ => throw NotUp { wait: None } }
 }

@@ -152,8 +152,8 @@ fn shown(s: Server): Shown = s.checked.entry ?> {
   None => { transport: if s.raw.get("command") != None { "stdio" } else { "http" }, target: s.raw.text_at("url").map(u => bare_target(u)).or(s.raw.text_at("command").or("")), auth: "none" }
 }
 /// An address that was refused is shown without what may be secret in it.
-fn bare_target(url: String): String = web_of(url) ?> {
-  Some(u) => if !u.user && u.query == None && u.fragment == None { url } else { web_text(Web { ..u, user: false, query: None, fragment: None }) }
+fn bare_target(url: String): String = url.url() ?> {
+  Some(u) => if !u.has_login() && u.query == None && u.fragment == None { url } else { (u.at(u.path)).text() }
   None => ""
 }
 fn view_of_server(s: Server, there: Map<String, Bool>): ServerView {

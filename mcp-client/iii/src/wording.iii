@@ -12,7 +12,7 @@ const VIEW_MIME = "text/html;profile=mcp-app"
 
 /// Without the secrets, and without an address as it reads once it is taken apart.
 fn scrub(text: String, secrets: String[]): String {
-  const all = secrets.filter(s => s != "").flat_map(s => web_of(s) ?> { Some(u) => [web_text(u), s], None => [s] }).sorted_by(s => -s.len())
+  const all = secrets.filter(s => s != "").flat_map(s => s.url() ?> { Some(u) => [u.text(), s], None => [s] }).sorted_by(s => -s.len())
   let out = text
   for s in all { out = out.replace(s, "[redacted]") }
   return out

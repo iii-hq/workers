@@ -36,9 +36,9 @@ fn rules_in(raw: String, readers: String?): Rules throws CanNotStart {
     let own: Map<String, Json> = map()
     for prefix in services.keys() {
       const target = template_in(services.get(prefix).or(null)) ?> { Some(t) => t, None => throw CanNotStart { why: "invalid MCP OAuth template" } }
-      const url = target.text_at("url").then(u => web_of(u)) ?> { Some(u) => u, None => throw CanNotStart { why: "invalid MCP manager URL" } }
+      const url = target.text_at("url").then(u => u.url()) ?> { Some(u) => u, None => throw CanNotStart { why: "invalid MCP manager URL" } }
       const apart = prefix.ends_with("-") && valid_name("${prefix}a") && !prefixes.any(p => p.starts_with(prefix) || prefix.starts_with(p))
-      const fixed = !url.user && url.query == None && url.fragment == None && (url.scheme == "https" || url.scheme == "http" && url.host == "127.0.0.1")
+      const fixed = !url.has_login() && url.query == None && url.fragment == None && (url.scheme == "https" || url.scheme == "http" && url.host == "127.0.0.1")
       if !apart || !fixed || !check_entry("${prefix}a", target, false).errors.is_empty() { throw CanNotStart { why: "expected a distinct name prefix and fixed HTTP OAuth service" } }
       prefixes.push(prefix)
       own.set(prefix, target)
@@ -64,8 +64,8 @@ fn template_in(target: Json): Json? {
   auth.get("client_metadata_url") ?> {
     Some(d) => {
       const text = d.string()?
-      const u = web_of(text)?
-      if u.scheme != "https" || u.path == "/" || u.user || u.query != None || u.fragment != None || web_text(u) != text { return None }
+      const u = text.url()?
+      if u.scheme != "https" || u.path == "/" || u.has_login() || u.query != None || u.fragment != None || u.text() != text { return None }
       options.set("client_metadata_url", text)
     }
     None => {}
