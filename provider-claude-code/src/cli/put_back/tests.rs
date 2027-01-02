@@ -327,7 +327,8 @@ async fn what_ran_after_a_stop_is_followed_too() {
 /// `<root>/dialog` is there, that dialog has the keys unless words stand in the
 /// prompt, and with `<root>/hides` then too; what they chose in it is in
 /// `<root>/answered`. `<root>/next` becomes it with the next paste. With
-/// `<root>/late` the prompt is drawn a moment after the dialog went.
+/// `<root>/late` the prompt is drawn a moment after the dialog went, with
+/// `<root>/slow` what was erased stays drawn until something else is typed.
 fn worker(root: &Path) -> Arc<Worker> {
     let script = format!(
         r#"#!/bin/bash
@@ -362,7 +363,9 @@ attach)
       elif asks; then [ -n "$over" ] || draw
       else [ -z "$over" ] || draw; fi
       continue ;;
-    $'\177') case "$box" in *' lines]') box=${{box%\[*}} ;; *) box=${{box%?}} ;; esac ;;
+    $'\177')
+      case "$box" in *' lines]') box=${{box%\[*}} ;; *) box=${{box%?}} ;; esac
+      [ ! -e slow ] || {{ printf '%s' "$box" > box.new; mv box.new box; continue; }} ;;
     $'\r') if asks; then answer yes; elif [ -n "$box" ]; then last=$box; box=; draw; printf '%s\n' "${{last//$'\n'/ / }}" >> sent; fi ;;
     $'\033')
       key 0.5
@@ -395,6 +398,10 @@ esac
 /// Five lines, whose Enter leaves the time to draw them.
 fn long() -> String {
     format!("one\ntwo\nthree\nfour\n{}", "five ".repeat(2_000))
+}
+
+fn prompt_is(pane: &Pane, text: &str) -> bool {
+    pane.draft().is_some_and(|draft| draft.text == text)
 }
 
 struct Rig {
@@ -497,6 +504,54 @@ impl Rig {
         let screen = screen.trim_end().replace('\n', "\r\n");
         std::fs::write(self.root.join("dialog.new"), screen).unwrap();
         std::fs::rename(self.root.join("dialog.new"), self.root.join("dialog")).unwrap();
+    }
+
+    /// Sends `message`, whose turn ends. Nothing says that it was read.
+    async fn sent_and_over(&mut self, message: &str) {
+        self.send(message).await;
+        self.w.end_turn("c1", "completed", json!({}), false).await;
+        assert_eq!(self.w.with("c1", |s| s.typed.is_some()), Some(true));
+    }
+
+    async fn drawn(&self, text: &str) {
+        let pane = self.w.pane("c1").unwrap();
+        self.until("not drawn", |_| prompt_is(&pane, text)).await;
+    }
+
+    /// What happens once the next message's turn has looked at the prompt, and
+    /// before it looks again: the harness is asked there for what came before.
+    fn between_the_looks(&self, happens: impl Fn(&Worker) + Send + Sync + 'static) {
+        record_calls(&self.w);
+        let w = Arc::downgrade(&self.w);
+        reply(&self.w, RENDER_FN, move |_| {
+            happens(&w.upgrade().unwrap());
+            Value::Null
+        });
+        self.w.with("c1", |s| s.earlier = Some(Owed::default()));
+    }
+
+    /// "first" is back in the prompt, over a dialog the message "second" waits
+    /// for. Erased, the dialog has the keys again, unless "second" was there
+    /// before. It is sent either way, and nothing else is chosen.
+    async fn put_back_over_the_dialog(&self) {
+        self.until("waits for nothing", |rig| {
+            rig.w
+                .with("c1", |s| s.turn.as_ref().is_some_and(|t| t.dialog))
+                == Some(true)
+        })
+        .await;
+        std::fs::write(self.root.join("type"), "first").unwrap();
+        self.until("not typed", |rig| rig.read("box") == "first")
+            .await;
+        self.until("not erased", |rig| rig.read("box") != "first")
+            .await;
+        sleep_ms(1_000).await;
+        eprintln!("before the answer: sent {:?}", self.sent());
+        assert_eq!(self.read("answered"), "");
+        self.answered();
+        self.until("not sent", |rig| rig.sent() == ["first", "second"])
+            .await;
+        assert_eq!(self.read("answered"), "");
     }
 
     /// The person answers it, in the Chat or in the terminal.
@@ -1113,10 +1168,78 @@ async fn a_message_that_waited_is_not_typed_behind_their_words() {
     rig.w.with("c1", |s| (s.steers.clear(), s.turn = None));
     assert_eq!(rig.w.with("c1", |s| s.typed.is_some()), Some(true));
     rig.start("second").await;
-    sleep_ms(1_000).await;
+    rig.put_back_over_the_dialog().await;
+}
+
+// Prevents: the next message that stays behind, when Claude Code puts the one
+// before it back in its prompt: here before the worker looks there first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_put_back_before_the_first_look_goes() {
+    let mut rig = Rig::new();
+    rig.sent_and_over("first").await;
     std::fs::write(rig.root.join("type"), "first").unwrap();
-    rig.until("not sent", |rig| rig.sent().len() == 2).await;
-    assert_eq!(rig.sent(), ["first", "second"]);
+    rig.drawn("first").await;
+    rig.start("second").await;
+    rig.until("not sent", |rig| rig.sent() == ["first", "second"])
+        .await;
+}
+
+// Prevents: the same between its two looks, while the harness renders what
+// came before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_put_back_between_the_looks_goes() {
+    let mut rig = Rig::new();
+    rig.sent_and_over("first").await;
+    let (root, pane) = (rig.root.clone(), rig.w.pane("c1").unwrap());
+    rig.between_the_looks(move |_| {
+        std::fs::write(root.join("type"), "first").unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !prompt_is(&pane, "first") {
+            assert!(Instant::now() < end, "not drawn");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    rig.start("second").await;
+    rig.until("not sent", |rig| rig.sent() == ["first", "second"])
+        .await;
+}
+
+// Prevents: what the first look erased taken for the person's words at the
+// second, where it is still drawn, in a turn that waited for a dialog.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_put_back_and_still_drawn_is_not_theirs() {
+    let mut rig = Rig::new();
+    rig.sent_and_over("first").await;
+    std::fs::write(rig.root.join("type"), "first").unwrap();
+    rig.drawn("first").await;
+    std::fs::write(rig.root.join("slow"), "").unwrap();
+    let (root, pane) = (rig.root.clone(), rig.w.pane("c1").unwrap());
+    rig.between_the_looks(move |w| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read(root.join("box")).unwrap().is_empty() {
+            assert!(Instant::now() < end, "not erased");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(prompt_is(&pane, "first"));
+        w.with("c1", |s| s.turn.as_mut().unwrap().dialog = true);
+    });
+    rig.start("second").await;
+    rig.until("not sent", |rig| rig.sent() == ["first", "second"])
+        .await;
+}
+
+// Prevents: the next message typed into a dialog that gets the keys back once
+// what was put back over it is erased, or gone when the person answers it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_put_back_over_a_dialog_goes_and_the_next_waits_for_the_answer() {
+    let mut rig = Rig::new();
+    rig.sent_and_over("first").await;
+    rig.ask();
+    let pane = rig.w.pane("c1").unwrap();
+    rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+        .await;
+    rig.start("second").await;
+    rig.put_back_over_the_dialog().await;
 }
 
 // Prevents: their words sent by the message behind one that was kept from them,
