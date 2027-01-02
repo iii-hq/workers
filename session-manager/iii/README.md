@@ -16,6 +16,15 @@ What is not there yet:
   says `rejected`. So nothing is told to observers again after such a change. All other settings apply at once.
 - `~/` in `data_dir`, and the option `--manifest`.
 
+The 251 scenarios of the Rust worker run against it, each with a worker of its own:
+
+```bash
+cd tests/rust && III_ENGINE_WS_URL=ws://127.0.0.1:49134 cargo test
+```
+
+239 pass. Nine of the others sort sessions of the same millisecond by ids that only the library of the Rust worker counts up,
+and three are about what is not there yet, or differs, below.
+
 What differs:
 
 - A name of a file is not brought into the Unicode form NFC, so `e` with a separate accent and `é` are two names.
