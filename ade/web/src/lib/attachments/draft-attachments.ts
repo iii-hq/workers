@@ -28,13 +28,14 @@ import { fileBlockFromAttachment } from './store'
 
 /**
  * Why the composer's chip list changed. Only a `remove` may release stored
- * bytes: a `submit` clears chips that a message now references, and
+ * bytes: a `submit` or `edit` clears chips that a message now references, and
  * `hydrate` only adds bytes to chips already known on both sides.
  */
 export type DraftAttachmentChangeReason =
   | 'attach'
   | 'remove'
   | 'submit'
+  | 'edit'
   | 'hydrate'
 
 export interface DraftAttachmentChange {
