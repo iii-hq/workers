@@ -728,7 +728,11 @@ mod tests {
         assert_eq!(state.count("state::get"), 2, "one read for the burst");
         assert_eq!(state.count("state::set"), 2, "one write for the burst");
 
-        // The writer ended; the next query starts another.
+        // Once the writer has ended, the next query starts another.
+        until("the writer ends", || {
+            !PENDING.lock().unwrap().contains_key(db)
+        })
+        .await;
         run(&app, db, "select 5").await;
         until("the later query is stored", || {
             state.stored_sql().last().is_some_and(|s| s == "select 5")
