@@ -507,6 +507,9 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
     assert_eq!(decided(&stack, "iii --help").await, Decision::Allow);
     let read = "iii call state::get scope=harness_turn key=s1";
     assert_eq!(decided(&stack, read).await, Decision::Ask);
+    // Another harness's agent has no other way to link its chat.
+    let link = r#"iii call harness::link --json '{"session_id": "s1", "items": []}'"#;
+    assert_eq!(decided(&stack, link).await, Decision::Ask);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

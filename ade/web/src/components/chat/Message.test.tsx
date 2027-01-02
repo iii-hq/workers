@@ -433,44 +433,50 @@ describe('CompactionMarker', () => {
 })
 
 describe('HarnessSwitchDivider', () => {
-  it('reads the switch with catalogue names, and the id of one the catalogue lacks', () => {
-    const html = renderToStaticMarkup(
-      <ReplyHarnessContext.Provider
-        value={{
-          id: 'claude-code',
-          name: 'Claude Code',
-          modelOptions: [],
-          catalog: {
-            default: 'iii',
-            harnesses: [
-              {
-                id: 'claude-code',
-                name: 'Claude Code',
-                description: '',
-                worker: 'acp-client',
-                state: 'ready',
-                capabilities: ALL_HARNESS_CAPABILITIES,
-              },
-            ],
-          },
-        }}
-      >
-        <Message
-          message={{
-            id: 'e_sw_1',
-            role: 'system',
-            kind: 'harness-switch',
-            content: 'Switched from codex to claude-code',
-            harnessSwitch: { from: 'codex', to: 'claude-code' },
-            createdAt: 0,
+  it.each([
+    ['codex', 'Codex'],
+    ['some-agent', 'some-agent'],
+  ])(
+    'reads the switch from %s, which the catalogue lacks, as %s',
+    (from, name) => {
+      const html = renderToStaticMarkup(
+        <ReplyHarnessContext.Provider
+          value={{
+            id: 'claude-code',
+            name: 'Claude Code',
+            modelOptions: [],
+            catalog: {
+              default: 'iii',
+              harnesses: [
+                {
+                  id: 'claude-code',
+                  name: 'Claude Code',
+                  description: '',
+                  worker: 'acp-client',
+                  state: 'ready',
+                  capabilities: ALL_HARNESS_CAPABILITIES,
+                },
+              ],
+            },
           }}
-        />
-      </ReplyHarnessContext.Provider>,
-    )
-    expect(html).toContain('data-harness-switch=""')
-    expect(html).toContain('role="separator"')
-    expect(html).toContain('Switched from codex to Claude Code')
-  })
+        >
+          <Message
+            message={{
+              id: 'e_sw_1',
+              role: 'system',
+              kind: 'harness-switch',
+              content: `Switched from ${from} to claude-code`,
+              harnessSwitch: { from, to: 'claude-code' },
+              createdAt: 0,
+            }}
+          />
+        </ReplyHarnessContext.Provider>,
+      )
+      expect(html).toContain('data-harness-switch=""')
+      expect(html).toContain('role="separator"')
+      expect(html).toContain(`Switched from ${name} to Claude Code`)
+    },
+  )
 })
 
 it('draws the line of a fresh session, with no summary to open', () => {

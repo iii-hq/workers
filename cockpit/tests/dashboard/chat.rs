@@ -319,7 +319,7 @@ async fn what_the_app_sends_is_whole() {
             "metadata": { "home": { "v": 1 }, "title_manual": true, "surface": "home" } })
     );
     let told = send["options"]["system_prompt"].as_str().unwrap();
-    assert!(told.contains("iii call cockpit::dashboard::look"), "{told}");
+    assert!(told.contains("iii call home::look"), "{told}");
     assert!(told.contains(&claude.session_id), "{told}");
     // Without an effort the one of the message before would stay.
     assert_eq!(send["options"]["provider_options"], json!({}));
