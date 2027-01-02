@@ -3746,8 +3746,9 @@ impl Sessions {
             let watching = session.tab.persists() && session.is_on_a_screen();
             if sessions.sleep_inner(&session, "crashed", !watching).await
                 && watching
-                && sessions.activate_to_watch(&session.id).await.is_err()
+                && let Err(error) = sessions.activate_to_watch(&session.id).await
             {
+                tracing::warn!(session_id = %session.id, %error, "the crashed tab was not opened again");
                 sessions.shutdown_browser_soon().await;
             }
         });
@@ -6988,6 +6989,12 @@ async fn spawn_event_pumps(
         tasks.push(tokio::spawn(async move {
             while let Some(event) = events.next().await {
                 if crashed_page(session.page.target_id(), &event) {
+                    tracing::warn!(
+                        session_id = %session.id,
+                        status = event.status,
+                        error_code = event.error_code,
+                        "the tab's page crashed"
+                    );
                     sessions.page_crashed(session);
                     break;
                 }
