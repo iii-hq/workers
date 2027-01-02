@@ -109,7 +109,7 @@ all but two keys that others write while a client holds its copy of the map:
 `archived_at` (below) and `context_kept`, what is kept in the conversation's
 Context, stay as stored, present or absent, and `session::patch-meta` is how
 `context_kept` changes.
-`session::patch-meta { session_id, title?, description?, set?, unset?, touch? }`
+`session::patch-meta { session_id, title?, description?, set?, unset?, touch?, expected_title? }`
 merges on the server, under the session's write lock: each key in `set`
 replaces that top-level key whole, each key in `unset` is removed, and every
 key the patch does not name stays as stored, so two writers that each change
@@ -120,7 +120,10 @@ calls `session::on-meta-updated` once, with the merged metadata, and answers
 `{ meta }`. Like `set-meta`, a write bumps `updated_at`, which orders
 `session::list`; `touch: false` keeps it, for writes that are not activity
 (the harness moving a conversation into a project) and must not re-order
-lists; the write and its event happen all the same. Write metadata with
+lists; the write and its event happen all the same. With `expected_title` the
+patch is written only while the session still has that title; otherwise nothing
+is written and `meta` is the session as it is, so a title made from an earlier
+one never undoes a rename. Write metadata with
 `patch-meta` unless you mean to replace it all.
 
 `session::list` accepts `roots: true` to keep only sessions whose metadata

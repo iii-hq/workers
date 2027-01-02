@@ -1084,7 +1084,7 @@ test.describe('sidebar window', () => {
   const ITEM = '.conversation-tree > [data-index]'
   const chat = (index: number) =>
     `[aria-label="open Chat ${index} about something long enough to fade"]`
-  /** Viewport (about 750px of 37px rows) plus overscan on both sides. */
+  /** Viewport (about 750px, of rows 65px tall) plus overscan on both sides. */
   const MAX_MOUNTED_ITEMS = 70
 
   const openList = async (page: Page, count: number) => {
@@ -1191,7 +1191,7 @@ test.describe('sidebar window', () => {
         )
         const m = await listMetrics(page)
         heights.add(m.scrollHeight)
-        expect(m.inView).toBeGreaterThan(10)
+        expect(m.inView).toBeGreaterThan(8)
         if (top !== undefined && m.scrollHeight - m.clientHeight > 0) {
           const moved = (before?.top ?? 0) - top
           expect(moved === 0 || Math.abs(moved - 300) < 1).toBe(true)
@@ -1289,7 +1289,7 @@ test.describe('sidebar window', () => {
     await settle(page)
     const after = await listMetrics(page)
     expect(after.scrollHeight).toBeLessThan(before.scrollHeight - 200)
-    expect(after.inView).toBeGreaterThan(10)
+    expect(after.inView).toBeGreaterThan(8)
   })
 
   test('a chat jumping to the top does not move what the reader sees', async ({
@@ -1344,7 +1344,7 @@ test.describe('sidebar window', () => {
     )
     expect(margins[0]).toBe('0px')
     expect(margins.length).toBeGreaterThan(1)
-    expect(margins[1]).toBe('8px')
+    expect(margins[1]).toBe('6px')
   })
 
   test('a chat changing section keeps its open dialog', async ({ page }) => {
@@ -1479,7 +1479,8 @@ test.describe('sidebar window', () => {
         firstMargin: firstHeader
           ? getComputedStyle(firstHeader).marginTop
           : 'missing',
-        // Rows of one project touch, as they did inside their shared wrapper.
+        // Rows of one project stand 2px apart: a selected one and a hovered
+        // one under it stay two washes.
         rowGap: inner(rows[1]).top - inner(rows[0]).bottom,
         inset: getComputedStyle(rows[0]).getPropertyValue(
           '--iii-ui-tree-inset',
@@ -1487,8 +1488,8 @@ test.describe('sidebar window', () => {
       }
     }, ITEM)
     expect(shape.firstMargin).toBe('0px')
-    expect(shape.rowGap).toBe(0)
-    expect(shape.inset).toBe('calc(10px + 14px)')
+    expect(shape.rowGap).toBe(2)
+    expect(shape.inset).toBe('36px')
     // A project's section outruns the window: walk to the next heading.
     let margin: string | null = null
     for (let top = 400; top < 12000 && !margin; top += 400) {
@@ -1501,7 +1502,7 @@ test.describe('sidebar window', () => {
         return header ? getComputedStyle(header).marginTop : null
       }, ITEM)
     }
-    expect(margin).toBe('12px')
+    expect(margin).toBe('8px')
   })
 })
 

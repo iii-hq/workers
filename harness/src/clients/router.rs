@@ -1129,6 +1129,21 @@ impl RouterClient {
             .map_err(|error| format!("{function_id}: {error}"))
     }
 
+    /// Whether the provider's last look for its models worked, which takes a sign-in
+    /// that does too. False when nobody can say.
+    pub async fn discovery_worked(&self, provider: &str) -> bool {
+        let listed = self
+            .catalog_call("router::provider::list", json!({}))
+            .await
+            .unwrap_or_default();
+        let rows = listed["providers"].as_array().into_iter().flatten();
+        let mut own = rows.filter(|row| row["id"] == provider);
+        own.any(|row| {
+            let outcome = &row["discovery"]["outcome"];
+            outcome == "success" || outcome == "empty"
+        })
+    }
+
     /// One provider's declared starting point (`None` when the router is
     /// absent, the provider is unregistered, or it declares none — the
     /// caller keeps its old behaviour).

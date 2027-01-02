@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-chat-client"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 description = "The team chat on a person's machine for iii: channels, encrypted direct messages, threads, files and search, in the ADE and the iii app"
 license = "Apache-2.0"
