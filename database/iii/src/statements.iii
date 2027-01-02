@@ -56,10 +56,8 @@ fn check_nulls(l: PgLink, p: Prepared, params: Json[], until: Int) throws DbErro
   if pg_simple(l, "SHOW array_nulls", until) != Some("on") { throw driver_error("postgres", None, "array parameters with null elements require array_nulls=on") }
 }
 fn my_read(l: MyLink, sql: String, params: Json[], until: Int, most: Int?): Rows throws DbError {
-  most ?> { Some(n) => { my_simple(l, "SET SESSION sql_select_limit = ${n + 1}", until) }, None => {} }
-  my_simple(l, "SET SESSION TRANSACTION READ ONLY", until)
-  my_simple(l, "START TRANSACTION READ ONLY", until)
-  const a = my_run(l, sql, params, most.or(0 - 1), until)
+  const limit = most ?> { Some(n) => ["SET SESSION sql_select_limit = ${n + 1}"], None => [] }
+  const a = my_run(l, sql, params, most.or(0 - 1), until, limit.concat(["SET SESSION TRANSACTION READ ONLY", "START TRANSACTION READ ONLY"]))
   return { columns: my_columns(a), rows: a.rows, truncated: a.more, elapsed_ms: 0 }
 }
 fn my_columns(a: MyAnswer): Column[] = a.columns.map(c => Column { name: c.name, type: my_type_name(c) })

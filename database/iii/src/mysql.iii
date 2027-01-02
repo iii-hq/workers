@@ -284,12 +284,17 @@ fn old_end(l: MyLink, b: Bytes): MyDone {
 }
 /// A statement of this worker itself, without parameters.
 fn my_simple(l: MyLink, sql: String, until: Int = 0 - 1): MyAnswer throws DbError {
-  my_send(l, bytes_of([3]).concat(sql.bytes()))
+  my_say(l, sql)
   return my_answer(l, false, 0 - 1, until)
 }
-/// One statement with its parameters. A prepared statement is always one.
-fn my_run(l: MyLink, sql: String, params: Json[], most: Int, until: Int): MyAnswer throws DbError {
+fn my_say(l: MyLink, sql: String) throws DbError { my_send(l, bytes_of([3]).concat(sql.bytes())) }
+/// One statement with its parameters. A prepared statement is always one. The server hears `first` in the same trip, and does
+/// not run the statement when one of these fails.
+fn my_run(l: MyLink, sql: String, params: Json[], most: Int, until: Int, first: String[] = []): MyAnswer throws DbError {
+  for f in first { my_say(l, f) }
   my_send(l, bytes_of([22]).concat(sql.bytes()))
+  let wrong: DbError? = None
+  for _ in first { my_answer(l, false, 0 - 1, until) ?> { Ok(_) => {}, Err(Failed { body }) => { if wrong == None { wrong = Some(Failed { body }) } } } }
   const said = my_next(l, until)
   if said.len() > 0 && said.at(0) == 255 { throw my_refusal(said) }
   let r = Reader { b: said, at: 1, over: false }
@@ -301,6 +306,7 @@ fn my_run(l: MyLink, sql: String, params: Json[], most: Int, until: Int): MyAnsw
     if n > 0 && l.old_ends { my_next(l, until) }
   }
   const close = bytes_of([25]).concat(little(id, 4))
+  wrong ?> { Some(e) => { my_send(l, close); throw e }, None => {} }
   if wants != params.len() {
     my_send(l, close)
     throw driver_error("mysql", None, "Driver error: `Statement takes ${wants} parameters but ${params.len()} was supplied.'")
