@@ -12,4 +12,8 @@ config {
   function_timeout_ms: Int = 1800000,
   /// Model calls in one turn.
   max_turns: Int = 1000,
+  /// What an agent profile may call when its first send does not say.
+  default_functions: FunctionPolicy? = Some({ allow: ["*"] }),
+  /// The functions whose contracts a conversation in a folder starts with.
+  folder_preload: String[] = ["coder::read-file", "coder::update-file", "coder::create-file", "coder::search", "coder::tree", "coder::list-folder", "shell::exec", "web::fetch"],
 }

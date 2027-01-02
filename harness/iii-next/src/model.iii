@@ -15,7 +15,7 @@ const WRITE_EVERY = 120
 fn request_of(t: Talk, rows: Row[]): Request {
   const p = t.prompt.or({ text: "", context: "", told: "" })
   const tools = tools_of(t.options.functions)
-  const system = "${p.text}\n\n${p.context}"
+  const system = system_of(p)
   const fit: Json = ask("context::assemble", {
     messages: rows.map(r => seen(r)).compact(),
     model: { id: t.options.model, provider: t.options.provider },
@@ -65,10 +65,10 @@ fn generate(t: Talk, r: Request): Reply {
 /// Gives None when the model answered, and why it did not otherwise. The stream is over when this is.
 fn put_to_model(t: Talk, r: Request, to: Sink<Json>): TurnFailure? {
   using out = to then out.close()
-  const text = "${t.prompt.map(p => p.text).or("")}"
-  const sections: Json = if text != "" && r.system_prompt.starts_with(text) {
-    { system_sections: [{ text, cache_boundary: true }, { text: r.system_prompt.slice(text.len(), r.system_prompt.len()) }], cache_intent: { surface_digest: "sha256:${text.sha256().hex()}" } }
-  } else { {} }
+  const shared = t.prompt.map(p => sections_of(p, r.system_prompt)).or([])
+  const sections: Json = if shared.is_empty() { {} } else {
+    { system_sections: shared, cache_intent: { surface_digest: "sha256:${shared[0].text_at("text").or("").sha256().hex()}" } }
+  }
   const o = t.options
   const body: Json = {
     request_id: "${t.turn_id}:${t.step}", session_id: t.session_id,

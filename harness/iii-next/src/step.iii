@@ -105,10 +105,10 @@ fn think(t: Talk): Talk throws Lost {
 /// The system prompt is written once. What changes after that is told at the end, where the cache does not suffer.
 fn told(t: Talk): Talk throws Lost {
   const p = t.prompt ?> { Some(p) => p, None => { return t } }
-  const context = context_of(t.session_id, t.options, p.language)
-  if context == p.told { return t }
-  add_custom(t.session_id, "e_${t.turn_id}_${t.step}_context", "model_notice", { kind: "context", text: "${CHANGED}${context}", at: now() })
-  return now_as(t, n => Some({ ..n, prompt: Some({ ..p, told: context }) }))
+  const told = news_of(t.session_id, t.options, p)
+  if told.prompt == p { return t }
+  for n in told.news { add_custom(t.session_id, "e_${t.turn_id}_${t.step}_${n.kind}", "model_notice", { kind: n.kind, text: n.text, at: now() }) }
+  return now_as(t, n => Some({ ..n, prompt: Some(told.prompt) }))
 }
 
 /// Runs calls side by side and keeps what comes of each. It goes on when all are over, or when a stop came.

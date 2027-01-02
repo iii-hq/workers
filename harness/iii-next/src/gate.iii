@@ -4,7 +4,7 @@ enum Verdict { Goes, Refused { code: String, why: String } }
 
 fn judge(c: Call, p: FunctionPolicy?): Verdict {
   c.broken ?> { Some(why) => { return Refused { code: "invalid_arguments", why } }, None => {} }
-  if may_call(p, c.function_id) { return Goes }
+  if may_call(p, c.function_id, c.namespace) { return Goes }
   return Refused { code: "policy_denied", why: "`${c.function_id}` is not allowed in this conversation. It was not called. Go on with what you may call, or say what you need." }
 }
 fn failed(text: String, error: Json): Came = { content: said(text), is_error: true, details: { error } }
@@ -15,6 +15,7 @@ fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
   const came = judge(c, p) ?> {
     Refused { code, why } => failed(why, code)
     Goes if c.function_id == TODO => keep_todo(c, t)
+    Goes if c.function_id == EXTEND => extend_talk(c, t)
     Goes => {
       const m = mended(c)
       const came = reached(m.call, p) ?> { Ok(v) => with_reason(came_of(v), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) }

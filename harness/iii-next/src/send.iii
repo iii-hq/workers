@@ -4,6 +4,7 @@ type SessionInit = { title: String?, metadata: Json?, kind: String?, .. }
 export type Sent = { session_id: String, turn_id: String, accepted: Bool = true, merged: Bool?, queued: Bool?, deduplicated: Bool? }
 enum SendError {
   InvalidRequest "invocation_failed" { why: String } says "harness/invalid_request: ${why}"
+  Dependency "invocation_failed" { why: String } says "harness/dependency: ${why}"
 }
 
 const SENT = "harness_idem"
@@ -66,20 +67,28 @@ fn preview_of(content: Json): String = content.items().map(b => b.text_at("text"
 fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: String?, session: SessionInit?, options: SendOptions?): Sent throws SendError {
   const before = load(id)
   const old = before.map(t => t.options)
-  const named = model ?> { Some(m) => m, None => old.map(o => o.model) ?> { Some(m) => m, None => throw InvalidRequest { why: "a new conversation needs a `model`" } } }
-  const group = if provider != None || model != None { provider } else { old.then(o => o.provider) }
+  const wants = options.or(SendOptions {})
+  unfit(wants, before) ?> { Some(why) => throw InvalidRequest { why }, None => {} }
+  const profile = wants.agent ?> { Some(a) => Some(profile_of(a)?), None => None }
+  const agent = profile.map(p => p.agent)
+  const route = route_of(agent, model, provider, old)?
+  const language = if before == None { language_of(preview).map(l => l.name) } else { before.then(t => t.prompt).then(p => p.language) }
+  const prompt = if before == None || names_prompt(wants) { Some(new_prompt(id, over(options, old, route, agent), wants, profile, language)) } else { None }
   if before == None {
     const s = session.or(SessionInit {})
-    call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: s.metadata })
+    const shown: Json? = agent.map(a => { agent_profile: card_of(a) })
+    const made: Json = call("session::ensure", { session_id: id, title: s.title, kind: s.kind, metadata: merged(s.metadata, shown) })
+    // A session that was there before the harness knew it keeps its own metadata, and the agent is added.
+    shown.filter(_ => made.bool_at("created") != Some(true)) ?> { Some(set) => { call("session::patch-meta", { session_id: id, set }) }, None => {} }
   }
   let waits = false
   const t = change_or_new(id, now_there => {
     waits = now_there.map(t => is_running(t) || t.owed).or(false)
     if waits { return now_there.map(t => { ..t, inbox: t.inbox.concat([{ ..a, after_stop: t.stopped }]) }) }
-    const o = over(options, now_there.map(t => t.options), named, group)
+    const o = over(options, now_there.map(t => t.options), route, if now_there == None { agent } else { None })
     const t = now_there ?> {
-      Some(t) => fresh(t, o, [a])
-      None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt: Some(new_prompt(id, o, preview)), inbox: [a], created_at: now(), updated_at: now() }
+      Some(t) => { ..fresh(t, o, [a]), prompt: if names_prompt(wants) { prompt } else { t.prompt } }
+      None => Talk { session_id: id, turn_id: new_turn_id(), status: Running, turn_count: 1, options: o, prompt, inbox: [a], created_at: now(), updated_at: now() }
     }
     go_on(t, Some(preview))
     return Some(t)
@@ -88,6 +97,16 @@ fn arrive(id: String, a: Arrival, preview: String, model: String?, provider: Str
   if !waits { return { session_id: id, turn_id } }
   on_message_queued(id, a.entry_id, a.queued_at, now())
   return { session_id: id, turn_id, queued: true, merged: true }
+}
+
+/// What can not be asked of this conversation, or not now.
+fn unfit(o: SendOptions, t: Talk?): String? {
+  if o.agent != None && names_prompt(o) { return Some("options.agent is the whole system prompt: it does not go with options.system_prompt or options.system_prompt_strategy") }
+  const t = t?
+  if o.agent != None { return Some("options.agent is only for a new session: this one keeps the identity it began with") }
+  if o.skills == None { return None }
+  if !names_prompt(o) && t.options.profile.map(a => !a.skills_index).or(false) { return Some("options.skills: this session's agent profile has no skills index") }
+  return if is_running(t) && o.skills != t.options.skills { Some("options.skills can not change while a turn runs") } else { None }
 }
 
 fn waits_still(a: Arrival, entry_id: String): Bool = a.entry_id == entry_id && a.written_at == None
