@@ -62,11 +62,12 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
     every request" in the form, though it no longer does that.
 - **The chat's permission mode sets Codex's own mode.** Codex starts in Auto
   review, where a second model decides and no card shows. With no
-  `auto_allow` in the entry, a chat on Manual now runs it in Workspace access,
-  where it asks before it writes outside the chat's folder or uses the
-  network, a chat on Auto in Auto review, and a chat on Full in the mode it
-  started in. So a Codex chat nobody watches, such as a delegated one, waits
-  for a card at its first use of the network, `iii call` included. A mode
+  `auto_allow` in the entry, a chat on Manual now runs it in Read-only,
+  where it asks before it changes a file or uses the network, a chat on Auto
+  in Auto review, and a chat on Full in the mode it started in. A chat on
+  Manual that already ran in Workspace access stays in it until it ran on
+  Auto or Full. So a Codex chat nobody watches, such as a delegated one, waits for
+  a card at its first file change or use of the network, `iii call` included. A mode
   picked in Codex's Mode list, a `mode` in its entry and an `auto_allow`
   written out leave its mode alone, and so does an engine without
   approval-gate. If approval-gate goes away, a chat whose mode it had set

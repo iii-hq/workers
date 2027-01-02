@@ -515,6 +515,7 @@ impl Turn {
         }
         if self.begun.is_some_and(|begun| begun.by_chat) && !self.row.mode_by_chat {
             self.row.mode_by_chat = true;
+            self.row.asks_edits = true;
             self.save().await;
         }
         self.reuse(slot, &cwd, asks).await;
@@ -1358,6 +1359,7 @@ impl Turn {
             self.row.context_before = (!entry_id.is_empty()).then(|| entry_id.clone());
             self.row.adopted = false;
             self.row.note_in_system = note_in_system;
+            self.row.asks_edits |= !self.row.mode_by_chat;
             // A new Goose reports the mode we gave this process. Its probe
             // saw the person's own mode, which a chat on Full returns to.
             self.row.start_mode = if habits.is_goose() && begun {
@@ -1919,7 +1921,16 @@ impl Turn {
             };
             let asks = |value: &OptionValue| matches!(value, OptionValue::Text(mode) if self.asks_in().contains(&mode.as_str()));
             if !record.values.get(id).is_some_and(asks) {
-                let first = OptionValue::Text(self.asks_in()[0].to_string());
+                // On Manual the strictest of them, as in a chat without limits.
+                let chat = self.manager.deciding_mode(&session_id).await;
+                let manual = self.row.asks_edits && chat == Some(ChatMode::Manual);
+                let options = live.values.chat_options();
+                let option = options.iter().find(|o| &o.id == id);
+                let modes = Modes::of(&self.entry, [&live.values, &shared]);
+                let first = option
+                    .and_then(|o| modes.given(ChatMode::Manual, o, None))
+                    .filter(|mode| manual && asks(mode))
+                    .unwrap_or_else(|| OptionValue::Text(self.asks_in()[0].to_string()));
                 record.values.insert(id.clone(), first);
             }
             record.picks.insert(id.clone());
@@ -1956,7 +1967,11 @@ impl Turn {
             false => None,
         };
         let setting = self.manager.auto_allow();
-        let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
+        let chat = options::session_mode(chat, setting, Some(&self.row));
+        if !self.row.asks_edits && matches!(chat, Some(ChatMode::Auto | ChatMode::Full)) {
+            self.row.asks_edits = true;
+            self.save().await;
+        }
         // The chat's mode, where the agent keeps its own and only has to fit.
         let fits = chat.filter(|_| keeps);
         let goose_asks = habits.is_goose() && self.begun.is_some_and(|b| b.by_chat);
@@ -2154,6 +2169,7 @@ impl Turn {
             if by_chat.is_some() && !self.row.mode_by_chat {
                 // Kept before the session's mode is set.
                 self.row.mode_by_chat = true;
+                self.row.asks_edits = true;
                 self.save().await;
             }
             // Set in a session, it would be saved for the person's terminal too.
@@ -3352,7 +3368,7 @@ impl Turn {
         }
         let now = self.manager.deciding_mode(&self.req.session_id).await;
         let setting = self.manager.auto_allow();
-        let now = options::setting_mode(now, setting, self.row.mode_by_chat);
+        let now = options::session_mode(now, setting, Some(&self.row));
         let rule = self.mode_rule.as_ref();
         let own = self.own_mode.as_ref().map(|mode| mode.as_deref());
         rule.is_some_and(|rule| rule.tightened(now))
@@ -3395,7 +3411,7 @@ impl Turn {
         let variable = habits.mode_variable(&self.entry)?;
         let chat = self.manager.deciding_mode(session_id).await;
         let setting = self.manager.auto_allow();
-        let chat = options::setting_mode(chat, setting, self.row.mode_by_chat);
+        let chat = options::session_mode(chat, setting, Some(&self.row));
         let saved = shared.mode().and_then(|mode| mode.current);
         let unknown = habits.is_goose()
             && self.profile_model.is_some()
@@ -3488,7 +3504,7 @@ impl Turn {
             };
             let now = self.manager.deciding_mode(&self.req.session_id).await;
             let setting = self.manager.auto_allow();
-            rule.moved(options::setting_mode(now, setting, self.row.mode_by_chat))
+            rule.moved(options::session_mode(now, setting, Some(&self.row)))
         };
         tokio::select! {
             biased;

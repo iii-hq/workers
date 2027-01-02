@@ -117,6 +117,11 @@ pub struct SessionRow {
     /// `start_mode` when that no longer does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mode_by_chat: bool,
+    /// On Manual its agent asks before it changes a file in the chat's folder
+    /// too. Not in a session from before this was kept: that one stays in the
+    /// mode it ran in, until the chat ran on Auto or Full.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_edits: bool,
     /// The agent's last process started with what makes it ask, as the chat's
     /// permission mode wanted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -151,6 +156,7 @@ impl SessionRow {
             note_in_system: false,
             start_mode: None,
             mode_by_chat: false,
+            asks_edits: false,
             asks_from_start: false,
             told_asks: false,
             home: None,
@@ -978,6 +984,7 @@ impl Manager {
             cwd: cwd.clone(),
             acp_session_id: Some(id.clone()),
             adopted: true,
+            asks_edits: true,
             ..SessionRow::default()
         };
         save_row(host, &row).await?;

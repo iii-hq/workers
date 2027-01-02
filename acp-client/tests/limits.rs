@@ -491,6 +491,26 @@ async fn limits_hold_in_a_chat_on_full() {
     }
 }
 
+// Prevents: limits that loosen what a chat on Manual asks about.
+#[tokio::test]
+async fn limits_on_manual_ask_before_a_file_change_too() {
+    for (chat, mode) in [("manual", "read-only"), ("auto", "workspace-write")] {
+        let mut script = json!({"answers": {
+            "session/new": {"result": listed("agent", &MODES)},
+            "session/set_config_option": {"result": listed(mode, &MODES)},
+        }, "prompts": [{}]});
+        script["answers"]["session/new"]["result"]["sessionId"] = json!("fake-1");
+        let lab = lab_with(V1, script, fast_run()).await;
+        let follows = RawConfig::from_value(&json!({"agents": {}}));
+        lab.s.manager.apply_config(follows).await;
+        let settings = json!({"settings": {"mode": chat}, "source": "stored"});
+        lab.s.host.answer("approval::get-settings", settings);
+        lab.turn("t1", true).await;
+        assert_eq!(lab.ends("t1").await, "completed", "{chat}");
+        assert_eq!(lab.modes(), [mode], "{chat}");
+    }
+}
+
 // Prevents: a yes that holds for more than one command.
 #[tokio::test]
 async fn access_for_a_whole_turn_is_not_offered() {
