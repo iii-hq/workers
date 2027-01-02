@@ -474,6 +474,15 @@ it needs a newer one.
   A line it does not understand says so and changes nothing.
 - **Widgets for Home**: the next run, today on one axis, what comes next,
   how a schedule's last run went, and today around a clock.
+- **In the Chat**: where a schedule was made or changed
+  (`cron::schedules::create`, `update`, `pause`, `resume`, `skip`; also
+  `iii call` in a shell), the Chat shows it instead of the call: what runs and
+  how often, when it runs next, and the runs of its day, an i each, with
+  Pause or Resume and Open. What it calls with, and what it asks an agent,
+  are never in it. Several of one answer are a list. The Chat shows it in an
+  app with catalogue 10. An agent of the iii harness cannot make a schedule yet
+  (`HARNESS_OUTDATED`, see [Saved schedules](#saved-schedules)): today it is
+  there for one that runs `iii call` in a shell.
 
 Times are the device's, from the `clock` the functions answer. The app
 follows `cron::on-run` and `cron::on-schedule-changed` while it is on screen.
@@ -495,6 +504,11 @@ PRs" into a schedule. The composer and the manual form ask a harness agent to
 call `harness::observe` with `{ function_id: 'cron::on-tick', args: {
 expression } }`; schedules created there live in a session of their own, so
 each routine keeps its own transcript.
+
+Where the approval gate holds a call, pressing the button answers for the calls
+it asks for, in the turn it started and no later: the new schedule, with the
+function the form named, and, once that one is active, the removal of the one it
+replaces. Every other call waits for an answer in the chat.
 
 ## Console observer activity
 

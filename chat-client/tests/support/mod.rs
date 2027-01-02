@@ -8,12 +8,12 @@ use iii_chat_client::core::Core;
 use iii_chat_client::now_ms;
 use iii_chat_client::session::{Fut, Note, Remote, Session, Stage, text};
 use iii_chat_client::store::{Item, Message, Store};
-use iii_chat_protocol::api::{Event, Member};
-use iii_chat_protocol::entry::Content;
+use iii_chat_protocol::api::{APPEND, Event, Member};
+use iii_chat_protocol::entry::{Content, ENTRY_DOMAIN};
 use iii_chat_protocol::keys::MachineKeys;
-use iii_chat_protocol::{Res, codes};
+use iii_chat_protocol::{Res, Signed, b64, codes};
 use iii_chat_server::service::{Caller, Push, Service};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -372,4 +372,35 @@ pub async fn pair(new: &Device, old: &Device) {
 
 pub fn people(names: &[&str]) -> Vec<String> {
     names.iter().map(|n| n.to_string()).collect()
+}
+
+/// An entry of `device`'s person as a later version would sign it. A content is encrypted where it has to be.
+pub fn from_later(device: &Device, conversation: &str, body: Value) -> (String, Signed) {
+    let known = device.session.conversation(conversation).unwrap();
+    let core = device.session.core();
+    let (id, machine) = (uuid::Uuid::new_v4().to_string(), core.keys.id());
+    let body = if known.kind.sealed() && body["is"] == "open" {
+        let (epoch, key) = core.current_key(&known).unwrap().ok().unwrap();
+        let context = format!(
+            "chat/content/v1|{conversation}|{epoch}|{}|{machine}|{id}",
+            core.me
+        );
+        let plain = body["content"].to_string();
+        let (nonce, data) = key.encrypt(&context, plain.as_bytes()).unwrap();
+        json!({ "is": "sealed", "epoch": epoch, "nonce": b64(&nonce), "data": b64(&data) })
+    } else {
+        body
+    };
+    let entry = json!({ "v": 1, "conversation": conversation, "id": id, "person": core.me,
+        "machine": machine, "at": now_ms(), "body": body });
+    let signed = Signed::make(&core.keys, ENTRY_DOMAIN, &entry).unwrap();
+    (id, signed)
+}
+
+pub async fn write_later(device: &Device, conversation: &str, content: Value) -> String {
+    let body = json!({ "is": "open", "content": content });
+    let (id, signed) = from_later(device, conversation, body);
+    let append = json!({ "entry": signed, "keys": [] });
+    device.line.call(APPEND, append).await.unwrap();
+    id
 }

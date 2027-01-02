@@ -24,7 +24,14 @@ vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => mocks.ctx,
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: () => Promise.resolve({ call: mocks.call }),
+  getIiiClient: () =>
+    Promise.resolve({
+      call: mocks.call,
+      addConnectionStateListener: (listener: (state: string) => void) => {
+        listener('connected')
+        return () => {}
+      },
+    }),
 }))
 vi.mock('@/lib/sessions/api', () => ({
   setSessionMeta: vi.fn(),

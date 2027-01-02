@@ -1469,6 +1469,12 @@
   animation: voice-bar-in var(--motion-duration-control) var(--motion-ease-enter);
 }
 
+[data-iii-ui='voice'] .voice-pill-ends {
+  display: inline-flex;
+  margin-inline-end: -0.75rem;
+  pointer-events: auto;
+}
+
 [data-iii-ui='voice'] .voice-pill-wave {
   width: 4.5rem;
   height: 1.25rem;

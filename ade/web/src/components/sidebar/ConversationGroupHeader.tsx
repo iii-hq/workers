@@ -112,8 +112,8 @@ export function ConversationGroupHeader({
     )
   }
   if (harness) {
-    // A harness's section: its logo in the rows' glyph column, so it sits
-    // right above the chats' state dots, then its name in full ink.
+    // A harness's section: its logo where the rows under it begin, then its
+    // name in full ink.
     return (
       <Pressable
         aria-expanded={!collapsed}

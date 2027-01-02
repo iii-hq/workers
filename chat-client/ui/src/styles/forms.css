@@ -9,6 +9,10 @@
   justify-content: flex-end;
   gap: 8px;
 }
+/* A question that came after a press: its yes is not where that press was. */
+[data-iii-ui="chat-client"] .tc-form__foot[data-asks] {
+  justify-content: flex-start;
+}
 [data-iii-ui="chat-client"] .tc-form__error {
   margin: 0;
   color: var(--color-alert);
@@ -32,6 +36,8 @@
   line-height: 1.45;
 }
 [data-iii-ui="chat-client"] .tc-dialog {
+  /* In the dark a dialog is of the grey that a list to choose from has on the page. */
+  --color-surface: var(--color-surface-hover);
   width: min(460px, calc(100vw - 32px));
 }
 [data-iii-ui="chat-client"] .tc-dialog .tc-form {
@@ -149,28 +155,8 @@
   text-underline-offset: 2px;
   cursor: pointer;
 }
-[data-iii-ui="chat-client"] .tc-menu [data-slot="dropdown-menu-sub-trigger"] {
-  gap: 8px;
-  padding-inline: 8px;
-}
-[data-iii-ui="chat-client"] .tc-menu [data-slot="dropdown-menu-radio-item"] {
-  padding-left: 8px;
-}
-[data-iii-ui="chat-client"] .tc-menu--sub {
-  min-width: 168px;
-}
-[data-iii-ui="chat-client"] .tc-menu:has(.tc-menu__quick) {
-  min-width: 252px;
-}
 [data-iii-ui="chat-client"] .tc-group .iii-ui-settings-section__header {
   align-items: center;
-}
-[data-iii-ui="chat-client"] .tc-menu__away {
-  width: 10px;
-  height: 10px;
-  margin: 0 3px;
-  border: 2px solid currentColor;
-  border-radius: var(--radius-full);
 }
 [data-iii-ui="chat-client"] .tc-when {
   display: grid;
@@ -239,10 +225,6 @@
   width: 20px;
   height: 20px;
   color: var(--color-ink-faint);
-}
-[data-iii-ui="chat-client"] .tc-form .tc-forward {
-  width: auto;
-  margin: 0;
 }
 [data-iii-ui="chat-client"] .tc-status {
   display: grid;
@@ -340,13 +322,6 @@
 [data-iii-ui="chat-client"] .tc-panel__faint[data-wrong] {
   color: var(--color-alert-strong);
 }
-/* A name that somebody chose does not make a menu wider than a phone. */
-[data-iii-ui="chat-client"] .tc-menu__name {
-  overflow: hidden;
-  max-width: min(280px, 60vw);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 [data-iii-ui="chat-client"] .tc-title {
   position: relative;
   display: block;
@@ -356,14 +331,4 @@
   top: calc(50% - 8px);
   right: 10px;
   color: var(--color-ink-faint);
-}
-@media (pointer: coarse) {
-  [data-iii-ui="chat-client"]
-    .tc-menu
-    :is(
-      [data-slot="dropdown-menu-radio-item"],
-      [data-slot="dropdown-menu-checkbox-item"]
-    ) {
-    min-height: 44px;
-  }
 }

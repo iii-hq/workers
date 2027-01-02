@@ -68,7 +68,14 @@ pub fn doing(function_id: &str) -> &'static str {
 /// The same in a conversation of the person's own, whose agent does anything.
 pub fn doing_own(function_id: &str) -> &'static str {
     let is = |names: &[&str]| names.iter().any(|name| function_id.contains(name));
-    if is(&["home::apply", "home::undo", "home::show"]) {
+    if is(&[
+        "dashboard::apply",
+        "dashboard::undo",
+        "dashboard::show",
+        "home::apply",
+        "home::undo",
+        "home::show",
+    ]) {
         "Still at it: it changes what the screen shows."
     } else if is(&["web::", "WebFetch", "WebSearch"]) {
         "Still at it: it reads on the web."
@@ -238,6 +245,7 @@ mod tests {
             assert!(told.contains(says) && !told.contains("::"), "{told}");
         }
         for (function_id, says) in [
+            ("cockpit::dashboard::apply", "changes what the screen shows"),
             ("home::apply", "changes what the screen shows"),
             ("Bash", "a command"),
             ("web::fetch", "on the web"),

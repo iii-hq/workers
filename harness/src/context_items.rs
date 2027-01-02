@@ -162,7 +162,8 @@ pub struct AttachmentItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
     /// `sent` (in a user message) or `received` (in a function result or an
-    /// assistant message, or a file the agent wrote).
+    /// assistant message, in a message another chat sent, or a file the agent
+    /// wrote).
     pub direction: String,
     pub entry_id: String,
     /// For a file the agent wrote: its absolute path on the engine's computer.
@@ -378,7 +379,7 @@ fn first_heading(markdown: &str) -> Option<String> {
             return None;
         }
         let text = rest.trim().trim_end_matches('#').trim();
-        (!text.is_empty()).then(|| crate::description::one_line(text, 200))
+        (!text.is_empty()).then(|| crate::text::one_line(text, 200))
     })
 }
 
@@ -550,7 +551,9 @@ fn scan_entry(item: &Value, pending: &mut HashMap<String, PendingCall>) -> Entry
         .get("content")
         .and_then(Value::as_array)
         .unwrap_or(&empty);
-    let direction = if role == "user" { "sent" } else { "received" };
+    // A user message with a `sender` came from another chat, not the person.
+    let from_person = role == "user" && item.get("sender").is_none_or(Value::is_null);
+    let direction = if from_person { "sent" } else { "received" };
 
     // Text: links and PRs in what was said (user and assistant only).
     if role == "user" || role == "assistant" {
@@ -869,10 +872,13 @@ impl SessionIndex {
         }
         for item in items {
             self.pending_before_last = self.pending.clone();
-            let scanned = scan_entry(item, &mut self.pending);
             if let Some(id) = item.get("entry_id").and_then(Value::as_str) {
                 self.last_entry_id = Some(id.to_string());
             }
+            if crate::clients::session::is_person_only(item) {
+                continue;
+            }
+            let scanned = scan_entry(item, &mut self.pending);
             if !scanned.is_empty() {
                 self.weight += scanned.weight();
                 self.entries.push(scanned);
