@@ -49,9 +49,9 @@ fn claim_budget(t: Talk, fit: Json): TurnFailure? {
     const others = b.open.filter((k, _) => k != claim_of(t)).values()
     const tokens_left = b.max_total_tokens.map(m => max(m - b.used_tokens - others.map(o => o.tokens).sum(), 0))
     const cost_left = b.max_cost_microusd.map(m => max(m - b.used_cost_microusd - others.map(o => o.cost_microusd).sum(), 0))
-    why = if tokens_left.map(l => input + output > l).or(false) { Some("generation requires up to ${input + output} tokens, but only ${tokens_left.or(0)} remain in the shared ${b.max_total_tokens.or(0)}-token budget") }
-      else if cost_left.map(l => cost > l).or(false) { Some("generation requires up to ${usd(cost)}, but only ${usd(cost_left.or(0))} remain in the shared ${usd(b.max_cost_microusd.or(0))} budget") }
-      else { None }
+    why = if tokens_left.map(l => input + output > l).or(false) { Some(too_many_tokens(input + output, tokens_left.or(0), b.max_total_tokens.or(0))) }
+    else if cost_left.map(l => cost > l).or(false) { Some(too_dear(cost, cost_left.or(0), b.max_cost_microusd.or(0))) }
+    else { None }
     if why != None { return was }
     let open = b.open
     open.set(claim_of(t), { tokens: input + output, cost_microusd: cost })
@@ -59,6 +59,8 @@ fn claim_budget(t: Talk, fit: Json): TurnFailure? {
   })
   return why.map(message => TurnFailure { code: "harness.budget_exceeded", message })
 }
+fn too_many_tokens(needs: Int, left: Int, most: Int): String = "generation requires up to ${needs} tokens, but only ${left} remain in the shared ${most}-token budget"
+fn too_dear(needs: Int, left: Int, most: Int): String = "generation requires up to ${usd(needs)}, but only ${usd(left)} remain in the shared ${usd(most)} budget"
 fn claim_of(t: Talk): String = "${t.turn_id}:${t.step}"
 fn unpriced(model: String): String = "cannot enforce max_cost_usd for model ${model} because no pricing is configured in the model catalog; configure input/output pricing or remove max_cost_usd"
 fn price_of(model: String, provider: String?): Json? {
@@ -72,16 +74,19 @@ fn most_cost(t: Talk, input: Int, output: Int): Int? {
   return Some(int((float(input) * dearest + float(output) * price_at(p, "output")).ceil()))
 }
 fn price_at(pricing: Json, key: String): Float = pricing.get(key).then(r => r.float()).or(0.0)
-/// What it really used. A reply of which nobody says that counts as all that was claimed, and one that never came as nothing.
-fn settle_budget(t: Talk, usage: Json?, came: Bool) {
+/// What it really used. When nobody says so it counts as all that was claimed, or as nothing when the provider did not take the request.
+fn used_of(usage: Json?, taken: Bool, claimed: Claim_): Claim_ = usage.filter(u => u.is_object()) ?> {
+  Some(u) => { tokens: billed(Some(u)) + number_at(u, "output"), cost_microusd: u.get("cost_usd").then(c => c.float()).map(c => micro(c)).or(claimed.cost_microusd) }
+  None => if taken { claimed } else { { tokens: 0, cost_microusd: 0 } }
+}
+/// A sign-in that failed, a limit of the provider and a context that is too large are said before anything is used.
+fn was_taken(failure: TurnFailure?, said: Json): Bool = !failure.map(f => ["llm.auth_expired", "llm.rate_limited", "llm.context_overflow", "llm.usage_limit"].contains(f.class.or(""))).or(false) || !said.items_at("content").is_empty()
+fn settle_budget(t: Talk, usage: Json?, taken: Bool) {
   const id = t.budget ?> { Some(id) => id, None => { return } }
   rewrite(BUDGETS, id, was => {
     const b = was.read<Budget>() ?> { Some(b) => b, None => { return was } }
     const claimed = b.open.get(claim_of(t)) ?> { Some(c) => c, None => { return was } }
-    const used = usage.filter(u => u.is_object()) ?> {
-      Some(u) => Claim_ { tokens: billed(Some(u)) + number_at(u, "output"), cost_microusd: u.get("cost_usd").then(c => c.float()).map(c => micro(c)).or(claimed.cost_microusd) }
-      None => if came { claimed } else { Claim_ { tokens: 0, cost_microusd: 0 } }
-    }
+    const used = used_of(usage, taken, claimed)
     return was.and("open", b.open.filter((k, _) => k != claim_of(t))).and("used_tokens", b.used_tokens + used.tokens).and("used_cost_microusd", b.used_cost_microusd + used.cost_microusd)
   })
 }

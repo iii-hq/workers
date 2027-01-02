@@ -90,6 +90,7 @@ export fn switch_harness as "switch"(session_id: String, harness: String, ..): {
     { on: t.map(t => !t.inbox.is_empty()).or(false), reason: "queued_messages", why: "Messages wait for the agent. Switch when it has read them." },
     { on: t.map(t => open_asks(t) > 0).or(false), reason: "open_card", why: "A question waits for you. Answer or dismiss it, then switch." },
     { on: t.map(t => !t.watches.is_empty()).or(false), reason: "observing", why: "The agent waits for something to happen. Stop it, then switch." },
+    { on: all_below(session_id).any(b => b.c.status == Some("working")), reason: "subagent_working", why: "A sub-agent is still working. Switch when it stops." },
   ].find(r => r.on)
   reason ?> { Some(r) => throw not_switched(r.reason, r.why, session_id, from, harness), None => {} }
   if was != None || registered("${from}::harness::release") {

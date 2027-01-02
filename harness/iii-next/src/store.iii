@@ -2,7 +2,7 @@
 // tells of them. An agent does not reach the accessors either, see `private_to`.
 
 const OURS = "harness"
-const SCOPES = [TALKS, SENT, ASKS, DUE, NEEDS, GRANTS, ALARMS, WATCHED, LOG, MODELS, SIGN_INS, RAN, PROJECTS, SETTLED, DELETIONS, GONE, BUDGETS, TEXTS, ACCOUNT_USAGE, ACCOUNT_USAGE_UNREADABLE, ALOUD, READS, WRITERS]
+const SCOPES = [TALKS, SENT, ASKS, DUE, NEEDS, GRANTS, ALARMS, WATCHED, LOG, MODELS, SIGN_INS, RAN, PROJECTS, SETTLED, DELETIONS, GONE, BUDGETS, LEDGERS, TEXTS, ACCOUNT_USAGE, ACCOUNT_USAGE_UNREADABLE, ALOUD, READS, WRITERS]
 
 fn claim_scopes() {
   call("state::claim-namespace", { functions_prefix: OURS, scopes: SCOPES }) with { timeout: 5000 } ?> {

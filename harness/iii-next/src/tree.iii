@@ -124,7 +124,7 @@ fn clear_kept(session_id: String) {
   load(session_id) ?> { Some(t) => { for w in t.watches { release(w.id) } }, None => {} }
   for q in ids_of(session_id) { ask_withdraw(q, session_id, None, None) ?> { Ok(_) => {}, Err(_) => {} } }
   for q in ids_of(session_id) { put(ASKS, "${session_id}/${q}", null) }
-  for scope in [ASKS, GRANTS, SETTLED, RAN, ALOUD, BUDGETS, TALKS] { put(scope, session_id, null) }
+  for scope in [ASKS, GRANTS, SETTLED, RAN, ALOUD, READS, BUDGETS, TALKS] { put(scope, session_id, null) }
 }
 /// Whoever deletes a conversation: what the harness has of it goes, and its side chats too.
 session::on-deleted ~> (gone: Gone) => {

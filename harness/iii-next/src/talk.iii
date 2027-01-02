@@ -65,6 +65,8 @@ type Talk = {
   depth: Int = 0,
   /// The conversation whose budget this one uses.
   budget: String?,
+  /// The ledger that it shares with other conversations.
+  ledger: String?,
   /// Why the turn ended when the model did not end it.
   ended_by: String?,
   options: Options,
@@ -92,6 +94,8 @@ type Talk = {
   partial: Bool = false,
   /// No step runs until then.
   wakes_at: Int?,
+  /// Its agent read files, and a ledger says which.
+  reads: Bool = false,
   /// The calls of this turn that failed.
   failing: Failing[] = [],
   /// The turn is over, and not everybody was told yet.

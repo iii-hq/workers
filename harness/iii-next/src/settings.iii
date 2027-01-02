@@ -1,5 +1,5 @@
 /// How the turn loop works.
-config {
+config "Harness" metadata { ui_form: "harness" } {
   /// The folder of a conversation that names none; `off` for no folder.
   default_filesystem_root: String = "off",
   /// What a conversation's folder is to the functions that reach files: `workspace`, the edge, or `configured_roots`, only where paths start. `auto` is the edge as long as the approval gate asks the person for more.

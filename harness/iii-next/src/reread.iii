@@ -23,9 +23,9 @@ fn ledger_in(session_id: String, j: Json): ReadLedger = j.read<ReadLedger>().or(
 fn reads_of(session_id: String): ReadLedger = ledger_in(session_id, owned(READS, session_id))
 fn keep_reads(session_id: String, by: (ReadLedger) => ReadLedger) { rewrite(READS, session_id, j => by(ledger_in(session_id, j))) }
 
-/// A call is over: what it read and wrote is noted.
-fn note_files(t: Talk, c: Call, came: Came) {
-  const action = action_of(c.function_id) ?> { Some(a) if !came.is_error && is_home(c) => a, _ => { return } }
+/// A call is over: what it read and wrote is noted. True when it read a file.
+fn note_files(t: Talk, c: Call, came: Came): Bool {
+  const action = action_of(c.function_id) ?> { Some(a) if !came.is_error && is_home(c) => a, _ => { return false } }
   const touches = touches_done({ entry_id: "", function_id: c.function_id, touches: touches_asked(c.function_id, c.arguments) }, came.details, "")
   const root = folder_of(t.options)
   const at = now()
@@ -35,16 +35,18 @@ fn note_files(t: Talk, c: Call, came: Came) {
       put(WRITERS, path.sha256().hex(), Writer { session_id: t.session_id, at, path })
     })
     if seldom(WRITERS, 500) { drop_oldest(WRITERS, all_owned(WRITERS).map(j => j.read<Writer>()).compact().map(w => { key: w.path.sha256().hex(), at: w.at }), MOST_WRITERS) }
-    return
+    return false
   }
   const read = touches.map(x => FileRead { path: whole_path(root, x.path), read_at: at, mtime: x.mtime }).filter(f => f.path.starts_with("/"))
-  if read.is_empty() { return }
+  if read.is_empty() { return false }
   keep_reads(t.session_id, l => { ..l, files: read.concat(l.files.filter(f => !read.any(r => r.path == f.path))).take(MOST_FILES_READ), news: l.news.filter(n => !read.any(r => r.path == n.path)) })
   if seldom(READS, 200) { drop_oldest(READS, all_owned(READS).map(j => j.read<ReadLedger>()).compact().map(l => { key: l.session_id, at: l.files.first().map(f => f.read_at).or(0) }), MOST_LEDGERS) }
+  return true
 }
 
 /// Before the agent goes on with what it read: looks at the files again, or at those of them that it is about to change.
 fn look_again(t: Talk, only: String[]?) {
+  if !t.reads { return }
   const known = reads_of(t.session_id).files.filter(f => only.map(o => o.contains(f.path)).or(true)).take(MOST_LOOKED_AT)
   if known.is_empty() { return }
   const look = with_folder(part("coder::read-file", { paths: known.map(f => { path: f.path, stat: true }) }), t)
@@ -78,6 +80,7 @@ fn wrote(w: Writer, c: FileChange): Bool = w.at >= c.read_at && c.mtime <= w.at 
 
 /// At the first step of a turn all that it read is looked at again. What changed is told before the model is asked.
 fn files_told(t: Talk) {
+  if !t.reads { return }
   if t.step == 0 { look_again(t, None) }
   const news = reads_of(t.session_id).news
   if news.is_empty() { return }
