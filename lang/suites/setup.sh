@@ -41,6 +41,8 @@ for r in iii:"$III" workers:"$WORKERS"; do # what is committed there, not what l
 done
 chown -R ci:ci "$W/iii" "$W/workers"; find "$W" -maxdepth 2 -not -user ci -not -path "$W/run/*" -exec chown -h ci:ci {} +
 [[ -x $W/tools/gcs/fake-gcs-server ]] || { mkdir -p "$W/tools/gcs"; curl -fsSL https://github.com/fsouza/fake-gcs-server/releases/download/v1.52.2/fake-gcs-server_1.52.2_Linux_amd64.tar.gz | tar xz -C "$W/tools/gcs"; }
+sherpa=sherpa-onnx-v1.13.7-linux-x64-static-no-tts-lib.tar.bz2
+[[ -f $W/tools/sherpa/$sherpa ]] || curl -fsSL --create-dirs -o "$W/tools/sherpa/$sherpa" "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.7/$sherpa"
 [[ -d $W/harness-e2e ]] || ci "$W" git clone -q --depth 1 https://github.com/iii-hq/harness-e2e "$W/harness-e2e"
 [[ -d $W/tools/claude-plugin ]] || ci "$W" git clone -q --depth 1 https://github.com/iii-hq/agent-plugins-claude "$W/tools/claude-plugin"
 [[ -x $W/.cargo/bin/rustup ]] || { curl -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o "$W/bin/rustup-init"; chmod 755 "$W/bin/rustup-init"; ci "$W" "$W/bin/rustup-init" -y -t x86_64-unknown-linux-musl --no-modify-path --profile minimal --default-toolchain 1.97.1 -c clippy,rustfmt; }

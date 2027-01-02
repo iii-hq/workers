@@ -37,8 +37,8 @@ def shell(s, command, log, isolated, limit):
     run = user + ["bash", "-c", inner]
     if isolated:
         up = "set -e; " + ("ip link set lo up; " if isolated == "own" else "")
-        up += f"mount --bind {place}/tmp /tmp; exec "
-        run = ["unshare", *(["--net"] if isolated == "own" else []), "--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "bash", "-c", up + shlex.join(run)]
+        up += f"mount --bind {place}/tmp /tmp; set +e; "
+        run = ["unshare", *(["--net"] if isolated == "own" else []), "--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "bash", "-c", up + shlex.join(run) + "; exit $?"]  # bash stays as process 1: it takes in whoever lost its parent
     shutil.chown(place, "ci", "ci"); [shutil.chown(place / d, "ci", "ci") for d in ("home", "tmp")]
     (place / "tmp").chmod(0o1777)
     with open(log, "ab") as out:
@@ -83,6 +83,8 @@ def counts(text):
     for a, b in re.findall(r"^[\w-]+: (\d+) of (\d+) the same$", text, re.M):  # scripts/beside
         ok += int(a); bad += int(b) - int(a)
     ok += len(re.findall(r"^INT-\d+: pass", text, re.M)); odd = re.findall(r"^(INT-\d+): (?!pass|skip)", text, re.M); bad += len(odd); names += odd  # the harness's scenarios
+    for n, k in re.findall(r"^ (\d+) (pass|fail)$", text, re.M):  # bun
+        ok += int(n) * (k == "pass"); bad += int(n) * (k == "fail")
     ok += len(re.findall(r"^\s*\[PASS\]", text, re.M)); odd = re.findall(r"^\s*\[FAIL\] (.+)$", text, re.M); bad += len(odd); names += odd  # the workers' end-to-end scripts
     names += re.findall(r"^(?:DIFFER|FAILED|failed|NO)\s+(.+)$", text, re.M)
     return ok, bad, skip, list(dict.fromkeys(names))

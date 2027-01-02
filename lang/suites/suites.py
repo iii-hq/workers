@@ -102,10 +102,13 @@ def of_workers(root, bins, work):
         if n == "sandbox-libkrun":
             f = "--workspace --features embed-init,embed-libkrunfw"
         else:
-            f = "" if n == "browser" else "--all-features"
+            # iii-directory for musl has no ONNX Runtime, which comes from a host that not every network lets through.
+            f = "" if n == "browser" else "--all-features" + " --target x86_64-unknown-linux-musl" * (n == "iii-directory")
         more = {"build": [f"cargo test --locked --no-run {f}"], "clean": [f"find target/debug -maxdepth 1 -type f -executable -exec cp --update=none {{}} {bins}/ \\;", "rm -rf target"], "limit": 2400, "cwd": d}
         if n == "sandbox-libkrun":
             more["build"].insert(0, "BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh")
+        if n == "voice":  # its build script does not use the proxy
+            more["env"] = {"SHERPA_ONNX_ARCHIVE_DIR": str(work / "tools/sherpa")}
         if n == "state":
             more["env"] = {"III_REDIS_REQUIRE": "1", "III_REDIS_URL": "redis://localhost:6379"}
         redis = "redis-server --daemonize yes --dir /tmp >/dev/null; " if n in ("state", "eval") else ""
@@ -139,10 +142,10 @@ def of_workers(root, bins, work):
 
 def of_harness_e2e(root, work):
     """The tests of the harness-e2e worker itself, from iii-hq/harness-e2e. What it measures needs a model: see README.md."""
-    board = "corepack pnpm --dir dashboard install --frozen-lockfile"
+    board = "pnpm --dir dashboard --pm-on-fail=ignore install --frozen-lockfile"
     build = [board, "cargo test --locked --all-targets --no-run && mkdir -p ../bins && cp target/debug/harness-e2e ../bins/"]
     all = [("rust", "cargo test --locked --offline --no-fail-fast --all-targets", {"build": build, "limit": 2400}),
-           ("dashboard", "corepack pnpm --dir dashboard test && node --test tests/dashboard/*.test.cjs", {"build": [board]}),
+           ("dashboard", "pnpm --dir dashboard --pm-on-fail=ignore test && node --test tests/dashboard/*.test.cjs", {"build": [board]}),
            ("python", "uv run --offline --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -m pytest -q tests/python", {"build": [*build, "uv run --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -c ''"], "limit": 1800})]
     return [{"name": "harness-e2e/" + n, "group": "harness-e2e", "worker": "harness-e2e", "cwd": root, "run": run, "env": {"HARNESS_E2E_BIN": str(work / "bins/harness-e2e")}, **more} for n, run, more in all]
 
