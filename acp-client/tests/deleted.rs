@@ -245,7 +245,15 @@ async fn deletion_removes_only_the_deleted_chats_private_gateway_folders() {
         fs::write(path.join("data/session"), "kept").unwrap();
     }
     #[cfg(unix)]
-    symlink(&other, old.join("link")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let packages = old.join("logs/session/plugins/packages");
+        fs::create_dir_all(&packages).unwrap();
+        fs::write(packages.join("plugin"), "remove me").unwrap();
+        fs::set_permissions(&packages, fs::Permissions::from_mode(0o555)).unwrap();
+        symlink(&other, old.join("link")).unwrap();
+    }
     #[cfg(unix)]
     symlink(dir.path().join("outside"), root.join("cline/another")).unwrap();
     delete(&s, "old").await;

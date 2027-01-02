@@ -21,7 +21,11 @@ case "$1" in
   *) exit 2 ;;
 esac
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+cleanup_work() {
+  chmod -R u+w "$work"
+  rm -rf "$work"
+}
+trap cleanup_work EXIT
 mkdir -p "$work/tmp"
 if [[ $2 == vibe ]]; then
   if [[ $version == latest ]]; then
@@ -64,7 +68,7 @@ case "${3:-models}" in
         kill "$model"
         wait "$model" || true
       fi
-      rm -rf "$work"
+      cleanup_work
     }
     trap cleanup_model EXIT
     curl -fsS --retry 6 --retry-connrefused "http://127.0.0.1:$TOLD_MODEL_PORT/v1/models" >/dev/null

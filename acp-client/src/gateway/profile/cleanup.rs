@@ -30,10 +30,41 @@ fn remove(root: &Path, base: &Path, name: &str) -> io::Result<()> {
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
-            report(fs::remove_dir_all(entry.path().join(name)));
+            report(remove_chat(&entry.path().join(name)));
         }
     }
     Ok(())
+}
+
+fn remove_chat(chat: &Path) -> io::Result<()> {
+    // Vibe leaves read-only plugin directories in its session logs.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let mut dirs = vec![chat.to_path_buf()];
+        while let Some(path) = dirs.pop() {
+            if !path.symlink_metadata()?.is_dir() {
+                continue;
+            }
+            let dir = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(&path)?;
+            let mut permissions = dir.metadata()?.permissions();
+            if permissions.mode() & 0o200 == 0 {
+                permissions.set_mode(permissions.mode() | 0o200);
+                dir.set_permissions(permissions)?;
+            }
+            for child in fs::read_dir(path)? {
+                let child = child?;
+                if child.file_type()?.is_dir() {
+                    dirs.push(child.path());
+                }
+            }
+        }
+    }
+    fs::remove_dir_all(chat)
 }
 
 fn report(result: io::Result<()>) {
