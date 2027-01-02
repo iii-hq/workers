@@ -723,10 +723,11 @@ export function useWorktreeOps(
         onCreated?.()
         // Only the page and the session that asked for it move in.
         if (!page.mounted() || page.root() !== from || page.sessionId() !== origin.sessionId) {
-          return `created ${basename(wt.path)}`
+          return [`created ${basename(wt.path)}`, wt.note].filter(Boolean).join('. ')
         }
         const { moved } = await page.moveIde(await pathIn(current, wt), true)
-        return moved ? undefined : `created ${basename(wt.path)}; it stayed where it was`
+        if (moved) return wt.note
+        return [`created ${basename(wt.path)}; it stayed where it was`, wt.note].filter(Boolean).join('. ')
       }),
     prune: () =>
       perform('prune', async (current) => {

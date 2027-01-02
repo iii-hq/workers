@@ -45,6 +45,8 @@ uuid = { version = "1", features = ["v4", "v5"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", features = ["sink"] }
+# What an agent's shell is given of its conversation, as its harness does it.
+iii-caller-session = { path = "../crates/caller-session" }
 iii-function-titles = { path = "../crates/function-titles" }
 serial_test = "3"
 tempfile = "3"

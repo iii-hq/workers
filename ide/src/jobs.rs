@@ -2,6 +2,7 @@ use once_cell::sync::Lazy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -96,6 +97,9 @@ pub struct JobHandle {
     /// workers) never matches. Internal only: not on `JobRecord`, so
     /// `shell::list` stays caller-neutral.
     pub background: Option<Arc<Background>>,
+    /// The folder a host job was started in; `None` for a sandbox job.
+    /// Internal only, like the session.
+    pub cwd: Option<PathBuf>,
 }
 
 impl JobHandle {
@@ -407,6 +411,19 @@ pub async fn running_owned_by(session_ids: &[String]) -> Vec<String> {
     out
 }
 
+/// The folders the host jobs were started in that have not ended, or left
+/// something running. A killed job counts until its process is gone.
+pub async fn live_folders() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for (_, handle) in snapshot().await {
+        let h = handle.lock().await;
+        if h.ended_at_ms().is_none() {
+            out.extend(h.cwd.clone());
+        }
+    }
+    out
+}
+
 /// Best-effort terminate every still-running host-backed job. Called on shutdown
 /// so the worker does not leave orphaned OS processes behind.
 ///
@@ -562,6 +579,7 @@ mod tests {
             child: None,
             host_pid: None,
             background: None,
+            cwd: None,
         }
     }
 
@@ -605,6 +623,7 @@ mod tests {
             child: None,
             host_pid: None,
             background: None,
+            cwd: None,
         };
         try_reserve_and_insert(handle, usize::MAX)
             .await

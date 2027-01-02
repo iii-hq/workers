@@ -9,6 +9,7 @@ use crate::exec::error::ExecError;
 use crate::exec::host::{parse_argv, start};
 use crate::exec::policy::{ExecOverrides, overrides_by};
 use crate::exec::sandbox::{SandboxExecResponse, is_engine_timeout};
+use crate::exec::within::within;
 use crate::functions::types::{ExecBgRequest, ExecBgResponse};
 use crate::jobs::{self, JobHandle, JobRecord, JobStatus, StoppedBy};
 use crate::target::Target;
@@ -171,6 +172,17 @@ pub(crate) async fn spawn_host_job(
 ) -> Result<ExecBgResponse, String> {
     let chosen = job_id.is_some();
     let id = resolve_job_id(job_id)?;
+    // Without one of its own it starts in the worker's.
+    let dir = overrides.cwd.clone().or(cfg.working_dir.clone());
+    let cwd = match dir.or_else(|| std::env::current_dir().ok()) {
+        // Where a link leads now, not later.
+        Some(dir) => {
+            let what = format!("folder {}", dir.display());
+            let real = move || dir.canonicalize().unwrap_or(dir);
+            Some(within(Instant::now() + START_LIMIT, what, (), real).await?)
+        }
+        None => None,
+    };
     let record = JobRecord {
         id: id.clone(),
         argv: argv.clone(),
@@ -199,6 +211,7 @@ pub(crate) async fn spawn_host_job(
             child: Some(child),
             host_pid,
             background: background.clone(),
+            cwd,
         })
     })
     .await?;
@@ -514,6 +527,7 @@ pub(crate) async fn spawn_sandbox_job(
             child: None,
             host_pid: None,
             background: background.clone(),
+            cwd: None,
         },
         cfg.max_concurrent_jobs,
     )

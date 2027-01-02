@@ -13,6 +13,11 @@
   scope (`repo:owner/name`) counts in any case. When a model
   fails, the next one of `small_models` writes. New codes: `router/no_model`,
   `router/bad_answer` and `router/unknown_kind`.
+- **`router::goal-check` says whether an agent's last turn shows that a goal is
+  met.** A small model reads the goal and the end of the turn and answers `met`
+  (`true`, `false`, or `null` when the text doesn't tell), `asks` when the agent
+  waits for the person, and a reason of one sentence. A claim such as "all tests
+  pass" is not enough. An error is never a yes. Agents can't call it.
 - **Titles and short texts have fields in the settings.** Settings › LLM Router
   has the model and your style for all texts, each kind of text with its own
   model, rules, template and length, what is different in a chat project, a
