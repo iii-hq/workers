@@ -287,6 +287,45 @@ async fn start(agent: &str) -> (Real, Shared, tokio::task::JoinHandle<()>) {
     (real, state, server)
 }
 
+// Goose also sends the user's words without tools to name the session.
+// Either request can arrive first.
+fn turn_request<'a>(posts: &'a [(String, Value)], path: &str, agent: &str) -> Option<&'a Value> {
+    posts.iter().find_map(|(at, body)| {
+        (at == path && (agent != "goose" || streams::has_tools(body))).then_some(body)
+    })
+}
+
+fn has_previous_answer(body: &Value) -> bool {
+    let mut messages = body["messages"].as_array().unwrap().iter();
+    messages
+        .any(|m| m["role"] == "assistant" && m["content"].to_string().contains("Chat answered."))
+        && messages.any(|m| m["role"] == "user" && m["content"].to_string().contains("idle"))
+}
+
+#[test]
+fn goose_names_the_session_and_sends_the_conversation_in_either_order() {
+    let path = "/v1/chat/completions";
+    let title = json!({"messages":[{"role":"user","content":"write settings: /test/config.yaml"}]});
+    assert!(!streams::chat(&title).contains("tool_calls"));
+    let turn = json!({"tools":[{"type":"function"}],"messages":[
+        {"role":"assistant","content":"Chat answered."},{"role":"user","content":"idle"}
+    ]});
+    let mut posts = vec![(path.to_owned(), title)];
+    assert!(turn_request(&posts, path, "goose").is_none());
+    posts.push((path.to_owned(), turn));
+    assert!(has_previous_answer(
+        turn_request(&posts, path, "goose").unwrap()
+    ));
+    posts.reverse();
+    assert!(has_previous_answer(
+        turn_request(&posts, path, "goose").unwrap()
+    ));
+    posts[0].1["messages"][0]["role"] = json!("user");
+    assert!(!has_previous_answer(
+        turn_request(&posts, path, "goose").unwrap()
+    ));
+}
+
 async fn connections(real: &Real, state: &Shared) {
     let s = &real.s;
     let session = || s.host.state_value(SESSION_SCOPE, "chat").unwrap()["acp_session_id"].clone();
@@ -356,14 +395,12 @@ async fn connections(real: &Real, state: &Shared) {
             "{turn}: {shown}"
         );
         let gateway = state.lock().unwrap();
-        let body = &gateway.posts[before..]
-            .iter()
-            .find(|(at, _)| at == path)
-            .unwrap_or_else(|| panic!("no {path} on {turn}"))
-            .1;
+        let posts = &gateway.posts[before..];
+        let body = turn_request(posts, path, &real.agent)
+            .unwrap_or_else(|| panic!("no {path} turn request on {turn}"));
         assert_eq!(body["model"], id);
         if real.agent == "goose" {
-            for (actual, sent) in &gateway.posts[before..] {
+            for (actual, sent) in posts {
                 if sent["model"] == id && !actual.ends_with("/count_tokens") {
                     assert_eq!(actual, path);
                 }
@@ -384,8 +421,13 @@ async fn connections(real: &Real, state: &Shared) {
                         .unwrap_or_default()
                         .contains("previous_permission")
                 );
+                assert!(
+                    has_previous_answer(body),
+                    "Goose's idle turn lost the first reply"
+                );
+            } else {
+                assert!(body["messages"].to_string().contains("Chat answered."));
             }
-            assert!(body["messages"].to_string().contains("Chat answered."));
         }
     }
 }

@@ -7,7 +7,11 @@ use std::path::Path;
 
 pub(super) fn directory(home: &Path, own: Option<&Path>) -> io::Result<()> {
     let data = iii_worker_paths::project_path("data");
-    for parent in home.ancestors().skip(1).take_while(|p| p.starts_with(&data)) {
+    for parent in home
+        .ancestors()
+        .skip(1)
+        .take_while(|p| p.starts_with(&data))
+    {
         if parent.is_symlink() {
             return Err(io::Error::other("The gateway folder needs a direct path."));
         }

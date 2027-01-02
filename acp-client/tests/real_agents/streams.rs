@@ -2,12 +2,19 @@
 use super::MAKE;
 use serde_json::{Value, json};
 
+pub(super) fn has_tools(body: &Value) -> bool {
+    body["tools"]
+        .as_array()
+        .is_some_and(|tools| !tools.is_empty())
+}
+
 pub(super) fn chat(body: &Value) -> String {
     let messages = body["messages"].as_array().unwrap();
     let last = messages
         .iter()
         .rev()
-        .find(|m| m["role"] == "user" || m["role"] == "tool");
+        .find(|m| m["role"] == "user" || m["role"] == "tool")
+        .filter(|_| has_tools(body));
     let settings = last.filter(|m| m["role"] == "user").and_then(|m| {
         let text = m["content"]
             .as_str()
