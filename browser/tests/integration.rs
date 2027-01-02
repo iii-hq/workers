@@ -1543,6 +1543,179 @@ async fn elements_table_guards_select_and_replace() {
     client.shutdown_async().await;
 }
 
+/// Typed text goes to the end of a text editor that has text already, or of the
+/// paragraph the ref names, wherever the caret was. A caret inside stays.
+#[tokio::test]
+async fn typing_into_a_text_editor_adds_to_its_end() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        client.call(CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(20_000),
+        })
+    };
+    fn find(node: &serde_json::Value, id: &str) -> Option<String> {
+        if node["id"] == id {
+            return node["ref"].as_str().map(str::to_string);
+        }
+        let mut children = node["children"].as_array().into_iter().flatten();
+        children.find_map(|child| find(child, id))
+    }
+
+    const EDITOR: &str = r#"<!doctype html><title>note</title><input id="other">
+        <button id="bold">Bold</button>
+        <div id="note" contenteditable>
+        <figure contenteditable="false"><input id="caption" value="old"></figure>
+        <p>Name <input id="field" value="old"></p>
+        <p id="a">first</p><p id="b">second<br></p></div>
+        <div id="hint" contenteditable onfocus="real.focus()">Write</div>
+        <div id="real" contenteditable></div>
+        <div id="closed" contenteditable onfocus="this.blur()">No</div>
+        <div id="host"></div><script>
+        const shut = host.attachShadow({ mode: 'closed' });
+        shut.innerHTML = '<div id="deep" role="textbox" aria-label="Deep" contenteditable>third</div>';
+        </script>"#;
+    let run = |id: &str, expression: &str| {
+        let pending = call(
+            "browser::evaluate",
+            json!({ "session_id": id, "expression": expression }),
+        );
+        async move {
+            let answer = pending.await.expect("evaluate");
+            assert_eq!(answer["ok"], true, "{answer}");
+            answer
+        }
+    };
+    let url = serve_html(EDITOR);
+    let open = |before: &'static str, target: &'static str| {
+        let (url, run) = (url.clone(), &run);
+        async move {
+            let opened = call("browser::sessions::start", json!({ "url": url }))
+                .await
+                .expect("start");
+            let id = opened["session_id"].as_str().expect("id").to_string();
+            run(&id, &format!("{{ {before} }} 0")).await;
+            let tree = call(
+                "browser::dom::read",
+                json!({ "session_id": id, "depth": 20 }),
+            )
+            .await
+            .expect("read the page");
+            let target = find(&tree["root"], target).expect("the target's ref");
+            (id, target)
+        }
+    };
+    let inside = "note.focus(); getSelection().collapse(a.firstChild, 2)";
+    let cases = [
+        ("the caret is nowhere", "", "note", "first|secondX|old|"),
+        (
+            "the caret is in another field",
+            "other.focus()",
+            "note",
+            "first|secondX|old|",
+        ),
+        (
+            "the caret is in a caption",
+            "caption.focus()",
+            "note",
+            "first|secondX|old|",
+        ),
+        ("a paragraph is named", "", "a", "firstX|second|old|"),
+        (
+            "the caret is in another paragraph",
+            "note.focus(); getSelection().collapse(b.firstChild, 2)",
+            "a",
+            "firstX|second|old|",
+        ),
+        (
+            "the caret is in there",
+            inside,
+            "note",
+            "fiXrst|second|old|",
+        ),
+        (
+            "a button has the focus since",
+            "note.focus(); getSelection().collapse(a.firstChild, 2); bold.focus()",
+            "note",
+            "fiXrst|second|old|",
+        ),
+        ("a field in an editor", inside, "field", "first|second|X|"),
+        ("the focus is handed on", "", "hint", "first|second|old|X"),
+    ];
+    for (what, before, target, expected) in cases {
+        let (id, target) = open(before, target).await;
+        call(
+            "browser::act",
+            json!({ "session_id": id, "action": "type", "ref": target, "text": "X" }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let text = run(
+            &id,
+            "[a.textContent, b.textContent, field.value, real.textContent].join('|')",
+        )
+        .await;
+        assert_eq!(text["value"], expected, "{what}: {text}");
+        call("browser::sessions::stop", json!({ "session_id": id }))
+            .await
+            .expect("stop");
+    }
+
+    // Twice each: the second time the focus is there already.
+    let read_deep = "shut.getElementById('deep').textContent";
+    for (what, deep, read, expected) in [
+        ("the focus is handed on", false, "real.textContent", "XX"),
+        ("a closed shadow root", true, read_deep, "thirdXX"),
+    ] {
+        let (id, mut target) = open("other.focus()", "hint").await;
+        if deep {
+            let seen = call("browser::snapshot", json!({ "session_id": id }))
+                .await
+                .expect("snapshot");
+            let tree = seen["tree"].as_str().expect("tree");
+            target = tree
+                .lines()
+                .find(|line| line.contains("\"Deep\""))
+                .and_then(|line| line.split("[ref=").nth(1))
+                .and_then(|rest| rest.split(']').next())
+                .unwrap_or_else(|| panic!("no ref for the editor: {tree}"))
+                .to_string();
+        }
+        for _ in 0..2 {
+            let typed = json!({ "session_id": id, "action": "type", "ref": target, "text": "X" });
+            call("browser::act", typed)
+                .await
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+        assert_eq!(run(&id, read).await["value"], expected, "{what}");
+        assert_eq!(run(&id, "other.value").await["value"], "", "{what}");
+        call("browser::sessions::stop", json!({ "session_id": id }))
+            .await
+            .expect("stop");
+    }
+
+    let (id, closed) = open("other.focus()", "closed").await;
+    let refused = call(
+        "browser::act",
+        json!({ "session_id": id, "action": "type", "ref": closed, "text": "X" }),
+    )
+    .await
+    .expect_err("an editor that gives the focus away takes no text");
+    assert!(
+        refused.to_string().contains("does not take the focus"),
+        "{refused}"
+    );
+    assert_eq!(run(&id, "other.value").await["value"], "");
+    client.shutdown_async().await;
+}
+
 /// Back and forward return once the page is there, including a page the
 /// back/forward cache restores, which never fires a load event (the call
 /// used to sit out its whole 30 s timeout).

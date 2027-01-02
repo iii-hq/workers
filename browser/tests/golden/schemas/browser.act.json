@@ -86,7 +86,7 @@
         "type": "string"
       },
       "text": {
-        "description": "Text to insert (`type`). With a ref to an `<input>` or `<textarea>` it replaces the current value; otherwise it is inserted at the caret.",
+        "description": "Text to insert (`type`). With a ref to an `<input>` or `<textarea>` it replaces the current value. With a ref to a text editor, or to a paragraph in one, it goes to its end, or to the caret when that is in there already. Without a ref it is inserted at the caret.",
         "default": null,
         "type": [
           "string",

@@ -33,7 +33,9 @@ pub struct ActInput {
     #[serde(default)]
     pub y: Option<f64>,
     /// Text to insert (`type`). With a ref to an `<input>` or `<textarea>`
-    /// it replaces the current value; otherwise it is inserted at the caret.
+    /// it replaces the current value. With a ref to a text editor, or to a
+    /// paragraph in one, it goes to its end, or to the caret when that is in
+    /// there already. Without a ref it is inserted at the caret.
     #[serde(default)]
     pub text: Option<String>,
     /// Option to choose (`select`, native `<select>` only): its value or
