@@ -151,12 +151,10 @@ async fn a_worktree_gets_the_packages_as_its_own() {
     assert!(tool.contains(&own), "{tool}");
     let mode = fs::metadata(web.join(".bin/tool")).unwrap().permissions();
     assert_eq!(mode.mode() & 0o777, 0o755);
-    let state = fs::read_to_string(r.worktree.join(WORKSPACE_STATE)).unwrap();
-    assert!(
-        !state.contains(&format!("{}\"", r.main.display())),
-        "{state}"
-    );
-    assert!(state.contains(&format!("{}/app/web", r.worktree.display())));
+    // Prevents: an install that says "Already up to date" and runs none of the
+    // repository's own scripts.
+    assert!(!r.worktree.join(WORKSPACE_STATE).exists());
+    assert!(r.main.join(WORKSPACE_STATE).exists());
 
     assert!(!web.join(".vite").exists());
     assert_eq!(sh(&r.worktree, &["status", "--porcelain"]), "");

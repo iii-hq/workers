@@ -37,7 +37,7 @@ const TOUCHED: [&str; 5] = [
     WORKSPACE_STATE,
 ];
 const WORKSPACE_STATE: &str = "node_modules/.pnpm-workspace-state-v1.json";
-/// A start script has a few lines, the note of the projects a few for each.
+/// A start script has a few lines.
 const LARGEST_SCRIPT: u64 = 8 * 1024 * 1024;
 /// What tools keep in `node_modules` about one checkout's own files.
 const CACHES: [&str; 3] = [".cache", ".vite", ".vite-temp"];
@@ -336,7 +336,11 @@ fn make_own(copied: &Path, inside: &Path, main: &Path, worktree: &Path) -> Resul
                 "{} in the main checkout is neither a file nor a folder.",
                 place.display()
             ));
-        } else if within == Some(OsStr::new(".bin")) || place == Path::new(WORKSPACE_STATE) {
+        } else if place == Path::new(WORKSPACE_STATE) {
+            // With it pnpm 11 takes the packages for installed in this very
+            // checkout, and its next install runs none of the repository's scripts.
+            fs::remove_file(entry.path())?;
+        } else if within == Some(OsStr::new(".bin")) {
             if entry.metadata().map_err(io::Error::from)?.len() > LARGEST_SCRIPT {
                 return leave(format!("{} is too large to look into.", place.display()));
             }

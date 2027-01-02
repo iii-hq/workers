@@ -73,11 +73,15 @@
   point begins at the newest commit the remote has of the default branch,
   fetched first, where it used to begin at the local branch, however old that
   was. A remote that cannot be fetched, local commits the remote does not
-  have, and a failing `post-checkout` hook come back as a note.
+  have, and a failing `post-checkout` hook come back as a note. Hooks are the
+  main checkout's and run once, also when one of them works in submodules or
+  other repositories. A worktree that was never finished, as the worker was
+  stopped, is made again or refused, and never handed out as one that is there.
 - **A new worktree has its packages already.** When its `pnpm-lock.yaml` is
   the one the main checkout's packages were installed from, a worktree gets
   those `node_modules` folders, sharing their disk space until they change
-  (APFS, Btrfs, XFS; other disks get none). No install runs.
+  (APFS, Btrfs, XFS; other disks get none). No install runs; the first
+  `pnpm install` there keeps them and runs the repository's own scripts.
   `shell::worktree::packages` waits for them and says why some are missing.
   With `worktrees.packages: false`, `create` does not start it.
 - **A `worker-compose.yaml` an agent writes is checked on the spot

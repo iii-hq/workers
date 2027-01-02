@@ -593,12 +593,12 @@ async fn the_fast_checkout_runs_no_hook_that_is_turned_off() {
     let config = cfg();
     let at = |dir| At { dir, cfg: &config };
     let on = hooks_of(at(&r.repo)).await.unwrap();
-    assert_eq!(post_checkout(at(&first), &on, None).await.unwrap(), None);
+    assert_eq!(post_checkout(at(&first), &on, None).await, None);
     assert!(ran.exists(), "the same hook, while hooks are on");
     std::fs::remove_file(&ran).unwrap();
     sh(&r.repo, &["config", "core.hooksPath", ""]);
     let off = hooks_of(at(&r.repo)).await.unwrap();
-    assert_eq!(post_checkout(at(&first), &off, None).await.unwrap(), None);
+    assert_eq!(post_checkout(at(&first), &off, None).await, None);
     assert!(!ran.exists());
 
     let made = create(ask(&r.repo, Some("b")), cfg(), Some(cache), None)
@@ -654,9 +654,9 @@ async fn the_hooks_are_the_main_checkouts_and_not_the_start_branchs() {
         .await
         .unwrap();
         let ran = std::fs::read_to_string(&log).unwrap();
-        assert!(ran.contains("main post-checkout"), "{ran}");
-        assert!(ran.contains("main post-index-change"), "{ran}");
-        assert!(!ran.contains("other"), "{ran}");
+        // Git's own hooks are off while it writes the files: it would take them
+        // from the new worktree.
+        assert_eq!(ran.trim(), "main post-checkout");
         from = PathBuf::from(made.path);
     }
     // The hook of a worktree whose files were not written by git.
@@ -664,7 +664,7 @@ async fn the_hooks_are_the_main_checkouts_and_not_the_start_branchs() {
     let cfg = cfg();
     let at = |dir| At { dir, cfg: &cfg };
     let hooks = hooks_of(at(&r.repo)).await.unwrap();
-    assert_eq!(post_checkout(at(&from), &hooks, None).await.unwrap(), None);
+    assert_eq!(post_checkout(at(&from), &hooks, None).await, None);
     let ran = std::fs::read_to_string(&log).unwrap();
     assert_eq!(ran.trim(), "main post-checkout");
 }
