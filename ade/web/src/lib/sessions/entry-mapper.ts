@@ -58,6 +58,12 @@ import type {
   UserMessage,
 } from '@/types/chat'
 import {
+  HARNESS_SWITCH_CUSTOM_TYPE,
+  HARNESS_SWITCH_FAILED_CUSTOM_TYPE,
+  handoverSentence,
+  parseHarnessSwitch,
+} from './handover'
+import {
   directCallEnvelope,
   heldCall,
   isAgentCall,
@@ -139,8 +145,6 @@ export const REACTION_CUSTOM_TYPE = 'reaction'
 /** Harness or hook notice shown to the model (`{ text, kind? }`), replayed
  * to it on later steps. */
 export const MODEL_NOTICE_CUSTOM_TYPE = 'model_notice'
-/** Written by `harness::switch` (`{ from, to }`, harness ids). */
-const HARNESS_SWITCH_CUSTOM_TYPE = 'harness_switch'
 /** Harness bookkeeping records: never part of the chat. */
 const HIDDEN_CUSTOM_TYPES = new Set(['message_order', 'runtime_context'])
 
@@ -180,7 +184,8 @@ function customSegments(
     case COMPACTION_CUSTOM_TYPE:
       return [compactionMarker(entryId, data, timestamp)]
     case HARNESS_SWITCH_CUSTOM_TYPE:
-      return harnessSwitchDivider(entryId, data, timestamp)
+    case HARNESS_SWITCH_FAILED_CUSTOM_TYPE:
+      return harnessSwitchLine(entryId, customType, data, timestamp)
     case COMMAND_CUSTOM_TYPE:
       return commandRow(entryId, data, timestamp)
     // Harness failure/notice records: without these the turn can end in an
@@ -247,6 +252,8 @@ function modelNotice(
   // Under the console's broad policy any worker restart fires it: noise to
   // the person reading the chat. The model still gets the note.
   if (d.kind === 'registry-changed') return []
+  // iii stores the earlier text for its own turns. The handover already shows it.
+  if (d.kind === 'earlier_conversation') return []
   // The list of mention names an agent may write: bookkeeping, every session.
   if (isProvidersNote(d.text)) return []
   const mentions = parseMentionsNote(d.text)
@@ -893,25 +900,35 @@ function compactionMarker(
   }
 }
 
-/** The divider a harness switch leaves in the chat. The ids in `content`
- * serve export and any reader without the catalogue. */
-function harnessSwitchDivider(
+/** The line a move to another harness leaves in the chat. `content` serves
+ * export and any reader without the catalogue: the harness's own sentence,
+ * else the ids. An entry that doesn't name both sides shows its sentence. */
+function harnessSwitchLine(
   entryId: string,
+  customType: string,
   data: unknown,
   timestamp: number,
 ): Message[] {
-  const { from, to } = (data ?? {}) as { from?: unknown; to?: unknown }
-  if (typeof from !== 'string' || !from || typeof to !== 'string' || !to) {
-    return []
+  const entry = parseHarnessSwitch(customType, data)
+  const sentence = handoverSentence(data)
+  if (!entry) {
+    return sentence
+      ? [customNotice(entryId, data, 'info', sentence, timestamp)]
+      : []
   }
+  const failed = entry.handover?.state === 'failed'
   return [
     {
       id: entryId,
       role: 'system',
       kind: 'harness-switch',
-      tone: 'info',
-      content: `Switched from ${from} to ${to}`,
-      harnessSwitch: { from, to },
+      tone: failed ? 'warn' : 'info',
+      content:
+        sentence ??
+        (failed
+          ? `Handing over from ${entry.from} to ${entry.to} failed`
+          : `Switched from ${entry.from} to ${entry.to}`),
+      harnessSwitch: entry,
       createdAt: timestamp,
     },
   ]

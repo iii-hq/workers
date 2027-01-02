@@ -402,6 +402,15 @@ function detailsOf(record: Record<string, unknown>): Record<string, unknown> {
     : {}
 }
 
+/** The engine's JSON error as sent, for a caller that needs a field of its own. */
+export function errorBody(err: unknown): Record<string, unknown> | null {
+  for (const text of texts(err)) {
+    const parsed = jsonIn(text)
+    if (parsed && typeof parsed.code === 'string') return parsed
+  }
+  return null
+}
+
 /**
  * The engine's JSON error (`{code, message, …}` in the error message, the
  * way tmux reports them), or the bare code when only that survived.
@@ -413,17 +422,15 @@ export function parseProjectError(err: unknown): ProjectError | null {
       return record as unknown as ProjectError
     }
   }
-  for (const text of texts(err)) {
-    const parsed = jsonIn(text)
-    if (parsed && typeof parsed.code === 'string') {
-      return {
-        code: parsed.code,
-        message: str(parsed.message),
-        project_id: str(parsed.project_id),
-        project_name: str(parsed.project_name),
-        folder: str(parsed.folder) ?? str(parsed.path),
-        field: str(parsed.field) ?? str(detailsOf(parsed).field),
-      }
+  const parsed = errorBody(err)
+  if (parsed) {
+    return {
+      code: String(parsed.code),
+      message: str(parsed.message),
+      project_id: str(parsed.project_id),
+      project_name: str(parsed.project_name),
+      folder: str(parsed.folder) ?? str(parsed.path),
+      field: str(parsed.field) ?? str(detailsOf(parsed).field),
     }
   }
   const code = errorCode(err)

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -23,11 +23,16 @@ const mocks = vi.hoisted(() => ({
     onSubmit: (p: ComposerSubmitPayload) => Promise<void>
   },
   switchOptions: null as null | {
+    harness: string
     onSwitched: (
       harness: string,
       pick?: { model: string | null; effort: string },
     ) => void
     onNotice: (text: string) => void
+    onNewChat?: (
+      harness: string,
+      pick?: { model: string | null; effort: string },
+    ) => void
   },
   request: vi.fn(),
   followMove: vi.fn(async () => {}),
@@ -100,6 +105,8 @@ const choice = () => {
   return given
 }
 
+const PICK = { model: 'claude-code::opus', effort: 'high' }
+
 let root: Root
 let host: HTMLDivElement
 
@@ -161,6 +168,7 @@ async function open(
     id: 'mock',
     stream: vi.fn(async function* () {}),
   } as unknown as ChatBackend,
+  onStartNewChat?: ComponentProps<typeof ChatView>['onStartNewChat'],
 ) {
   const noop = vi.fn()
   const onAppendMessage = vi.fn()
@@ -186,6 +194,7 @@ async function open(
           onAppendMessage={onAppendMessage}
           onPatchMessage={noop}
           onCompactConversation={noop}
+          onStartNewChat={onStartNewChat}
         />
       </TooltipProvider>,
     )
@@ -209,12 +218,101 @@ it('says what a harness needs before it can be used', async () => {
   expect(choice().reasonFor({ ...signedOut, detail: 'Run it' })).toBe('Run it')
 })
 
+it('offers the move for a chat of iii’s own once iii’s row allows it', async () => {
+  await open({ ...started, harness: 'iii' })
+  expect(choice().reasonFor(claude)).toBe('This chat can’t switch yet')
+  await act(async () =>
+    setHarnessCatalogForTests({
+      default: 'iii',
+      harnesses: [
+        {
+          ...BUILT_IN_HARNESS,
+          capabilities: { ...ALL_HARNESS_CAPABILITIES, switch_from: true },
+        },
+        claude,
+      ],
+    }),
+  )
+  expect(choice().reasonFor(claude)).toBeNull()
+  expect(mocks.switchOptions?.harness).toBe('iii')
+})
+
+it('leaves iii’s profile behind with iii', async () => {
+  const agentProfile = { id: 'reviewer', name: 'Reviewer' }
+  await open({ ...started, harness: 'iii', agentProfile })
+  expect(host.textContent).toContain('Reviewer')
+  await open({ ...started, agentProfile })
+  expect(host.textContent).not.toContain('Reviewer')
+})
+
+it('sends iii’s profile and prompt to iii alone, also before any turn', async () => {
+  mocks.ctx = null // the send path needs no conversations context
+  const sent = async (harness: string) => {
+    const stream = vi.fn(async function* (
+      _text: string,
+      _model: string,
+      _options: Record<string, unknown>,
+    ) {
+      yield { kind: 'assistant-end' }
+    })
+    await open(
+      {
+        ...started,
+        id: `s-${harness}`,
+        harness,
+        messages: [],
+        agentProfile: { id: 'reviewer', name: 'Reviewer' },
+      },
+      { id: 'mock', stream } as unknown as ChatBackend,
+    )
+    await act(async () =>
+      mocks.composer?.onSubmit({ text: 'hi', attachments: [] }),
+    )
+    return stream.mock.calls[0][2]
+  }
+  expect(await sent('iii')).toMatchObject({ agent: 'reviewer' })
+  const options = await sent('codex')
+  expect(options.agent).toBeUndefined()
+  expect(options.systemPrompt).toBeNull()
+  expect(options.skills).toBeUndefined()
+})
+
+it('takes the half-written words and files along into a new chat', async () => {
+  const bytes = new File(['a,b'], 'a.csv', { type: 'text/csv' })
+  const chip = { id: 'f1', name: 'a.csv', size: 3, type: 'text/csv' }
+  const here = { ...chip, attachmentId: 'at-1', file: bytes }
+  // Known only by its id in this chat: nothing to give away yet.
+  const stored = { ...chip, id: 'f2', attachmentId: 'at-2' }
+  if (!mocks.ctx) throw new Error('no conversations context')
+  mocks.ctx.getDraftText = () => 'Fix the par'
+  const local = { ...chip, id: 'f3' }
+  mocks.ctx.getDraftAttachments = () => [here, stored, local]
+  const start = vi.fn()
+  await open({ ...started, workingDir: '/work' }, undefined, start)
+  await act(async () => mocks.switchOptions?.onNewChat?.('claude-code', PICK))
+  expect(start).toHaveBeenCalledWith(
+    expect.objectContaining({
+      harness: 'claude-code',
+      model: PICK.model,
+      thinkingLevel: PICK.effort,
+      text: 'Fix the par',
+      workingDir: '/work',
+      attachments: [{ ...chip, file: bytes }],
+    }),
+    { send: false },
+  )
+  expect(mocks.ctx.setDraftText).toHaveBeenLastCalledWith('s-1', '')
+  expect(mocks.ctx.setDraftAttachments).toHaveBeenLastCalledWith(
+    's-1',
+    [stored, local],
+    { reason: 'remove' },
+  )
+})
+
 it('keeps the harnesses waiting while a turn runs', async () => {
   await open({ ...started, status: 'working' })
   expect(choice().reasonFor(claude)).toBe('Wait for the current turn to finish')
 })
-
-const PICK = { model: 'claude-code::opus', effort: 'high' }
 
 it('asks the switch when a started chat picks in another harness', async () => {
   await open(started)

@@ -432,8 +432,33 @@ describe('CompactionMarker', () => {
   })
 })
 
-describe('HarnessSwitchDivider', () => {
-  it('reads the switch with catalogue names, and the id of one the catalogue lacks', () => {
+describe('who wrote a reply', () => {
+  const by = (agent?: string) =>
+    renderToStaticMarkup(
+      <Message
+        agentName="Reviewer"
+        message={{
+          id: 'a1',
+          role: 'assistant',
+          content: 'Done.',
+          agent,
+          createdAt: 0,
+        }}
+      />,
+    )
+
+  it('is an agent by its name, not its id', () => {
+    expect(by('acp-codex')).toContain('<span class="chat-agent-name">Codex<')
+    expect(by('claude-code')).toContain('"chat-agent-name">Claude Code<')
+  })
+
+  it('is the chat’s profile when no agent is named', () => {
+    expect(by()).toContain('<span class="chat-agent-name">Reviewer<')
+  })
+})
+
+describe('HarnessSwitchLine', () => {
+  it('reads the switch with catalogue names, also of one the catalogue lacks', () => {
     const html = renderToStaticMarkup(
       <ReplyHarnessContext.Provider
         value={{
@@ -469,13 +494,13 @@ describe('HarnessSwitchDivider', () => {
     )
     expect(html).toContain('data-harness-switch=""')
     expect(html).toContain('role="separator"')
-    expect(html).toContain('Switched from codex to Claude Code')
+    expect(html).toContain('Switched from Codex to Claude Code')
   })
 })
 
 describe('replyProvider', () => {
   it('names the provider that served a reply, for its logo', async () => {
-    const { replyProvider } = await import('./Message')
+    const { replyProvider } = await import('./reply-harness')
     expect(replyProvider('openrouter/aion-labs/aion-3.5')).toBe('openrouter')
     expect(replyProvider('claude-code/claude-sonnet-5')).toBe('claude-code')
     expect(replyProvider('gpt-5')).toBeNull()

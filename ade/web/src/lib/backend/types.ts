@@ -1,7 +1,13 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
+import type { EarlierCount } from '@/lib/sessions/handover'
+import type {
+  HandoverChoice,
+  StoredPick,
+} from '@/lib/sessions/pending-handover'
 import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { HarnessRefusal } from './harness-refusal'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -111,8 +117,11 @@ export type StreamEvent =
       entryId?: string
       /** The assistant output above is preserved evidence, not a successful result. */
       partialResultAvailable?: boolean
-      /** The code `harness::send` was refused with (`harness_mismatch`). */
+      /** The code `harness::send` was refused with. */
       code?: string
+      /** The send was to hand the chat over, or named an agent the chat is not
+       *  with, and the harness wrote nothing. */
+      handoverRefusal?: HarnessRefusal
     }
   | {
       /**
@@ -130,7 +139,7 @@ export type StreamEvent =
 
 export interface ChatStreamOptions {
   /** The send was refused after `signal` aborted, when the stream is over. */
-  onSendFailed?: (error: Error) => void
+  onSendFailed?: (error: Error, handoverRefusal?: HarnessRefusal) => void
   signal?: AbortSignal
   /**
    * Reasoning effort for the turn. `default` omits the override; exact native
@@ -298,7 +307,17 @@ export type CompactResult =
 
 export type HarnessSwitchResult =
   | { status: 'switched'; from: string; to: string }
-  | { status: 'refused'; code: string | null; message: string }
+  | ({ status: 'refused' } & HarnessRefusal)
+
+export type HarnessPickResult =
+  | {
+      status: 'picked'
+      /** As the chat's metadata has it now; null when the pick was taken back. */
+      pending: StoredPick | null
+      /** How much of the chat would go along, when the harness counted it. */
+      earlier?: EarlierCount
+    }
+  | ({ status: 'refused' } & HarnessRefusal)
 
 /**
  * Preview of a message parked in the harness's server-side queue while a step
@@ -582,5 +601,16 @@ export interface ChatBackend {
   switchHarness?(
     sessionId: string,
     harness: string,
+    options?: { anyway?: boolean },
   ): Promise<HarnessSwitchResult>
+  /**
+   * `harness::switch` that counts with the chat's next message: until then the
+   * chat stays where it is. Naming the harness that has it takes a pick back.
+   * Only for a harness that says it can (`switchesWithNextMessage`).
+   */
+  pickHarness?(
+    sessionId: string,
+    harness: string,
+    choice?: HandoverChoice,
+  ): Promise<HarnessPickResult>
 }

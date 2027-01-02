@@ -889,6 +889,34 @@ describe('a harness switch made in another tab', () => {
     ).toBe('provider::m')
   })
 
+  it('leaves the profile’s model with iii, and the profile on record', () => {
+    const event = {
+      ...metaEvent(3_000, 'codex'),
+      metadata: {
+        agent_profile: {
+          id: 'reviewer',
+          name: 'Reviewer',
+          model: 'claude-opus-5-5',
+          reasoning_effort: 'high',
+        },
+      },
+    }
+    const before = conversation({
+      harness: 'iii',
+      model: 'anthropic::claude-opus-5-5',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    expect(applyConversationMetadataEvent(before, event)).toMatchObject({
+      harness: 'codex',
+      model: null,
+      thinkingLevel: 'default',
+      agentProfile: { id: 'reviewer' },
+    })
+    expect(
+      applyConversationMetadataEvent(before, { ...event, harness: 'iii' }),
+    ).toMatchObject({ model: 'claude-opus-5-5', thinkingLevel: 'high' })
+  })
+
   it('ignores an older switch', () => {
     const before = conversation({
       harness: 'claude-code',

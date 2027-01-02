@@ -5,6 +5,7 @@ import type {
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
+import type { HarnessSwitchEntry } from '@/lib/sessions/handover'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -493,7 +494,7 @@ export interface SystemMessage extends BaseMessage {
   /** Present on `kind: 'observer-fired'`. */
   observer?: ObserverFiredData
   /** Present on kind: 'harness-switch'. */
-  harnessSwitch?: { from: string; to: string }
+  harnessSwitch?: HarnessSwitchEntry
 }
 
 export interface SystemNoticeTechnicalDetails {

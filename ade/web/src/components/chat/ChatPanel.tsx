@@ -148,6 +148,7 @@ export function ChatPanel({
     chooseNoProject,
     setSystemPrompt,
     setAgentProfile,
+    setHarness,
     setDraftAttachments,
     appendMessage,
     updateMessage,
@@ -502,6 +503,8 @@ export function ChatPanel({
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
       const id = createNew({ text: draft.text, title: draft.title })
       showInPane(id)
+      // Before the model: it clears the one the chat starts with.
+      if (draft.harness) setHarness(id, draft.harness, draft.model, true)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
       // dialog's pickers (which may have overridden them) apply after.
@@ -531,6 +534,7 @@ export function ChatPanel({
     [
       createNew,
       showInPane,
+      setHarness,
       setSystemPrompt,
       setAgentProfile,
       setModel,

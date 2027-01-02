@@ -18,6 +18,12 @@ export interface HarnessChoice {
     model: ModelId | null,
     effort: ThinkingLevel,
   ) => { asks: boolean }
+  /** Goes up when a question or a refusal follows a pick or a change after
+   *  all: the picker closes. */
+  interruptions?: number
+  /** What locks the chat's model holds for its own harness only: the models of
+   *  another one can still be picked. */
+  lockEndsWithHarness?: boolean
   /** The picker opened: read the catalogue again. */
   onOpen: () => void
 }

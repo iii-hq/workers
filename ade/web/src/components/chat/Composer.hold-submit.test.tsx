@@ -101,7 +101,8 @@ function editor(): LexicalEditor {
 async function edit(text: string) {
   await act(async () => {
     loadEditorText(editor(), text)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
+    else await new Promise((resolve) => setTimeout(resolve, 0))
   })
 }
 
@@ -317,6 +318,20 @@ describe('an Enter while the chat cannot send yet', () => {
     await render(onSubmit)
     await edit('W')
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('stays with the person when the chat gives it back', async () => {
+    const onSubmit = vi.fn()
+    await render(onSubmit, loading)
+    await pressEnter()
+    // Both in one: sending is possible again, and it must not go.
+    const onHeldDropped = vi.fn()
+    await render(onSubmit, { dropHeld: 1, onHeldDropped })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onHeldDropped).toHaveBeenCalledExactlyOnceWith('failed')
+    expect(document.body.textContent).toContain(PROMPT)
+    await pressEnter()
+    expect(onSubmit).toHaveBeenCalledOnce()
   })
 
   it('does not send words written after it', async () => {

@@ -70,6 +70,15 @@ const ONLY_III: HarnessChoice = {
   onOpen: () => {},
 }
 
+const WITH_ONE: HarnessChoice = {
+  ...ONLY_III,
+  entries: [
+    BUILT_IN_HARNESS,
+    { ...BUILT_IN_HARNESS, id: 'acp-one', name: 'One' },
+  ],
+  note: 'What it does.',
+}
+
 let host: HTMLDivElement
 let look: PickerLookId = 'iii'
 let root: Root
@@ -315,6 +324,56 @@ describe.each(EVERY)('in the look %s', (drawn) => {
       expect(onPick).toHaveBeenCalledWith(choice.entries[1], null, 'default')
       expect(onChange).not.toHaveBeenCalled()
       expect(onClose).toHaveBeenCalled()
+    })
+
+    it('stays open after a pick that asks nothing, and closes once a question comes after all', async () => {
+      mocks.fetch.mockResolvedValue({
+        rows: [{ id: 'opus', provider: 'one', display_name: 'Opus' }],
+        providers: [],
+      })
+      const choice = { ...WITH_ONE, interruptions: 0 }
+      const onClose = await panel({ choice })
+      await click('[data-model-picker-sidebar] button[aria-label^="One"]')
+      await click(row('one::opus'))
+      expect(onClose).not.toHaveBeenCalled()
+      const after = await panel({ choice: { ...choice, interruptions: 1 } })
+      expect(after).toHaveBeenCalledOnce()
+    })
+
+    describe('while a profile fixes the chat’s model', () => {
+      const lockedReason = 'The profile sets the model.'
+      const pick = async (over: Partial<ModelPickerProps>) => {
+        mocks.fetch.mockResolvedValue({
+          rows: [{ id: 'opus', provider: 'one', display_name: 'Opus' }],
+          providers: [],
+        })
+        await panel({ lockedReason, ...over })
+        await click(row(SOL.id))
+        expect(onChange).not.toHaveBeenCalled()
+        await click('[data-model-picker-sidebar] button[aria-label^="One"]')
+        await click(row('one::opus'))
+      }
+
+      it('still goes to another harness that takes the chat over', async () => {
+        const onPick = vi.fn(() => ({ asks: false }))
+        await pick({
+          choice: { ...WITH_ONE, lockEndsWithHarness: true, onPick },
+        })
+        expect(onPick).toHaveBeenCalledOnce()
+        // It says both: why the own models are fixed, and what a pick does.
+        const note = get('[role="note"]').textContent
+        expect(note).toContain(lockedReason)
+        expect(note).toContain('What it does.')
+      })
+
+      it.each([
+        ['while a turn runs', { lockEndsWithHarness: true }, 'Wait.'],
+        ['where the lock holds for all', {}, null],
+      ])('goes nowhere %s', async (_when, more, pausedReason) => {
+        const onPick = vi.fn(() => ({ asks: false }))
+        await pick({ choice: { ...WITH_ONE, ...more, onPick }, pausedReason })
+        expect(onPick).not.toHaveBeenCalled()
+      })
     })
   })
 

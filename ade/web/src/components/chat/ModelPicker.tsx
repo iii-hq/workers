@@ -24,8 +24,6 @@ import { TOGGLE_FAST_BINDING } from './speed'
 export type { ModelPickerAutomatic }
 
 export interface ModelPickerProps extends PickerBridgeInput {
-  /** The same as `lockedReason` for the moment only: a turn runs. */
-  pausedReason?: string | null
   /** Incremented by a parent CTA to open this picker when its trigger is visible. */
   openRequest?: number
   /** What such an opening searches for; empty shows the list. */
@@ -47,7 +45,6 @@ export interface ModelPickerProps extends PickerBridgeInput {
  * model.
  */
 export function ModelPicker({
-  pausedReason = null,
   openRequest,
   openQuery = '',
   disabled = false,
@@ -65,11 +62,11 @@ export function ModelPicker({
   const [asked, setAsked] = useState({ query: '', at: 0 })
   const anchorRef = useRef<HTMLSpanElement>(null)
   const pickerDisabled = disabled || (loading && !choice)
-  const lockedReason = input.lockedReason ?? pausedReason
-  const { picker, logo, suffix, detail } = usePickerBridge(
-    { ...input, lockedReason },
-    { open, onClose: () => setOpen(false) },
-  )
+  const lockedReason = input.lockedReason ?? input.pausedReason
+  const { picker, logo, suffix, detail } = usePickerBridge(input, {
+    open,
+    onClose: () => setOpen(false),
+  })
 
   const changeOpen = (next: boolean) => {
     if (next) choice?.onOpen()

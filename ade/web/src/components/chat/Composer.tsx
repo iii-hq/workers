@@ -8,6 +8,7 @@ import {
   $isElementNode,
   $isNodeSelection,
   $isRangeSelection,
+  $setSelection,
   COMMAND_PRIORITY_CRITICAL,
   COPY_COMMAND,
   CUT_COMMAND,
@@ -251,7 +252,7 @@ interface PendingSubmit {
 const WAITS_TO_SEND = 'Goes out as soon as the chat can send'
 
 /** The project row chevron folds the editor away on phones. */
-interface ComposerProps {
+export interface ComposerProps {
   model: ModelId | null
   modelOptions: ModelOption[]
   catalogLoading?: boolean
@@ -742,7 +743,12 @@ export function Composer({
     if (chips.length === 0) return seedText
     // A message that could not be sent knows where its chips sat.
     if (initialText && chips.some((a) => a.offset !== undefined)) {
-      return () => $fillPromptWithChips(initialText, chips)
+      return () => {
+        $fillPromptWithChips(initialText, chips)
+        // It leaves the caret in front. Without one, a composer that takes the
+        // focus starts at the end, and one that doesn't leaves the focus alone.
+        $setSelection(null)
+      }
     }
     // Restored chips lead the draft: where they sat in the text is not
     // kept, and the head is where the eye looks for them.
@@ -981,11 +987,25 @@ export function Composer({
   useEffect(() => {
     const failed = dropped.current !== dropHeld
     dropped.current = dropHeld
-    if (!pendingSubmitRef.current?.own) return
-    if (!failed && (!submitDisabled || holdSubmit)) return
+    if (failed) {
+      if (!pendingSubmitRef.current && !heldSendsRef.current.length) return
+    } else if (
+      !pendingSubmitRef.current?.own ||
+      !submitDisabled ||
+      holdSubmit
+    ) {
+      return
+    }
     setPending(null)
     onHeldDropped?.(failed ? 'failed' : 'blocked')
-  }, [dropHeld, submitDisabled, holdSubmit, onHeldDropped, setPending])
+  }, [
+    dropHeld,
+    submitDisabled,
+    holdSubmit,
+    onHeldDropped,
+    setPending,
+    heldSendsRef,
+  ])
 
   const handleSubmit = useCallback(() => {
     // An edit goes back to the queue, which has its model.
@@ -2019,7 +2039,8 @@ export function Composer({
         modelOptions={modelOptions}
         harness={harness}
         harnessChoice={harnessChoice}
-        modelLockedReason={modelLockedReason ?? modelPaused}
+        modelLockedReason={modelLockedReason}
+        modelPausedReason={modelPaused}
         modelSwitching={modelSwitching}
         modelProviders={modelProviders}
         showReasoningEffort={harnessControls.effort}

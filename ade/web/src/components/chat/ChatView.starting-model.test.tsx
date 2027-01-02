@@ -156,7 +156,10 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function open(conversation: Conversation) {
+async function open(
+  conversation: Conversation,
+  modelOptions: ModelOption[] = [],
+) {
   const noop = vi.fn()
   await act(async () => {
     root.render(
@@ -165,7 +168,7 @@ async function open(conversation: Conversation) {
           key={conversation.id}
           conversation={conversation}
           backend={backend}
-          modelOptions={[]}
+          modelOptions={modelOptions}
           catalogLoading={false}
           onUpdateModel={noop}
           onUpdateThinkingLevel={noop}
@@ -396,7 +399,11 @@ it('sends all options of the model once the chat chose one, and none the next mo
   }
   const sent = async (over: Partial<Conversation>) => {
     mocks.stream.mockClear()
-    await open({ ...chat, id: `c-${JSON.stringify(over)}`, ...over })
+    await open(
+      { ...chat, id: `c-${JSON.stringify(over)}`, ...over },
+      // iii's own models come with the page, another harness's are read.
+      over.harness === 'iii' ? (models as ModelOption[]) : [],
+    )
     await send()
     return mocks.stream.mock.calls[0]?.[2]?.modelOptions
   }
@@ -408,9 +415,11 @@ it('sends all options of the model once the chat chose one, and none the next mo
     high,
   ])
   expect(await sent({ modelOptions, model: 'claude-code::three' })).toEqual([])
-  // The profile's effort counts for one that is left out, so Default is named.
+  // iii's profile names an effort, which counts for one that is left out, so
+  // Default is named.
   expect(
     await sent({
+      harness: 'iii',
       modelOptions,
       thinkingLevel: 'default',
       agentProfile: { id: 'p', name: 'P', reasoningEffort: 'max' },

@@ -4,6 +4,7 @@ import {
   catalogRowsToModelOptions,
   fetchHarnessModels,
   type ProviderListEntry,
+  preferredStartingModel,
   subscribeHarnessModelChanges,
 } from '@/lib/models-catalog'
 import type { ModelOption } from '@/types/chat'
@@ -114,4 +115,17 @@ export function useHarnessModels(
   }, [key])
 
   return (harness) => known.get(harness) ?? LOADING
+}
+
+/** The model an agent starts on when none is named: the one its service
+ *  suggests, else the first of its list. */
+export function startingModelOf({
+  options,
+  providers,
+}: HarnessModels): ModelOption['id'] | null {
+  const suggested = preferredStartingModel(
+    providers,
+    new Set(options.map(({ id }) => id)),
+  )
+  return suggested ?? options[0]?.id ?? null
 }

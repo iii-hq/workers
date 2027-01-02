@@ -50,6 +50,8 @@ import { VoiceSetupMic } from './VoiceSetupMic'
 
 export interface NewChatDraft {
   text: string
+  /** The harness it runs in; absent, the one a new chat starts in. */
+  harness?: string
   model: ModelId | null
   thinkingLevel: ThinkingLevel
   /**

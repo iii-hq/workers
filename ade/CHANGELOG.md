@@ -150,6 +150,13 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **Hand a chat over with the next message.** Pick another agent and its model in the composer.
+  The pending line names both agents and models, says what goes along and lets you undo the pick.
+  When the new agent may ask less before acting, the chat waits for you to agree. The pick and
+  the question follow the chat across windows.
+- **See how a handover went.** The chat shows one line with the agents, models and the outcome.
+  Open it to see what the new agent received, what stayed behind and why a move failed.
+  If the chat cannot move, the console can offer a new chat with the draft and its files.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A star on every model.** A click on it puts the model among the starred ones, or takes it out.

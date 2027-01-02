@@ -541,7 +541,7 @@ describe('ConversationRow harness mark (chat harnesses D7)', () => {
       })
       expect(html).not.toContain('data-logo')
       expect(html).toContain('class="dot-matrix"')
-      expect(html).toContain('claude-code runs this chat')
+      expect(html).toContain('Claude Code runs this chat')
     }
   })
 })

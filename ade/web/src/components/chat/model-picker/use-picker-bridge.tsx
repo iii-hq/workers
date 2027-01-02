@@ -2,7 +2,7 @@
  * iii's side of the picker: its harnesses and models in, a pick and the chosen
  * options out. The picker itself is T3 Code's and knows none of this.
  */
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { useHarnessModels } from '@/hooks/use-harness-models'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
@@ -97,6 +97,8 @@ export interface PickerBridgeInput {
   automatic?: ModelPickerAutomatic
   /** Why nothing can be changed here; the models can still be looked at. */
   lockedReason?: string | null
+  /** The same for the moment only: a turn runs. */
+  pausedReason?: string | null
   /** A picked model is being checked: nothing else is taken meanwhile. */
   switching?: boolean
   /** Adding a provider and setting one up belong to this picker. */
@@ -142,11 +144,20 @@ export function usePickerBridge(
     showReasoningEffort = true,
     takesEffort = true,
     automatic,
-    lockedReason = null,
+    pausedReason = null,
     switching = false,
     showProviderConfiguration = true,
     loading = false,
   } = input
+  const lockedReason = input.lockedReason ?? pausedReason
+  const ownOnly = choice?.lockEndsWithHarness === true && !pausedReason
+  const interruptions = choice?.interruptions
+  const seen = useRef(interruptions)
+  useEffect(() => {
+    if (seen.current === interruptions) return
+    seen.current = interruptions
+    onClose()
+  }, [interruptions, onClose])
   const ctx = useConversationsCtxOptional()
   const stored = usePinnedModels()
   const hidden = useHiddenModels()
@@ -383,7 +394,7 @@ export function usePickerBridge(
   )
   const note = switching
     ? CHECKING
-    : lockedReason
+    : lockedReason && !ownOnly
       ? null
       : canMove
         ? (choice?.note ?? null)
@@ -469,7 +480,8 @@ export function usePickerBridge(
           ? null
           : (choice?.reasonFor(entry) ?? null),
       getModelDisabledReason: (instanceId, slug) => {
-        if (lockedReason) return lockedReason
+        if (lockedReason && !(ownOnly && instanceId !== harness))
+          return lockedReason
         if (switching) return CHECKING
         const entry = entries.find(({ id }) => id === instanceId)
         return entry && slug !== AUTOMATIC_MODEL && slug !== OWN_MODEL

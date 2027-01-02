@@ -97,6 +97,7 @@ import {
   conversationHarnessId,
   DEFAULT_HARNESS_ID,
   getHarnessCatalog,
+  profileInUse,
   sessionHarnessId,
   takesProfiles,
 } from '@/lib/harnesses'
@@ -149,6 +150,12 @@ import {
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
 import { parentSessionIdOf } from '@/lib/sessions/parent'
+import {
+  modelOptionsFromMetadata,
+  PENDING_HANDOVER_KEY,
+  type StoredPick,
+  speedFromMetadata,
+} from '@/lib/sessions/pending-handover'
 import type {
   MessageAddedEvent,
   MessageUpdatedEvent,
@@ -1152,29 +1159,6 @@ export function patchSessionMetadata(
   return next
 }
 
-/** A session's speed from its metadata (`speed`); absent = standard. */
-export function speedFromMetadata(
-  md: Readonly<Record<string, unknown>>,
-): SpeedLevel {
-  return typeof md.speed === 'string' && md.speed.trim().length > 0
-    ? md.speed.trim()
-    : DEFAULT_SPEED
-}
-
-/** What was chosen for the model beside effort and speed; absent = nothing. */
-export function modelOptionsFromMetadata(
-  md: Readonly<Record<string, unknown>>,
-): ProviderOptionSelection[] | undefined {
-  if (!Array.isArray(md.model_options)) return undefined
-  return md.model_options.flatMap((row): ProviderOptionSelection[] => {
-    const { id, value } = (row ?? {}) as Record<string, unknown>
-    return typeof id === 'string' &&
-      (typeof value === 'string' || typeof value === 'boolean')
-      ? [{ id, value }]
-      : []
-  })
-}
-
 /** The console's session metadata convention (replaces wholesale on writes). */
 export function metadataFor(
   c: Pick<
@@ -1388,6 +1372,7 @@ function conversationFromMeta(
   const md = meta.metadata ?? {}
   const { systemPrompt, agentProfile, skills, legacySkillMigration } =
     decodeSessionSelections(md, started && !migrationPending)
+  const profile = profileInUse(sessionHarnessId(meta), agentProfile)
   return {
     id: meta.session_id,
     title: meta.title || meta.session_id,
@@ -1398,11 +1383,11 @@ function conversationFromMeta(
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
-        : (agentProfile?.model ?? null),
+        : (profile?.model ?? null),
     thinkingLevel:
       typeof md.thinking_level === 'string' && md.thinking_level.length > 0
         ? md.thinking_level
-        : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
+        : (profile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
     modelOptions: modelOptionsFromMetadata(md),
     workingDir:
@@ -1496,6 +1481,8 @@ export function applyConversationMetadataEvent(
       md,
       conversation.started === true && !conversation.legacySkillMigration,
     )
+  const harness = moved ? event.harness : conversation.harness
+  const profile = profileInUse(harness, agentProfile)
   const movedTo = movedWorkingDir(conversation.workingDir, md)
   // Without a title it goes by its id, as when it is read (`conversationFromMeta`).
   const titleCleared = !event.title && conversation.serverTitled === true
@@ -1508,15 +1495,15 @@ export function applyConversationMetadataEvent(
     titleManual:
       md.title_manual === true || (!titleCleared && conversation.titleManual),
     ...conversationProjectFields(md),
-    harness: moved ? event.harness : conversation.harness,
+    harness,
     model:
       typeof md.model === 'string' && md.model.length > 0
         ? md.model
-        : (agentProfile?.model ?? (moved ? null : conversation.model)),
+        : (profile?.model ?? (moved ? null : conversation.model)),
     thinkingLevel:
       typeof md.thinking_level === 'string' && md.thinking_level.length > 0
         ? md.thinking_level
-        : (agentProfile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
+        : (profile?.reasoningEffort ?? DEFAULT_THINKING_LEVEL),
     speed: speedFromMetadata(md),
     modelOptions: modelOptionsFromMetadata(md),
     memoryBank:
@@ -2109,6 +2096,17 @@ export interface ConversationsApi {
     id: string,
     start: NewChatStart | null,
     byPerson?: boolean,
+  ) => void
+  /**
+   * The agent picked for the chat's next message, as the harness answered it;
+   * null = none. The harness has stored it: nothing is written. `askedAt` is
+   * the chat's `serverMetadataUpdatedAt` when the harness was asked: an event
+   * that came since is newer than the answer, and counts.
+   */
+  setPendingHandover: (
+    id: string,
+    pick: StoredPick | null,
+    askedAt: number | undefined,
   ) => void
   /** Per-session working directory; null clears a scope that is no longer usable. */
   setWorkingDir: (id: string, dir: string | null) => void
@@ -5098,6 +5096,25 @@ export function useConversations(
     [patchConversation, onLastUsed],
   )
 
+  const setPendingHandover = useCallback(
+    (id: string, pick: StoredPick | null, askedAt: number | undefined) => {
+      const edit = (c: Conversation): Conversation =>
+        c.serverMetadataUpdatedAt !== askedAt
+          ? c
+          : {
+              ...c,
+              sessionMetadata: patchSessionMetadata(c.sessionMetadata, {
+                [PENDING_HANDOVER_KEY]: pick ?? undefined,
+              }),
+            }
+      conversationsRef.current = conversationsRef.current.map((c) =>
+        c.id === id ? edit(c) : c,
+      )
+      patchConversation(id, edit)
+    },
+    [patchConversation],
+  )
+
   const setSkills = useCallback(
     (id: string, skills: string[] | undefined) => {
       const normalized = skills?.length ? skills : undefined
@@ -5885,6 +5902,7 @@ export function useConversations(
     setSkills,
     setHarness,
     seatNewChat,
+    setPendingHandover,
     setWorkingDir,
     prefillWorkingDir,
     chooseNoProject,
