@@ -3360,7 +3360,10 @@ lock and before anything is appended; when the worker answers
 `merged: true` with the running `turn_id`, like iii's steering. A refusal, an
 error or a timeout queues it as before. A turn being stopped, a message
 queued before this one, a send from the harness's own worker and a
-notification are never steered. When the queue cannot be read as a turn ends,
+notification are never steered. Queued messages start one per turn in the order
+they came, and what an observer tells starts after them: news that piled up
+during a turn holds no message back, neither from the running turn nor from the
+next one. A sub-agent's report keeps its place. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start
 when the session's next turn ends. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):

@@ -1436,9 +1436,10 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
 
 /// Offer a send to the running turn `record` (chat-harnesses H24): when its
 /// harness declared `steer`, the turn is not being stopped, no message waits
-/// in the queue before this one, and the send is not the harness's own
-/// worker's (work its agent already runs, see [`from_own_worker`]), the
-/// worker's `<namespace>::harness::steer` gets the message and the entry id
+/// in the queue before this one (news does not count: [`gives_way`]), and the
+/// send is not the harness's own worker's (work its agent already runs, see
+/// [`from_own_worker`]), the worker's `<namespace>::harness::steer` gets the
+/// message and the entry id
 /// it will have, as a turn gets them. `true` only when the worker took it:
 /// the message is then appended now, after the worker's answer, so a refused
 /// one never shows in the transcript ahead of its turn. A refusal, an error
@@ -1458,7 +1459,7 @@ async fn steer_locked(
     }
     let timeout = deps.cfg().await.session_timeout_ms;
     let waiting = crate::state::list_queued(&deps.iii, &record.session_id, timeout).await?;
-    if !waiting.is_empty() {
+    if waiting.iter().any(|row| !gives_way(row)) {
         return Ok(false);
     }
     let function_id = format!("{}{STEER_SUFFIX}", record.namespace);
@@ -2230,6 +2231,23 @@ fn wants_an_answer_now(row: &QueuedMessage) -> bool {
     row.channel != Some(DeliveryChannel::Notification) && !nobody
 }
 
+/// Whether `row` is news that goes after everything else: what an observer tells. Much
+/// of it can pile up while a turn runs, and each row gets a turn of its own. What a
+/// sub-agent reports is part of the work and keeps its place.
+fn gives_way(row: &QueuedMessage) -> bool {
+    let is_report = row
+        .origin
+        .as_ref()
+        .is_some_and(|origin| origin.get("child_report").is_some());
+    row.channel == Some(DeliveryChannel::Notification) && !is_report
+}
+
+/// The waiting messages in the order they start: as they came, news last.
+fn start_order(mut rows: Vec<QueuedMessage>) -> Vec<QueuedMessage> {
+    rows.sort_by_key(gives_way);
+    rows
+}
+
 /// When the send of a message that waits asked to be carried on, if it did.
 fn carry_on_asked_at(row: &QueuedMessage) -> Option<i64> {
     let opts = row.turn_opts.as_ref().filter(|opts| opts.carry_on)?;
@@ -2385,6 +2403,7 @@ async fn settle(
         // leave the end unannounced for good (a resend is stale).
         crate::state::list_queued(&deps.iii, session_id, timeout)
             .await
+            .map(start_order)
             .unwrap_or_else(|error| {
                 tracing::warn!(session_id, %error, "could not read the queue of an ended turn; its messages wait for the session's next turn to end");
                 Vec::new()
@@ -3057,8 +3076,8 @@ pub async fn status(
     }
     let queued = if req.verbose {
         let timeout = deps.cfg().await.session_timeout_ms;
-        Some(crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?)
-            .filter(|rows| !rows.is_empty())
+        let rows = crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?;
+        Some(start_order(rows)).filter(|rows| !rows.is_empty())
     } else {
         None
     };
