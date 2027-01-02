@@ -7,10 +7,10 @@ IPv4 address, and short or octal forms of an IP. The address that was checked is
 
 ## What differs
 
+- Requests go out through `http-client`, which looks at every address of a host and then dials one of these. What is
+  refused is told by who is at the address (`private`, `this_machine`, `special`), and not by the name of its block.
 - No proxy of the environment is used (`HTTPS_PROXY` and its like). A proxy looks a name up again, so the check of its address
   would mean nothing. The Rust worker goes through one.
-- Names are looked up in `/etc/hosts` and at the name servers of `/etc/resolv.conf`, over TCP. The search list of that file
-  is not read, so a name has to be whole. Where a name can not be looked up, the answer is `blocked_host`, as before.
 - HTTP/1.1 only.
 - A request with a field of a wrong type, or without `url`, fails with the code `invalid_payload`. The Rust worker answers
   `{ ok: false, error: "invalid_payload" }`, and so does this one for all else that is wrong with a request.
@@ -20,6 +20,11 @@ IPv4 address, and short or octal forms of an IP. The address that was checked is
   after `<br/>` or an `<li>` that is not closed the page goes on as it should.
 - Markdown of formatting that is closed in a wrong order, and of pages in old HTML without a doctype, can differ.
 - The settings are read by the runtime of iii, so there is no `web::on-config-change`.
+
+## Compared
+
+`scripts/beside/calls.py web` asks this worker and the Rust one the same things, on a site and with a page reader of
+`tests/`.
 
 ## What is not there
 

@@ -12,7 +12,9 @@ enum Trouble {
   /// A part of the form is no base64, or has neither text nor data.
   InvalidForm "http-client/invalid_form" { name: String } says "the part ${name} of the form needs either a text or data in base64"
   /// It is at an address that `only` does not name.
-  Kept "http-client/kept" { address: String, reach: Reach } says "the address ${address} is not one that the call may reach"
+  Kept "http-client/kept" { address: String, reach: Reach } says "the address ${address} (${reach}) is not one that the call may reach"
+  /// Its host has no address, as far as this machine can find out. Only said of a call with `only`.
+  Nowhere "http-client/no_address" { why: String } says "${why}"
   TooSlow "http-client/timeout" { ms: Int } says "no whole answer after ${ms} ms"
 }
 
@@ -30,7 +32,7 @@ export fn request(
   timeout_ms: Int = 30000,
   /// Refuse a URL that is not on this machine.
   local_only: Bool = false,
-  /// The kinds of address that it may go to, for a URL that somebody else gave. Without it: every one. The address counts that the name led to, before anything is sent.
+  /// The kinds of address that it may go to, for a URL that somebody else gave. Without it: every one. Every address of its host is looked at before, and one of them is dialed.
   only: Reach[]?,
   /// The most bytes of a body that are read. What comes after them is dropped.
   most_bytes: Int?,
@@ -80,10 +82,11 @@ fn answer_to(r: Request, ms: Int, most: Int?, id: String?, into: Sink<Bytes>?, i
   Ok(a) => a
   Err(NoAnswer) => throw TooSlow { ms }
   Err(OutOfReach { address, reach }) => throw Kept { address, reach }
+  Err(NoAddress { why }) => throw Nowhere { why }
   Err(e) => throw Unreached { why: e.message }
 }
 fn asked(r: Request, until: Int, most: Int?, id: String?, into: Sink<Bytes>?, in_part: Bool): Fetched throws NetError | HttpError {
-  const to = connection_to(r.url, r.only, r.direct)
+  const to = connection_to(r.url, r.only, r.direct, min(CONNECT, left_until(until)))
   // One that was given back stays open.
   using c = to.c then done_with(c)
   const name = id.or("${c.id}")
@@ -159,7 +162,7 @@ export fn events(
   most_bytes: Int?,
 ): Stream<Piece> execution { unobservable } {
   const r = request_to(method, url, headers, body_bytes.or(body.bytes()), local_only, only) ?> { Ok(r) => r, Err(e) => { yield Unasked { code: e.code, why: e.message }; return } }
-  const to = connection_to(r.url, only) ?> { Ok(to) => to, Err(OutOfReach { address, reach }) => { yield Unasked { code: "http-client/kept", why: "the address ${address} is not one that the call may reach" }; return }, Err(e) => { yield CutOff { why: e.message }; return } }
+  const to = connection_to(r.url, only) ?> { Ok(to) => to, Err(OutOfReach { address, reach }) => { yield Unasked { code: "http-client/kept", why: "the address ${address} (${reach}) is not one that the call may reach" }; return }, Err(e) => { yield CutOff { why: e.message }; return } }
   using c = to.c then done_with(c)
   const name = id.or("${c.id}")
   using n = name then Streams.delete(n)
@@ -210,7 +213,7 @@ export fn cancel(id: String): { cancelled: Bool } execution { unobservable } {
 }
 
 fn request_to(method: String, url: String, headers: Header[], body: Bytes, local_only: Bool, only: Reach[]? = None): Request throws Trouble {
-  const to = url.url().filter(u => u.scheme == "https" || u.scheme == "http") ?> { Some(u) => u, None => throw InvalidUrl }
+  const to = web_url(url)
   if local_only && !stays_here(to) { throw NotLocal }
   headers.find(h => !is_header(h)) ?> { Some(h) => throw InvalidHeader { why: "the header ${h.name} holds a character that no header can hold" }, None => {} }
   let all = headers.map(h => Header { name: h.name.lower(), value: h.value })
@@ -218,6 +221,7 @@ fn request_to(method: String, url: String, headers: Header[], body: Bytes, local
   if to.has_login() && !all.any(h => h.name == "authorization") { all.push({ name: "authorization", value: "Basic ${"${to.user.url_decode().or(to.user)}:${to.password.url_decode().or(to.password)}".bytes().base64()}" }) }
   return { method: method.upper(), url: to, headers: all, body, only, direct: false }
 }
+fn web_url(url: String): Url throws Trouble = url.url().filter(u => u.scheme == "https" || u.scheme == "http") ?> { Some(u) => u, None => throw InvalidUrl }
 fn left_until(until: Int): Int = max(until - uptime(), 0)
 /// Closes it, unless it waits for the next call.
 fn done_with(c: Connection) { if !Idle.list().any(all => all.any(i => i.c == c)) { c.close() } }

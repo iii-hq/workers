@@ -168,7 +168,7 @@ fn headers_of(p: Asked): Header[] {
 fn says(headers: Header[], name: String): Bool = headers.any(h => h.name.lower() == name)
 const SECRET = ["authorization", "cookie", "proxy-authorization"]
 /// Without what is meant for the first machine alone, when the redirect leads to another one, or out of TLS.
-fn carried(headers: Header[], from: Web, to: Web): Header[] {
+fn carried(headers: Header[], from: Url, to: Url): Header[] {
   const same = from.host == to.host && from.port == to.port && !(from.scheme == "https" && to.scheme == "http")
   return if same { headers } else { headers.filter(h => !SECRET.contains(h.name.lower())) }
 }
@@ -181,26 +181,20 @@ fn own_fetch(p: Asked, until: Int?): FetchResponse {
   let at = p.url
   let chain: String[] = []
   while true {
-    const url = parsed(at) ?> {
-      Http { url } => url
-      Other { scheme } => { return failed("invalid_url", "scheme not allowed: ${scheme}: (only http: and https: are permitted)") }
-      Bad => { return failed("invalid_url", "url is not a valid absolute URL") }
+    const url = web_url(at) ?> {
+      Some(u) => u
+      None => { return failed("invalid_url", other_scheme(at).map(s => "scheme not allowed: ${s}: (only http: and https: are permitted)").or("url is not a valid absolute URL")) }
     }
-    const ip = checked_address(url, config.allow_loopback) ?> { Ok(ip) => ip, Err(e) => { return failed("blocked_host", e.message) } }
-    const got = asked_honestly({ method: p.method, url, headers, body }, ip, p, until, caps) ?> {
+    const got = asked_honestly({ method: p.method, url, headers, body }, p, until, caps) ?> {
       Ok(g) => g
-      Err(NoAnswer) => { return too_late(p) }
-      Err(BadHeader) => { return failed("transport_error", "builder error") }
-      Err(Unreachable { why }) => { return failed("transport_error", unsent(url, why)) }
-      Err(Disconnected { why }) => { return failed("transport_error", unsent(url, why)) }
-      Err(e) => { return failed("transport_error", unsent(url, e.message)) }
+      Err(Blocked { why }) => { return failed("blocked_host", why) }
+      Err(TooLate) => { return too_late(p) }
+      Err(Unsent { why }) => { return failed("transport_error", why) }
     }
-    const location = if p.follow_redirects && got.head.status >= 300 && got.head.status < 400 { header(got.head, "location") } else { None }
-    const leads = location ?> { Some(l) => l, None => { return shaped(p, got, chain, at) } }
-    const next = parsed(leads, Some(url)) ?> {
-      Http { url: u } => { headers = carried(headers, url, u); url_text(u) }
-      Other { text } => text
-      Bad => { return failed("transport_error", "redirect target is not a valid URL: ${leads}") }
+    const leads = (if p.follow_redirects && got.status >= 300 && got.status < 400 { header(got, "location") } else { None }) ?> { Some(l) => l, None => { return shaped(p, got, chain, at) } }
+    const next = web_url(leads, Some(url)) ?> {
+      Some(u) => { headers = carried(headers, url, u); u.text() }
+      None => if other_scheme(leads) != None { leads } else { return failed("transport_error", "redirect target is not a valid URL: ${leads}") }
     }
     if chain.len() >= config.max_redirects { return failed("too_many_redirects", "exceeded max_redirects (${config.max_redirects})") }
     chain.push(at)
@@ -208,12 +202,12 @@ fn own_fetch(p: Asked, until: Int?): FetchResponse {
   }
 }
 /// Some sites ask a browser to prove that it is one, and let a program pass that says what it is.
-fn asked_honestly(r: Request, ip: Ip, p: Asked, until: Int?, caps: Caps): Got throws NetError | HttpError {
-  const got = ask(r, ip, time_left(p, until), caps)
+fn asked_honestly(r: Request, p: Asked, until: Int?, caps: Caps): Got throws NoWay {
+  const got = ask(r, time_left(p, until), caps)
   const disguised = p.format != None && !p.headers.keys().any(k => k.lower() == "user-agent")
-  const challenged = got.head.status == 403 && header(got.head, "cf-mitigated") == Some("challenge")
+  const challenged = got.status == 403 && header(got, "cf-mitigated") == Some("challenge")
   if !(disguised && challenged && (r.method == "GET" || r.method == "HEAD")) { return got }
-  return ask({ ..r, headers: r.headers.map(h => if h.name.lower() == "user-agent" { { ..h, value: config.user_agent } } else { h }) }, ip, time_left(p, until), caps)
+  return ask({ ..r, headers: r.headers.map(h => if h.name.lower() == "user-agent" { { ..h, value: config.user_agent } } else { h }) }, time_left(p, until), caps)
 }
 fn time_left(p: Asked, until: Int?): Int = until ?> { Some(u) => min(time_for(p), max(u - uptime(), 0)), None => time_for(p) }
 
@@ -226,7 +220,7 @@ fn flat(headers: Header[]): Map<String, String> {
 fn shaped(p: Asked, got: Got, chain: String[], at: String): FetchResponse {
   const way = chain.len() > 0
   const answer = FetchResponse {
-    ok: true, status: got.head.status, status_text: reason(got.head.status), headers: flat(got.head.headers), bytes_truncated: got.cut,
+    ok: true, status: got.status, status_text: reason(got.status), headers: flat(got.headers), bytes_truncated: got.cut,
     redirect_chain: if way { Some(chain) } else { None }, final_url: if way { Some(at) } else { None },
   }
   return p.format ?> { Some(f) => page_answer(p, f, got, answer, at), None => raw_answer(p, got, answer) }
@@ -242,15 +236,15 @@ fn raw_answer(p: Asked, got: Got, answer: FetchResponse): FetchResponse = p.resp
 }
 const VIEWABLE = ["image/jpeg", "image/png", "image/gif", "image/webp"]
 fn page_answer(p: Asked, format: PageFormat, got: Got, answer: FetchResponse, at: String): FetchResponse {
-  const kind = media_type(header(got.head, "content-type"))
+  const kind = media_type(header(got, "content-type"))
   if !kind.starts_with("image/") { return window(p, page_read(p, format, got, { ..answer, content_type: kind }, at)) }
   const size = got.body.len()
-  if !VIEWABLE.contains(kind) || got.head.status < 200 || got.head.status > 299 || got.cut || size == 0 {
+  if !VIEWABLE.contains(kind) || got.status < 200 || got.status > 299 || got.cut || size == 0 {
     return { ..answer, body: got.body.base64(), response_format: "base64", content_type: kind, next_offset: if p.offset != None { Some(None) } else { None } }
   }
   return {
     content: [Seen { type: "image", mime: Some(kind), data: Some(got.body.base64()) }, Seen { type: "text", text: Some("Image fetched (${kind}, ${size} bytes)") }],
-    details: { ok: true, status: got.head.status, status_text: reason(got.head.status), content_type: kind, bytes: size, redirect_chain: answer.redirect_chain, final_url: answer.final_url },
+    details: { ok: true, status: got.status, status_text: reason(got.status), content_type: kind, bytes: size, redirect_chain: answer.redirect_chain, final_url: answer.final_url },
   }
 }
 /// More than this many elements in each other are not converted.

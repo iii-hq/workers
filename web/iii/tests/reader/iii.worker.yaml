@@ -1,0 +1,5 @@
+iii: v1
+name: reader
+language: iii
+edition: 1
+description: A stand-in for a reader of pages, for the comparison with the Rust worker.

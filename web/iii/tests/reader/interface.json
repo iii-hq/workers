@@ -1,0 +1,11 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "reader",
+  "source": {
+    "iii.worker.yaml": "sha256:cfecbf1ea5d246b469826c18251112eb297f9290e4044e226c062a5b840818e5",
+    "src/main.iii": "sha256:efa74743a327760b3db83b37f10568ad6bcf11c61a66484d30e50333ff0c1fbd"
+  },
+  "functions": [
+    {"id":"reader::web::fetch","description":"Answers by the path of the URL, and says what it was asked.","request":{},"response":{},"earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":[],"varies":false},"grade":"confirmed","laws":[],"effects":[]}
+  ]
+}

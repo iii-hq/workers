@@ -47,23 +47,24 @@ fn is_good(h: Head): Bool = h.status >= 200 && h.status < 300
 type Answer = { c: Connection, place: String, head: Head, left: Int, chunked: Bool, over: Bool, reusable: Bool }
 
 enum HttpError {
-  OutOfReach { address: String, reach: Reach } says "the address ${address} is not one that the call may reach"
+  OutOfReach { address: String, reach: Reach } says "the address ${address} (${reach}) is not one that the call may reach"
+  NoAddress { why: String } says "${why}"
   /// A value that would end the header it is in.
   BadHeader { name: String } says "the header ${name} holds a character that no header can hold"
   NotHttp { why: String } says "the answer is no HTTP: ${why}"
 }
 fn place_of(u: Url, proxy: Url?): String = "${if is_secure(u) { "tls" } else { "tcp" }} ${u.host}:${u.port} ${proxy.map(p => p.origin()).or("")}"
 
-/// A connection to it: one that is free, or a new one. `only`: a name can lead anywhere, so the address counts that it led to.
-/// A proxy looks it up by itself, and then only an address in the URL can be looked at.
-fn connection_to(u: Url, only: Reach[]?, direct: Bool = false): { c: Connection, place: String, proxied: Bool } throws NetError | HttpError {
-  if u.host.ip() != None { within_reach(u.host, only)? }
+/// A connection to it: one that is free, or a new one. With `only` its addresses are looked at before it is dialed, and then one of them is dialed.
+/// A proxy looks a name up by itself, and then only an address in the URL can be looked at.
+fn connection_to(u: Url, only: Reach[]?, direct: Bool = false, within: Int = CONNECT): { c: Connection, place: String, proxied: Bool } throws NetError | HttpError {
   const proxy = if direct { None } else { proxy_for(u) }
-  const to = connected(u, proxy)
-  if proxy == None { within_reach(to.c.peer(), only) ?> { Ok(_) => {}, Err(e) => { to.c.close(); throw e } } }
-  return to
+  const named = only == None || proxy != None && u.host.ip() == None
+  const to = if named { None } else { Some(addresses_in_reach(u, only, within)) }
+  return connected(u, proxy, if proxy == None { to } else { None }, within)
 }
-fn connected(u: Url, proxy: Url?): { c: Connection, place: String, proxied: Bool } throws NetError {
+/// `at`: the only addresses that count.
+fn connected(u: Url, proxy: Url?, at: Ip[]?, within: Int): { c: Connection, place: String, proxied: Bool } throws NetError {
   const place = place_of(u, proxy)
   const proxied = proxy != None && !is_secure(u)
   while true {
@@ -72,22 +73,34 @@ fn connected(u: Url, proxy: Url?): { c: Connection, place: String, proxied: Bool
     Idle.set(place, free)
     // One that the other side has ended since says so at once, and one that is still good has nothing to say.
     const alive = uptime() - last.since < IDLE && (last.c.read(1, within: 0) ?> { Ok(_) => false, Err(NoAnswer) => true, Err(_) => false })
-    if alive { return { c: last.c, place, proxied } }
+    if alive && at.map(all => last.c.peer().ip() ?> { Some(ip) => all.contains(ip), None => false }).or(true) { return { c: last.c, place, proxied } }
     last.c.close()
   }
   const there = "${u.host}:${u.port}"
-  const p = proxy ?> { Some(p) => p, None => { return { c: if is_secure(u) { Machines.connect(there, within: CONNECT) } else { PlainMachines.connect(there, within: CONNECT) }, place, proxied } } }
-  const c = if is_secure(p) { Machines.connect("${p.host}:${p.port}", within: CONNECT) } else { PlainMachines.connect("${p.host}:${p.port}", within: CONNECT) }
+  at ?> { Some(all) => { return { c: one_of(all, u, within), place, proxied } }, None => {} }
+  const p = proxy ?> { Some(p) => p, None => { return { c: if is_secure(u) { Machines.connect(there, within) } else { PlainMachines.connect(there, within) }, place, proxied } } }
+  const c = if is_secure(p) { Machines.connect("${p.host}:${p.port}", within) } else { PlainMachines.connect("${p.host}:${p.port}", within) }
   if !is_secure(u) { return { c, place, proxied } }
-  through(c, u, there) ?> { Ok(_) => {}, Err(e) => { c.close(); throw e } }
+  through(c, u, there, within) ?> { Ok(_) => {}, Err(e) => { c.close(); throw e } }
   return { c, place, proxied }
 }
+/// A connection to the first of these addresses that answers.
+fn one_of(all: Ip[], u: Url, within: Int): Connection throws NetError {
+  let fault: NetError = NoAnswer
+  for ip in all {
+    const t = ip.text()
+    const c = PlainMachines.connect("${if t.contains(":") { "[${t}]" } else { t }}:${u.port}", within) ?> { Ok(c) => c, Err(Unreachable { address, why }) => { fault = Unreachable { address, why }; continue }, Err(_) => continue }
+    if is_secure(u) { c.secure(u.host, within) ?> { Ok(_) => {}, Err(e) => { c.close(); throw e } } }
+    return c
+  }
+  throw fault
+}
 /// Through a proxy to the machine itself, which the proxy cannot listen to.
-fn through(c: Connection, u: Url, there: String) throws NetError {
-  c.write_text("CONNECT ${there} HTTP/1.1\r\nhost: ${there}\r\n\r\n", within: CONNECT)
-  const said = c.read_until("\r\n\r\n".bytes(), within: CONNECT).text().or("")
+fn through(c: Connection, u: Url, there: String, within: Int) throws NetError {
+  c.write_text("CONNECT ${there} HTTP/1.1\r\nhost: ${there}\r\n\r\n", within)
+  const said = c.read_until("\r\n\r\n".bytes(), within).text().or("")
   if !said.matches(r"^HTTP/1\.[01] 2\d\d") { throw Unreachable { address: there, why: "the proxy says: ${said.before("\r\n")}" } }
-  c.secure(u.host, within: CONNECT)
+  c.secure(u.host, within)
 }
 /// Keeps it for the next call, when its answer was read to the end and the other side goes on with it.
 fn give_back(a: Answer) {
@@ -109,7 +122,7 @@ fn send_to(c: Connection, r: Request, proxied: Bool) throws NetError | HttpError
     if h.value.matches("[\\x00-\\x08\\x0a-\\x1f\\x7f]") { throw BadHeader { name: h.name } }
     out.push("${h.name}: ${h.value}\r\n")
   }
-  if r.method != "GET" { out.push("content-length: ${r.body.len()}\r\n") }
+  if ["POST", "PUT", "PATCH"].contains(r.method) || r.body.len() > 0 { out.push("content-length: ${r.body.len()}\r\n") }
   out.push("\r\n")
   c.write(out.join("").bytes().concat(r.body))
 }

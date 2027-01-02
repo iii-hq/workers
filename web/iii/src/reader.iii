@@ -33,7 +33,7 @@ fn reader_name(): String? throws FetchError {
 fn is_for_reader(p: Asked): Bool {
   const url = web_url(p.url) ?> { Some(u) => u, None => { return false } }
   const plain = p.method == "GET" && p.body == None && p.json == None && p.follow_redirects && !is_enriched(p)
-  const public = p.headers.keys().all(k => ["accept", "accept-language", "user-agent"].contains(k.lower())) && url.user == "" && url.password == "" && (config.page_reader_allow_query || url.query == None)
+  const public = p.headers.keys().all(k => ["accept", "accept-language", "user-agent"].contains(k.lower())) && !url.has_login() && (config.page_reader_allow_query || url.query == None)
   return (p.format == Some(Markdown) || p.format == Some(Text)) && plain && public
 }
 /// How long the reader has of the caller's time; None when that is too little to ask it.
@@ -57,16 +57,16 @@ fn read_by_reader(p: Asked): ReaderOutcome {
   const began = uptime()
   const url = web_url(p.url) ?> { Some(u) => u, None => { return own } }
   // The reader never hears of an address that is refused here.
-  checked_address(url, config.allow_loopback) ?> { Ok(_) => {}, Err(e) => { return Answered { answer: failed("blocked_host", e.message) } } }
+  refused(url) ?> { None => {}, Some(why) => { return Answered { answer: failed("blocked_host", why) } } }
   const within = share - (uptime() - began)
   if within < LEAST_READING + READER_SLACK { return own }
   return asked_reader(p, url, worker, within, began)
 }
-fn asked_reader(p: Asked, url: Web, worker: String, within: Int, began: Int): ReaderOutcome {
+fn asked_reader(p: Asked, url: Url, worker: String, within: Int, began: Int): ReaderOutcome {
   const id = "${worker}::web::fetch"
   // A fragment stays here: no request carries it, and it can hold a secret.
   const payload = {
-    url: url_text({ ..url, fragment: None }), format: name_of(p.format.or(Markdown)), method: "GET", timeout_ms: within - READER_SLACK, max_bytes: size_for(p),
+    url: { ..url, fragment: None }.text(), format: name_of(p.format.or(Markdown)), method: "GET", timeout_ms: within - READER_SLACK, max_bytes: size_for(p),
     headers: if p.headers.len() > 0 { Some(p.headers) } else { None }, offset: p.offset, fresh: if p.fresh && p.offset.or(0) == 0 { Some(true) } else { None },
   }
   const said: Told = call(id, payload) with { timeout: within, baggage: { "iii.web.page_reader": worker } } ?> {
@@ -135,7 +135,7 @@ fn taken(reply: Json, most: Int, until: Int): FetchResponse? {
   }
   for to in s.redirect_chain.or([]).concat([s.final_url].compact()).indexed() {
     if uptime() > until { return Some(failed("timeout", "Timed out checking page reader destinations.")) }
-    const good = to.index <= 20 && to.value.char_count() <= 2048 && (web_url(to.value) ?> { Some(u) => checked_address(u, config.allow_loopback) ?> { Ok(_) => true, Err(_) => false }, None => false })
+    const good = to.index <= 20 && to.value.char_count() <= 2048 && web_url(to.value).map(u => refused(u) == None).or(false)
     if !good || s.redirect_chain.or([]).len() > 20 { return Some(failed("blocked_host", "The page reader reported a destination Web could not verify.")) }
   }
   return Some(from_reader(s, most))
@@ -192,6 +192,7 @@ fn said_why(reply: Json): Why? {
 }
 
 test "a reader's reply as an answer" {
+  with addresses = (url) => stands_in(url)
   const wide: Json = { ok: true, status: 200, body: "0123456789", next_offset: 5, reader: { kind: "article", other: 1, warnings: ["w", 2] }, headers: { "set-cookie": "x" } }
   const a = taken(wide, 200, uptime() + 1000).or({})
   expect a.body == Some("0123456789") && a.bytes_truncated == Some(true) && a.next_offset == Some(Some(5)) && a.headers.or(map()).len() == 0

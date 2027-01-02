@@ -154,15 +154,11 @@ type MediaItem = { src: String, alt: String? }
 type Media = { images: MediaItem[], videos: MediaItem[], audios: MediaItem[] }
 
 /// What references in the page start from: its `<base href>`, or its own address.
-fn base_of(p: Page, address: Web?): Web? {
+fn base_of(p: Page, address: Url?): Url? {
   const href = p.nodes.filter(n => n.name == "base").map(n => attr(n, "href").or("").trim()).find(h => h != "") ?> { Some(h) => h, None => { return address } }
   return web_url(href, address) ?> { Some(b) => Some(b), None => address }
 }
-fn resolved(raw: String, base: Web?): { text: String, host: String } = parsed(raw, base) ?> {
-  Http { url } => { text: url_text(url), host: url.host }
-  Other { text } => { text, host: "" }
-  Bad => { text: raw, host: "" }
-}
+fn resolved(raw: String, base: Url?): { text: String, host: String } = web_url(raw, base) ?> { Some(u) => { text: u.text(), host: u.host }, None => { text: raw.trim(), host: "" } }
 fn links_of(p: Page, address: String): Links {
   const own = web_url(address)
   const base = base_of(p, own)
@@ -182,7 +178,7 @@ fn media_of(p: Page, address: String): Media {
   return { images, videos: played(p, "video", base), audios: played(p, "audio", base) }
 }
 /// The address stands at the element, or at its first `<source>`.
-fn played(p: Page, name: String, base: Web?): MediaItem[] = p.nodes.filter(n => n.name == name).map(n =>
+fn played(p: Page, name: String, base: Url?): MediaItem[] = p.nodes.filter(n => n.name == name).map(n =>
     [attr(n, "src")].concat(n.kids.filter(k => p.nodes[k].name == "source").map(k => attr(p.nodes[k], "src"))).compact().find(s => s.trim() != "")
 ).compact().map(s => MediaItem { src: resolved(s, base).text, alt: None })
 

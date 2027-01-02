@@ -1,0 +1,12 @@
+/// Answers by the path of the URL, and says what it was asked.
+export fn web_fetch as "web::fetch"(all input: Json): Json {
+  const url = input.text_at("url").or("")
+  if url.contains("pass") { return { pass: true } }
+  if url.contains("late") { sleep(5000) }
+  if url.contains("reading") { return { ok: false, error: "timeout" } }
+  if url.contains("broke") { return { ok: false, error: "paywall", message: "no way in" } }
+  if url.contains("odd") { return { ok: true } }
+  if url.contains("inside") { return { ok: true, status: 200, body: "secret", redirect_chain: [url], final_url: "http://10.0.0.1/" } }
+  if url.contains("way") { return { ok: true, status: 200, body: "there", redirect_chain: [url], final_url: "http://127.0.0.1:9/there", next_offset: 5 } }
+  return { ok: true, status: 200, status_text: "Fine", body: input.without("_caller_worker_id").without("url").without("timeout_ms").text(), content_type: "text/html; charset=x", transformed: "markdown", reader: { kind: "article", site: "s", other: 1, warnings: ["w"] } }
+}
