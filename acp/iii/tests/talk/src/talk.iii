@@ -11,7 +11,7 @@ fn begin_test(function: String?) {
 fn new_one(): String = word_of(result("session/new", { cwd: "/w" }), "sessionId")
 fn prompt_(session: String, text: String): Json = result("session/prompt", { sessionId: session, prompt: [{ type: "text", text }] })
 fn lines(): Json[] = Written.get("").or([]).map(l => l.json().or(null))
-fn texts(): String[] = lines().map(l => l.get("params").then(p => p.get("update")).then(u => u.get("content")).then(c => text_at(c, "text"))).compact()
+fn texts(): String[] = lines().map(l => l.get("params").then(p => p.get("update")).then(u => u.get("content")).then(c => c.text_at("text"))).compact()
 
 test "an editor talks with the echo" {
   Brains.set("", { function: None, stop: None, model: None, provider: None, system: None, feeds: [] })
@@ -50,7 +50,7 @@ test "an agent answers through its events" {
   const no = prompt_(s, "hi").string().or("")
   expect no.contains("`b::on-agent-event` (provided by the `b` agent worker)") && Prompts.get(s) == None
   Mode.set("feed", "")
-  Watches.set(Owned.get(s)?[0], Watch { ..Watches.get(Owned.get(s)?[0])?, state: "error", code: "OBSERVER_LIMIT", why: "full" })
+  unobserve(Owned.get(s)?[0])
   const before = Owned.get(s)?
   expect prompt_(s, "hi") == { stopReason: "max_tokens" } && Owned.get(s)? != before
 }
@@ -60,11 +60,11 @@ test "a prompt is cancelled" {
   Mode.set("agent", "slow")
   const s = new_one()
   prompt_later(s) with { wait: false }
-  pause(5000)
+  sleep(5000)
   expect prompt_(s, "more") == "a prompt is already active for this session"
   expect result("session/close", { sessionId: s }) .string().or("").starts_with("session has an active")
   say_(None, "session/cancel", { sessionId: s })
-  pause(1000)
+  sleep(1000)
   expect mode("reason") == "cancelled" && Prompts.get(s) == None && history_of(s)?.active_prompt == None
 }
 test "an agent that does not stop keeps the session" {
@@ -73,11 +73,11 @@ test "an agent that does not stop keeps the session" {
   Mode.set("deaf", "1")
   const s = new_one()
   prompt_later(s) with { wait: false }
-  pause(5000)
+  sleep(5000)
   say_(None, "session/cancel", { sessionId: s })
-  pause(65000)
+  sleep(65000)
   expect mode("reason") == "refusal" && Prompts.get(s) != None && history_of(s)?.active_prompt != None
-  pause(10000)
+  sleep(10000)
   expect Prompts.get(s) == None && history_of(s)?.active_prompt == None
 }
 test "a prompt whose answer was lost is recovered later" {

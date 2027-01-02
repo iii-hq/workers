@@ -167,14 +167,14 @@ fn claim_released(session: String, id: String): Bool {
   for n in 1..4 {
     change_history(session, Finish { conn: conn_id(), claim: id }, "changed too frequently to release a prompt") ?> {
       Ok(_) => { return true }
-      Err(e) => { if n < 3 { log.warn("prompt claim release failed; retrying", { error: e.message, session_id: session }); pause(100 * n) } else { log.error("failed to release prompt claim; session remains recovery-required", { error: e.message, session_id: session }) } }
+      Err(e) => { if n < 3 { log.warn("prompt claim release failed; retrying", { error: e.message, session_id: session }); sleep(100 * n) } else { log.error("failed to release prompt claim; session remains recovery-required", { error: e.message, session_id: session }) } }
     }
   }
   return false
 }
 /// The agent did not stop in time. When it does answer, the session is free again.
 fn await_rest(session: String, id: String, key: String) {
-  while Answers_.get(key) == None { pause(LOOK_EVERY) }
+  while Answers_.get(key) == None { sleep(LOOK_EVERY) }
   const a = Answers_.get(key)
   Answers_.delete(key)
   const over = a ?> { Some(Refused { why }) => is_answer(why), _ => true }
@@ -287,6 +287,6 @@ fn recover_prompt(session: String, claim: Claim): Result_ throws Wrong {
       return if was_mine { AlreadyOwned } else { r }
     }
     if !was_accepted(said_) { throw refuse_("the external brain could not confirm stale prompt cancellation") }
-    pause(1000)
+    sleep(1000)
   }
 }

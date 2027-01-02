@@ -32,6 +32,10 @@ fn append_in_turn(session: String, update: Json): Bool {
 }
 
 /// What an observer of an agent worker got.
+fn on_agent_event(all given: Json): { ok: Bool } {
+  receive(given)
+  return { ok: true }
+}
 fn receive(given: Json) {
   const e = event_in(given) ?> { Some(e) => e, None => { log.warn("ignoring agent event delivery that does not follow the feed contract"); return } }
   if Owned.get(e.session) == None { return }
@@ -55,7 +59,7 @@ fn flush_later(session: String) {
 fn flush_when_due(session: String) {
   while true {
     const at = next_due(session) ?> { Some(t) => t, None => break }
-    pause(max(at - now(), 0))
+    sleep(max(at - now(), 0))
     flush(session, false)
   }
   Flushing.delete(session)
@@ -76,9 +80,13 @@ fn own_session(session: String) {
   if Owned.get(session) != None { return }
   Owned.set(session, if brain().function == None { [] } else { brain().feeds.map(f => observe_feed(session, f)) })
 }
-fn observe_feed(session: String, feed: String): String = watch({ function_id: feed, args: { session_id: session } }, on_event_id(), { capture: ["output"] })
+fn observe_feed(session: String, feed: String): String {
+  const id = uuid()
+  observe(id, feed, to: on_event_id(), args: { session_id: session }, capture: ["output"])
+  return id
+}
 fn release_session(session: String) {
-  for o in Owned.get(session).or([]) { unwatch(o) }
+  for o in Owned.get(session).or([]) { unobserve(o) }
   Owned.delete(session)
   forget_streams(session)
   Visible.delete(session)
@@ -100,14 +108,17 @@ fn check_observers(session: String) throws Wrong {
   const old = Owned.get(session) ?> { Some(o) => o, None => { return } }
   let all: String[] = []
   for o in old.indexed() {
-    if ["error", "disposed"].contains(state_of(o.value)) { unwatch(o.value); all.push(observe_feed(session, brain().feeds[o.index])) } else { all.push(o.value) }
+    const is_up = observer_state(o.value) ?> { Some(Pending) | Some(Observing) => true, _ => false }
+    if is_up { all.push(o.value); continue }
+    unobserve(o.value)
+    all.push(observe_feed(session, brain().feeds[o.index]))
   }
   Owned.set(session, all)
   let refused: NotObserved[] = []
   for o in all.indexed() {
     const feed = brain().feeds[o.index]
     trouble_of(o.value, OBSERVER_WITHIN) ?> { Some(why) => refused.push({ feed, why }), None => {} }
-    if state_of(o.value) == "pending" { log.warn("agent event observer is not active yet; live updates may start late", { function_id: feed, session_id: session }) }
+    if observer_state(o.value) == Some(Pending) { log.warn("agent event observer is not active yet; live updates may start late", { function_id: feed, session_id: session }) }
   }
   refused_trouble(refused) ?> { Some(why) => throw inside(why), None => {} }
 }

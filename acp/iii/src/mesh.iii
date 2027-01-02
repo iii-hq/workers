@@ -1,184 +1,21 @@
-// The connection to iii over which everything goes: with the tag that says what this agent may do, which the connection that
-// the language makes by itself can not send. That one only says that this worker is there.
-
-resource Engine = tcp(env "III_URL", "ws://localhost:49134")
-/// What `--rbac-tag` says, for the header `x-iii-rbac-tag`.
-resource Tag = memory<String>() aside
-
-const AGAIN_AFTER = 2000
-/// Nobody knows what came of the call.
-const LOST = ""
-const QUIET_MOST = 60000
-/// What the SDK waits for an answer when the call does not say.
-const ASK_WITHIN = 30000
-
-resource Link = memory<Socket>() aside
-/// What the engine answered to the hello of this connection. Nothing is registered before it.
-resource Greeted = memory<Bool>() aside
-/// The functions of this worker, as they are registered with each connection.
-resource Offered = memory<Json>() aside
-resource Waiting = memory<Turn>() aside
-resource Answers = memory<Json>() aside
-resource Cut = memory<Bool>() aside
-/// An observer that this worker made, and what iii says of it.
-type Watch = { id: String, frame: Json, state: String, code: String, why: String }
-resource Watches = memory<Watch>() aside
+// What functions and observers of iii say, in the words of this worker.
 
 type Trouble = { code: String, message: String }
 /// What a function said, or why it did not.
 enum Heard { Said { value: Json }, Refused { why: Trouble } }
-/// As the SDK says what went wrong. What iii itself did not answer has no code.
-fn said_by(e: Trouble): String = if e.code == LOST { e.message } else { "remote error (${e.code}): ${e.message}" }
-/// The address, without a name and a password that stand in it.
-fn mesh_url(): String = Engine.at.replace_match(r"//[^/?#@]*@", m => "//")
+/// What iii itself did not answer: nobody knows what came of the call.
+const LOST = ["TIMEOUT", "engine_lost"]
+fn late(): Heard = Refused { why: { code: LOST[0], message: "invocation timed out" } }
+fn said_by(e: Trouble): String = if LOST.contains(e.code) { e.message } else { "remote error (${e.code}): ${e.message}" }
+fn word_of(v: Json, key: String): String = v.text_at(key).or("")
 
-enum NoLink { NoLink { why: String } says "${why}" }
-/// A WebSocket there, with the token of this worker.
-fn open_mesh(target: String): Socket throws NoLink {
-  const at = Engine.at.find_match(r"^(?<scheme>wss?)://([^/?#@]*@)?(?<host>[^/?#]+)(?<target>[^#]*)$") ?> { Some(m) => m, None => throw NoLink { why: "the address of iii is no ws:// or wss:// URL" } }
-  const c = Engine.connect() ?> { Ok(c) => c, Err(e) => throw NoLink { why: e.code } }
-  if at.scheme == "wss" { c.secure(if at.host.starts_with("[") { at.host.after("[").before("]") } else { at.host.before(":") }) ?> { Ok(_) => {}, Err(e) => { c.close(); throw NoLink { why: "tls: ${e.code}" } } } }
-  const own = if at.target == "" || at.target.starts_with("/") { at.target } else { "/${at.target}" }
-  const all: Header[] = Tag.get("") ?> { Some(t) => [{ name: "x-iii-rbac-tag", value: t }], None => [] }
-  return ask_socket(c, at.host, if target != "" { target } else if own == "" { "/" } else { own }, all) ?> { Ok(s) => s, Err(e) => { c.close(); throw NoLink { why: e.message } } }
-}
-
-/// Keeps the connection until `cut` ends it.
-fn keep_link() {
-  while Cut.get("") == None {
-    open_mesh("") ?> {
-      Ok(s) => { greet(s); hear_link(s); if Cut.get("") == None { log.warn("the connection to iii ended") } }
-      Err(e) => log.warn("iii can not be reached", { url: mesh_url(), error: e.message })
-    }
-    if Cut.get("") == None { sleep(AGAIN_AFTER) }
-  }
-}
-fn greet(s: Socket) {
-  Link.set("", s)
-  const me: Json = { runtime: "iii", version: VERSION, name: "acp-link", features: ["observe.v1", "observe.v2", "observe.capture", "large-messages.v1"] }
-  say_frame(s, { type: "invokefunction", function_id: "engine::workers::register", action: { type: "void" }, data: env("III_NAMESPACE").filter(n => n != "") ?> { Some(n) => me.over({ namespace: n }), None => me } })
-}
-fn say_frame(s: Socket, v: Json): Bool = say(s, v.text())
-fn hear_link(s: Socket) execution { in_order } {
-  let asked = false
-  while true {
-    next_message(s, within: QUIET_MOST) ?> {
-      Ok(Words { text }) => { asked = false; text.json() ?> { Some(v) => heard_frame(s, v), None => {} } }
-      Ok(Ended { code: _, why: _ }) => break
-      Ok(_) => { asked = false }
-      Err(Quiet) => { if asked { break }; asked = true; ping(s, "".bytes()) }
-      Err(_) => break
-    }
-  }
-  if Link.get("") == Some(s) { Link.delete(""); Greeted.delete("") }
-  // What was observed is so again with the next connection.
-  for w in Watches.list() { if w.state == "active" { Watches.set(w.id, Watch { ..w, state: "suspended" }) } }
-  s.c.close()
-}
-fn word_of(v: Json, key: String): String = v.get(key).then(t => t.string()).or("")
-fn heard_frame(s: Socket, v: Json) {
-  const id = word_of(v, "invocation_id")
-  word_of(v, "type") ?> {
-    "workerregistered" => greeted(s, v)
-    "invocationresult" => { Waiting.get(id) ?> { Some(t) => { Answers.set(id, v); if t.give() { return } }, None => {} } }
-    "invokefunction" => { answer_call(s, id, v) with { wait: false } }
-    "registrationrejected" => log.error("iii refused a function of this worker", { code: v.get("code").or(null), function_id: v.get("function_id").or(null) })
-    "observeresult" => watched(v, "error")
-    "observerstatechanged" => watched(v, "reason")
-    // Who observes a function of this worker needs no check by it.
-    "observeradded" => ack(s, v, v.get("observer").or(null))
-    "functionregistered" => { for o in v.get("observers").or([]).items() { ack(s, v, o) } }
-    "ping" => { if !say_frame(s, { type: "pong" }) { return } }
-    _ => {}
-  }
-}
-fn greeted(s: Socket, v: Json) {
-  for f in Offered.list() { say_frame(s, f) }
-  for w in Watches.list() { if w.state != "disposed" && w.state != "error" { say_frame(s, w.frame) } }
-  Greeted.set("", true)
-}
-fn ack(s: Socket, v: Json, observer: Json) {
-  const all: Json = { type: "observerack", function_id: v.get("function_id").or(v.get("id").or(null)), id: observer.get("id").or(null), revision: v.get("revision").or(0) }
-  say_frame(s, v.get("namespace") ?> { Some(n) => all.over({ namespace: n }), None => all })
-}
-fn cut_link() {
-  Cut.set("", true)
-  Link.get("") ?> { Some(s) => end_socket(s, 1000, ""), None => {} }
-}
-
-/// Somebody calls a function of this worker.
-fn answer_call(s: Socket, id: String, v: Json) {
-  const function_id = word_of(v, "function_id")
-  const out: Json = own_function(function_id, v.get("data").or(null)) ?> {
-    Ok(r) => { result: Some(r) }
-    Err(e) => { error: { code: e.code, message: e.message } }
-  }
-  if id == "" { return }
-  const back: Json = { type: "invocationresult", invocation_id: id, function_id }
-  say_frame(s, out.over(back))
-}
-/// Waits for the connection as long as for the answer: iii may come back in the meantime.
-fn linked(until: Int): Socket? {
-  while true {
-    Link.get("") ?> { Some(s) if Greeted.get("") != None => { return Some(s) }, _ => {} }
-    if uptime() >= until || Cut.get("") != None { return None }
-    sleep(20)
-  }
-}
-fn late(): Heard = Refused { why: { code: LOST, message: "invocation timed out" } }
-/// Calls a function as this worker may: rbac-proxy decides.
-fn ask(id: String, data: Json, within: Int = ASK_WITHIN): Heard {
-  const until = uptime() + within
-  const s = linked(until) ?> { Some(s) => s, None => { return late() } }
-  const key = uuid()
-  const t = turn("call ${key}")
-  Waiting.set(key, t)
-  using over = key then { Waiting.delete(over); Answers.delete(over) }
-  if !say_frame(s, in_namespace({ type: "invokefunction", invocation_id: key, function_id: id, data })) { return Refused { why: { code: LOST, message: "iii is not connected" } } }
-  give_up(t, until - uptime()) with { wait: false }
-  turn("call ${key}").give()
-  const a = Answers.get(key) ?> { Some(a) => a, None => { return late() } }
-  return a.get("error").filter(e => e != null) ?> {
-    Some(e) => Refused { why: { code: word_of(e, "code"), message: word_of(e, "message") } }
-    None => Said { value: a.get("result").or(null) }
-  }
-}
-fn give_up(t: Turn, ms: Int) { pause(max(ms, 0)); t.give() }
-fn in_namespace(v: Json): Json = env("III_NAMESPACE").filter(n => n != "") ?> { Some(n) => v.over({ namespace: n }), None => v }
-
-/// One more function of this worker, now and with each connection from now on.
-fn offer_own(f: Json) {
-  const id = word_of(f, "id")
-  Offered.set(id, f)
-  if Greeted.get("") != None { Link.get("") ?> { Some(s) => { say_frame(s, f) }, None => {} } }
-}
-
-/// Observes a function, now and with each connection from now on. What iii says to it is in `Watches`.
-fn watch(source: Json, target: String, more: Json): String {
-  const id = uuid()
-  const frame: Json = { type: "observe", id, source, target: { function_id: target } }
-  const whole = more.over(frame)
-  Watches.set(id, { id, frame: whole, state: "pending", code: "", why: "" })
-  if Greeted.get("") != None { Link.get("") ?> { Some(s) => { say_frame(s, whole) }, None => {} } }
-  return id
-}
-fn watched(v: Json, reason: String) {
-  const id = word_of(v, "id")
-  const w = Watches.get(id) ?> { Some(w) => w, None => { return } }
-  const why = v.get(reason).or(null)
-  Watches.set(id, Watch { ..w, state: word_of(v, "state"), code: word_of(why, "code"), why: word_of(why, "message") })
-}
-fn state_of(id: String): String = Watches.get(id).map(w => w.state).or("disposed")
 /// Waits until the observer is there or can not be: then it says why.
 fn trouble_of(id: String, within: Int): Trouble? {
   const until = uptime() + within
-  while uptime() < until && !["active", "error", "disposed"].contains(state_of(id)) { sleep(20) }
-  const w = Watches.get(id) ?> { Some(w) => w, None => { return Some(Trouble { code: "UNOBSERVED", message: "observer ${id} is disposed" }) } }
-  if w.state != "error" && w.state != "disposed" { return None }
-  return Some(Trouble { code: if w.code != "" { w.code } else if w.state == "error" { "OBSERVER_ERROR" } else { "UNOBSERVED" }, message: if w.why != "" { w.why } else { "observer ${id} is ${w.state}" } })
-}
-fn unwatch(id: String) {
-  if Watches.get(id) == None { return }
-  Watches.delete(id)
-  if Greeted.get("") != None { Link.get("") ?> { Some(s) => { say_frame(s, { type: "unobserve", id }) }, None => {} } }
+  while uptime() < until && observer_state(id) == Some(Pending) { sleep(20) }
+  return observer_state(id) ?> {
+    Some(Failed { code, message }) | Some(Over { code, message }) => Some({ code, message })
+    Some(_) => None
+    None => Some({ code: "UNOBSERVED", message: "observer ${id} is disposed" })
+  }
 }

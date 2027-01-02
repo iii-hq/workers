@@ -1,0 +1,13 @@
+{
+  "schema": "iii.fx/1",
+  "worker": "brain",
+  "source": {
+    "iii.worker.yaml": "sha256:5bf9b3308a2349a3bf6bd3792a1d00ce595499f70b22a562f1bd10ed64ab7e61",
+    "src/main.iii": "sha256:aa7d1a05c3555d7ed932607a36969c06b34b9f8dafa19f0a8921086b23ebf613"
+  },
+  "functions": [
+    {"id":"brain::on-agent-event","description":"What it does while it runs.","request":{"type":"object","properties":{"session_id":{"type":"string"},"seq":{"type":"integer"},"epoch":{"type":"string"},"event":{}},"required":["session_id","seq","epoch","event"],"title":"on_agent_event input","x-iii-args":["session_id","seq","epoch","event"]},"response":{"type":"object","properties":{"session_id":{"type":"string"},"seq":{"type":"integer"},"epoch":{"type":"string"},"event":{}},"required":["session_id","seq","epoch","event"]},"earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":[],"varies":false},"grade":"confirmed","laws":[],"effects":[],"args":{"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"]},"observer_args":true},
+    {"id":"brain::run","description":"Runs one turn.","request":{"type":"object","properties":{"session_id":{"type":"string"},"messages":{}},"required":["session_id","messages"],"title":"run input","x-iii-args":["session_id","messages"]},"response":{},"earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":[],"varies":true},"grade":"confirmed","laws":[],"effects":[{"kind":"delete","name":"brain:Stopped","place":{"memory":"Stopped"},"evidence":"in code"},{"kind":"call","function":"brain::on-agent-event","evidence":"in code"},{"kind":"read","name":"brain:Stopped","place":{"memory":"Stopped"},"evidence":"in code"}],"error_codes":[{"code":"broken","payload":{"type":"object","properties":{},"required":[]}}]},
+    {"id":"brain::stop","description":"Ends a turn.","request":{"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"],"title":"stop_run input","x-iii-args":["session_id"]},"response":{"type":"object","properties":{"stopped":{"type":"boolean"}},"required":["stopped"]},"earned_by":{"tool":"iiic 0.1.0","method":"compiled","language":"iii","gaps":[],"varies":false},"grade":"confirmed","laws":[],"effects":[{"kind":"write","name":"brain:Stopped","place":{"memory":"Stopped"},"evidence":"in code"}]}
+  ]
+}

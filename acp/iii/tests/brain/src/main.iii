@@ -1,0 +1,33 @@
+// An agent that is none: it does what the last word of its prompt says.
+
+/// What it does while it runs.
+export event on_agent_event as "on-agent-event"(session_id: String, seq: Int, epoch: String, event: Json) for (session_id: String) if session_id == asked.session_id
+resource Stopped = memory<Bool>() aside
+
+/// Runs one turn.
+export fn run(session_id: String, messages: Json, ..): Json throws Broken {
+  const prompt = messages.items().last().then(m => m.get("content")).or([]).items().map(b => b.text_at("text").or("")).join(" ")
+  const epoch = uuid()
+  Stopped.delete(session_id)
+  return prompt.words().last().or("") ?> {
+    "talk" => { for w in ["you ", "said ", prompt].indexed() { say(session_id, w.index, epoch, w.value) }; { stop_reason: "stop" } }
+    // The second comes first.
+    "mixed" => { say(session_id, 0, epoch, "a"); say(session_id, 2, epoch, "c"); say(session_id, 1, epoch, "b"); say(session_id, 1, epoch, "b"); { stop_reason: "stop" } }
+    "tool" => {
+      on_agent_event(session_id, 0, epoch, { type: "tool_execution_start", tool_call_id: "t1", tool_name: "ls", args: { path: "/" } })
+      on_agent_event(session_id, 1, epoch, { type: "tool_execution_end", tool_call_id: "t1", tool_name: "ls", result: { content: [{ type: "text", text: "a.txt" }] }, is_error: false })
+      { stop_reason: "stop" }
+    }
+    "long" => { result: "all of it", stop_reason: "length" }
+    "broken" => throw Broken
+    "slow" => { while Stopped.get(session_id) == None { sleep(20) }; { stop_reason: "aborted" } }
+    _ => { stop_reason: "stop" }
+  }
+}
+enum Broken { Broken says "it broke" }
+/// Ends a turn.
+export fn stop_run as "stop"(session_id: String): { stopped: Bool } {
+  Stopped.set(session_id, true)
+  return { stopped: true }
+}
+fn say(session: String, n: Int, epoch: String, text: String) = on_agent_event(session, n, epoch, { type: "message_update", llm_event: { type: "text_delta", delta: text } })

@@ -9,13 +9,12 @@ can be loaded.
 iiic build .
 iiic test .           # its own tests
 iiic test tests/talk  # whole conversations, with an engine and an agent that are none
+python3 tests/beside.py  # the same lines to the Rust worker and to this one; see the file
 ```
 
 What differs:
 
-- No editor has used this build yet: standard input and output are only tested through a stand-in.
-- **Two connections.** All calls, the event function and the observers go over one of its own (`src/mesh.iii`), as it carries
-  `x-iii-rbac-tag`. They belong to a worker `acp-link`. The one that the language makes only says that `acp` is there.
+- No editor has used this build yet.
 - `--engine-url` may only name what `III_URL` names: set `III_URL`.
 - When a request does not fit, the reason after `invalid params: ` is told in the words of iii, and so is a parse error.
 

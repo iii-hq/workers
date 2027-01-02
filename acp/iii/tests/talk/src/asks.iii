@@ -30,13 +30,13 @@ fn run_b(session: String, within: Int): Heard {
   }
   if mode("agent") == "slow" {
     const until = uptime() + within
-    while uptime() < until && mode("stopped") == "" { pause(50) }
-    if mode("deaf") != "" { pause(70000) }
+    while uptime() < until && mode("stopped") == "" { sleep(50) }
+    if mode("deaf") != "" { sleep(70000) }
     return Said { value: { stop_reason: "aborted" } }
   }
   if mode("agent") == "lost" { return late() }
   return Said { value: { result: "all of it", stop_reason: "length" } }
 }
 fn tell_event(session: String, n: Int) {
-  own_function(on_event_id(), { output: { session_id: session, seq: n, epoch: "1", event: { type: "message_update", llm_event: { type: "text_delta", delta: "${n}" } } } }) ?> { Ok(_) => {}, Err(_) => {} }
+  on_agent_event({ output: { session_id: session, seq: n, epoch: "1", event: { type: "message_update", llm_event: { type: "text_delta", delta: "${n}" } } } })
 }

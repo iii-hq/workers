@@ -37,13 +37,13 @@ fn run_agent(function: String, session: String, id: String, cwd: String, prompt:
   const before = visible(session)
   const key = uuid()
   run_detached(key, function, payload_for(session, cwd, prompt)) with { wait: false }
-  while Answers_.get(key) == None && !is_cancelled(session, id) { pause(LOOK_EVERY) }
+  while Answers_.get(key) == None && !is_cancelled(session, id) { sleep(LOOK_EVERY) }
   let accepted: Bool? = None
   const asked_to_stop = Answers_.get(key) == None
   if asked_to_stop {
     accepted = brain().stop.map(s => stop_agent(s, session))
     const until = uptime() + CANCEL_GRACE
-    while Answers_.get(key) == None && uptime() < until { pause(LOOK_EVERY) }
+    while Answers_.get(key) == None && uptime() < until { sleep(LOOK_EVERY) }
   }
   const a = Answers_.get(key) ?> { Some(a) => a, None => {
     log.error("external brain did not settle after cancellation", { session_id: session })
@@ -62,7 +62,7 @@ fn run_agent(function: String, session: String, id: String, cwd: String, prompt:
   }
 }
 /// Whether iii or the agent said no. A lost connection or a late answer says nothing of how the agent does.
-fn is_answer(why: Trouble): Bool = why.code != LOST
+fn is_answer(why: Trouble): Bool = !LOST.contains(why.code)
 fn stop_agent(stop: String, session: String): Bool = asked(stop, { session_id: session }, 5000) ?> {
   Said { value } => { const yes = was_accepted(value); if !yes { log.warn("external brain rejected stop request", { stop_fn: stop, session_id: session }) }; yes }
   Refused { why } => { log.error("external brain stop failed", { error: said_by(why), stop_fn: stop, session_id: session }); false }
@@ -72,7 +72,7 @@ fn recover_text(session: String, before: Int, result: Json) {
   const text = final_text(result) ?> { Some(t) => t, None => { return } }
   flush(session, true)
   if visible(session) != before { return }
-  pause(FALLBACK_GRACE)
+  sleep(FALLBACK_GRACE)
   flush(session, true)
   if visible(session) != before { return }
   log.info("no live agent event reached the editor; rendering the brain response", { session_id: session })

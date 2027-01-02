@@ -1,0 +1,5 @@
+iii: v1
+name: brain
+language: iii
+edition: 1
+description: An agent for `beside.py`. The last word of a prompt says what it does.

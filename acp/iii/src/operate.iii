@@ -22,7 +22,7 @@ fn setting_of(g: Given, option: String, outside: String?): String? = g.all.get(o
 
 fn start() {
   const g = options(args())?
-  g.all.get("--engine-url").then(v => v.last()) ?> { Some(u) if u != Engine.at => throw CanNotStart { why: "iii-acp: set III_URL to ${u}: this worker may only reach the engine that III_URL names" }, _ => {} }
+  g.all.get("--engine-url").then(v => v.last()) ?> { Some(u) if u != env("III_URL").or("ws://127.0.0.1:49134") => throw CanNotStart { why: "iii-acp: set III_URL to ${u}: this worker may only reach the engine that III_URL names" }, _ => {} }
   const function = setting_of(g, "--brain-fn", env("IIIACP_BRAIN_FN"))
   if (g.flags.contains("--use-canonical-brain") || env("IIIACP_USE_CANONICAL_BRAIN") == Some("true")) && function == None {
     throw CanNotStart { why: "--use-canonical-brain was removed with run::start_and_wait: pass --brain-fn <agent>::run (claude::run, pi::run, codex::run, ...)" }
@@ -32,25 +32,16 @@ fn start() {
     function, stop: setting_of(g, "--brain-stop-fn", env("IIIACP_BRAIN_STOP_FN")), model: setting_of(g, "--model", env("IIIACP_MODEL")), provider: setting_of(g, "--provider", env("IIIACP_PROVIDER")),
     system: setting_of(g, "--system-prompt", env("IIIACP_SYSTEM_PROMPT")), feeds: if function == None { [] } else { feeds_for(named, function) },
   })
-  g.all.get("--rbac-tag").then(v => v.last()) ?> {
-    Some(t) => {
-      if t.matches("[\\x00-\\x1f\\x7f]") { throw CanNotStart { why: "--rbac-tag is not a valid HTTP header value" } }
-      Tag.set("", t)
-    }
-    None => {}
-  }
   begin_connection()
-  keep_link() with { wait: false }
   read_lines()?
 }
 fn begin_connection() {
   Conn_.set("", uuid())
-  if brain().function != None { offer_own({ type: "registerfunction", id: on_event_id(), description: "ACP <namespace>::on-agent-event -> stdout fan-in", request_format: {}, response_format: {} }) }
+  if brain().function != None { offer(on_agent_event, on_event_id(), about: "ACP <namespace>::on-agent-event -> stdout fan-in") }
   log.info("acp handler initialized", { conn_id: conn_id() })
 }
 fn stop() {
   for s in Owned.keys() { release_session(s) }
-  cut_link()
 }
 /// Each line is one message. They are answered in their order, and only prompts run next to the others.
 fn read_lines() throws NoPipe {
@@ -68,13 +59,6 @@ fn read_lines() throws NoPipe {
   end_program()
 }
 fn reply_to(body: Json) { handle(body) ?> { Some(v) => write_frame_line(v), None => {} } }
-
-enum MeshError { NoFunction "function_not_found" { id: String } says "Function ${id} not found" }
-fn own_function(id: String, data: Json): Json throws MeshError {
-  if id != on_event_id() { throw NoFunction { id } }
-  receive(data)
-  return { ok: true }
-}
 
 test "the arguments" {
   const g = options(["--brain-fn", "a::run", "--events-function=x::y,z::w", "-d", "-e", "ws://h"])
