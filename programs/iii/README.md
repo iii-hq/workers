@@ -5,6 +5,7 @@ write becomes one stream of lines that says at last how the program ended.
 
 - `open`: starts a program and streams `opened`, a `line` for each line, and `ended` with its exit status and the end of its error
   output. `silence` comes while nothing else does. With `pieces` it streams the bytes as they come, for a terminal
+- `run`: runs a program to its end and gives what it wrote
 - `write`: puts a text into its input, or closes that
 - `stop`: ends it and all that it started
 
@@ -15,9 +16,10 @@ can use it: take one that nobody can guess. The program ends when nobody reads i
       said ?> {
         Opened { pid } => programs::write({ name, text: "{\"method\":\"initialize\"}\n" })
         Line { text } => heard(text)
-        Ended { how, errors, .. } => log.info("it ended: ${how}", { errors })
+        Ended { how, errors } => log.info("it ended: ${how}", { errors })
         _ => {}
       }
     }
 
-A program sees all variables that the `ide` worker gives. `keep_env` names the only ones that it is to see beside those in `env`.
+A program sees all variables that the `ide` worker gives. `keep_env` names the only ones that it is to see beside those in `env`, and `path` is its `PATH`. With
+either of them a program that is not there ends with `missing`. `longest_line` leaves out a line that is longer, and tells it as `too_long`.

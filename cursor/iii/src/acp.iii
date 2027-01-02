@@ -1,3 +1,5 @@
+import { Said } from programs
+
 // `cursor-agent acp`: JSON-RPC, one message on a line. It uses the login of the person, and sees nothing of this worker's secrets.
 
 const AUTO = "auto"
@@ -9,23 +11,16 @@ fn object_in(j: Json, key: String): Json? = j.get(key).filter(v => v.is_object()
 
 // ── which program
 
+/// The only variables that the CLI sees.
 const KEPT = ["HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"]
-/// Runs a program with these variables and no others. Their values are those that `ide` gives to every program: this only takes away.
-/// To name values here would go around `ide`, which lets no caller set `PATH` or `HOME`. The text is fixed, and what runs comes as
-/// arguments, which the shell does not read.
-fn with_login_only(program: String, args: String[]): String[] {
-  const kept = KEPT.map(k => "$" + "{${k}+${k}=\"$" + "${k}\"}").join(" ")
-  return ["-c", "exec env -i ${kept} \"$" + "@\"", "sh", program].concat(args)
-}
 fn safe_path(path: String): String = path.split(":").filter(d => d.starts_with("/")).join(":")
 
 /// `cwd`: "" when it does not matter.
 fn ran(program: String, args: String[], cwd: String, within: Int): String throws CursorTrouble {
   const no = Failed { why: "Cursor Agent command failed: ${program.split("/").last().or(program)}" }
-  const ask: Json = { program: "sh", args: with_login_only(program, args), timeout_ms: within }
-  const a: Json = call("shell::program::run", if cwd == "" { ask } else { with_field(ask, "cwd", cwd) }) with { timeout: within + 5000 } ?> { Ok(v) => v, Err(_) => throw no }
-  if a.get("exit_code") != Some(0) || a.get("timed_out") == Some(true) { throw no }
-  return a.text_at("stdout").or("")
+  const a = programs::run({ program, args, cwd: if cwd == "" { None } else { Some(cwd) }, keep_env: KEPT, timeout_ms: within }) ?> { Ok(a) => a, Err(_) => throw no }
+  if !a.well || a.timed_out { throw no }
+  return a.output
 }
 
 /// Where it can be, in this order. `=` in a path would be read by `env` as a variable.
@@ -73,29 +68,21 @@ fn login(workspace: String): { state: LoginState, version: String } throws Curso
 
 // ── the line
 
-type Acp = { run: String, reader: Reader, next_id: Int, most: Int }
+type Acp = { run: String, next_id: Int }
 type ModelThere = { modelId: String, name: String }
 type AcpSession = { id: String, models: ModelThere[] }
 /// What the CLI said next. `Nothing`: not by then.
 enum Got { Answer { id: Int, result: Json, error: Json? }, Update { session: String, update: Json }, Nothing }
 
-fn open_acp(workspace: String): Acp throws CursorTrouble {
+/// Starts the CLI. `greet` comes first, and `end_run` at last.
+fn open_acp(run: String, workspace: String): Stream<Said> throws CursorTrouble {
   const x = executable(config.startup_timeout_ms)
-  const run = uuid()
-  Live.set(run, run)
-  const reader = open_program(run, "sh", with_login_only(x.binary, ["acp"]), workspace, map()) ?> {
-    Ok(r) => r
-    Err(_) => {
-      forget_acp(run)
-      throw Failed { why: "Cursor Agent ACP process failed to start" }
-    }
-  }
-  let a = Acp { run, reader, next_id: 1, most: config.max_frame_bytes }
-  greet(mut a) ?> { Ok(_) => {}, Err(e) => { close_acp(run); throw e } }
-  return a
+  return programs::open({ name: run, program: x.binary, args: ["acp"], cwd: from_here(workspace), keep_env: KEPT, longest_line: config.max_frame_bytes }) ?> { Ok(said) => said, Err(_) => throw Failed { why: "Cursor Agent ACP process failed to start" } }
 }
-fn greet(mut a: Acp) throws CursorTrouble {
-  const r = request(mut a, "initialize", {
+/// A folder, seen from the one of this worker, which is not that of the worker that runs the program.
+fn from_here(cwd: String): String = if cwd.starts_with("/") { cwd } else if cwd == "" { worker_folder() } else { "${worker_folder()}/${cwd}" }
+fn greet(said: Stream<Said>, mut a: Acp) throws CursorTrouble {
+  const r = request(said, mut a, "initialize", {
     protocolVersion: 1,
     clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { parameterizedModelPicker: true } },
     clientInfo: { name: "iii-cursor-worker", version: "0.1.0" },
@@ -103,48 +90,34 @@ fn greet(mut a: Acp) throws CursorTrouble {
   if r.get("protocolVersion") != Some(1) { throw Failed { why: "Cursor Agent ACP speaks another protocol version" } }
   if !r.get("authMethods").or([]).items().any(m => m.text_at("id") == Some("cursor_login")) { throw Failed { why: "Cursor Agent ACP does not advertise cursor_login authentication" } }
 }
-fn forget_acp(run: String) {
-  Live.delete(run)
-  forget_program(run)
-}
-fn close_acp(run: String) {
-  Programs.get(run) ?> { Some(p) => end_program(p), None => {} }
-  forget_acp(run)
-}
+/// Ends the program of a run, if it still goes on.
+fn end_run(run: String) { programs::stop({ name: run }) ?> { Ok(_) => {}, Err(e) => log.debug("the program could not be stopped", { run, error: e.message }) } }
 
-fn write_line(run: String, message: Json): Bool = tell_program(run, "${message.text()}\n", false)
+fn write_line(run: String, message: Json): Bool = programs::write({ name: run, text: "${message.text()}\n" }) ?> { Ok(w) => w.taken, Err(_) => false }
 /// Sends a request; its answer comes with `receive`.
 fn send(mut a: Acp, method: String, params: Json): Int throws CursorTrouble {
   const id = a.next_id
   a.next_id += 1
-  if Programs.get(a.run) == None || a.reader.ending != None { throw Failed { why: "Cursor Agent ACP process is not available" } }
   if !write_line(a.run, { jsonrpc: "2.0", id, method, params }) { throw Failed { why: INPUT_FAILED } }
   return id
 }
 fn cancel_prompt(run: String, session: String) throws CursorTrouble {
   if !write_line(run, { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: session } }) { throw Failed { why: INPUT_FAILED } }
 }
-fn receive(mut a: Acp, until: Int): Got throws CursorTrouble {
+fn receive(said: Stream<Said>, run: String, until: Int): Got throws CursorTrouble {
   while true {
-    while a.reader.lines.is_empty() && a.reader.ending == None {
-      if uptime() >= until { return Nothing }
-      if a.reader.rest.len() > a.most { throw Failed { why: too_long(a.run) } }
-      hear(mut a.reader)
+    const line = said.next(within: max(until - uptime(), 1)) ?> {
+      Ok(Some(Line { text })) => text
+      Ok(Some(TooLong { most })) => { end_run(run); throw Failed { why: "Cursor Agent ACP frame exceeded the limit" } }
+      Ok(Some(Ended { code, signal })) => throw Failed { why: "Cursor Agent ACP process exited before completing its request (${exit_text(code, signal)})" }
+      Ok(Some(_)) => { if uptime() < until { continue } else { return Nothing } }
+      Err(NothingYet) => { return Nothing }
+      Ok(None) | Err(StreamBroke) => throw Failed { why: "Cursor Agent ACP process exited before completing its request (${exit_text(None, None)})" }
     }
-    if a.reader.lines.first().map(l => l.len() > a.most).or(false) { throw Failed { why: too_long(a.run) } }
-    const line = next_line(mut a.reader) ?> {
-      Line(s) => s
-      NoText => continue
-      Over => throw Failed { why: "Cursor Agent ACP process exited before completing its request (${exit_text(ending_of(mut a.reader))})" }
-    }
-    understand(a.run, line) ?> { Some(g) => { return g }, None => {} }
+    understand(run, line) ?> { Some(g) => { return g }, None => {} }
   }
 }
-fn too_long(run: String): String {
-  Programs.get(run) ?> { Some(p) => end_program(p), None => {} }
-  return "Cursor Agent ACP frame exceeded the limit"
-}
-fn exit_text(e: Ending): String = e.signal.filter(s => s != null) ?> { Some(Text(s)) => "signal ${s}", Some(s) => "signal ${s.text()}", None => "code ${e.exit_code.map(c => "${c}").or("unknown")}" }
+fn exit_text(code: Int?, signal: Json?): String = signal.filter(s => s != null) ?> { Some(Text(s)) => "signal ${s}", Some(s) => "signal ${s.text()}", None => "code ${code.map(c => "${c}").or("unknown")}" }
 
 /// None when it is nothing for the one who waits. What the CLI itself asks is refused here: nobody is there to allow it anything.
 fn understand(run: String, line: String): Got? {
@@ -166,11 +139,11 @@ fn understand(run: String, line: String): Got? {
 }
 fn refusal_of(error: Json): CursorTrouble = Failed { why: "Cursor Agent ACP request failed (${error.get("code").filter(c => c ?> { Int(_) | Float(_) => true, _ => false }).map(c => c.text()).or("-32000")}): ${safe_words(error.text_at("message").or("request failed"))}" }
 
-fn request(mut a: Acp, method: String, params: Json, within: Int): Json throws CursorTrouble {
+fn request(said: Stream<Said>, mut a: Acp, method: String, params: Json, within: Int): Json throws CursorTrouble {
   const id = send(mut a, method, params)
   const until = uptime() + within
   while true {
-    receive(mut a, until) ?> {
+    receive(said, a.run, until) ?> {
       Ok(Answer { id: of, result, error }) if of == id => { return error ?> { Some(e) => throw refusal_of(e), None => result } }
       Ok(Nothing) => throw Failed { why: "Cursor Agent ACP ${method} timed out" }
       // What is told of a session before its prompt is for nobody.
@@ -185,17 +158,17 @@ fn session_of(id: String, r: Json): AcpSession throws CursorTrouble {
   if models.any(m => m == None) { throw Failed { why: "Cursor Agent ACP listed a model without an id" } }
   return { id, models: models.compact() }
 }
-fn new_session(mut a: Acp, cwd: String): AcpSession throws CursorTrouble {
-  const r = request(mut a, "session/new", { cwd, mcpServers: [] }, config.rpc_timeout_ms)
+fn new_session(said: Stream<Said>, mut a: Acp, cwd: String): AcpSession throws CursorTrouble {
+  const r = request(said, mut a, "session/new", { cwd, mcpServers: [] }, config.rpc_timeout_ms)
   const id = r.text_at("sessionId").filter(i => i != "") ?> { Some(i) => i, None => throw Failed { why: "Cursor Agent ACP gave a session without an id" } }
   return session_of(id, r)
 }
-fn load_session(mut a: Acp, session: String, cwd: String): AcpSession throws CursorTrouble =
-  session_of(session, request(mut a, "session/load", { sessionId: session, cwd, mcpServers: [] }, config.rpc_timeout_ms)?)?
+fn load_session(said: Stream<Said>, mut a: Acp, session: String, cwd: String): AcpSession throws CursorTrouble =
+  session_of(session, request(said, mut a, "session/load", { sessionId: session, cwd, mcpServers: [] }, config.rpc_timeout_ms)?)?
 /// `ask`: it reads and answers, and changes nothing by itself.
-fn prepare(mut a: Acp, session: String, model: String) throws CursorTrouble {
-  request(mut a, "session/set_config_option", { sessionId: session, configId: "model", value: model }, config.rpc_timeout_ms)
-  request(mut a, "session/set_mode", { sessionId: session, modeId: "ask" }, config.rpc_timeout_ms)
+fn prepare(said: Stream<Said>, mut a: Acp, session: String, model: String) throws CursorTrouble {
+  request(said, mut a, "session/set_config_option", { sessionId: session, configId: "model", value: model }, config.rpc_timeout_ms)
+  request(said, mut a, "session/set_mode", { sessionId: session, modeId: "ask" }, config.rpc_timeout_ms)
 }
 fn send_prompt(mut a: Acp, session: String, prompt: String): Int throws CursorTrouble = send(mut a, "session/prompt", { sessionId: session, prompt: [{ type: "text", text: prompt }] })
 
@@ -222,9 +195,11 @@ fn public_models(there: ModelThere[]): CursorModel[] {
   return all
 }
 fn cli_models(workspace: String): CursorModel[] throws CursorTrouble {
-  let a = open_acp(workspace)?
-  using run = a.run then close_acp(run)
-  const models = public_models(new_session(mut a, workspace)?.models)
+  using run = uuid() then end_run(run)
+  const said = open_acp(run, workspace)?
+  let a = Acp { run, next_id: 1 }
+  greet(said, mut a)?
+  const models = public_models(new_session(said, mut a, workspace)?.models)
   if models.is_empty() { throw Failed { why: "Cursor Agent ACP returned no models; run cursor-agent login and verify account access" } }
   return models
 }
@@ -241,29 +216,20 @@ fn safe_words(s: String): String =
   .replace_match(r"(?i)\b(Bearer\s+)?(key_|sk-)[A-Za-z0-9._-]+\b", "[redacted]")
   .chars().take(500).join("")
 
-fn test_acp(lines: String): Acp {
-  Live.set("r", "r")
-  test_piece(0, Some("stdout"), lines)
-  test_piece(1, None, "")
-  return { run: "r", reader: test_reader(), next_id: 1, most: 200 }
-}
-fn test_reader(): Reader = { run: "r", at: 0, lines: [], rest: "".bytes(), errors: "".bytes(), ending: None, heard_at: uptime() }
-fn test_piece(at: Int, stream: String?, data: String) { take_output("r", at, stream, Some(data.bytes().base64()), if stream == None { Some(3) } else { None }, None) }
+fn told(all: Said[]): Stream<Said> { for s in all { yield s } }
+fn over_with(code: Int): Said = Ended { well: code == 0, code, signal: None, how: "exit status: ${code}", lost: false, errors: "", missing: false }
 test "what the CLI says is an answer, an update, or nothing for us" {
-  let a = test_acp("no json\n{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/request_permission\"}\n{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"x\",\"update\":{\"sessionUpdate\":\"a\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":7,\"message\":\"token=abc\"}}\n")
-  expect receive(mut a, uptime() + 1000)? == Update { session: "x", update: { sessionUpdate: "a" } }
-  expect receive(mut a, uptime() + 1000)? == Answer { id: 1, result: null, error: Some({ code: 7, message: "token=abc" }) }
+  with programs::write = (name) => { taken: true }
+  const lines = ["no json", "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"session/request_permission\"}", "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"x\",\"update\":{\"sessionUpdate\":\"a\"}}}", "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":7,\"message\":\"token=abc\"}}"]
+  const said = told(lines.map(text => Line { text }).concat([over_with(3)]))
+  expect receive(said, "r", uptime() + 1000)? == Update { session: "x", update: { sessionUpdate: "a" } }
+  expect receive(said, "r", uptime() + 1000)? == Answer { id: 1, result: null, error: Some({ code: 7, message: "token=abc" }) }
   expect text_of(refusal_of({ code: 7, message: "token=abc" })) == "Cursor Agent ACP request failed (7): token=[redacted]"
-  expect receive(mut a, uptime() + 1000) throws Failed
+  expect receive(said, "r", uptime() + 1000) throws Failed
 }
 test "a line that is too long ends it" {
-  let a = test_acp("x".repeat(201))
-  expect receive(mut a, uptime() + 1000) throws Failed
-}
-test "the CLI gets the variables of a login and nothing is set for it" {
-  const a = with_login_only("/b/agent", ["acp"])
-  expect a[1].starts_with("exec env -i $" + "{HOME+HOME=\"$" + "HOME\"} ") && a[1].ends_with(" \"$" + "@\"") && a.skip(2) == ["sh", "/b/agent", "acp"]
-  expect !a[1].contains("CURSOR")
+  with programs::stop = (name) => { stopped: true }
+  expect receive(told([TooLong { most: 200 }]), "r", uptime() + 1000) throws Failed
 }
 test "where the CLI can be, and who is logged in" {
   expect candidates("", "/h", "/bin::rel:/bin") == ["/h/.local/bin/cursor-agent", "/h/.local/bin/agent", "/bin/cursor-agent"]

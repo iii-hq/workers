@@ -4,11 +4,13 @@
     {"original": "invocation_failed", "iii": "invalid_input"},
     {"original": "serialization error: invalid type: integer `5`, expected a string", "iii": "`prompt`: a value of the type String is needed, and this is 5"},
     {"original": "a�b\r\nc", "iii": "a�b\nc"},
-    {"original": "m", "iii": "none", "why": "A model that pi does not know: the original takes pi's own choice and says so only in its log, and pi as a program tries the one that was asked for."}
+    {"original": "m", "iii": "none", "why": "A model that pi does not know: the original takes pi's own choice and says so only in its log, and pi as a program tries the one that was asked for."},
+    {"original": "Cursor SDK Bridge process failed: spawn nobody ENOENT", "iii": "Could not launch Cursor SDK Bridge binary \"nobody\": spawn \"nobody\": No such file or directory (os error 2)"}
   ],
   "settings": {
     "devin": {"api_key": "k", "base_url": "SERVICE/v1"},
-    "pi": {"defaults": {"model": "fake/m"}, "iii_context": false, "terminal": {"auto_install": false, "setup_workspace": false}}
+    "pi": {"defaults": {"model": "fake/m"}, "iii_context": false, "terminal": {"auto_install": false, "setup_workspace": false}},
+    "cursor": {"local_backend": "cli-acp", "agent_binary": "", "api_key": "key_x", "bridge_binary": "cursor-sdk-bridge", "workspace": ".", "startup_timeout_ms": 5000, "shutdown_timeout_ms": 3000, "rpc_timeout_ms": 5000, "max_frame_bytes": 200000}
   },
   "files": {
     "pi": {".pi/agent/models.json": {"providers": {"fake": {"baseUrl": "SERVICE/v1", "api": "openai-completions", "apiKey": "k", "models": [{"id": "m", "name": "M", "reasoning": false, "input": ["text"], "contextWindow": 100000, "maxTokens": 1000, "cost": {"input": 1, "output": 2, "cacheRead": 0, "cacheWrite": 0}}]}}}}
@@ -81,5 +83,29 @@
     "started": [{"request": {"prompt": "hi"}, "do": "start"}, {"do": "task", "request": {"task": "do it"}}],
     "no model": [{"request": {"prompt": "hi", "model": "fake/none"}}],
     "no prompt": [{"request": {}}, {"request": {"messages": [{"role": "user", "content": []}]}}]
+  },
+  "cursor": {
+    "goes on": [{"request": {"prompt": "hi", "cwd": "/tmp", "model": "auto"}}, {"request": {"prompt": "more", "cwd": "/tmp", "model": "auto"}}],
+    "asks": [{"request": {"prompt": "asks", "cwd": "/tmp", "model": "auto"}}],
+    "much": [{"request": {"prompt": "much", "cwd": "/tmp", "model": "auto"}}],
+    "refused": [{"request": {"prompt": "refused", "cwd": "/tmp", "model": "auto"}}],
+    "dies": [{"request": {"prompt": "dies", "cwd": "/tmp", "model": "auto"}}, {"request": {"prompt": "hi", "cwd": "/tmp", "model": "auto"}}],
+    "killed": [{"request": {"prompt": "killed", "cwd": "/tmp", "model": "auto"}}],
+    "long": [{"request": {"prompt": "long", "cwd": "/tmp", "model": "auto"}}],
+    "stopped": [{"request": {"prompt": "waits", "cwd": "/tmp", "model": "auto"}, "stop_after": 900}],
+    "too slow": [{"request": {"prompt": "waits", "cwd": "/tmp", "model": "m1", "runtime": "local", "timeout_ms": 900}}],
+    "no model": [{"request": {"prompt": "hi", "cwd": "/tmp", "model": "m9"}}],
+    "started": [{"do": "start", "request": {"prompt": "hi", "cwd": "/tmp", "model": "auto", "runtime": "local"}}],
+    "no prompt": [{"request": {"cwd": "/tmp", "model": "auto"}}],
+    "nobody there": [{"do": "stop", "request": {}}, {"do": "usage", "request": {}}],
+    "cloud": [{"request": {"prompt": "hi", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}}, {"request": {"prompt": "more", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}}, {"do": "usage", "request": {}}, {"do": "models::list", "request": {"backend": "sdk-bridge"}}, {"do": "models::list", "request": {}}, {"do": "auth::status", "request": {}}],
+    "cloud again": [{"request": {"prompt": "again", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}}],
+    "cloud denied": [{"request": {"prompt": "denied", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}}],
+    "cloud breaks": [{"request": {"prompt": "breaks", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}}],
+    "cloud stopped": [{"request": {"prompt": "waits", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}, "stop_after": 900}],
+    "bridge here": [{"with": {"local_backend": "sdk-bridge"}}, {"request": {"prompt": "hi", "runtime": "local", "cwd": "/tmp", "model": "m1", "tools": ["read"]}}, {"request": {"prompt": "more", "runtime": "local", "cwd": "/tmp", "model": "m1", "tools": ["read"]}}],
+    "bridge here breaks": [{"request": {"prompt": "breaks", "runtime": "local", "cwd": "/tmp", "model": "m1", "tools": ["read"]}}],
+    "bad key": [{"with": {"api_key": "key_bad"}}, {"request": {"prompt": "hi", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}}],
+    "no bridge": [{"with": {"bridge_binary": "nobody"}}, {"request": {"prompt": "hi", "runtime": "cloud", "repositories": [{"url": "https://github.com/a/b"}]}}]
   }
 }

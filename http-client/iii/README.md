@@ -3,7 +3,7 @@
 HTTP, HTTPS and WebSockets to services, for other workers. `http` and `web` answer requests, and this one sends them.
 
 - `request`: one whole answer, or its first `most_bytes`. A text or a multipart `form` goes along
-- `events`: the events of an answer (SSE) as they arrive, as a stream
+- `events`: the events of an answer (SSE) as they arrive, as a stream, or with `raw` its bytes
 - `socket`: a WebSocket, as the stream of what comes. `tell` sends on it, a text or bytes
 - `cancel`: ends a request or a socket by its `id`
 

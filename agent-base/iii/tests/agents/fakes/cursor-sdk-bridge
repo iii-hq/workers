@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""`cursor-sdk-bridge` as far as the worker asks it: Connect calls with JSON, on a port of this machine. Does what the end of a prompt asks for."""
+import http.server, json, os, struct, sys, threading, time
+CAN = ["agent.create", "agent.resume", "agent.send", "run.observe", "run.wait", "run.cancel", "agent.management", "cursor.catalog", "agent.usage"]
+state = {"prompt": "", "agent": "", "sends": 0}; gone_on = threading.Event()
+class Bridge(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(s, *a): pass
+    def one(s, v, status=200): out = json.dumps(v).encode(); s.send_response(status); s.send_header("content-length", str(len(out))); s.end_headers(); s.wfile.write(out)
+    def frames(s): s.send_response(200); s.send_header("content-type", "application/connect+json"); s.send_header("transfer-encoding", "chunked"); s.end_headers()
+    def frame(s, v, kind=0):
+        b = json.dumps(v, ensure_ascii=False).encode(); b = bytes([kind]) + struct.pack(">I", len(b)) + b
+        # In two parts, so that a frame does not come whole.
+        for part in (b[:7], b[7:]): s.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n"); s.wfile.flush()
+    def over(s, v={}): s.frame(v, 2); s.wfile.write(b"0\r\n\r\n")
+    def do_POST(s):
+        body = s.rfile.read(int(s.headers["content-length"])); call = s.path.split("/")[-1]
+        if s.headers["authorization"] != "Bearer secret-1": return s.one({"code": "unauthenticated", "message": "who"}, 401)
+        q = json.loads(body[5:] if "connect+json" in s.headers["content-type"] else body); asked = state["prompt"]
+        run = {"runId": "run-1", "agentId": state["agent"], "status": "RUN_LIFECYCLE_STATUS_FINISHED", "result": "you said " + asked, "model": {"id": "big"}, "usage": {"inputTokens": "5", "outputTokens": 2, "cacheReadTokens": 1, "cacheWriteTokens": 0, "totalTokens": "8"}}
+        if call == "Ping": s.one({"message": "pong"})
+        elif call == "GetVersion": s.one({"protocolVersion": "sdk.v1", "bridgeVersion": "1.0.28", "sdkVersion": "1", "capabilities": CAN})
+        elif call in ("CreateAgent", "ResumeAgent"): state["agent"] = q["options"]["agentId"]; s.one({"agentId": state["agent"]})
+        elif call == "Send":
+            state["prompt"] = asked = q["message"]["text"]; state["sends"] += 1
+            if asked.endswith("again") and state["sends"] == 1: return s.one({"code": "unavailable", "message": "later"}, 503)
+            s.frames()
+            if asked.endswith("denied"): return s.over({"error": {"code": "permission_denied", "message": "no key_abc"}})
+            s.frame({"interactionUpdate": {"type": "text-delta", "update": {"text": "a"}}}); s.frame({"sdkMessage": {"type": "system", "message": {"run_id": "run-1"}}}); s.over()
+        elif call == "GetAgent": s.one({"agent": {"agentId": state["agent"] or q.get("agentId"), "name": "n", "status": 1, "cloud": {"repos": ["r"], "metadata": {"a": "b"}}}})
+        elif call == "GetRun": s.one({"run": run})
+        elif call == "CancelRun": gone_on.set(); s.one({})
+        elif call == "ObserveRun":
+            s.frames(); s.frame({"interactionUpdate": {"type": "text-delta", "update": {"text": "you "}}})
+            s.frame({"interactionUpdate": {"type": "thinking-delta", "update": {"text": "hm é"}}})
+            s.frame({"interactionUpdate": {"type": "tool-call-started", "update": {"callId": "c", "toolCall": {"type": "read", "args": {"path": "x" * 300}}}}})
+            s.frame({"interactionUpdate": {"type": "tool-call-completed", "update": {"callId": "c", "toolCall": {"type": "read", "result": {"status": "success", "value": "v"}}}}})
+            if asked.endswith("breaks"): s.close_connection = True; return
+            if asked.endswith("waits"): gone_on.wait(20); run["status"] = "RUN_LIFECYCLE_STATUS_CANCELLED"; run["result"] = ""
+            s.frame({"result": {"agentId": state["agent"], "runId": "run-1", "status": run["status"], "result": run}}); s.frame({"done": {"agentId": state["agent"], "runId": "run-1"}}); s.over()
+        elif call == "WaitLiveRun": time.sleep(.3); s.one({"result": run})
+        elif call == "GetUsage": s.one({"usage": {"usage": run["usage"], "runs": [{"runId": "run-1", "usage": run["usage"], "cost": {"rawCostCents": 1.5, "chargedCents": 2}}]}})
+        elif call == "ListModels": s.one({"items": [{"id": "big", "displayName": "Big"}]})
+        elif call == "Shutdown": s.one({}); threading.Thread(target=server.shutdown).start()
+        else: s.one({"code": "unimplemented", "message": call}, 404)
+if os.environ.get("CURSOR_API_KEY") == "key_bad": print("no good key_bad", file=sys.stderr); sys.exit(4)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Bridge); server.daemon_threads = True
+print("starting", file=sys.stderr, flush=True)
+print("cursor-sdk-bridge ready " + json.dumps({"schemaVersion": 1, "transport": "tcp", "protocol": "connect", "url": f"http://127.0.0.1:{server.server_port}/", "authToken": "secret-1"}), file=sys.stderr, flush=True)
+server.serve_forever()

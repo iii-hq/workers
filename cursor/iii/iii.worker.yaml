@@ -14,5 +14,7 @@ dependencies:
   state: "latest"
   configuration: "latest"
   llm-router: "latest"
-  # shell::program::* runs cursor-agent and cursor-sdk-bridge.
-  ide: "latest"
+  # Runs cursor-agent and cursor-sdk-bridge.
+  programs: "latest"
+  # Asks the Bridge, on this machine.
+  http-client: "latest"

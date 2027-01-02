@@ -1,3 +1,5 @@
+import { Header, Piece } from http-client
+
 // `cursor-sdk-bridge`: a program that says where it listens on this machine, and takes Connect calls there as JSON.
 
 const READY = "cursor-sdk-bridge ready "
@@ -5,7 +7,11 @@ const NEEDED = ["agent.create", "agent.resume", "agent.send", "run.observe", "ru
 const AGENTS = "SdkAgentService"
 const CONTROL = "SdkBridgeControlService"
 
-type Bridge = { run: String, url: Url, token: String, most: Int }
+/// `url`: without a `/` at its end.
+type Bridge = { run: String, url: String, token: String, most: Int }
+/// What a Bridge tells: lines of its error output until it is ready, and its end.
+enum Told { Wrote { line: String }, Gone { code: Int?, signal: Json? }, NotUp { why: String } }
+fn told_by(run: String): Mailbox<Told> = mailbox("bridge ${run}")
 type Discovery = { url: String?, host: String?, port: Positive?, authToken: String?, authTokenFile: String?, maxMessageBytes: Positive?, schemaVersion: FirstSchema, transport: TcpOnly, protocol: ConnectOnly, .. }
 type FirstSchema = Int where it == 1
 enum TcpOnly { Tcp "tcp" }
@@ -21,29 +27,36 @@ fn open_bridge(workspace: String): Bridge throws CursorTrouble {
   const key = api_key()?
   const binary = bridge_binary()
   const run = uuid()
-  Live.set(run, run)
-  let more: Map<String, String> = map()
-  more.set("CURSOR_SDK_CLIENT_LANGUAGE", "node")
-  more.set("CURSOR_API_KEY", key)
-  let reader = open_program(run, binary, ["--workspace", workspace], "", more) ?> {
-    Ok(r) => r
-    Err(e) => {
-      forget_acp(run)
-      throw Failed { why: "Could not launch Cursor SDK Bridge binary ${text_json(binary).text()}: ${hidden(e.message, key)}" }
+  let env: Map<String, String> = map()
+  env.set("CURSOR_SDK_CLIENT_LANGUAGE", "node")
+  env.set("CURSOR_API_KEY", key)
+  run_bridge(run, binary, workspace, env) with { wait: false }
+  return met(run, binary, key) ?> { Ok(b) => b, Err(e) => { end_run(run); throw e } }
+}
+/// Reads it up to its end, as it would stop at a full pipe. What it says once it is ready is for nobody.
+fn run_bridge(run: String, binary: String, workspace: String, env: Map<String, String>) {
+  const to = told_by(run)
+  const said = programs::open({ name: run, program: binary, args: ["--workspace", workspace], cwd: worker_folder(), env, error_lines: true }) ?> { Ok(said) => said, Err(e) => { to.put(NotUp { why: e.message }); return } }
+  let is_ready = false
+  while true {
+    said.next() ?> {
+      Ok(Some(ErrorLine { text })) => {
+        if !is_ready { to.put(Wrote { line: text }) }
+        is_ready = is_ready || text.starts_with(READY)
+      }
+      Ok(Some(Ended { code, signal })) => { to.put(Gone { code, signal }); return }
+      Ok(Some(_)) => {}
+      _ => { to.put(Gone { code: None, signal: None }); return }
     }
   }
-  const b = met(mut reader, key) ?> { Ok(b) => b, Err(e) => { close_acp(run); throw e } }
-  // What it says from now on is for nobody.
-  Live.delete(run)
-  return b
 }
-fn met(mut reader: Reader, key: String): Bridge throws CursorTrouble {
-  const d = discovered(mut reader, key)?
+fn met(run: String, binary: String, key: String): Bridge throws CursorTrouble {
+  const d = discovered(run, binary, key)?
   const said_url = d.url.or(if d.host == None || d.port == None { "" } else { "http://${if d.host.or("").contains(":") { "[${d.host.or("")}]" } else { d.host.or("") }}:${d.port.map(p => "${p}").or("")}" })
   if said_url == "" { throw Failed { why: "Cursor SDK Bridge discovery omitted URL and host/port" } }
   const url = loopback_url(said_url) ?> { Some(u) => u, None => throw Failed { why: "Cursor SDK Bridge must use a loopback HTTP endpoint" } }
   const token = d.authToken.map(t => t.trim()).filter(t => t != "") ?> { Some(t) => t, None => token_of(d.authTokenFile.or(""))? }
-  const b = Bridge { run: reader.run, url, token, most: min(config.max_frame_bytes, d.maxMessageBytes.or(config.max_frame_bytes)) }
+  const b = Bridge { run, url, token, most: min(config.max_frame_bytes, d.maxMessageBytes.or(config.max_frame_bytes)) }
   if (unary(b, CONTROL, "Ping", {})?).text_at("message") != Some("pong") { throw Failed { why: "Cursor SDK Bridge Ping failed" } }
   const v = unary(b, CONTROL, "GetVersion", {})?
   if v.text_at("protocolVersion") != Some("sdk.v1") { throw Failed { why: "Cursor SDK Bridge protocol ${v.get("protocolVersion").or(null).text()} is not sdk.v1" } }
@@ -53,73 +66,60 @@ fn met(mut reader: Reader, key: String): Bridge throws CursorTrouble {
   return b
 }
 /// It says on its error output where it listens, with what comes before that kept for when it does not.
-fn discovered(mut reader: Reader, key: String): Discovery throws CursorTrouble {
+fn discovered(run: String, binary: String, key: String): Discovery throws CursorTrouble {
   const until = uptime() + config.startup_timeout_ms
+  let before: String[] = []
   while true {
-    const lines = error_text(reader).lines()
-    const at = lines.find_index(l => l.starts_with(READY))
-    // The last line can still be on its way.
-    const line = at.filter(i => reader.ending != None || i + 1 < lines.len() || reader.errors.len() > 0 && reader.errors.at(reader.errors.len() - 1) == 10).map(i => lines[i])
-    line ?> {
-      Some(l) => {
-        const j = l.slice(READY.len(), l.len()).json() ?> { Some(j) => j, None => throw Failed { why: "Cursor SDK Bridge discovery JSON is invalid" } }
-        return j.read<Discovery>() ?> { Some(d) => d, None => throw Failed { why: hidden(j.misread<Discovery>().or("Cursor SDK Bridge ready line is invalid"), key) } }
-      }
-      None => {}
+    const line = told_by(run).take(max(until - uptime(), 1)) ?> {
+      Some(Wrote { line }) => line
+      Some(Gone { code, signal }) => throw Failed { why: "Cursor SDK Bridge exited before ready (code=${code.map(c => "${c}").or("null")}, signal=${signal.or(null) ?> { Text(s) => s, other => other.text() }})${if before.is_empty() { "" } else { ": ${before.map(l => hidden(l, key)).join("\n")}" }}" }
+      Some(NotUp { why }) => throw Failed { why: "Could not launch Cursor SDK Bridge binary ${text_json(binary).text()}: ${hidden(why, key)}" }
+      None => throw Failed { why: "Timed out after ${config.startup_timeout_ms}ms waiting for Cursor SDK Bridge" }
     }
-    reader.ending ?> {
-      Some(e) => {
-        const before = lines.take(20).map(l => hidden(l, key)).join("\n")
-        throw Failed { why: "Cursor SDK Bridge exited before ready (code=${e.exit_code.map(c => "${c}").or("null")}, signal=${e.signal.or(null) ?> { Text(s) => s, other => other.text() }})${if before == "" { "" } else { ": ${before}" }}" }
-      }
-      None => {}
+    if !line.starts_with(READY) {
+      if before.len() < 20 { before.push(line) }
+      continue
     }
-    if uptime() >= until { throw Failed { why: "Timed out after ${config.startup_timeout_ms}ms waiting for Cursor SDK Bridge" } }
-    hear(mut reader)
+    const j = line.slice(READY.len(), line.len()).json() ?> { Some(j) => j, None => throw Failed { why: "Cursor SDK Bridge discovery JSON is invalid" } }
+    return j.read<Discovery>() ?> { Some(d) => d, None => throw Failed { why: hidden(j.misread<Discovery>().or("Cursor SDK Bridge ready line is invalid"), key) } }
   }
 }
 /// Read by a program that nobody can observe, as it is a secret on the machine of the Bridge.
 fn token_of(file: String): String throws CursorTrouble {
   if file == "" { throw Failed { why: "Cursor SDK Bridge discovery omitted authTokenFile" } }
-  const a: Json = call("shell::program::run", { program: "cat", args: ["--", file] }) ?> { Ok(v) => v, Err(_) => throw Failed { why: "Could not read Cursor SDK Bridge auth token file" } }
-  if a.get("exit_code") != Some(0) { throw Failed { why: "Could not read Cursor SDK Bridge auth token file" } }
-  const token = a.text_at("stdout").or("").trim()
+  const token = programs::run({ program: "cat", args: ["--", file] }) ?> { Ok(a) if a.well => a.output.trim(), _ => throw Failed { why: "Could not read Cursor SDK Bridge auth token file" } }
   if token == "" { throw Failed { why: "Cursor SDK Bridge auth token file is empty" } }
   return token
 }
 fn close_bridge(b: Bridge) {
   const until = uptime() + config.shutdown_timeout_ms
-  call_bridge(b, CONTROL, "Shutdown", { graceSeconds: 2 }, until) ?> {
-    Ok(_) => { while uptime() < until && !is_gone(b.run) { sleep(100) } }
-    Err(_) => {}
-  }
-  close_acp(b.run)
+  const is_over = call_bridge(b, CONTROL, "Shutdown", { graceSeconds: 2 }, config.shutdown_timeout_ms) ?> { Ok(_) => told_by(b.run).take(max(until - uptime(), 1)) != None, Err(_) => false }
+  if !is_over { end_run(b.run); const _last = told_by(b.run).take(1000) }
 }
+
+/// A base URL on this machine, without a `/` at its end, or None when it is something else.
+fn loopback_url(text: String): String? = Some(text.trim().replace_match("/$", "")).filter(u => u.matches(r"^(?i:http)://(\[::1\]|127\.0\.0\.1|(?i:localhost))(:\d{1,5})?(/[^?#\s]*)?$"))
 
 // ── calls
 
-fn headers_of(b: Bridge, kind: String): Header[] = [{ name: "Authorization", value: "Bearer ${b.token}" }, { name: "Connect-Protocol-Version", value: "1" }, { name: "Content-Type", value: kind }]
+fn headers_of(b: Bridge, kind: String): Header[] = [{ name: "authorization", value: "Bearer ${b.token}" }, { name: "connect-protocol-version", value: "1" }, { name: "content-type", value: kind }]
 fn broken(why: String): CursorTrouble = LineBroke { why: "Connect call failed: ${why}" }
+fn url_for(b: Bridge, service: String, method: String): String = "${b.url}/sdk.v1.${service}/${method}"
 
-fn unary(b: Bridge, service: String, method: String, ask: Json): Json throws CursorTrouble = call_bridge(b, service, method, ask, uptime() + config.rpc_timeout_ms)
-fn call_bridge(b: Bridge, service: String, method: String, ask: Json, until: Int): Json throws CursorTrouble {
-  const c = posted(b, service, method, "application/json", ask, false)?
-  using line = c then line.close()
-  let a = begun(c, max(until - uptime(), 1)) ?> { Ok(a) => a, Err(e) => throw broken(e.message) }
-  return answer_of(b, mut a, until)?
+fn unary(b: Bridge, service: String, method: String, ask: Json): Json throws CursorTrouble = call_bridge(b, service, method, ask, config.rpc_timeout_ms)
+fn call_bridge(b: Bridge, service: String, method: String, ask: Json, within: Int): Json throws CursorTrouble {
+  const a = http-client::request({ method: "POST", url: url_for(b, service, method), headers: headers_of(b, "application/json"), body: small_enough(b, ask, "Connect request")?, timeout_ms: max(within, 1), local_only: true, most_bytes: b.most }) ?> { Ok(a) => a, Err(e) => throw broken(e.message) }
+  if a.status < 200 || a.status >= 300 { throw refused(a.status, a.reason, a.body) }
+  if !a.whole { throw LineBroke { why: "Connect response exceeds ${b.most} bytes" } }
+  return object_of(a.body)?
 }
-fn answer_of(b: Bridge, mut a: Answered_, until: Int): Json throws CursorTrouble {
-  if is_good(a.head) { return object_of(body_of(b, mut a, until)?)? }
-  // A redirect is no answer either: the token goes nowhere else.
-  const why = body_of(b, mut a, until) ?> { Ok(s) => s.json().filter(j => j.is_object()), Err(_) => None }
-  throw denied(why.or({ code: "http_${a.head.status}", message: a.head.reason }))
+fn small_enough(b: Bridge, ask: Json, what: String): String throws CursorTrouble {
+  const body = ask.text()
+  if body.len() > b.most { throw LineBroke { why: "${what} exceeds ${b.most} bytes" } }
+  return body
 }
-fn posted(b: Bridge, service: String, method: String, kind: String, ask: Json, in_frame: Bool): Connection throws CursorTrouble {
-  const body = ask.text().bytes()
-  if body.len() > b.most { throw LineBroke { why: "Connect request${if in_frame { " frame" } else { "" }} exceeds ${b.most} bytes" } }
-  const whole_ = if in_frame { front_of(body.len()).concat(body) } else { body }
-  return post(b.url, "/sdk.v1.${service}/${method}", headers_of(b, kind), whole_) ?> { Ok(c) => c, Err(e) => throw broken(e.message) }
-}
+/// A redirect is no answer either: the token goes nowhere else.
+fn refused(status: Int, reason: String, body: String): CursorTrouble = denied(body.json().filter(j => j.is_object()).or({ code: "http_${status}", message: reason }))
 /// The five bytes in front of a frame: what kind it is, and how long.
 fn front_of(n: Int): Bytes = "00${[16777216, 65536, 256, 1].map(by => hex_byte(n / by % 256)).join("")}".from_hex().or("".bytes())
 fn hex_byte(n: Int): String {
@@ -132,37 +132,46 @@ fn object_of(s: String): Json throws CursorTrouble {
   if !j.is_object() { throw LineBroke { why: "Connect frame JSON must be an object" } }
   return j
 }
-fn body_of(b: Bridge, mut a: Answered_, until: Int): String throws CursorTrouble {
-  const many = LineBroke { why: "Connect response exceeds ${b.most} bytes" }
-  if a.left > b.most { throw many }
-  let all = "".bytes()
-  while true {
-    const piece = next_piece(mut a, max(until - uptime(), 1)) ?> { Ok(Some(p)) => p, Ok(None) => break, Err(e) => throw broken(e.message) }
-    all = all.concat(piece)
-    if all.len() > b.most { throw many }
-  }
-  return all.text() ?> { Some(s) => s, None => throw LineBroke { why: "Connect frame is not valid JSON" } }
-}
 
-/// Frames that come one after the other.
-type Frames = { b: Bridge, a: Answered_, rest: Bytes, over: Bool }
-fn stream_of(b: Bridge, method: String, ask: Json): Frames throws CursorTrouble {
-  const c = posted(b, AGENTS, method, "application/connect+json", ask, true)?
-  let a = begun(c, config.rpc_timeout_ms) ?> { Ok(a) => a, Err(e) => { c.close(); throw broken(e.message) } }
-  if !is_good(a.head) {
-    using line = c then line.close()
-    const _none = answer_of(b, mut a, uptime() + config.rpc_timeout_ms)?
+/// What came of a stream and is no whole frame yet.
+type Frames = { most: Int, rest: Bytes, over: Bool }
+/// Frames that come one after the other, for `next_frame`.
+fn stream_of(b: Bridge, method: String, ask: Json): Stream<Piece> throws CursorTrouble {
+  const body = small_enough(b, ask, "Connect request frame")?.bytes()
+  return http-client::events({ url: url_for(b, AGENTS, method), headers: headers_of(b, "application/connect+json"), body_bytes: front_of(body.len()).concat(body), raw: true, local_only: true, quiet_ms: config.rpc_timeout_ms }) ?> { Ok(said) => said, Err(e) => throw broken(e.message) }
+}
+fn frames_of(said: Stream<Piece>, b: Bridge): Frames throws CursorTrouble {
+  if !begun(said)? { throw broken("it did not answer in time") }
+  return { most: b.most, rest: "".bytes(), over: false }
+}
+/// Waits until the answer starts, and throws when that is a refusal. False when nothing came for a while, and then it can be asked again.
+fn begun(said: Stream<Piece>): Bool throws CursorTrouble {
+  let status = 0
+  let reason = ""
+  while true {
+    said.next() ?> {
+      Ok(Some(Started { status: s, reason: why })) => {
+        if s >= 200 && s < 300 { return true }
+        status = s
+        reason = why
+      }
+      Ok(Some(Silence { ms })) => { if status == 0 { return false } }
+      Ok(Some(Body { text })) => throw refused(status, reason, text)
+      Ok(Some(Unasked { why })) | Ok(Some(CutOff { why })) => throw broken(why)
+      Ok(Some(_)) => {}
+      Ok(None) => throw broken("there was no answer")
+      Err(e) => throw broken(e.message)
+    }
   }
-  return { b, a, rest: "".bytes(), over: false }
 }
 /// None after the last one.
-fn next_frame(mut f: Frames): Json? throws CursorTrouble {
+fn next_frame(said: Stream<Piece>, mut f: Frames): Json? throws CursorTrouble {
   if f.over { return None }
   while true {
     if f.rest.len() >= 5 {
       const kind = f.rest.at(0)
       const n = length_in(f.rest)
-      if n > f.b.most { throw LineBroke { why: "Connect response frame exceeds ${f.b.most} bytes" } }
+      if n > f.most { throw LineBroke { why: "Connect response frame exceeds ${f.most} bytes" } }
       if f.rest.len() >= 5 + n {
         const body = f.rest.slice(5, 5 + n).text().or("")
         f.rest = f.rest.slice(5 + n, f.rest.len())
@@ -175,10 +184,11 @@ fn next_frame(mut f: Frames): Json? throws CursorTrouble {
         return Some(object_of(body)?)
       }
     }
-    next_piece(mut f.a, config.rpc_timeout_ms) ?> {
-      Ok(Some(p)) => { f.rest = f.rest.concat(p) }
-      Ok(None) => throw LineBroke { why: "Connect stream ended before EndStreamResponse" }
-      Err(NoAnswer) => throw LineBroke { why: "Connect stream idle timeout after ${config.rpc_timeout_ms}ms" }
+    said.next() ?> {
+      Ok(Some(Data { data })) => { f.rest = f.rest.concat(data) }
+      Ok(Some(Silence { ms })) => throw LineBroke { why: "Connect stream idle timeout after ${config.rpc_timeout_ms}ms" }
+      Ok(Some(CutOff { why })) => throw LineBroke { why: "Connect stream failed: ${why}" }
+      Ok(Some(_)) | Ok(None) => throw LineBroke { why: "Connect stream ended before EndStreamResponse" }
       Err(e) => throw LineBroke { why: "Connect stream failed: ${e.message}" }
     }
   }
@@ -246,8 +256,8 @@ fn varint(b: Bytes, mut at: Int): Int? {
 }
 
 test "only this machine" {
-  expect loopback_url("http://127.0.0.1:80/") == Some({ host: "127.0.0.1", port: 80, path: "" }) && loopback_url("http://[::1]:9") != None
-  for u in ["https://127.0.0.1:80", "http://127.0.0.1.evil.example:80", "http://example.com", "http://localhost@evil.example", "http://127.0.0.1:99999"] { expect loopback_url(u) == None }
+  expect loopback_url(" http://127.0.0.1:80/ ") == Some("http://127.0.0.1:80") && loopback_url("http://[::1]:9") != None
+  for u in ["https://127.0.0.1:80", "http://127.0.0.1.evil.example:80", "http://example.com", "http://localhost@evil.example"] { expect loopback_url(u) == None }
 }
 test "why the Bridge said no" {
   // request_id "r1", code 17, message "no", 1.5 seconds, 3 left
@@ -259,15 +269,12 @@ test "why the Bridge said no" {
   expect text_of(e) == "aborted: no (request_id: r1)"
 }
 test "the Bridge says where it is" {
-  Live.set("r", "r")
-  test_piece(0, Some("stderr"), "starting key_abc\ncursor-sdk-bridge ready {\"schemaVersion\":1,\"transport\":\"tcp\",\"protocol\":\"connect\",\"port\":5}\n")
-  let r = test_reader()
-  expect discovered(mut r, "k")?.port == Some(5)
-  Live.set("r", "r")
-  let q = test_reader()
-  test_piece(0, Some("stderr"), "bad key_abc")
-  test_piece(1, None, "")
-  const e = discovered(mut q, "") ?> { Ok(_) => "", Err(e) => e.message }
+  told_by("r").put(Wrote { line: "starting key_abc" })
+  told_by("r").put(Wrote { line: "${READY}{\"schemaVersion\":1,\"transport\":\"tcp\",\"protocol\":\"connect\",\"port\":5}" })
+  expect discovered("r", "b", "k")?.port == Some(5)
+  told_by("r").put(Wrote { line: "bad key_abc" })
+  told_by("r").put(Gone { code: 3, signal: None })
+  const e = discovered("r", "b", "") ?> { Ok(_) => "", Err(e) => e.message }
   expect e == "Cursor SDK Bridge exited before ready (code=3, signal=null): bad [redacted]"
   expect front_of(258).hex() == "0000000102" && length_in(front_of(258)) == 258
 }

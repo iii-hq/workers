@@ -14,6 +14,7 @@ def plain(v):
         try: return plain({"(text)": json.loads(v)})
         except ValueError: pass
     if isinstance(v, str): v = re.sub(r"\d{4}-\d\d-\d\dT[-:.0-9]+Z", "WHEN", re.sub(r"tmp-?tmp\w+|/tmp/tmp\w+", "TMP", v))
+    if isinstance(v, str): v = re.sub(r"(iii-cursor-(create|send)-)[0-9a-f]{32}", r"\1KEY", v)
     return re.sub(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "ID", v) if isinstance(v, str) else v
 class Echo(http.server.BaseHTTPRequestHandler):
     """A service that says what it was asked. The end of the path can be the status that it is to give."""
@@ -64,7 +65,14 @@ class Mesh:
         while "function_not_found" in json.dumps(s.call("probe::turn", {"agent": agent, "request": {"session_id": "none"}, "do": "status"})):
             if time.time() > end: print(f"{agent} ({kind}) is not there:", open(f"{s.d}/{agent}.log").read()[-600:]); break
             time.sleep(.3)
-        if agent in SETTINGS: s.call("configuration::set", {"id": agent, "value": json.loads(json.dumps(SETTINGS[agent]).replace("SERVICE", HOST))}); time.sleep(.7)
+        if agent in SETTINGS: s.settings(agent, {})
+    def settings(s, agent, more):
+        # Before the worker has its entry, it would write its own over this one.
+        end = time.time() + 5
+        while "erred" in s.call("configuration::get", {"id": agent}) and time.time() < end: time.sleep(.2)
+        time.sleep(.3)
+        said = s.call("configuration::set", {"id": agent, "value": json.loads(json.dumps(SETTINGS[agent] | more).replace("SERVICE", HOST))}); time.sleep(.7)
+        if "erred" in said: print(f"{agent} ({s.kind}) does not take its settings:", said["erred"])
     def start(s, name, command):
         os.makedirs(f"{s.d}/{name}-home", exist_ok=True); cwd = f"{s.d}/work"; os.makedirs(cwd, exist_ok=True)
         s.ps.append(subprocess.Popen(command, cwd=s.d if name == "engine" else cwd, env=env | {"III_URL": s.url, "HERMES_HOME": s.d + "/hermes", "HOME": s.d + "/home"}, stdout=open(f"{s.d}/{name}.log", "w"), stderr=subprocess.STDOUT))
@@ -81,7 +89,9 @@ ORIGINALS = {"hermes": ["sh", "-c", f"PYTHONPATH={workers}/hermes exec ${{PYTHON
 def play(kind, agent, cases, out):
     m = Mesh(kind, agent)
     try:
-        for name, c in cases: out[name] = [plain(m.call("probe::turn", {"agent": agent, **turn, "request": {"session_id": name, **turn["request"]}})) for turn in c]
+        for name, c in cases:
+            if agent in SETTINGS and c[0].get("with"): m.settings(agent, c[0]["with"])
+            out[name] = [plain(m.call("probe::turn", {"agent": agent, **turn, "request": {"session_id": name, **turn["request"]}})) for turn in c if "request" in turn]
     finally:
         m.end(); out["(logs)"] = {n: open(f"{m.d}/{n}").read()[-3000:] for n in os.listdir(m.d) if n.endswith(".log")} if os.environ.get("LOGS") else None; shutil.rmtree(m.d)
 def differ(a, b, at=""):

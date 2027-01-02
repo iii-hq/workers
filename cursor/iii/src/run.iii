@@ -1,3 +1,5 @@
+import { Said } from programs
+
 // One turn: it takes the session, asks Cursor, and writes down how it went. Two ways lead to Cursor, and both end here.
 
 type Message = { role: String, content: Json, .. }
@@ -182,14 +184,20 @@ fn turn_in(q: RunRequest, ticket: String): RunAnswer {
 }
 fn let_go_of(session: String, claim: String) {
   const t = Turns.get(session).filter(t => t.claim == claim) ?> { Some(t) => t, None => { return } }
-  t.acp ?> { Some(run) => close_acp(run), None => {} }
+  t.acp ?> { Some(run) => end_run(run), None => {} }
   t.bridge ?> { Some(b) => close_bridge(b), None => {} }
   Turns.delete(session)
 }
 
 /// Who started a turn waits here until it is clear whether it took the session.
 resource Tickets = memory<Bool>() aside
-fn settle_ticket(ticket: String, yes: Bool) { if ticket != "" && Tickets.get(ticket) == None { Tickets.set(ticket, yes) } }
+fn answer_to(ticket: String): Mailbox<Bool> = mailbox("ticket ${ticket}")
+/// The first answer counts.
+fn settle_ticket(ticket: String, yes: Bool) {
+  if Tickets.get(ticket) == None { return }
+  Tickets.delete(ticket)
+  answer_to(ticket).put(yes)
+}
 
 fn claimed_turn(q: RunRequest, claim: String, ticket: String): RunAnswer throws CursorTrouble {
   const prior = load(q.session_id)
@@ -279,15 +287,18 @@ fn send_cancel(session: String, claim: String) throws CursorTrouble {
 
 fn acp_turn(before: SessionRecord, claim: String, prompt: String, within: Int?): RunAnswer throws CursorTrouble {
   const s = before.session_id
-  let a = open_acp(before.workspace)?
-  note(s, claim, t => Turn { ..t, acp: Some(a.run) })
-  const there = if before.agent_created { load_session(mut a, before.agent_id, before.workspace)? } else { new_session(mut a, before.workspace)? }
+  const run = uuid()
+  note(s, claim, t => Turn { ..t, acp: Some(run) })
+  const said = open_acp(run, before.workspace)?
+  let a = Acp { run, next_id: 1 }
+  greet(said, mut a)?
+  const there = if before.agent_created { load_session(said, mut a, before.agent_id, before.workspace)? } else { new_session(said, mut a, before.workspace)? }
   const model = model_for(before.model, there.models) ?> {
     Some(m) => m
     None => throw Failed { why: "Cursor model \"${before.model}\" is not available through login-backed ACP. Call cursor::models::list with {\"backend\":\"cli-acp\"} and use one of those IDs; cursor-agent --list-models can include CLI-only parameterized IDs that ACP rejects." }
   }
   note(s, claim, t => Turn { ..t, agent_id: Some(there.id) })
-  prepare(mut a, there.id, model)
+  prepare(said, mut a, there.id, model)
 
   // From here on Cursor may have the prompt, and `state` says so before it gets it.
   const run_id = "acp-${uuid()}"
@@ -307,7 +318,7 @@ fn acp_turn(before: SessionRecord, claim: String, prompt: String, within: Int?):
   let text = ""
   let seen: Map<String, Int> = map()
   let over = false
-  const stop = follow(mut a, mut r, claim, mut g, mut text, mut seen, prompt, within, mut over)?
+  const stop = follow(said, mut a, mut r, claim, mut g, mut text, mut seen, prompt, within, mut over)?
   const state = stop ?> { EndTurn => "FINISHED", WasCancelled => "CANCELLED", MaxTokens => "MAX_TOKENS", MaxRequests => "MAX_TURN_REQUESTS", Refusal => "REFUSAL" }
   const why = if over { Some("Cursor ACP turn timed out and cancellation was confirmed") } else {
     stop ?> {
@@ -337,14 +348,14 @@ fn why_not_mine(c: SessionRecord, before: SessionRecord, claim: String): String?
 }
 
 /// Gives the prompt and hears all that comes, up to why it stopped. `over`: it took too long and was told to stop.
-fn follow(mut a: Acp, mut r: SessionRecord, claim: String, mut g: Gathered, mut text: String, mut seen: Map<String, Int>, prompt: String, within: Int?, mut over: Bool): AcpStop throws CursorTrouble {
+fn follow(said: Stream<Said>, mut a: Acp, mut r: SessionRecord, claim: String, mut g: Gathered, mut text: String, mut seen: Map<String, Int>, prompt: String, within: Int?, mut over: Bool): AcpStop throws CursorTrouble {
   const id = send_prompt(mut a, r.agent_id, prompt)?
   let renewed = said(r.claim_started_at_ms).or(now())
   let until = within.map(w => uptime() + w)
   const latest = uptime() + LONG_TURN
   while true {
     renew(mut r, claim, mut renewed)
-    receive(mut a, min(until.or(latest), min(latest, uptime() + 1000))) ?> {
+    receive(said, a.run, min(until.or(latest), min(latest, uptime() + 1000))) ?> {
       Ok(Update { session, update }) => { if session == r.agent_id { take_acp(r, mut g, mut text, mut seen, update) } }
       Ok(Answer { id: of, result, error }) => { if of == id { return error ?> { Some(e) => throw refusal_of(e), None => stop_in(result)? } } }
       Ok(Nothing) => {}

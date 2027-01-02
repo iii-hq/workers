@@ -231,20 +231,22 @@ fn write_answer(mut w: Writer, prompt: String) throws CursorTrouble {
   const folder_ = ran("mktemp", ["-d", "-t", "iii-cursor-provider-XXXXXX"], "", config.startup_timeout_ms)?.trim()
   if !folder_.matches("^/.*/iii-cursor-provider-[A-Za-z0-9]{6}$") { throw Failed { why: "there is no folder for the answer" } }
   using place = folder_ then remove(place)
-  let a = open_acp(folder_)?
-  using run = a.run then close_acp(run)
-  Writings.get(w.key) ?> { Some(x) => { Writings.set(w.key, Writing { ..x, run: Some(a.run) }) }, None => {} }
-  const s = new_session(mut a, folder_)?
+  using run = uuid() then end_run(run)
+  const said = open_acp(run, folder_)?
+  let a = Acp { run, next_id: 1 }
+  greet(said, mut a)?
+  Writings.get(w.key) ?> { Some(x) => { Writings.set(w.key, Writing { ..x, run: Some(run) }) }, None => {} }
+  const s = new_session(said, mut a, folder_)?
   Writings.get(w.key) ?> { Some(x) => { Writings.set(w.key, Writing { ..x, session: Some(s.id) }) }, None => {} }
-  if is_unwanted(w.key) { return cancel_prompt(a.run, s.id) }
+  if is_unwanted(w.key) { return cancel_prompt(run, s.id) }
   const asked = if w.model.starts_with(FRONT) { w.model.slice(FRONT.len(), w.model.len()) } else { w.model }
   const model = model_for(asked, s.models) ?> { Some(m) => m, None => { return give_up(mut w, "Cursor model \"${asked}\" is not available for this login", Permanent) } }
-  prepare(mut a, s.id, model)?
-  if is_unwanted(w.key) { return cancel_prompt(a.run, s.id) }
+  prepare(said, mut a, s.id, model)?
+  if is_unwanted(w.key) { return cancel_prompt(run, s.id) }
   const id = send_prompt(mut a, s.id, prompt)?
   const until = uptime() + LONG_TURN
   while true {
-    receive(mut a, until)? ?> {
+    receive(said, run, until)? ?> {
       Update { session, update } => { if session == s.id { take_piece(mut w, update) } }
       Answer { id: of, result, error } => { if of == id { return error ?> { Some(e) => throw refusal_of(e), None => conclude(mut w, stop_in(result)?) } } }
       Nothing => throw Failed { why: "Cursor Agent ACP session/prompt timed out" }

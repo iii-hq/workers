@@ -69,11 +69,9 @@ export fn start_turn as "start"(
   const taken = Turns.get(s) != None || prior.map(r => cannot_start(r, q)).or(false)
   if taken { return { session_id: s, started: false } }
   const ticket = uuid()
-  using t = ticket then Tickets.delete(t)
+  Tickets.set(ticket, true)
   background(q, ticket) with { wait: false }
-  while true {
-    Tickets.get(ticket) ?> { Some(yes) => { return { session_id: s, started: yes } }, None => sleep(LOOK) }
-  }
+  return { session_id: s, started: answer_to(ticket).take(LONG_TURN).or(false) }
 }
 fn background(q: RunRequest, ticket: String) {
   const a = turn_in(q, ticket)
@@ -249,5 +247,4 @@ fn close_all() {
       return Put(if has(c.active_run_id) || c.send_started { for_recovery(c) } else { unsent(c) })
     }) ?> { Ok(_) => {}, Err(e) => log.warn("a session can not be marked", { session_id: s, error: e.message }) }
   }
-  Programs.list().at_once(p => end_program(p))
 }

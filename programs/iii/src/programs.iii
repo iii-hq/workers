@@ -9,6 +9,8 @@ enum Said by "type" {
   Line "line" { text: String }
   /// A line that is no UTF-8, with U+FFFD in place of each part that is none.
   Broken "broken" { text: String }
+  /// A line longer than `longest_line`, without its text. The rest of it is not kept.
+  TooLong "too_long" { most: Int }
   /// With `pieces`: what it wrote, as it came.
   Piece "piece" { data: Bytes }
   /// With `error_lines`: a line of its error output.
@@ -27,6 +29,8 @@ enum Said by "type" {
     lost: Bool,
     /// What it wrote to its error output, as far as that is kept.
     errors: String,
+    /// There is no such program.
+    missing: Bool?,
   }
 }
 enum ProgramError { NotStarted "PROGRAM_NOT_STARTED" { why: String } says "${why}" }
@@ -69,6 +73,8 @@ export fn open(
   env: Map<String, String> = {},
   /// The names of the other variables that it sees. Without this it sees all that the shell worker gives.
   keep_env: String[]?,
+  /// Its `PATH`, by which it is found too. `env` cannot set that.
+  path: String?,
   /// Its whole input. Without this the input stays open for `programs::write`.
   input: String?,
   /// `piece`s as they come in place of lines.
@@ -79,25 +85,28 @@ export fn open(
   errors_kept: Int = 8192,
   /// Keeps the start of them, and not their end.
   first_errors: Bool = false,
+  /// The most bytes of a line.
+  longest_line: Int?,
   /// Milliseconds of silence after which it is told, again and again.
   quiet_ms: Int = 30000,
 ): Stream<Said> execution { unobservable } throws ProgramError {
   const parts = parts_of(name)
   using n = name then close_program(n)
   offer(take_output, output_id(name), given: { name }, about: "Internal: takes what one program writes.", metadata: { internal: true, trace_hidden: true })
-  const asked: Json = { program, args, env, output_function_id: output_id(name) }
-  const cleaned = keep_env ?> { Some(names) => asked.and("program", "/bin/sh").and("args", ["-c", ONLY_THESE, "sh", names.concat(env.keys()).join(" "), program].concat(args)), None => asked }
-  const answer: Json = call("shell::program::open", cleaned.also("cwd", cwd)) with { timeout: OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw NotStarted { why: not_there(e.code, e.message) } }
+  const answer = call("shell::program::open", asked({ program, args, cwd, env, keep_env, path }).and("output_function_id", output_id(name))) with { timeout: OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw NotStarted { why: not_there(e.code, e.message) } }
   const p = answer.read<Running>() ?> { Some(p) => p, None => throw NotStarted { why: "the shell worker gave no program" } }
   Programs.set(name, p)
   if Stopped.get(name) != None { end_program(p) }
   yield Opened { pid: answer.int_at("pid") }
   input ?> { Some(text) => { put_in(p, text, true) ?> { Ok(_) => {}, Err(e) => log.debug("the program did not take its input", { error: e.message }) } }, None => {} }
 
+  const most = longest_line.or(1073741824)
   let next = 0
   let out = "".bytes()
   let err = "".bytes()
   let errors = "".bytes()
+  // The line that comes now is too long already.
+  let skips = false
   let heard = uptime()
   let misses = 0
   while true {
@@ -119,7 +128,14 @@ export fn open(
         if pieces { yield Piece { data } } else {
           const c = cut(out, data)
           out = c.rest
-          for l in c.lines { yield line_in(l) }
+          for l in c.lines {
+            if skips { skips = false } else if l.len() > most { yield TooLong { most } } else { yield line_in(l) }
+          }
+          if out.len() > most {
+            if !skips { yield TooLong { most } }
+            skips = true
+          }
+          if skips { out = "".bytes() }
         }
       }
       Err { data } => {
@@ -133,11 +149,44 @@ export fn open(
       End { ending } => {
         if out.len() > 0 { yield line_in(out) }
         if err.len() > 0 { yield ErrorLine { text: err.lossy() } }
-        yield Ended { well: ending.code == Some(0), code: ending.code, signal: ending.signal, how: how_of(ending), lost: ending.lost, errors: whole_text(errors) }
+        const said = whole_text(errors)
+        const missing = ending.code == Some(127) && said == NO_PROGRAM
+        yield Ended { well: ending.code == Some(0), code: ending.code, signal: ending.signal, how: how_of(ending), lost: ending.lost, errors: if missing { "" } else { said }, missing }
         return
       }
     }
   }
+}
+
+/// Runs a program to its end, without input, and gives what it wrote. `timed_out`: it took longer and was ended.
+export fn run(
+  program: String,
+  args: String[] = [],
+  /// Its folder. Without one it is that of the shell worker.
+  cwd: String?,
+  env: Map<String, String> = {},
+  /// The names of the other variables that it sees. Without this it sees all that the shell worker gives.
+  keep_env: String[]?,
+  /// Its `PATH`, by which it is found too. `env` cannot set that.
+  path: String?,
+  timeout_ms: Int = 30000,
+): Ran execution { unobservable } throws ProgramError {
+  const v = call("shell::program::run", asked({ program, args, cwd, env, keep_env, path }).and("timeout_ms", timeout_ms)) with { timeout: timeout_ms + OPEN_WITHIN } ?> { Ok(v) => v, Err(e) => throw NotStarted { why: not_there(e.code, e.message) } }
+  const ending = Ending { code: v.int_at("exit_code"), signal: v.get("signal"), lost: false }
+  const errors = v.text_at("stderr").or("")
+  const missing = ending.code == Some(127) && errors.trim() == NO_PROGRAM
+  return { well: ending.code == Some(0), code: ending.code, how: how_of(ending), timed_out: v.bool_at("timed_out").or(false), output: v.text_at("stdout").or(""), errors: if missing { "" } else { errors }, missing }
+}
+type Ran = {
+  /// Whether it ended by itself, with 0.
+  well: Bool,
+  code: Int?,
+  how: String,
+  timed_out: Bool,
+  output: String,
+  errors: String,
+  /// There is no such program.
+  missing: Bool,
 }
 
 /// Puts a text into the input of a program. False when it is over, or takes none any more.
@@ -188,9 +237,19 @@ fn close_program(name: String) {
 fn stop() { Programs.list().at_once(p => end_program(p)) }
 fn not_there(code: String, message: String): String = if code.lower() == "function_not_found" { "the shell worker, which runs it, is not there" } else { message }
 
+type Asked = { program: String, args: String[], cwd: String?, env: Map<String, String>, keep_env: String[]?, path: String? }
+fn asked(a: Asked): Json {
+  const plain = a.keep_env == None && a.path == None
+  const names = a.keep_env ?> { Some(names) => names.concat(a.env.keys()).join(" "), None => "*" }
+  const q: Json = if plain { { program: a.program, args: a.args } } else { { program: "/bin/sh", args: ["-c", ONLY_THESE, "sh", names, a.program].concat(a.args) } }
+  let env = a.env
+  a.path ?> { Some(p) => { env.set("III_PROGRAM_PATH", p) }, None => {} }
+  return q.and("env", env).also("cwd", a.cwd)
+}
 /// Takes away every variable that is not named, and then becomes the program. The values are never among the arguments, which everybody on
 /// the machine can read.
-const ONLY_THESE = "set -f; keep=\" $1 \"; shift; for n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$keep\" in *\" $n \"*) ;; *) unset \"$n\" ;; esac; done; exec \"$@\""
+const ONLY_THESE = "set -f; iii_k=\" $1 \"; shift; iii_p=$III_PROGRAM_PATH; for iii_n in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do case \"$iii_k\" in ' * '|*\" $iii_n \"*) ;; *) unset \"$iii_n\" ;; esac; done; unset III_PROGRAM_PATH; if [ -n \"$iii_p\" ]; then PATH=$iii_p; export PATH; fi; command -v \"$1\" >/dev/null 2>&1 || { echo ${NO_PROGRAM} >&2; exit 127; }; exec \"$@\""
+const NO_PROGRAM = "__iii_no_program__"
 
 // ── lines
 

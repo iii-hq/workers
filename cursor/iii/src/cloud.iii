@@ -1,3 +1,5 @@
+import { Piece } from http-client
+
 // A turn through the Bridge, and what else only the Bridge knows.
 
 fn agent_options(r: SessionRecord, name: String?): Json throws CursorTrouble {
@@ -158,11 +160,11 @@ fn pause_after(e: CursorTrouble): Int? = e ?> {
   _ => None
 }
 fn send_once(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int, ask: Json) throws CursorTrouble {
-  let f = stream_of(b, "Send", ask)?
-  using line = f.a.c then line.close()
+  const said_ = stream_of(b, "Send", ask)?
+  let f = frames_of(said_, b)?
   const key = r.send_idempotency_key
   while true {
-    const frame = next_frame(mut f)? ?> { Some(x) => x, None => throw LineBroke { why: "Cursor Send stream ended before reporting a run id" } }
+    const frame = next_frame(said_, mut f)? ?> { Some(x) => x, None => throw LineBroke { why: "Cursor Send stream ended before reporting a run id" } }
     renew(mut r, claim, mut renewed)
     const run_id = run_id_of(frame) ?> { Some(id) => id, None => continue }
     r = change_own(r.session_id, c => {
@@ -198,13 +200,13 @@ fn frame_key(r: SessionRecord, frame: Json, mut seen: Map<String, Int>): String 
   return stable_id(r.agent_id, turn_key(r), "", all, mut seen)
 }
 fn follow_run(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int, mut g: Gathered, run_id: String) throws CursorTrouble {
-  let f = stream_of(b, "ObserveRun", { runId: run_id })?
-  using line = f.a.c then line.close()
+  const said_ = stream_of(b, "ObserveRun", { runId: run_id })?
+  let f = frames_of(said_, b)?
   let seen: Map<String, Int> = map()
   let has_result = false
   let is_done = false
   while true {
-    const frame = next_frame(mut f)? ?> { Some(x) => x, None => break }
+    const frame = next_frame(said_, mut f)? ?> { Some(x) => x, None => break }
     renew(mut r, claim, mut renewed)
     if run_id_of(frame).filter(id => id != "" && id != run_id) != None { throw Conflict { why: "Cursor ObserveRun returned an unexpected run id" } }
     const key = frame_key(r, frame, mut seen)
@@ -226,19 +228,22 @@ fn take_end(r: SessionRecord, mut g: Gathered, run: Json) throws CursorTrouble {
   take(mut g, frame, false, Some(key))
 }
 fn wait_for_run(b: Bridge, mut r: SessionRecord, claim: String, mut renewed: Int, run_id: String): Json throws CursorTrouble {
-  const c = posted(b, AGENTS, "WaitLiveRun", "application/json", { runId: run_id }, false)?
-  using line = c then line.close()
+  const body = small_enough(b, { runId: run_id }, "Connect request")?
+  const said = http-client::events({ url: url_for(b, AGENTS, "WaitLiveRun"), headers: headers_of(b, "application/json"), body, raw: true, local_only: true, quiet_ms: RENEW }) ?> { Ok(said) => said, Err(e) => throw broken(e.message) }
   const until = uptime() + LONG_TURN
+  while !begun(said)? { if uptime() < until { renew(mut r, claim, mut renewed) } else { throw broken("it did not answer in time") } }
+  let all = "".bytes()
   while true {
-    begun(c, RENEW) ?> {
-      Ok(a) => {
-        let x = a
-        return answer_of(b, mut x, uptime() + config.rpc_timeout_ms)?.get("result") ?> { Some(j) if j.is_object() => j, _ => throw Failed { why: "Cursor Bridge gave no result of a run" } }
-      }
-      Err(NoAnswer) if uptime() < until => renew(mut r, claim, mut renewed)
+    said.next() ?> {
+      Ok(Some(Data { data })) => { all = all.concat(data) }
+      Ok(Some(Silence { ms })) => throw broken("it did not answer in time")
+      Ok(Some(CutOff { why })) => throw broken(why)
+      Ok(_) => break
       Err(e) => throw broken(e.message)
     }
+    if all.len() > b.most { throw LineBroke { why: "Connect response exceeds ${b.most} bytes" } }
   }
+  return object_of(all.lossy())?.get("result") ?> { Some(j) if j.is_object() => j, _ => throw Failed { why: "Cursor Bridge gave no result of a run" } }
 }
 
 // ── usage, models, and what an agent is

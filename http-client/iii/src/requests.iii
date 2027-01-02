@@ -86,6 +86,8 @@ enum Piece by "type" {
   Started "started" { status: Int, reason: String, headers: Header[] }
   /// One server-sent event. `data`: its lines of data, joined.
   Event "event" { event: String?, data: String }
+  /// With `raw`: a part of the body, as it came.
+  Data "data" { data: Bytes }
   /// The whole body of an answer that is no success.
   Body "body" { text: String }
   /// There was nothing to tell for `quiet_ms`, and it comes again until there is. `ms`: for how long nothing came at all, which a comment that keeps the line open ends.
@@ -100,13 +102,17 @@ enum Piece by "type" {
 /// What `cancel` can end, by the name that the caller gave it.
 resource Streams = memory<Connection>() aside
 
-/// Sends one request and streams the server-sent events of its answer as they arrive. The pieces are `started`, then `event` for each event, or one `body` when the status is no success, then `over` or `cut_off`; `silence` comes while nothing does. Whoever stops reading ends the request.
+/// Sends one request and streams the server-sent events of its answer as they arrive. The pieces are `started`, then `event` for each event, or `data` with `raw`, or one `body` when the status is no success, then `over` or `cut_off`; `silence` comes while nothing does. Whoever stops reading ends the request.
 export fn events(
   method: String = "POST",
   /// Absolute http or https URL.
   url: String,
   headers: Header[] = [],
   body: String = "",
+  /// Sent in the place of `body`, when it is no text.
+  body_bytes: Bytes?,
+  /// The body as it comes, for what is not made of events.
+  raw: Bool = false,
   /// Milliseconds of silence after which a `silence` piece is sent, again and again.
   quiet_ms: Int = 2000,
   /// A name to end it by, with `http-client::cancel`.
@@ -114,7 +120,7 @@ export fn events(
   /// Refuse a URL that is not on this machine.
   local_only: Bool = false,
 ): Stream<Piece> execution { unobservable } {
-  const r = request_to(method, url, headers, body.bytes(), local_only) ?> { Ok(r) => r, Err(e) => { yield Unasked { code: e.code, why: e.message }; return } }
+  const r = request_to(method, url, headers, body_bytes.or(body.bytes()), local_only) ?> { Ok(r) => r, Err(e) => { yield Unasked { code: e.code, why: e.message }; return } }
   const to = connection_to(r.url) ?> { Ok(to) => to, Err(e) => { yield CutOff { why: e.message }; return } }
   using c = to.c then done_with(c)
   const name = id.or("${c.id}")
@@ -139,6 +145,11 @@ export fn events(
       Err(e) => { yield CutOff { why: e.message }; return }
     }
     heard = uptime()
+    if raw && good {
+      told = heard
+      yield Data { data: piece }
+      continue
+    }
     // A refusal is told whole, even one in the form of an event.
     const all = take_in(mut text, piece, good).map(event_in).compact()
     if !all.is_empty() { told = uptime() }
