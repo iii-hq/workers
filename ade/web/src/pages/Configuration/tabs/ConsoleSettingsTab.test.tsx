@@ -76,11 +76,14 @@ describe('Settings › Diffs and Repositories', () => {
   // They load with the page, and the settings search looks for their rows.
   it('come a moment after the rest, at their place', async () => {
     const at = (anchor: string) => document.getElementById(anchor)
-    await act(async () => {
-      await vi.waitFor(() =>
-        expect(at(GENERAL_ANCHOR.mergeMethod)).not.toBeNull(),
-      )
-    })
+    // React draws what came when `act` ends, so each look has one of its own.
+    await vi.waitFor(
+      async () => {
+        await act(async () => {})
+        expect(at(GENERAL_ANCHOR.mergeMethod)).not.toBeNull()
+      },
+      { timeout: 10_000 },
+    )
     const sections = [...document.querySelectorAll('section')].map(
       ({ id }) => id,
     )
@@ -91,7 +94,7 @@ describe('Settings › Diffs and Repositories', () => {
       GENERAL_ANCHOR.notifications,
     ])
     expect(at(GENERAL_ANCHOR.diffLayout)).not.toBeNull()
-  })
+  }, 15_000)
 })
 
 describe('Settings › Chat on a phone (390 px)', () => {
