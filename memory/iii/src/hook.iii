@@ -43,8 +43,8 @@ export fn pre_generate as "hook::pre-generate"(
   parent_session_id: String?,
   ..
 ): HookResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { internal: true }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { internal: true }
 {
   const observed = delivered("harness::hook::on-pre-generate", "memory::hook::pre-generate")
   const rows = recoverable(recall_context)

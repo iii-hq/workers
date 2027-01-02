@@ -1,0 +1,211 @@
+{
+  "worker": "ide",
+  "source": {},
+  "functions": [
+    {
+      "id": "coder::change-diff",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "coder::create-file",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "compose::validate",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "coder::delete-file",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "coder::info",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": []
+    },
+    {
+      "id": "coder::list-folder",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "coder::move",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "coder::read-file",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "coder::search",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "coder::tree",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "coder::update-file",
+      "grade": "self-declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "ide:File",
+          "place": {
+            "folder": null,
+            "config": "fs.host_roots"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "compose::validate",
+          "evidence": "in code"
+        }
+      ]
+    }
+  ]
+}

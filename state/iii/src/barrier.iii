@@ -103,8 +103,8 @@ export fn barrier(event: Json = null, condition_config: BarrierConfig?): Decisio
   const nothing = held.or(null) == null && next.arrived.len() == 0 && !next.complete
   if !nothing && held != Some(kept) {
     storable(kept)
+    keep(next(), BARRIERS, c.id, Some(kept))
     State.set(BARRIERS, c.id, kept)
-    mark(BARRIERS)
   }
   return decision
 }

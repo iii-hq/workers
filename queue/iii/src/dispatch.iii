@@ -208,6 +208,8 @@ fn expect_changes() {
   Signals.set("", t)
 }
 fn engine_changed() {
+  // Two that come at once read the same number, and one waits for a turn that nobody gives.
+  using one = turn("engine changed") then one.give()
   const change = Changes.get("").or(0)
   const ended = Signals.get("")
   const next = turn(signal_of(change + 1))

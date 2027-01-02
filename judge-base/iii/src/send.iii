@@ -103,6 +103,8 @@ fn attempt(id: String, s: Service, url: String, key: String, body: String?): Jso
   const ms = max(min(r.until - uptime(), r.attempt_ms.or(MOST_TIMEOUT)), 1)
   const until = uptime() + ms
   const headers = [Header { name: "authorization", value: "Bearer ${key}" }].concat(if body == None { [] } else { [{ name: "content-type", value: "application/json" }] })
+  // A service that cannot be reached was tried all the same.
+  count_attempt(id)
   const w = Services.ask(url, if body == None { "GET" } else { "POST" }, headers, body.or("").bytes(), ms) ?> {
     Ok(w) => w
     Err(WebError.InvalidHeader { name: _ }) => throw failed(InvalidRequest)

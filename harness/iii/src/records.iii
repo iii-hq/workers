@@ -18,6 +18,8 @@ enum ExposeMode {
   AgentCall "agent_call",
   /// Each as a tool of its own.
   Native "native",
+  /// What a harness from before 0.26 calls `agent_call`.
+  AgentTrigger "agent_trigger",
 }
 
 /// Which functions a turn may call. Without one, none. A call is judged in this order: `deny` refuses it, `ask_each` asks for it, `allow` runs it, `ask` asks for it, and a function no list reaches is refused.
@@ -44,7 +46,7 @@ fn asked(p: FunctionPolicy): String[] = p.ask.or([])
 fn asked_each(p: FunctionPolicy): String[] = p.ask_each.or([])
 /// Every glob that a call may match, whether it runs or asks.
 fn reach(p: FunctionPolicy): String[] = p.allowed().concat(p.asked())
-fn exposed(p: FunctionPolicy): ExposeMode = p.expose.or(AgentCall)
+fn exposed(p: FunctionPolicy): ExposeMode = if p.expose == Some(Native) { Native } else { AgentCall }
 /// Whether some call waits for the person: it is then the conversation's own.
 fn asks(p: FunctionPolicy): Bool = p.ask != None || !p.asked_each().is_empty()
 fn has_effects(p: FunctionPolicy): Bool = !effect_lists(p.allowed_effects).or([]).is_empty()
@@ -479,11 +481,9 @@ fn refs_out(stored: Json): Json {
   }))
   r = r.with_changed("function_contract_ledger", all => all.each_value(c => c.over({ eligible: false })))
   return r.with_changed("options", o => {
-    const options = own_ref(o.over(option_defaults()), "system_prompt", "system_prompt_ref").with_changed("skill_context", c => own_ref(c, "baseline", "baseline_ref"))
-    return options.with_changed("functions", p => old_expose(p)).with_changed("agent", a => a.with_changed("functions_policy", p => old_expose(p)))
+    return own_ref(o.over(option_defaults()), "system_prompt", "system_prompt_ref").with_changed("skill_context", c => own_ref(c, "baseline", "baseline_ref"))
   })
 }
-fn old_expose(p: Json): Json = if p.get("expose") == Some("agent_trigger") { p.and("expose", "agent_call") } else { p }
 fn own_ref(j: Json, text: String, ref: String): Json = j.get(text).then(t => t.get("$ref")) ?> { Some(digest) => j.without(text).and(ref, digest), None => j }
 fn ref_in_place(j: Json, text: String, ref: String): Json = there(j.get(ref)) ?> { Some(digest) => j.without(ref).and(text, { "$ref": digest }), None => j }
 /// A record as it is stored. Its frozen texts are gone from it by then (`frozen`), and only their references are left: each in the

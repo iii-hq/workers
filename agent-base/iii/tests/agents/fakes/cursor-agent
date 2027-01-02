@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """`cursor-agent` as far as its worker asks it. `acp`: does what the end of a prompt asks for."""
-import json, sys, threading, time
+import json, os, sys, threading, time
 a = sys.argv[1:]
 if a == ["--version"]: print("2026.01.02-abc"); sys.exit()
 if a == ["acp", "--help"]: print("Cursor Agent ACP"); sys.exit()
@@ -9,7 +9,9 @@ def say(**m): print(json.dumps({"jsonrpc": "2.0", **m}), flush=True)
 def update(**u): say(method="session/update", params={"sessionId": "cs-1", "update": u})
 def text(t, kind="agent_message_chunk"): update(sessionUpdate=kind, content={"type": "text", "text": t})
 waiting = []
-def end(why): say(id=waiting.pop(), result={"stopReason": why})
+def tell(what):
+    if "TURNS" in os.environ: open(os.environ["TURNS"], "a").write(f"{what} {os.getpid()}\n")
+def end(why): tell("whole"); say(id=waiting.pop(), result={"stopReason": why})
 models = {"availableModels": [{"modelId": "default", "name": "Auto"}, {"modelId": "m1", "name": "M1"}]}
 chosen = []
 for line in sys.stdin:
@@ -20,11 +22,12 @@ for line in sys.stdin:
     elif kind and kind.startswith("session/set_"): chosen.append(p.get("value") or p["modeId"]); say(id=m["id"], result={})
     elif kind == "session/cancel": end("cancelled")
     elif kind == "session/prompt":
-        waiting.append(m["id"]); asked = p["prompt"][0]["text"]
+        waiting.append(m["id"]); tell("begun"); asked = p["prompt"][0]["text"]
         if asked.endswith("dies"): print("no json", flush=True); print("oh no", file=sys.stderr); sys.exit(3)
-        if asked.endswith("killed"): import os; os.kill(os.getpid(), 9)
+        if asked.endswith("killed"): os.kill(os.getpid(), 9)
         if asked.endswith("long"): print("x" * 300000, flush=True); continue
         if asked.endswith("refused"): say(id=waiting.pop(), error={"code": 7, "message": "bad token=abc"}); continue
+        if asked.endswith("slow"): time.sleep(3)
         text("let me see", "agent_thought_chunk"); text(" ".join(chosen) + " ")
         if asked.endswith("waits"): continue
         if asked.endswith("asks"): say(id="q", method="session/request_permission", params={}); text(json.loads(sys.stdin.readline())["result"]["outcome"]["outcome"]); say(id="r", method="fs/read", params={}); text(json.loads(sys.stdin.readline())["error"]["message"])

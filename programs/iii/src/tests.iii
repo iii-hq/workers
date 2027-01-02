@@ -16,7 +16,7 @@ test "lines come whole and in their order, and then the end" {
   with shell::program::stop = () => { stopped: false }
   says("a", [{ stream: "stdout", text: "one\r\ntw" }, { stream: "stderr", text: " oh" }, { stream: "stdout", text: "o\nlast" }, { stream: "stderr", text: " no " }, { code: 3 }])
   const heard = all_of(open({ name: "a", program: "x" })?)
-  expect heard == [Opened { pid: 7 }, Line { text: "one" }, Line { text: "two" }, Line { text: "last" }, Ended { well: false, code: 3, signal: None, how: "exit status: 3", lost: false, errors: "oh no" }]
+  expect heard == [Opened { pid: 7 }, Line { text: "one" }, Line { text: "two" }, Line { text: "last" }, Ended { well: false, code: 3, signal: None, how: "exit status: 3", lost: false, stopped: false, errors: "oh no" }]
 }
 test "a program that did not start" {
   with shell::program::open = () => throw NotStarted { why: "no" }
@@ -80,6 +80,6 @@ test "a program in a terminal" {
     if heard.len() == 1 { sizes.push(resize({ name: "t", size: { cols: 90, rows: 20 } }).resized) }
   }
   expect sizes == [true] && !resize({ name: "t", size: { cols: 90, rows: 20 } }).resized
-  expect heard == [Opened { pid: None }, Piece { data: "a\r\n".bytes() }, Ended { well: false, code: None, signal: Some(15), how: "signal: 15 (SIGTERM)", lost: false, errors: "" }]
+  expect heard == [Opened { pid: None }, Piece { data: "a\r\n".bytes() }, Ended { well: false, code: None, signal: Some(15), how: "signal: 15 (SIGTERM)", lost: false, stopped: false, errors: "" }]
   expect quoted("it's") == "'it'\\''s'"
 }

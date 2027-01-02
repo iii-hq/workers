@@ -26,3 +26,9 @@ The queue worker of the folder above, written in iii. It has the same functions,
 - `queue::define` does not put an old definition back when a step after saving fails: no step is left after saving.
 - At the end the worker waits up to 8 seconds for what runs, and then puts the rest back to the front of its queue.
 - The functions without arguments refuse a field that they do not know.
+
+## The tests of the Rust worker
+
+They run against this one from `tests/rust`. Two of them fail at the end, where they look inside of the process of the Rust worker
+and its client, after all that they check over the mesh: `a_named_queue_runs_only_the_calls_sent_to_it_connect_or_skip` and
+`a_target_slower_than_the_activation_timeout_is_retried_then_dead_lettered`.

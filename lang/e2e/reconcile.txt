@@ -1,0 +1,62 @@
+import json
+import sys
+
+
+def _normalized(event):
+    if not isinstance(event, dict):
+        raise TypeError("events must be dictionaries")
+    event_id = event["event_id"]
+    account = event["account"]
+    revision = event["revision"]
+    amount = event["amount_cents"]
+    kind = event["kind"]
+    if not isinstance(event_id, str) or not event_id:
+        raise ValueError("event_id must be a non-empty string")
+    if not isinstance(account, str) or not account:
+        raise ValueError("account must be a non-empty string")
+    if isinstance(revision, bool) or not isinstance(revision, int) or revision <= 0:
+        raise ValueError("revision must be a positive integer")
+    if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+        raise ValueError("amount_cents must be a non-negative integer")
+    if kind not in {"charge", "refund", "void"}:
+        raise ValueError("unknown event kind")
+    return (event_id, account, revision, amount, kind)
+
+
+def reconcile(events):
+    winners = {}
+    for event in events:
+        normalized = _normalized(event)
+        event_id, _, revision, _, _ = normalized
+        previous = winners.get(event_id)
+        if previous is None or revision > previous[2]:
+            winners[event_id] = normalized
+        elif revision == previous[2] and normalized != previous:
+            raise ValueError("conflicting event revision")
+    totals = {}
+    for _, account, _, amount, kind in winners.values():
+        totals.setdefault(account, 0)
+        if kind == "charge":
+            totals[account] += amount
+        elif kind == "refund":
+            totals[account] -= amount
+    return [
+        {"account": account, "balance_cents": totals[account]}
+        for account in sorted(totals)
+    ]
+
+
+def demo_events():
+    return [
+        {"event_id": "e1", "account": "alpha", "revision": 1, "amount_cents": 1000, "kind": "charge"},
+        {"event_id": "e2", "account": "alpha", "revision": 1, "amount_cents": 175, "kind": "refund"},
+        {"event_id": "e3", "account": "beta", "revision": 1, "amount_cents": 400, "kind": "charge"},
+        {"event_id": "e3", "account": "beta", "revision": 2, "amount_cents": 400, "kind": "void"},
+        {"event_id": "e1", "account": "alpha", "revision": 1, "amount_cents": 1000, "kind": "charge"},
+    ]
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--demo"]:
+        raise SystemExit("usage: reconcile.py --demo")
+    print(json.dumps({"accounts": reconcile(demo_events())}, sort_keys=True, separators=(",", ":")))

@@ -117,7 +117,10 @@ fn with_list(text: String, key: String, values: String[]): String throws Directo
   const front = p.front ?> { Some(f) => f, None => throw refused("missing YAML frontmatter (expected --- ... --- block at file start)") }
   const eol = if text.starts_with("---\r\n") { "\r\n" } else { "\n" }
   const lines = front.split("\n").map(l => l.replace_match(r"\r+$", m => ""))
-  const new = if values.is_empty() { [] } else { ["${key}:"].concat(values.map(v => "  - ${list_word(v)}")) }
+  let field: Map<String, Json> = map()
+  field.set(key, values)
+  const written: Json = field
+  const new = if values.is_empty() { [] } else { written.yaml_text().trim_end().split("\n") }
   const from = lines.find_index(l => l.starts_with(key) && l.slice(key.len(), l.len()).trim_start().starts_with(":")).or(lines.len())
   let to = min(from + 1, lines.len())
   while to < lines.len() && (lines[to].trim() == "" || lines[to].matches(r"^[ \t]")) { to += 1 }
@@ -136,7 +139,7 @@ test "the front matter of a profile" {
 }
 test "one field is replaced and the rest stays" {
   const text = "---\nname: A # keep\nfunctions:\n  - old\n\nmodel: m\n---\nbody\n"
-  expect with_list(text, "functions", ["a::b", "c d"]) == "---\nname: A # keep\nfunctions:\n  - a::b\n  - \"c d\"\n\nmodel: m\n---\nbody\n"
+  expect with_list(text, "functions", ["a::b", "c d"]) == "---\nname: A # keep\nfunctions:\n  - \"a::b\"\n  - c d\n\nmodel: m\n---\nbody\n"
   expect with_list(text, "functions", []) == "---\nname: A # keep\n\nmodel: m\n---\nbody\n"
   expect with_list("---\r\nname: A\r\n---\r\nx", "functions", ["a"]) == "---\r\nname: A\r\nfunctions:\r\n  - a\r\n---\r\nx"
 }

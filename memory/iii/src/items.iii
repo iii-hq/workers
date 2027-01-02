@@ -30,8 +30,8 @@ export fn save(
   session_id: String?,
   ..
 ): SaveResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "Save something to remember" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Save something to remember" }
 {
   return save_in({ bank, text, entities, tags, pinned, session_id }, false)
 }
@@ -119,8 +119,8 @@ export fn read_one as "get"(
   id: String,
   ..
 ): MemoryResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "See one memory, even a forgotten one" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "See one memory, even a forgotten one" }
 {
   const at = request_bank(bank)
   need_bank(at)
@@ -157,8 +157,8 @@ export fn list(
   ids: String[]?,
   ..
 ): ListResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "List a place's memories, newest first" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "List a place's memories, newest first" }
 {
   const at = request_bank(bank)
   need_bank(at)
@@ -196,8 +196,8 @@ export fn update(
   reason: String?,
   ..
 ): MemoryResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "Change what a memory says" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Change what a memory says" }
 {
   return { memory: update_it({ bank, id, text, entities, tags, pinned, again, week, expected: expected_memory, reason }) }
 }
@@ -209,8 +209,8 @@ export fn pin(
   pinned: Bool,
   ..
 ): MemoryResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "Pin a memory for every chat" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Pin a memory for every chat" }
 {
   return { memory: update_it({ bank, id, text: None, entities: None, tags: None, pinned: Some(pinned), again: false, week: None, expected: None, reason: None }) }
 }
@@ -315,8 +315,8 @@ export fn delete(
   expected_memory: Json?,
   ..
 ): MemoryResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "Forget a memory" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Forget a memory" }
 {
   for attempt in 0..COMMIT_TRIES {
     const done = delete_once(bank, id, expected_memory)
@@ -371,8 +371,8 @@ export fn supersede(
   reason: String?,
   ..
 ): SupersedeResponse throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "Replace one memory with another" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "Replace one memory with another" }
 {
   human_only("memory::supersede")
   if id == superseded_by { throw InvalidInput { why: "a memory cannot supersede itself" } }
@@ -395,8 +395,8 @@ export fn tags(
   bank: String?,
   ..
 ): { bank: String, tags: TagCount[] } throws MemoryError
-misread (why) => InvalidInput { why: unfit(why) }
-metadata { title: "List the tags, most used first" }
+  misread (why) => InvalidInput { why: unfit(why) }
+  metadata { title: "List the tags, most used first" }
 {
   const at = request_bank(bank)
   need_bank(at)
