@@ -77,6 +77,9 @@ def counts(text):
     go = re.findall(r"^\s*--- FAIL: (\S+)", text, re.M); bad += len(go); names += go
     if re.search(r"^1\.\.\d+$", text, re.M):  # bats, TAP
         ok += len(re.findall(r"^ok \d+", text, re.M)); bad += len(re.findall(r"^not ok \d+", text, re.M))
+    for a, b in re.findall(r"^(\d+) of (\d+) passed in \d+ ms", text, re.M):  # iiic test
+        ok += int(a); bad += int(b) - int(a)
+    names += re.findall(r"^(?:FAILED|failed|NO)\s{2,}(.+)$", text, re.M)
     return ok, bad, skip, list(dict.fromkeys(names))
 
 
@@ -112,6 +115,10 @@ def one(s, out, keep):
 
 def report(out, state):
     rows = json.loads((out / "results.json").read_text())
+    for r in rows:  # counted again, for what run.py has learned to read since
+        if r.get("code") is not None and (out / r["log"]).exists():
+            text = (out / r["log"]).read_text("utf-8", "replace")
+            r["passed"], r["failing"], r["skipped"], r["failed"] = counts(text[max(text.rfind("\n$ " + r["command"]), 0):])
     (out / "RESULTS.md").write_text(suites.markdown(rows, state))
 
 

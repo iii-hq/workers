@@ -29,6 +29,7 @@ get https://github.com/leanprover/lean4/releases/download/v4.27.0/lean-4.27.0-li
 get https://github.com/kovalang-org/kova/releases/download/v0.4.0/kova-linux-x86_64.tar.gz 6cf486d2678b7af98aba94a5cf06483afbecd9723443c649418a06c6bb0f97a9 "$W/tools/kova" 1
 get https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a "$W/tools/blood"
 [[ -x $W/tools/pwsh/pwsh ]] || { mkdir -p "$W/tools/pwsh"; curl -fsSL https://github.com/PowerShell/PowerShell/releases/download/v7.5.4/powershell-7.5.4-linux-x64.tar.gz | tar xz -C "$W/tools/pwsh"; chmod +x "$W/tools/pwsh/pwsh"; }
+[[ -x $W/tools/git/bin/git ]] || { curl -fsSL https://github.com/git/git/archive/refs/tags/v2.47.1.tar.gz | tar xz -C "$W/tools"; make -s -C "$W/tools/git-2.47.1" -j"$(nproc)" prefix="$W/tools/git" NO_CURL=1 NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_EXPAT=1 install; }
 [[ -x $W/bin/actionlint ]] || curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz | tar xz -C "$W/bin" actionlint
 ln -sf "$W/tools/kova/kova" "$W/tools/blood/blood" "$W/tools/pwsh/pwsh" "$W/bin/"
 for p in uv bun; do [[ -x $W/bin/$p ]] || cp -L "$(readlink -f "$(command -v $p)")" "$W/bin/$p"; done

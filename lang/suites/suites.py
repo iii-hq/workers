@@ -64,9 +64,9 @@ def of_iii(root, bins, work):
     add("website: docs assistant", "corepack pnpm test", cwd=root / "website/docs-ai")
     add("website: redirects", "node --test infra/terraform/website/cloudfront_functions/redirects.test.js")
     add("service: subscribe", "bun test", cwd=root / "services/subscribe/workers/subscribe", build=["bun install"])
-    add("release scripts", "uv run --offline --no-project --with pytest --with pyyaml python -m pytest -q", cwd=root / ".github/scripts", build=["uv run --no-project --with pytest --with pyyaml python -c ''"])
-    add("fx release proof driver", "uv run --offline --no-project --with pytest --with pyyaml python -m pytest -q .github/fx-release-proof/driver", build=["uv run --no-project --with pytest --with pyyaml python -c ''"])
-    add("repository scripts", "uv run --offline --no-project --with pytest --with pyyaml python -m pytest -q scripts", build=["uv run --no-project --with pytest --with pyyaml python -c ''"])
+    add("release scripts", "uv run --offline --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -m pytest -q", cwd=root / ".github/scripts", build=["uv run --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -c ''"])
+    add("fx release proof driver", "uv run --offline --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -m pytest -q .github/fx-release-proof/driver", build=["uv run --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -c ''"])
+    add("repository scripts", "uv run --offline --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -m pytest -q scripts", build=["uv run --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -c ''"])
     add("installer: unit", "bats --tap engine/tests/install_sh_unit.bats engine/tests/registry_install_sh.bats .github/scripts/test_validate_rust_release_version.bats", network=True)
     add("installer: windows, under pwsh", "node --test engine/tests/registry_install_ps1.test.mjs")
     add("docs: go reference tool", "go test -v ./...", cwd=root / "docs/scripts/godoc-json", build=["go vet ./... || true"])
@@ -80,7 +80,7 @@ def of_iii(root, bins, work):
 
 def of_workers(root, bins, work):
     out = []
-    env = {"III_ENGINE_BIN": str(bins / "iii"), "III_BIN": str(bins / "iii"), "CHROME": str(work / "bin/chromium"), "III_PLUGIN_SOURCE": str(work / "tools/claude-plugin")}
+    env = {"III_ENGINE_BIN": str(bins / "iii"), "III_BIN": str(bins / "iii"), "CHROME": str(work / "bin/chromium"), "MESH_TEST_CHROMIUM_BIN": str(work / "bin/chromium"), "III_PLUGIN_SOURCE": str(work / "tools/claude-plugin")}
     env |= {f"III_{w.upper().replace('-', '_')}_BIN": str(bins / w) for w in ("state", "secrets", "rbac-proxy")}
 
     def add(name, run, worker, cwd=root, **more):
@@ -106,16 +106,17 @@ def of_workers(root, bins, work):
         d = Path(j).parent; n = str(d.relative_to(root)); t = json.loads(Path(j).read_text())
         if "test" not in t.get("scripts", {}):
             continue
+        new_git = {"env": {"PATH": f"{work}/tools/git/bin:/usr/bin:/bin:/opt/node22/bin"}} if n == "ide/ui" else {}  # `git replay` is from 2.44 on
         alone = (d / "package-lock.json").exists()
-        add(n + ": node", "npm test" if alone else "corepack pnpm test", n.split("/")[0], cwd=d, build=["npm ci --no-audit --no-fund"] if alone else ["test -d node_modules || corepack pnpm install --frozen-lockfile"])
-    py = "uv run --offline --no-project --with pytest --with pytest-xdist --with pyyaml python -m pytest -q "
-    got = ["uv run --no-project --with pytest --with pytest-xdist --with pyyaml python -c ''"]
+        add(n + ": node", "npm test" if alone else "corepack pnpm test", n.split("/")[0], cwd=d, build=["npm ci --no-audit --no-fund"] if alone else ["test -d node_modules || corepack pnpm install --frozen-lockfile"], **new_git)
+    py = "uv run --offline --no-project --python /usr/bin/python3 --with pytest --with pytest-xdist --with pyyaml python -m pytest -q "
+    got = ["uv run --no-project --python /usr/bin/python3 --with pytest --with pytest-xdist --with pyyaml python -c ''"]
     add("repository scripts", py + "-n 4 .github/scripts/tests ade/web/e2e/test_namespaced_provider_ports.py", None, build=got)
     add("kits", py + "-n 4 " + " ".join(sorted({str(Path(t).parent.relative_to(root)) for t in glob.glob(f"{root}/kits/*/tests/test_*.py")})), None, build=got)
     add("workflow files", "actionlint", None, silent=True)
     add("terminology", "scripts/check-terminology.sh --self-test && scripts/check-terminology.sh", None, silent=True)
     add("queue: proofs", "queue/proofs/check.sh", "queue", env={"LEAN": str(work / "tools/lean/bin/lean")}, silent=True, network=True, limit=1800)
-    add("template: python", "uv run --offline --no-project --with pytest --with ruamel.yaml --with pyyaml python -m pytest -q tests", "template", cwd=root / "template", build=["uv run --no-project --with pytest --with ruamel.yaml --with pyyaml python -c ''"])
+    add("template: python", "uv run --offline --no-project --python /usr/bin/python3 --with pytest --with ruamel.yaml --with pyyaml python -m pytest -q tests", "template", cwd=root / "template", build=["uv run --no-project --python /usr/bin/python3 --with pytest --with ruamel.yaml --with pyyaml python -c ''"])
     add("hermes: python", "uv run --offline --with pytest --with pytest-asyncio pytest -q", "hermes", cwd=root / "hermes", build=["uv run --with pytest --with pytest-asyncio python -c ''"])
     for n in ("mesh", "whatsapp"):
         add(n + ": go", "go test -v ./...", n, cwd=root / n, build=["go vet ./... || true"], limit=1800)
@@ -129,7 +130,7 @@ def of_harness_e2e(root, work):
     build = [board, "cargo test --locked --all-targets --no-run && mkdir -p ../bins && cp target/debug/harness-e2e ../bins/"]
     all = [("rust", "cargo test --locked --offline --no-fail-fast --all-targets", {"build": build, "limit": 2400}),
            ("dashboard", "corepack pnpm --dir dashboard test && node --test tests/dashboard/*.test.cjs", {"build": [board]}),
-           ("python", "uv run --offline --no-project --with pytest --with pyyaml python -m pytest -q tests/python", {"build": [*build, "uv run --no-project --with pytest --with pyyaml python -c ''"], "limit": 1800})]
+           ("python", "uv run --offline --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -m pytest -q tests/python", {"build": [*build, "uv run --no-project --python /usr/bin/python3 --with pytest --with pyyaml python -c ''"], "limit": 1800})]
     return [{"name": "harness-e2e/" + n, "group": "harness-e2e", "worker": "harness-e2e", "cwd": root, "run": run, "env": {"HARNESS_E2E_BIN": str(work / "bins/harness-e2e")}, **more} for n, run, more in all]
 
 
