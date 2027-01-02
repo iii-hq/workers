@@ -695,6 +695,16 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// A person began this turn: with a message they typed or said, or the answer to
+    /// a question or a private form. Not a schedule, something observed, another chat
+    /// or a sub-agent. Absent, or anything but `true`: nobody can say that a person
+    /// did. Unlike [`Self::opened_at`], it isn't there because of an earlier turn.
+    #[serde(
+        default,
+        deserialize_with = "only_true",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub begun_by_person: bool,
     /// Somebody asks for this turn now: they started the last answer again, or wrote
     /// into it. It goes to the provider whatever is known of a usage limit. Once it
     /// ends, whether that holds for the turn that follows.
@@ -874,6 +884,11 @@ pub struct TurnRecord {
     pub kept_reply: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// A mark that counts only where it is there and can be read.
+pub(crate) fn only_true<'de, D: serde::Deserializer<'de>>(stored: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(stored)? == Value::Bool(true))
 }
 
 impl TurnRecord {
@@ -1113,6 +1128,7 @@ pub(crate) mod tests {
             stopped_by: None,
             written_at: None,
             opened_at: None,
+            begun_by_person: false,
             asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),

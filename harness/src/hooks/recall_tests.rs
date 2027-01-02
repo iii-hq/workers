@@ -1344,6 +1344,7 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            by_person: false,
             keyed: false,
             inherits_prompt: false,
             budget_ledger: None,

@@ -373,7 +373,8 @@ impl StartOutcome {
 pub async fn handle(deps: &Deps, req: SendRequest) -> Result<SendResponse, HarnessError> {
     let direct = DeliveryChannel::Direct;
     // Boxed, as below: a send's future is deep, and callers wrap this one.
-    boxed(|| handle_with_delivery_lock(deps, req, false, direct, None, false, None, None)).await
+    boxed(|| handle_with_delivery_lock(deps, req, false, direct, None, false, false, None, None))
+        .await
 }
 
 /// The registered `harness::send`: [`handle`], then a person's message
@@ -407,6 +408,7 @@ pub(crate) async fn send_and_settle(
             false,
             DeliveryChannel::Direct,
             None,
+            false,
             false,
             written_at,
             sender,
@@ -529,9 +531,11 @@ fn person_text(person: bool, req: &SendRequest) -> Option<String> {
 
 /// Trusted in-process ask delivery. Reserved keys never cross the public
 /// `harness::send` boundary, so an agent cannot pre-empt a person's answer.
+/// `answered`: a person did, and it isn't what a card says when nobody does.
 pub(crate) async fn handle_ask(
     deps: &Deps,
     req: SendRequest,
+    answered: bool,
 ) -> Result<SendResponse, HarnessError> {
     if !req
         .idempotency_key
@@ -544,7 +548,8 @@ pub(crate) async fn handle_ask(
     }
     // Boxed, as in `send_and_settle`: an ask's delivery wraps this future in four more.
     let direct = DeliveryChannel::Direct;
-    boxed(|| handle_with_delivery_lock(deps, req, false, direct, None, true, None, None)).await
+    boxed(|| handle_with_delivery_lock(deps, req, false, direct, None, true, answered, None, None))
+        .await
 }
 
 /// Trusted in-process entry from the invocation chokepoint. Lock ownership is
@@ -570,6 +575,7 @@ pub(crate) async fn handle_from_invoke(
             DeliveryChannel::InvokedAgent,
             Some(caller_session_id),
             false,
+            false,
             None,
             sender,
         )
@@ -578,6 +584,7 @@ pub(crate) async fn handle_from_invoke(
 }
 
 /// `asked_by`: the conversation whose agent sends, where the caller knows it.
+/// `answered`: see [`handle_ask`].
 #[allow(clippy::too_many_arguments)]
 async fn handle_with_delivery_lock(
     deps: &Deps,
@@ -586,6 +593,7 @@ async fn handle_with_delivery_lock(
     channel: DeliveryChannel,
     asked_by: Option<&str>,
     allow_reserved_idempotency_key: bool,
+    answered: bool,
     written_at: Option<i64>,
     sender: Option<Sender>,
 ) -> Result<SendResponse, HarnessError> {
@@ -607,9 +615,9 @@ async fn handle_with_delivery_lock(
         .is_some_and(OutputContract::is_json);
     // A worker's message, or a script's, can quote what no conversation may
     // hold. What a person wrote is theirs, and what the agent wrote it knew.
-    let a_workers = channel == DeliveryChannel::Direct
-        && !allow_reserved_idempotency_key
-        && !typed(iii_sdk::current_invocation().as_ref(), &req);
+    let direct = channel == DeliveryChannel::Direct && !allow_reserved_idempotency_key;
+    let typed = direct && typed(iii_sdk::current_invocation().as_ref(), &req);
+    let a_workers = direct && !typed;
     let through = a_workers.then(sent_for).flatten();
     let asked_by = asked_by.or(through.as_deref());
     // A schedule's, a script's: nobody can say for which conversation.
@@ -682,6 +690,7 @@ async fn handle_with_delivery_lock(
             caller_holds_target_session_lock,
             channel,
             asked_by,
+            typed || answered,
             written_at,
             sender.as_ref(),
         )
@@ -1027,15 +1036,17 @@ async fn remember_compact_send(
 /// Ensure the session, persist the message, and seed/merge the turn.
 pub async fn start(deps: &Deps, req: SendRequest) -> Result<StartOutcome, HarnessError> {
     let direct = DeliveryChannel::Direct;
-    boxed(|| start_with_delivery_lock(deps, req, false, direct, None, None, None)).await
+    boxed(|| start_with_delivery_lock(deps, req, false, direct, None, false, None, None)).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_with_delivery_lock(
     deps: &Deps,
     req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     asked_by: Option<&str>,
+    by_person: bool,
     written_at: Option<i64>,
     sender: Option<&Sender>,
 ) -> Result<StartOutcome, HarnessError> {
@@ -1575,6 +1586,7 @@ async fn start_with_delivery_lock(
                         .as_ref()
                         .is_some_and(|options| options.skills.is_some()),
                     written_at,
+                    by_person,
                     keyed: req.idempotency_key.is_some(),
                     inherits_prompt,
                     budget_ledger: req
@@ -1730,6 +1742,7 @@ pub(crate) async fn inject_from(
                 caller_holds_session_lock: false,
                 skills_explicit: false,
                 written_at: None,
+                by_person: marks.by_person,
                 keyed: false,
                 inherits_prompt: true,
                 budget_ledger: None,
@@ -2095,6 +2108,7 @@ async fn try_enqueue(
         sender: d.sender.cloned(),
         channel: Some(d.channel),
         written_at: None,
+        by_person: d.by_person,
         turn_opts: None,
         voice: d.voice.cloned(),
         carry_on: options.carry_on,
@@ -2336,6 +2350,8 @@ pub(crate) struct Delivery<'a> {
     /// When a person's own message came ([`is_person`]), as a
     /// [`crate::locks::TurnCancels::tick`]. `None`: it is no person's.
     pub written_at: Option<i64>,
+    /// See [`crate::state::QueuedMessage::by_person`].
+    pub by_person: bool,
     /// The send had an idempotency key: the turn that takes it in keeps it.
     pub keyed: bool,
     /// The options carry the prior turn's prompt identity (the send named no
@@ -3630,6 +3646,8 @@ pub(crate) struct Opening {
     pub preview: Option<String>,
     /// See [`TurnRecord::written_at`].
     pub written_at: Option<i64>,
+    /// See [`TurnRecord::begun_by_person`].
+    pub by_person: bool,
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
@@ -3644,6 +3662,7 @@ impl Opening {
         Self {
             preview: message_preview(d.message),
             written_at: d.written_at,
+            by_person: d.by_person,
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
             by: Default::default(),
@@ -3784,6 +3803,7 @@ pub(crate) async fn seed_new(
         stopped_by: stopper(),
         written_at,
         opened_at: written_at,
+        begun_by_person: opening.by_person,
         asked_now: opening.asked_now,
         sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
@@ -4754,6 +4774,7 @@ mod tests {
                 sender: None,
                 channel: None,
                 written_at: None,
+                by_person: false,
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
@@ -4779,6 +4800,7 @@ mod tests {
                 sender: None,
                 channel: None,
                 written_at: None,
+                by_person: false,
                 turn_opts: None,
                 voice: None,
                 carry_on: false,
@@ -4825,6 +4847,7 @@ mod tests {
             sender: None,
             channel: Some(DeliveryChannel::Direct),
             written_at: None,
+            by_person: false,
             turn_opts: None,
             voice: None,
             carry_on: false,
@@ -4978,6 +5001,7 @@ mod tests {
             stopped_by: None,
             written_at: None,
             opened_at: None,
+            begun_by_person: false,
             asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),

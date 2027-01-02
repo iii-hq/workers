@@ -828,7 +828,8 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
                 "idempotency_key": format!("{}:{}", if block { "ask-expiry" } else { "ask" }, entry.key()),
                 "options": { "require_existing_session": true } }))
             .map_err(|error| HarnessError::State(format!("ask delivery request: {error}")))?;
-        let sent = crate::functions::send::handle_ask(deps, request).await;
+        let answered = entry.outcome == Some(Outcome::Answered);
+        let sent = crate::functions::send::handle_ask(deps, request, answered).await;
         if let Err(error) = sent {
             exists = deps.session().await.exists(&entry.session_id).await?;
             if exists {

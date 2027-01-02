@@ -85,6 +85,13 @@ const RUN_NOTHING: [&str; 6] = ["harness", "secrets", "session", "router", "cont
 const NO_PERSON: &str = "A private form needs a person to fill it and none is attached to this \
      turn (sub-agent or structured-output turn); report blocked and say what is missing. Never \
      ask for the value in text.";
+/// The turn goes on, and nothing is lost: the person's next message begins one
+/// that can ask.
+const NOT_BEGUN: &str = "A form for a secret comes when the person is there and has asked for \
+     something, and something else began this turn (a schedule, something you observe, a form \
+     that closed by itself, another chat or a sub-agent). Say here in words what you need and \
+     what for, without asking for the value itself. In the turn that the person's next message \
+     begins you can ask with the form.";
 const ONE_PER_STEP: &str = "only one question or private form per step; put all the fields of one \
      worker in one form, and ask for the rest after this one is answered";
 const NO_SECRETS: &str = "Private forms need the `secrets` worker, and this engine has none. Ask \
@@ -369,6 +376,8 @@ pub(crate) fn gate(record: &mut TurnRecord, has_output_contract: bool) -> Result
         Err(NO_PERSON)
     } else if seen == Some(record.step) {
         Err(ONE_PER_STEP)
+    } else if !record.begun_by_person {
+        Err(NOT_BEGUN)
     } else {
         Ok(())
     }
@@ -625,12 +634,23 @@ async fn tell(
         "notification": true,
         "private_form": { "form_id": outcome["form_id"], "state": outcome["state"] },
     });
-    let sent = Box::pin(crate::functions::send::inject(
+    let marks = crate::functions::ext_turn::Marks {
+        origin: Some(&origin),
+        // What the person did with a form begins the turn that can ask for the next
+        // one. One that closed by itself, as when its worker came anew, says nothing
+        // of a person.
+        by_person: matches!(
+            outcome["state"].as_str(),
+            Some("filled" | "refused" | "not_now")
+        ),
+        ..Default::default()
+    };
+    let sent = Box::pin(crate::functions::send::inject_from(
         deps,
         session_id,
         message,
         Some(entry_id),
-        Some(&origin),
+        marks,
     ))
     .await;
     match sent {

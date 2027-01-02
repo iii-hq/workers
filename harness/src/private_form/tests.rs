@@ -78,6 +78,7 @@ fn a_worker_cannot_open_a_card_that_looks_like_a_form() {
 #[test]
 fn the_step_has_one_question_or_form_and_a_person_to_answer_it() {
     let mut record = crate::types::turn::tests::record();
+    record.begun_by_person = true;
     assert_eq!(gate(&mut record, false), Ok(()));
     assert_eq!(gate(&mut record, false), Err(ONE_PER_STEP));
     record.step += 1;
@@ -85,6 +86,121 @@ fn the_step_has_one_question_or_form_and_a_person_to_answer_it() {
     record.step += 1;
     record.depth = 1;
     assert_eq!(gate(&mut record, false), Err(NO_PERSON));
+}
+
+/// A mark that is not there, or that nobody can read, says nothing of a person.
+/// The turn itself can still be read.
+#[test]
+fn a_mark_that_cannot_be_read_is_no_persons() {
+    let mut record = crate::types::turn::tests::record();
+    record.begun_by_person = true;
+    let stored = json!(record);
+    assert_eq!(stored["begun_by_person"], true);
+    for mark in [None, Some(json!(null)), Some(json!("true")), Some(json!(1))] {
+        let mut stored = stored.clone();
+        let fields = stored.as_object_mut().unwrap();
+        fields.remove("begun_by_person");
+        if let Some(mark) = &mark {
+            fields.insert("begun_by_person".into(), mark.clone());
+        }
+        let mut read: TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!(gate(&mut read, false), Err(NOT_BEGUN), "{mark:?}");
+    }
+    let mut read: TurnRecord = serde_json::from_value(stored).unwrap();
+    assert_eq!(gate(&mut read, false), Ok(()));
+}
+
+/// What starts a turn says whether it can ask for a form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_turn_that_a_person_began_asks_for_a_form() {
+    use crate::functions::send;
+    use crate::side_chat::tests::{Fake, MAIN};
+    let request = |to: Option<&str>, key: Option<&str>| -> send::SendRequest {
+        serde_json::from_value(json!({ "session_id": to, "message": "Connect Quay.",
+            "idempotency_key": key, "model": "m", "provider": "p" }))
+        .unwrap()
+    };
+    let asks = async |fake: &Fake, session_id: &str| {
+        let mut turn = fake.turn(session_id).await.unwrap();
+        assert_ne!(turn.turn_id, "t_main", "a turn of its own");
+        gate(&mut turn, false)
+    };
+    let observed = || iii_sdk::InvocationCtx {
+        activation: Some(iii_sdk::protocol::Activation {
+            observer_id: "nightly".into(),
+            activation_id: Some("fire-1".into()),
+        }),
+        ..made_by("iii-desktop-1")
+    };
+    let of_an_agent = || iii_sdk::InvocationCtx {
+        metadata: Some(crate::clients::engine::session_stamp("s_other")),
+        ..made_by("iii-desktop-1")
+    };
+    // Who sends, to which conversation, with which key.
+    for (from, to, key, expected) in [
+        (made_by("iii-desktop-1"), Some(MAIN), Some("k"), Ok(())),
+        (made_by("ide-android-7"), Some(MAIN), Some("k"), Ok(())),
+        (made_by("voice"), Some(MAIN), Some("k"), Ok(())),
+        // The first message of a conversation.
+        (made_by("browser:42"), None, Some("k"), Ok(())),
+        (made_by("iii-desktop-1"), Some(MAIN), None, Err(NOT_BEGUN)),
+        (made_by("cron"), Some(MAIN), None, Err(NOT_BEGUN)),
+        (made_by("workflow"), Some(MAIN), Some("k"), Err(NOT_BEGUN)),
+        (made_by("payments"), None, Some("k"), Err(NOT_BEGUN)),
+        (observed(), Some(MAIN), Some("k"), Err(NOT_BEGUN)),
+        (of_an_agent(), Some(MAIN), Some("k"), Err(NOT_BEGUN)),
+    ] {
+        let fake = Fake::with_conversation().await;
+        ready(&fake, MAIN).await;
+        let said = format!("{from:?}");
+        let sending = Box::pin(send::handle(&fake.deps, request(to, key)));
+        let sent = iii_sdk::scope(from, sending).await.unwrap();
+        assert_eq!(asks(&fake, &sent.session_id).await, expected, "{said}");
+        // Tried again, it is the same turn that goes on.
+        let mut again = fake.tried_again(&sent.session_id).await;
+        assert_eq!(gate(&mut again, false), expected, "{said}");
+    }
+    // Inside this harness: another chat's agent, news of what the agent observes or
+    // of its sub-agent, a question's answer, and what became of a form.
+    for (way, expected) in [
+        ("another chat", Err(NOT_BEGUN)),
+        ("news", Err(NOT_BEGUN)),
+        ("nobody answered", Err(NOT_BEGUN)),
+        ("answered", Ok(())),
+        ("form filled", Ok(())),
+        ("form refused", Ok(())),
+        ("form not_now", Ok(())),
+        ("form lapsed", Err(NOT_BEGUN)),
+        ("form gone", Err(NOT_BEGUN)),
+    ] {
+        let fake = Fake::with_conversation().await;
+        ready(&fake, MAIN).await;
+        let deps = &fake.deps;
+        match way {
+            "another chat" => {
+                let to = request(Some(MAIN), None);
+                Box::pin(send::handle_from_invoke(deps, to, "s_other", true, None))
+                    .await
+                    .unwrap();
+            }
+            "news" => {
+                let news = AgentMessage::user_text("[notification] fired");
+                let sent = send::inject(deps, MAIN, news, Some("e_news"), None);
+                Box::pin(sent).await.unwrap();
+            }
+            way if way.starts_with("form ") => {
+                let outcome = form(&way["form ".len()..]).outcome();
+                assert!(tell(deps, MAIN, "e_form_f1", &outcome).await.unwrap());
+            }
+            answer => {
+                let card = request(Some(MAIN), Some("ask:s/q"));
+                Box::pin(send::handle_ask(deps, card, answer == "answered"))
+                    .await
+                    .unwrap();
+            }
+        }
+        assert_eq!(asks(&fake, MAIN).await, expected, "{way}");
+    }
 }
 
 #[test]

@@ -939,6 +939,10 @@
       "QueuedMessage": {
         "description": "One message parked while a step was streaming, waiting for the loop's drain to append it to the transcript (harness.md § Concurrency & steering).",
         "properties": {
+          "by_person": {
+            "description": "A person typed or said it, or answered a card with it: a turn that it starts is one that a person began.",
+            "type": "boolean"
+          },
           "carry_on": {
             "description": "`options.carry_on` of its send, in iii's own loop; another harness's is in `turn_opts`.",
             "type": "boolean"

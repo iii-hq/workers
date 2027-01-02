@@ -3784,10 +3784,7 @@ async fn drain_rows(
 /// ([`crate::bindings::note_fired_observer`]), when a person last wrote and
 /// that they speak. True when something was new.
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
-    // What was sent before a stop is over with it.
-    let counts = |row: &&crate::state::QueuedMessage| {
-        record.stopped_at.is_none() || row.written_at >= record.stopped_at
-    };
+    let counts = |row: &&crate::state::QueuedMessage| after_the_stop(record, row);
     // As it was queued: delivered twice, a message asks for nothing anew.
     let asked_at = (rows.iter().filter(counts))
         .filter(|row| row.carry_on)
@@ -3802,6 +3799,11 @@ fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage])
         | rows.iter().fold(false, |new, row| {
             crate::bindings::note_fired_observer(record, &row.entry_id, row.origin.as_ref()) | new
         })
+}
+
+/// What was sent before a stop is over with it.
+fn after_the_stop(record: &TurnRecord, row: &crate::state::QueuedMessage) -> bool {
+    record.stopped_at.is_none() || row.written_at >= record.stopped_at
 }
 
 fn note_written(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
@@ -3846,6 +3848,10 @@ async fn drain_queued_best_effort(
     let stopped = record.stopped_at.is_some() && !record.status.is_terminal();
     record.options.carry_on &= !stopped && (rows.is_empty() || unanswered);
     record.options.news &= record.options.carry_on;
+    record.begun_by_person &= unanswered || record.status.is_terminal();
+    record.begun_by_person |= rows
+        .iter()
+        .any(|row| row.by_person && after_the_stop(record, row));
     note_delivered(record, &rows);
     // Nobody sits in front of a turn that only news starts.
     let news = |row: &crate::state::QueuedMessage| {
@@ -3917,6 +3923,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            by_person: record.begun_by_person,
             asked_now: record.asked_now,
             ..Default::default()
         },
@@ -9431,6 +9438,7 @@ mod tests {
             sender: None,
             channel: None,
             written_at: None,
+            by_person: false,
             turn_opts: None,
             voice: None,
             carry_on: false,

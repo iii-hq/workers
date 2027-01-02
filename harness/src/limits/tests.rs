@@ -521,6 +521,7 @@ async fn a_turn_nobody_sent_keeps_the_limits() {
                 inherits_prompt: true,
                 budget_ledger: None,
                 written_at: None,
+                by_person: false,
                 voice: None,
                 keyed: false,
             },

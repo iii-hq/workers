@@ -446,6 +446,7 @@ pub(crate) async fn deliver(
         origin: Some(&origin),
         sender: Some(&message.sender),
         at_once: true,
+        by_person: false,
     };
     let sent = inject_once(deps, to, AgentMessage::user_text(text), &entry_id, marks).await?;
     tracing::info!(from = message.sender.session_id(), to, message_id = %message.id, how, "a message went to another chat");
