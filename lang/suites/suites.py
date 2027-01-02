@@ -153,12 +153,20 @@ def subjects(root, name):
 
 def scripts(add, root, bins, work, _, more):
     """The suites that start an engine, a worker program and a harness of their own; `more` names other programs."""
-    for w, a, needs in (("rbac-proxy", "", []), ("storage", "", []), ("ide", "", []), ("browser", "", []), ("iii-directory", "", []), ("database", "", ["/var/run/docker.sock"])):
+    def script(w, before="", flag=" --no-build", harness=True, needs=(), **more_of):
         at = more.get(w, bins / w)
-        add(f"{w}: end to end", f"bash tests/e2e/run-tests.sh --no-build {a}", w, cwd=root / w, needs=[str(at), *needs], network=w == "database", silent=True, limit=1200,
-            env={"WORKER_BIN_TARGET": str(at), "III_E2E_PORT": "49777"})
-    at = more.get("code-runner", bins / "code-runner")
-    add("code-runner: end to end", f"mkdir -p /tmp/t/release && cp {at} /tmp/t/release/code-runner && bash tests/e2e/run-tests.sh --no-build", "code-runner", cwd=root / "code-runner", needs=[str(at)], silent=True, limit=1200, env={"CARGO_TARGET_DIR": "/tmp/t"})
+        build = [f"cd {root / w}/tests/e2e/workers/harness && npm ci --no-audit --no-fund"] if harness else []
+        env = {"WORKER_BIN_TARGET": str(at), "WORKER": str(at)} | more_of.pop("env", {})
+        add(f"{w}: end to end", f"{before}bash tests/e2e/run-tests.sh{flag}", w, cwd=root / w, build=build, needs=[str(at), *needs], silent=True, limit=1200, env=env, **more_of)
+
+    script("rbac-proxy")
+    script("storage")
+    script("ide")
+    script("browser", needs=["/proc/net/if_inet6"], env={"SCRAPLING_CHROMIUM_EXECUTABLE": str(work / "bin/chromium")})
+    script("database", needs=["/var/run/docker.sock"], network=True)
+    script("iii-directory", harness=False, legacy="It starts its worker from config.yaml, which the engine refuses since workers moved to worker-compose.yaml.")
+    # It always builds its worker: a cargo that does nothing leaves the one that is there.
+    script("code-runner", 'mkdir -p /tmp/t/release /tmp/bin && cp "$WORKER" /tmp/t/release/code-runner && ln -sf /bin/true /tmp/bin/cargo && PATH=/tmp/bin:$PATH ', "", env={"CARGO_TARGET_DIR": "/tmp/t"})
     stack = Path(more.get("stack", bins))
     add("harness: scenarios", f"make -C harness integration-run III_BIN={bins}/iii INTEGRATION_BIN_DIR={stack} INTEGRATION_JOBS=4", "harness", needs=[str(stack / "harness-integration")], silent=True, limit=2400)
 
@@ -191,7 +199,7 @@ def in_iii(iii, root, bins, work):
 
 def markdown(rows, state):
     """RESULTS.md: what does not pass first, with what failed, and then every suite in a line."""
-    order = ["fails", "took too long", "does not build", "ran nothing", "runner broke", "not run", "passes"]
+    order = ["fails", "took too long", "does not build", "ran nothing", "runner broke", "not run", "legacy", "passes"]
     by = {o: [r for r in rows if r["status"] == o] for o in order}
     total = lambda k: sum(r.get(k) or 0 for r in rows)
     t = [f"# Every suite, {'the workers in iii' if state == 'iii' else 'the original workers'}", "",

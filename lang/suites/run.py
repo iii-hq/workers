@@ -82,6 +82,8 @@ def counts(text):
         ok += int(a); bad += int(b) - int(a)
     for a, b in re.findall(r"^[\w-]+: (\d+) of (\d+) the same$", text, re.M):  # scripts/beside
         ok += int(a); bad += int(b) - int(a)
+    ok += len(re.findall(r"^INT-\d+: pass", text, re.M)); odd = re.findall(r"^(INT-\d+): (?!pass|skip)", text, re.M); bad += len(odd); names += odd  # the harness's scenarios
+    ok += len(re.findall(r"^\s*\[PASS\]", text, re.M)); odd = re.findall(r"^\s*\[FAIL\] (.+)$", text, re.M); bad += len(odd); names += odd  # the workers' end-to-end scripts
     names += re.findall(r"^(?:DIFFER|FAILED|failed|NO)\s+(.+)$", text, re.M)
     return ok, bad, skip, list(dict.fromkeys(names))
 
@@ -91,6 +93,9 @@ def one(s, out, keep):
     log.unlink(missing_ok=True)
     began = time.time()
     r = {"name": s["name"], "group": s["group"], "worker": s.get("worker"), "command": s["run"], "log": log.name}
+    if s.get("legacy"):
+        r.update(status="legacy", why=s["legacy"])
+        return r
     missing = [n for n in s.get("needs", []) if not Path(n).exists()]
     if missing:
         r.update(status="not run", why="needs " + ", ".join(missing))

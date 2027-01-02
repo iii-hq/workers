@@ -9,5 +9,6 @@ export -f one; export W out
 printf '%s\n' "${list[@]}" | xargs -P 3 -I{} bash -c 'one {} || echo "does not build: {}"'
 for t in */iii/tests/*/iii.worker.yaml; do t=${t%/iii.worker.yaml}; "$IIIC" build "$t" > "$W/logs/in-iii/$(echo "$t" | tr / _).log" 2>&1 || echo "does not build: $t"; done
 # The harness stack, as `make -C harness integration-run` wants it: the workers in iii, and the program that plays the scenarios.
-for w in queue iii-directory session-manager context-manager cron state database harness; do cp "$out/$w" "$out/stack/" || echo "the stack lacks $w"; done
-cp "$W/bins/harness-integration" "$out/stack/"
+for w in queue iii-directory session-manager context-manager cron state harness; do cp "$out/$w" "$out/stack/" || echo "the stack lacks $w"; done
+# Two scenarios keep their rows in SQLite, which the database in iii does not open.
+cp "$W/bins/database" "$W/bins/harness-integration" "$out/stack/"
