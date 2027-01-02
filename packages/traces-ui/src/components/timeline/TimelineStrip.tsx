@@ -143,6 +143,8 @@ const FOLLOW_IDLE_MS = 10_000
 const CATCH_UP_TAU_MS = 100
 /** Further behind than this the view glides; nearer it follows step by step. */
 const GLIDE_PX = 6
+/** The first step of a glide: more would be seen as a jerk. */
+const FRAME_MS = 16
 
 /** Where each track was put last: one that stays is not written to again. */
 const placed = new WeakMap<HTMLElement, string>()
@@ -851,7 +853,7 @@ function Timeline({
       // A glide starts with a frame's step, however long the view stood still.
       const starts = !clock.gliding && gap * m.pxPerMs > GLIDE_PX
       const k =
-        1 - Math.exp(-(starts ? Math.min(dt, 34) : dt) / CATCH_UP_TAU_MS)
+        1 - Math.exp(-(starts ? Math.min(dt, FRAME_MS) : dt) / CATCH_UP_TAU_MS)
       const next = clock.viewNow + gap * k
       clock.viewNow = desired - next < 1 ? desired : next
     }
