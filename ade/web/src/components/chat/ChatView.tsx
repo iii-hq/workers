@@ -6,6 +6,7 @@ import {
   TriangleAlert,
 } from '@iii-workers/icons'
 import {
+  memo,
   type ReactNode,
   useCallback,
   useEffect,
@@ -59,6 +60,7 @@ import {
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
+import { useStableCallback } from '@/hooks/use-stable-callback'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
 import { useWorktreeBinding } from '@/hooks/use-worktree-binding'
 import { useWorktreeEvents } from '@/hooks/use-worktree-events'
@@ -161,6 +163,8 @@ import {
   ALL_HARNESS_CAPABILITIES,
   compactIsCommand,
   DEFAULT_HARNESS_ID,
+  type HarnessCatalog,
+  type HarnessEntry,
   harnessEntry,
   harnessSwitchBlock,
   refreshHarnessCatalog,
@@ -315,6 +319,7 @@ import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
+import { bound, knownEqual, made } from './kept-row'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
@@ -374,6 +379,19 @@ function compareChips(a: { id: string }, b: { id: string }): number {
   if (b.id === 'context') return 1
   return a.id < b.id ? -1 : 1
 }
+
+/** It shows nothing of a reply, so it isn't drawn while one is written. */
+const KeptComposer = memo(Composer, knownEqual)
+
+/** Why this chat can't move to a harness, for each row of the picker. */
+function switchBlockOf(
+  catalog: HarnessCatalog,
+  chat: Parameters<typeof harnessSwitchBlock>[1],
+) {
+  return (entry: HarnessEntry) => harnessSwitchBlock(catalog, chat, entry)
+}
+
+const openHarnessPicker = () => void refreshHarnessCatalog()
 
 function isAbortError(err: unknown): boolean {
   return (
@@ -1405,7 +1423,7 @@ export function ChatView({
     },
     [conversationsCtx],
   )
-  const keepQueuedAsDraft = useCallback(
+  const keepQueuedAsDraft = useStableCallback(
     (
       conversationId: string,
       payload: QueuedEditPayload,
@@ -1423,7 +1441,6 @@ export function ChatView({
         ),
       )
     },
-    [conversationsCtx, putBack, onAppendMessage],
   )
   const queuedEdits = useQueuedEdits({
     conversationId: conversation.id,
@@ -2671,6 +2688,7 @@ export function ChatView({
   }, [backend, approvalSettings, announcer, sessionId, onAppendMessage])
 
   const filesystemGrants = useFilesystemGrants(sessionId)
+  const addFilesystemGrant = filesystemGrants.addOptimistic
   const [filesystemDialogOpen, setFilesystemDialogOpen] = useState(false)
   const handleManageFilesystemAccess = useCallback(() => {
     setFilesystemDialogOpen(true)
@@ -2710,7 +2728,7 @@ export function ChatView({
         pendingAt,
       })
       if (requestedRoot && (action === 'session' || action === 'always')) {
-        filesystemGrants.addOptimistic(requestedRoot)
+        addFilesystemGrant(requestedRoot)
       }
       if (requestedRoot) {
         announcer.announce(
@@ -2725,7 +2743,7 @@ export function ChatView({
         )
       }
     }
-  }, [backend, announcer, filesystemGrants])
+  }, [backend, announcer, addFilesystemGrant])
 
   const ensureSession = conversationsCtx?.ensureSession
 
@@ -2739,14 +2757,13 @@ export function ChatView({
   const composerInitialText = conversationsCtx
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
-  const handleComposerTextChange = useCallback(
+  const handleComposerTextChange = useStableCallback(
     (text: string, places?: DraftPlaces) => {
       // The composer reports only what somebody changed, never the draft it
       // was opened with.
       onUsed?.()
       conversationsCtx?.setDraftText(conversation.id, text, places)
     },
-    [conversationsCtx, conversation.id, onUsed],
   )
   const claimComposerSend = useCallback(
     () => claimDraftSend(conversation.id),
@@ -2760,10 +2777,14 @@ export function ChatView({
   const composerInitialAttachments = conversationsCtx
     ? conversationsCtx.getDraftAttachments(conversation.id)
     : conversation.draftAttachments
-  const handleComposerAttachmentsChange = useCallback(
-    (attachments: Attachment[], change: DraftAttachmentChange) => {
+  const putComposerAttachments = useStableCallback(
+    (
+      generation: number,
+      attachments: Attachment[],
+      change: DraftAttachmentChange,
+    ) => {
       if (change.reason !== 'hydrate') onUsed?.()
-      if (composerGeneration === composerGenerationRef.current) {
+      if (generation === composerGenerationRef.current) {
         conversationsCtx?.setDraftAttachments(
           conversation.id,
           attachments,
@@ -2779,7 +2800,13 @@ export function ChatView({
       conversationsCtx?.setDraftAttachments(conversation.id, all, change)
       for (const refill of composerRefills.get(conversation.id) ?? []) refill()
     },
-    [conversationsCtx, conversation.id, composerGeneration, onUsed],
+  )
+  // One for each composer: a file that one which is gone was still reading
+  // must not pass for the newest one's.
+  const handleComposerAttachmentsChange = useCallback(
+    (attachments: Attachment[], change: DraftAttachmentChange) =>
+      putComposerAttachments(composerGeneration, attachments, change),
+    [putComposerAttachments, composerGeneration],
   )
   // Chips restored from a parked draft arrive as name/type/size only. Fetch
   // their bytes in the background and rebuild the `File` (and thumbnail) so a
@@ -3920,24 +3947,22 @@ export function ChatView({
     },
     [submit, sideQuote, onQuoteSent],
   )
-  const handleSubmit = useMemo(
-    () =>
-      withScreenWakeLock(async (payload: ComposerSubmitPayload) => {
-        let open = true
-        const handedOver = () => {
-          if (!open) return
-          open = false
-          setPreparing((count) => count - 1)
-        }
-        setPreparing((count) => count + 1)
-        handedOverRef.current = handedOver
-        try {
-          await submitWithQuote(payload)
-        } finally {
-          handedOver()
-        }
-      }),
-    [submitWithQuote],
+  const handleSubmit = useStableCallback(
+    withScreenWakeLock(async (payload: ComposerSubmitPayload) => {
+      let open = true
+      const handedOver = () => {
+        if (!open) return
+        open = false
+        setPreparing((count) => count - 1)
+      }
+      setPreparing((count) => count + 1)
+      handedOverRef.current = handedOver
+      try {
+        await submitWithQuote(payload)
+      } finally {
+        handedOver()
+      }
+    }),
   )
   const tellNotSent = useCallback(
     (why: HeldDropReason) => {
@@ -3983,7 +4008,7 @@ export function ChatView({
     [handleSubmit, conversationsCtx, conversation.id],
   )
 
-  const handleStop = useCallback(() => {
+  const handleStop = useStableCallback(() => {
     if (readOnly || stopRequestedRef.current) return
     // One is enough: a second would stop what waits for the first.
     if (isStopGoingOut(conversation.id)) return
@@ -4150,16 +4175,7 @@ export function ChatView({
       }
     }
     holdReload(saveAsItIs())
-  }, [
-    backend,
-    sessionId,
-    readOnly,
-    conversationsCtx,
-    putBack,
-    conversation.id,
-    onAppendMessage,
-    queuedEdits.stopped,
-  ])
+  })
 
   // Rescue a parked stream loop: the session hit a terminal error server-side
   // (status-changed arrives on the session-directory subscription) but the
@@ -4972,6 +4988,17 @@ export function ChatView({
         conversation.started === true ||
         !hasOnlyNotices(conversation)))
   const draftHarness = conversation.draft === true
+  const pickHarness = useStableCallback((next: string) => {
+    if (draftHarness)
+      conversationsCtx?.setHarness(
+        conversation.id,
+        next,
+        // iii starts where a new chat does; another harness's list is
+        // read once it is picked, and the person chooses from it.
+        next === DEFAULT_HARNESS_ID ? conversationsCtx.newChatModel() : null,
+      )
+    else void harnessSwitch.request(harnessEntry(harnessCatalog, next))
+  })
   const harnessPicker =
     harnessUi && conversationsCtx ? (
       <HarnessPicker
@@ -4984,32 +5011,15 @@ export function ChatView({
         switchBlock={
           draftHarness
             ? undefined
-            : (entry) =>
-                harnessSwitchBlock(
-                  harnessCatalog,
-                  {
-                    harness: conversation.harness,
-                    legacyHarness: conversation.legacyHarness,
-                    parentId: conversation.parentId,
-                    idle: !isStreaming && !serverWorking,
-                  },
-                  entry,
-                )
+            : made(switchBlockOf, harnessCatalog, {
+                harness: conversation.harness,
+                legacyHarness: conversation.legacyHarness,
+                parentId: conversation.parentId,
+                idle: !isStreaming && !serverWorking,
+              })
         }
-        onOpen={() => void refreshHarnessCatalog()}
-        onChange={(next) => {
-          if (draftHarness)
-            conversationsCtx.setHarness(
-              conversation.id,
-              next,
-              // iii starts where a new chat does; another harness's list is
-              // read once it is picked, and the person chooses from it.
-              next === DEFAULT_HARNESS_ID
-                ? conversationsCtx.newChatModel()
-                : null,
-            )
-          else void harnessSwitch.request(harnessEntry(harnessCatalog, next))
-        }}
+        onOpen={openHarnessPicker}
+        onChange={pickHarness}
       />
     ) : undefined
   // A started chat keeps its profile (its instructions are already in the
@@ -5023,7 +5033,7 @@ export function ChatView({
     !harnessBlocked &&
     !sessionHydrating &&
     (conversation.started === true || conversation.messages.length > 0)
-  const startHandoff = async () => {
+  const startHandoff = useStableCallback(async () => {
     const profile = handoffProfile
     if (!profile || !onStartNewChat) return
     const summary = await summarizeForHandoff(await getIiiClient(), {
@@ -5050,13 +5060,15 @@ export function ChatView({
       systemPrompt: DEFAULT_SYSTEM_PROMPT_STATE,
       attachments: [],
     })
-  }
+  })
+  const closeHandoff = useCallback((open: boolean) => {
+    if (!open) setHandoffProfile(null)
+  }, [])
+  const requestModel = useStableCallback(modelSwitch.request)
   const handoffDialog = (
     <ConfirmDialog
       open={handoffProfile !== null}
-      onOpenChange={(open) => {
-        if (!open) setHandoffProfile(null)
-      }}
+      onOpenChange={closeHandoff}
       title="Start a new chat?"
       description="An agent can't change mid-chat. The new chat starts with the agent you picked and sends it a summary of this one right away."
       confirmLabel="Start new chat"
@@ -5073,13 +5085,15 @@ export function ChatView({
         <AgentProfilePicker
           key={conversation.id}
           systemPrompt={effectiveSystemPrompt}
-          onSystemPromptChange={(next) =>
-            conversationsCtx.setSystemPrompt(conversation.id, next)
-          }
+          onSystemPromptChange={bound(
+            conversationsCtx.setSystemPrompt,
+            conversation.id,
+          )}
           agentProfile={conversation.agentProfile}
-          onAgentProfileChange={(next, options) =>
-            conversationsCtx.setAgentProfile(conversation.id, next, options)
-          }
+          onAgentProfileChange={bound(
+            conversationsCtx.setAgentProfile,
+            conversation.id,
+          )}
           preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
           selectionLocked={selectionLocked}
           onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
@@ -5674,7 +5688,7 @@ export function ChatView({
                   }
                 />
               ) : null}
-              <Composer
+              <KeptComposer
                 attachmentSessionId={conversation.id}
                 projectColor={composerProjectColor}
                 key={composerGeneration}
@@ -5705,7 +5719,7 @@ export function ChatView({
                 onThinkingLevelChange={handleThinkingLevelChange}
                 speed={speed}
                 onSpeedChange={side ? undefined : handleSpeedChange}
-                onModelChange={modelSwitch.request}
+                onModelChange={requestModel}
                 showWorkingDir={workingDirEnabled && !side}
                 workingDirPending={workingDirPending && !side}
                 workingDir={conversation.workingDir ?? null}
@@ -5716,8 +5730,10 @@ export function ChatView({
                   (conversationsCtx?.memoryAvailable ?? false)
                 }
                 memoryBank={conversation.memoryBank ?? null}
-                onMemoryBankChange={(next) =>
-                  conversationsCtx?.setMemoryBank(conversation.id, next)
+                onMemoryBankChange={
+                  conversationsCtx
+                    ? bound(conversationsCtx.setMemoryBank, conversation.id)
+                    : undefined
                 }
                 agentOptions={agentOptions}
                 workingDirLocked={false}
@@ -5728,9 +5744,7 @@ export function ChatView({
                     ? { enabled: true, onPick: handlePickWorktree }
                     : undefined
                 }
-                onPermissionModeChange={(next) =>
-                  void approvalSettings.setMode(next)
-                }
+                onPermissionModeChange={approvalSettings.setMode}
                 initialText={composerInitialText}
                 onTextChange={handleComposerTextChange}
                 initialAttachments={composerInitialAttachments}

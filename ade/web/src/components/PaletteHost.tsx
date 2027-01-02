@@ -138,6 +138,9 @@ const PAGE_ACTIONS: Partial<Record<string, KeybindingActionId>> = {
   traces: 'page.traces',
 }
 
+const NO_CHATS: Conversation[] = []
+const NO_ENTRIES: PaletteEntry[] = []
+
 /** As many as `session::search` gives: side chats are taken out afterwards, and
  *  each repeats what its conversation says. */
 const CHAT_HITS = 100
@@ -205,6 +208,8 @@ export function PaletteHost({
     backend,
     presentProviders,
   } = useConversationsCtx()
+  // Changes with every word of a reply, and a closed palette shows none of it.
+  const listed = open ? conversations : NO_CHATS
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
@@ -251,7 +256,9 @@ export function PaletteHost({
   // changes with every token a chat streams, and a search that started over
   // each time would not answer until the chat was done.
   const conversationsRef = useRef(conversations)
-  conversationsRef.current = conversations
+  useEffect(() => {
+    conversationsRef.current = conversations
+  }, [conversations])
   const liveSearch = useCallback<PaletteLiveSearch>(
     async ({ text, signal }) => {
       if (!live) return { entries: [], unread: 0 }
@@ -269,8 +276,9 @@ export function PaletteHost({
     [live, openChat],
   )
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.
+  // Built each time the palette opens, which also re-asks each command's `enabled`.
   const localEntries = useMemo((): PaletteEntry[] => {
+    if (!open) return NO_ENTRIES
     const platform = shortcutPlatform()
     const pages: PaletteEntry[] = screenOptions.map((option) => {
       const goTo = PAGE_ACTIONS[option.value]
@@ -297,7 +305,7 @@ export function PaletteHost({
     })
 
     // A side chat opens from its conversation's side panel, not from here.
-    const chats: PaletteEntry[] = hideSideChats(conversations)
+    const chats: PaletteEntry[] = hideSideChats(listed)
       .filter((conversation) => !conversation.draft)
       .slice(0, 40)
       .map((conversation) => ({
@@ -551,9 +559,8 @@ export function PaletteHost({
     workspace,
     pageCommands,
     extPages,
-    // `enabled` is re-asked each time the palette opens.
     open,
-    conversations,
+    listed,
     openChat,
     createNew,
     openScreen,

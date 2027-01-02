@@ -64,10 +64,7 @@ export const CollapsibleCard = React.forwardRef<
     const reactId = React.useId()
     const triggerId = `${reactId}-trigger`
     const contentId = `${reactId}-content`
-    const context = React.useMemo<CollapsibleCardContextValue>(
-      () => ({ contentId, disabled, open, triggerId }),
-      [contentId, disabled, open, triggerId],
-    )
+    const context = { contentId, disabled, open, triggerId }
     return (
       <CollapsibleCardContext.Provider value={context}>
         <Collapsible

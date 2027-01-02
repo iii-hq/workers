@@ -151,6 +151,9 @@ const initialMessages = (): Message[] => [
   ...range(0, initialTurns),
 ]
 
+/** One for all draws, as the chat's own is: a new one would redraw every row. */
+const resolveApproval = async () => undefined
+
 function App() {
   const [messages, setMessages] = useState<Message[]>(initialMessages)
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null)
@@ -264,7 +267,7 @@ function App() {
               ? { hasMore: true, loadingOlder: false, error: undefined }
               : undefined
           }
-          onResolveApproval={async () => undefined}
+          onResolveApproval={resolveApproval}
         />
       </div>
     </TooltipProvider>
