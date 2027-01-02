@@ -540,7 +540,8 @@ describe('the chat list’s row forms', () => {
     })
     render({ grouping: 'recent' }, { conversations: [chat('Loose'), draft] })
     const row = host.querySelector('[data-unsent-chat="new"]')
-    expect(row?.textContent).toBe('AgentFix the build')
+    // Its initial stands for the logo it has none of.
+    expect(row?.textContent).toBe('AAgentFix the build')
     expect(row?.getAttribute('aria-description')).toBe('Not sent · Agent')
   })
 
