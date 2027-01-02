@@ -15,6 +15,8 @@ for leaves the app.
 - [Install](#install)
 - [Quickstart](#quickstart)
 - [What a widget may do](#what-a-widget-may-do)
+- [Keeping one up to date](#keeping-one-up-to-date)
+- [In the Context](#in-the-context)
 - [For who writes a worker](#for-who-writes-a-worker)
 - [Functions](#functions)
 - [Events](#events)
@@ -73,7 +75,8 @@ wont_compile: nothing was written: put one thing right and send the file again.
 ```
 
 The guide's three examples are in `crates/widget-compiler/native-ui/examples/`, and
-so is the page that it has for who asks (`of: ["page"]`).
+so are those that it has for who asks: a page (`of: ["page"]`), and the three of the
+Context (`of: ["context"]`), with the work of one of them in bash and in Python.
 
 ## What a widget may do
 
@@ -97,6 +100,73 @@ chat, a widget may only be a drawing: `cockpit::widgets::write` refuses `calls` 
 A widget lives as long as its conversation. One that the person keeps somewhere,
 on their Dashboard for example, stays; its calls are refused with
 `no_conversation` from then on.
+
+## Keeping one up to date
+
+A widget may be written once and then told what is new, by the agent or by the script
+of the work that it shows:
+
+```bash
+iii call cockpit::widgets::push widget_id=w_ad793fb6ec81457b session_id=s_1a2b \
+  --no-follow --json '{"state":"running","line":"Built","progress":{"done":3,"all":8}}'
+```
+
+| | |
+|---|---|
+| `data` | Any JSON up to 32 KiB, for the script of the widget: `useData()` gives it, and it is replaced whole |
+| `line` | Up to 120 characters of plain text, 4 KiB at most, for where the widget is one line |
+| `progress` | `{ done, all }`, in whole numbers, `all` from 1 |
+| `state` | `running`, `done` or `failed`, of what goes on and ends. `done` and `failed` have the time at which they were said |
+| `within_s` | While it is running: how many seconds may pass until the next push. From 10 to 3600, 120 unless said, and it stays for as long as it runs. Past it the app says since when there is no news |
+
+What a push leaves out stays as it was, and `null` takes it away. The app says the last
+four by itself, around the widget and also where it isn't drawn, so a script that was
+killed doesn't look as if it still ran. A push starts no turn and is no message.
+
+- **One state**: with one of those in the call, which is answered when it is on the disk,
+  `{ at_ms }`. 20 a second for a widget, and one more is refused (`too_often`). Keep the
+  `--no-follow` in a script: without it `iii call` connects the script's own `stdin`, and a
+  `while read` loop ends after one round.
+- **Many, in one call**: with none of them it reads `stdin` until it ends, one state as JSON
+  in each line. A wrong line is refused alone. The answer, which `iii call` prints with
+  `--print-result`, is `{ taken, refused, first_refused?: { line, code, message } }`. With a
+  state in the call, that one counts and `stdin` isn't read.
+
+Both options of `iii call` are there since iii 0.27. `cockpit::widgets::write` answers
+with the two commands, ids and all, when the file uses `useData`.
+
+What comes by `stdin` is on the disk 5 seconds later at most, and at once where it says
+`done` or `failed`. It is read at 4 MiB a second for a widget, and a line costs 100 bytes
+more than it has: some 25,000 short ones. Who writes faster waits for it, so a script whose
+work mustn't wait keeps the last state and writes that, as the two of the guide do. That
+the input ends says nothing of the work: what was pushed last stands. The call ends with
+`offline` when the widgets are turned off. One that is open when the engine starts again
+never ends: give it a `--timeout-ms`, and begin another when it is over.
+
+**It goes by the permission of `cockpit::widgets::write`**: refused where that is refused,
+and otherwise run, for the widget is there by a yes to it. A rule that names
+`cockpit::widgets::push` counts for itself. That is said by `harness` and `approval-gate`,
+newer than 1.29.7 and 1.3.3; with an older gate each push of an agent of iii is asked
+about in `manual`. Nobody pushes to the widget of another conversation (`not_yours`).
+
+What the person sets in a widget is kept too, when its script has it in `useKept`: by the
+app, on that device alone. Nothing of it comes here or to an agent.
+
+## In the Context
+
+A widget with `context` in its `places` is in the pane beside its conversation, and in no
+other one. So is one that the person put there.
+
+- What the person chose counts for as long as the widget is there: what they took out
+  stays out, whatever is pushed or written.
+- Eight at most. The agent's ninth takes the place of its own oldest, and the person's
+  ninth too, or that of their own oldest when all are theirs. What they put there makes
+  way for nothing of an agent's.
+- What made way loses `context` from its `places` and is in the conversation. A new version
+  that leaves `places` out doesn't bring it back; one that says `context` again goes by the
+  eight, as a new one.
+- Whoever writes one that isn't there reads why, in the `warnings` of
+  `cockpit::widgets::write` and in `out_of_context` of `cockpit::widgets::read`.
 
 ## For who writes a worker
 
@@ -165,10 +235,11 @@ Of agents:
 
 | Function | Request | Response |
 |---|---|---|
-| `cockpit::widgets::guide` | `{ of?: string[] }` | `{ text }`: how a widget is written, with three examples, or the props and types of the names in `of` (`components`, `icons` and `common` list; `page` is how a page is written, with an example). A name that the SDK doesn't have is said beside the others |
-| `cockpit::widgets::write` | `{ source, title, text, calls?, observes?, places?, widget_id?, version?, session_id? }` | `{ widget_id, version, title, places, can, warnings? }`. With `widget_id` and the `version` that was read it writes the next version; what is left out stays as it was |
-| `cockpit::widgets::read` | `{ widget_id, version?, session_id? }` | The widget with its `source`, the version that is (`of_version`), and `trouble`: what went wrong on the person's screen |
-| `cockpit::widgets::list` | `{ session_id? }` | `{ widgets }`, newest first, without sources. An agent gets those of its conversation |
+| `cockpit::widgets::guide` | `{ of?: string[] }` | `{ text }`: how a widget is written, with three examples, or the props and types of the names in `of` (`components`, `icons` and `common` list; `page` is how a page is written, with an example, and `context` one that is kept up to date beside the conversation, with three). A name that the SDK doesn't have is said beside the others |
+| `cockpit::widgets::write` | `{ source, title, text, calls?, observes?, places?, widget_id?, version?, session_id? }` | `{ widget_id, session_id, version, title, places, can, push?, warnings? }`. `push` has the commands for a script, `{ one, many }`, where the file uses `useData`. With `widget_id` and the `version` that was read it writes the next version; what is left out stays as it was |
+| `cockpit::widgets::read` | `{ widget_id, version?, session_id? }` | The widget with its `source`, the version that is (`of_version`), `trouble`: what went wrong on the person's screen, `pushed`, `now_ms`, this worker's clock, and `out_of_context` |
+| `cockpit::widgets::push` | `{ widget_id, data?, line?, progress?, state?, within_s?, session_id? }`, or `stdin` | `{ at_ms }`, or `{ taken, refused, first_refused? }`: see [above](#keeping-one-up-to-date) |
+| `cockpit::widgets::list` | `{ session_id? }` | `{ widgets, now_ms }`, newest first, without sources and without the `data` of what was pushed. An agent gets those of its conversation |
 | `cockpit::widgets::remove` | `{ widget_id, session_id? }` | `{ removed }` |
 
 `session_id` is only for an agent that runs outside iii: `printenv
@@ -190,22 +261,31 @@ worker of this engine has it now. `new` is [the Dashboard's](#on-the-dashboard).
 
 Codes: `wont_compile`, `changed_meanwhile` (somebody wrote it since: read it
 again), `not_yours`, `not_found`, `not_here`, `too_big`, `bad_request`,
-`offline`, `harness_outdated`, `disk`.
+`offline`, `harness_outdated`, `too_often`, `disk`.
 
 The iii app's are in [the wire contract](#the-wire-contract).
 
 ## Events
 
 `cockpit::widgets::on-change` is called each time a widget is written or removed,
-with `{ widget_id, session_id, version, removed? }`. Filter on `input.widget_id` or
-`input.session_id`. It says nothing of what is in the widget: open it again.
+with `{ widget_id, session_id, version, removed?, context? }`. Filter on
+`input.widget_id` or `input.session_id`. It says nothing of what is in the widget: open
+it again. With `context: true` it is the same widget, in the Context or out of it: read
+the list again and leave the widget as it is.
 
-An app that draws widgets observes it for as long as it is connected, with args `{
-draws, pages? }`: the catalogue it draws, and whether it opens pages. When the only
+`cockpit::widgets::on-push` is called once a second at most for a widget that something
+is pushed to, with `{ widget_id, session_id, pushed, now_ms }`: the last of all, without
+its `data`. It is for the apps, and an observer of the harness's is refused. A program of
+the person's own may observe it too, and hears of the widgets of every conversation.
+
+An app that draws widgets observes `on-change` for as long as it is connected, with args
+`{ draws, pages?, context? }`: the catalogue it draws, whether it opens pages, and
+whether it has widgets in the Context, drawn or in words. When the only
 ones connected are of before the widget's catalogue, the `warnings` of
 `cockpit::widgets::write` tell the agent that the person reads its `text`, and when
 none of them opens pages, that the person sees the page it wrote as a card, which
-takes no touch. With none connected they say nothing: the widget is drawn when an
+takes no touch; and when none has a Context, that what was written for it is in the
+conversation. With none connected they say nothing: the widget is drawn when an
 app opens.
 
 ## Limits
@@ -215,7 +295,8 @@ app opens.
 | A source | 64 KiB, nesting 400 deep, 5 s and 1 GiB for the compiler |
 | `title`, `text` | 60 and 400 characters |
 | `calls`, `observes` | 24 and 8 |
-| Widgets of a conversation | 40: one more is refused |
+| Widgets of a conversation | 40: one more is refused. 8 in its Context |
+| What is pushed | `data` 32 KiB, `line` 120 characters. 20 calls a second for a widget; by `stdin` 128 KiB for a line and 4 MiB a second |
 | Widgets of one conversation together | 8 MB on the disk. Past it, a widget may still be written smaller than it is: its older versions go to make room |
 | All widgets together | 512 MB on the disk. Past it, the ones that nobody keeps and nobody looked at for 7 days go, the oldest first; when that isn't enough, one more is refused and none goes |
 | Versions of a widget | The last 3 |
@@ -235,15 +316,16 @@ w_ad793fb6ec81457b/
   widget.json      title, lists, conversation, versions, what the person saw on the Dashboard
   1.tsx            what the agent wrote
   1.js             the same, compiled
+  pushed.json      the last of all that was pushed to it
 sdk/<hash>.js      the SDK each version was written with, once for all
 left.json          the widgets that are gone, and whose views are still on the Dashboard
 ```
 
 ## Permissions and safety
 
-Agents may write, read, list and remove the widgets of their own conversation. What
-the app calls (`cockpit::widgets::open`, `kept`, `report`, `widget::*`) is refused to
-them, and `code-runner` and `fp` don't reach `widget::*` for them either.
+Agents may write, push to, read, list and remove the widgets of their own conversation.
+What the app calls (`cockpit::widgets::open`, `context`, `kept`, `report`, `widget::*`) is
+refused to them, and `code-runner` and `fp` don't reach `widget::*` for them either.
 
 Which conversation calls is the harness's word: its mark on the call, or else the
 turn behind it (`iii.session.id` in the baggage). An agent outside iii says it in
@@ -477,10 +559,47 @@ over: don't observe again by yourself, and keep what is drawn.
   dropped. A widget reads once as it opens. While the gate doesn't answer none
   comes, and the observer stays.
 
+### What was pushed
+
+`useData` is one `widget::call` and one observer of `widget::feed` of a function that is
+none of the engine's, `widget::data`. A host passes both on as any other, with the pass,
+and has nothing to add: the broker answers them for the widget of that pass, without its
+lists and without the harness, in the conversations of every harness.
+
+Everything around the widget comes from `cockpit::widgets::list { session_id }`, where a
+row also has `context: { shown?, open? }` and `pushed`, and from
+`cockpit::widgets::on-push`, with no script at work:
+
+- The age of a push is `now_ms` less `at_ms` at the moment it came, and the app's own clock
+  counts from there. So a phone whose clock is wrong says no wrong age.
+- With `state: "running"` and an age over `within_s` there is no news: say since when,
+  outside the frame of what the script draws. Without a `state` say no time at all.
+- `line` and `title` are plain text: no link and no Markdown in them.
+
+### In the Context of a conversation
+
+- A widget is there when `context.shown` is true, or when it isn't said and `places` has
+  `context`. `context.open` is whether the person has it whole or as one line; the app
+  decides where they never said.
+- `cockpit::widgets::context { widget_id, shown?, open? }` keeps what the person chose, for
+  every device, and answers `{ context, places }`. What is left out stays, `null` takes a
+  choice back. Each widget that it changed comes by `cockpit::widgets::on-change` with
+  `context: true`.
+- It is a place of its own, with a VM and a pass of its own: `cockpit::widgets::open` with
+  `place: "chat"`, and the page `root` with `{ place: "context", width }`.
+
+### What the person set
+
+`useKept` is `storageGet` and `storageSet` of the catalogue, by the name as the key. A host
+that has them for a widget gives each widget **one file**, by the engine and the widget's
+id, for all of its places: 16 names and 8 KiB in all, past which it answers `quota`. It goes
+when the widget goes. A script that got something kept and then ends by an error is started
+once more with nothing kept. A host that refuses them leaves the script with a signal.
+
 ### When it changes or fails
 
 - One observer of `cockpit::widgets::on-change` for the app, with args `{ draws,
-  pages }`, for as long as it is connected. Its target is a function of the app: what
+  pages, context }`, for as long as it is connected. Its target is a function of the app: what
   the harness observes for an agent is refused, for this tells of every
   conversation's widgets. A change of a widget that is on the screen: open it again.
   Keep the last picture until the new one draws.
@@ -530,7 +649,7 @@ like it.
 
 | The rule | The test |
 |---|---|
-| Of the requests, only `call` to `widget::call`, `on` to `widget::feed`, `off`, `toast` without an action, `focus` and `reportError` | Each other request number is answered with `forbidden` and does nothing: another function, navigation, menus and dialogs, clipboard, share, open a link, save a file, chats, microphone, uploads |
+| Of the requests, only `call` to `widget::call`, `on` to `widget::feed`, `off`, `toast` without an action, `focus` and `reportError`, and in a host that keeps [what the person set](#what-the-person-set) `storageGet` and `storageSet` | Each other request number is answered with `forbidden` and does nothing: another function, navigation, menus and dialogs, clipboard, share, open a link, save a file, chats, microphone, uploads |
 | `pass`, `tap` and `yes` in what the script gives are thrown away | A script that sends a pass, a tap and a yes of its own gets `needs_a_tap` |
 | The touch is the finger's | A call from a timer, or 6 s after a touch, goes without `tap`; so does one of another widget on the same screen |
 | No `HtmlView`, `RemoteScreen`, `Video`, `Canvas`, `Compare`, no `file` of an `Image`, no password field | A script that creates one is stopped |
@@ -547,6 +666,7 @@ like it.
 | A page says something over the app only after the finger | A `toast` from a timer, or 6 s after the touch and the answer to what it asked for, isn't shown |
 | On the Dashboard it does what the person saw, and no more | A version with one more function calls it from a button: the script gets `not_seen`, and its reads go on |
 | While the person points at the page, a press is the app's | A press on a button of the page puts the block's quote in the message, and the script hears nothing |
+| What is kept of a widget is its own | Two widgets that keep the same name, and the same widget in two places: the two widgets have each its own, and the places have the same |
 | A question is the harness's | A card whose `by` is another widget isn't shown |
 
 Every host already lets a script reach the functions of its own namespace and
