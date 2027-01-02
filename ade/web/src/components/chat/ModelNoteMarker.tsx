@@ -1,14 +1,14 @@
 import { AtSign, Brain, NotebookPen } from '@iii-workers/icons'
 import { useState } from 'react'
 import { Button } from '@/components/shadcn/button'
+import { CollapsibleCardContent } from '@/components/ui/CollapsibleCard'
+import { NoticeSections } from '@/components/ui/NoticeParts'
 import {
-  CollapsibleCard,
-  CollapsibleCardContent,
-  CollapsibleCardTrigger,
-} from '@/components/ui/CollapsibleCard'
+  ObserverActivitySurface,
+  ObserverActivityTrigger,
+} from '@/components/ui/ObserverParts'
 import { CardHighlight } from '@/components/ui/Surface'
 import type { MemoryNote } from '@/lib/memory-note'
-import { cn } from '@/lib/utils'
 import type { ModelNote, ModelNoteMention, SystemMessage } from '@/types/chat'
 import { MemoryList } from './MemoryList'
 import { WorkerMentionPill } from './mentions/WorkerMentionPill'
@@ -47,16 +47,9 @@ export function ModelNoteMarker({
       data-note-label={note.label}
       data-expanded={open}
     >
-      <CollapsibleCard
-        open={open}
-        onOpenChange={setOpen}
-        className={cn(
-          '@container observer-activity-collapsible',
-          !open && 'observer-activity-collapsible--compact',
-        )}
-      >
-        <CollapsibleCardTrigger
-          className="group observer-activity-collapsible__trigger select-none"
+      <ObserverActivitySurface fired open={open} onOpenChange={setOpen}>
+        <ObserverActivityTrigger
+          fired
           aria-label={`${open ? 'Hide' : 'Show'} what the model was told`}
         >
           <div className="flex w-full min-w-0 items-center gap-2">
@@ -106,7 +99,7 @@ export function ModelNoteMarker({
             </div>
             <TimelineActivityDisclosure />
           </div>
-        </CollapsibleCardTrigger>
+        </ObserverActivityTrigger>
 
         <CollapsibleCardContent>
           <div className="flex flex-col gap-3 border-t border-edge p-3">
@@ -121,11 +114,10 @@ export function ModelNoteMarker({
                   <MemoryMeta memory={memory} />
                 </div>
                 <Button
-                  variant="ghost"
+                  variant="quiet"
                   size="xs"
                   aria-pressed={exact}
                   onClick={() => setExact((v) => !v)}
-                  className="shrink-0 text-ink-faint aria-pressed:bg-surface-selected aria-pressed:text-ink"
                 >
                   Exact text
                 </Button>
@@ -142,7 +134,7 @@ export function ModelNoteMarker({
             ) : memory && !exact ? (
               <MemoryDetail memory={memory} />
             ) : (
-              <CardHighlight className="p-3">
+              <CardHighlight padded>
                 <pre
                   data-model-note-text
                   className="max-h-80 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-5 text-ink-faint"
@@ -153,7 +145,7 @@ export function ModelNoteMarker({
             )}
           </div>
         </CollapsibleCardContent>
-      </CollapsibleCard>
+      </ObserverActivitySurface>
     </article>
   )
 }
@@ -190,7 +182,7 @@ const STATUS_COPY: Record<ModelNoteMention['status'], string | null> = {
 
 function MentionsDetail({ mentions }: { mentions: ModelNoteMention[] }) {
   return (
-    <CardHighlight className="p-3">
+    <CardHighlight padded>
       <ul data-model-note-mentions className="flex flex-col gap-3">
         {mentions.map((mention) => {
           const problem = STATUS_COPY[mention.status]
@@ -272,7 +264,7 @@ function MemoryMeta({ memory }: { memory: MemoryNote }) {
 function MemoryDetail({ memory }: { memory: MemoryNote }) {
   const rules = memory.rulesUpdate ?? memory.reminder
   return (
-    <CardHighlight className="flex flex-col gap-4 p-3">
+    <NoticeSections>
       {memory.memories.length > 0 ? (
         <MemoryList
           items={memory.memories.map((m, i) => ({
@@ -294,6 +286,6 @@ function MemoryDetail({ memory }: { memory: MemoryNote }) {
           </p>
         </section>
       ) : null}
-    </CardHighlight>
+    </NoticeSections>
   )
 }

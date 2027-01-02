@@ -60,7 +60,9 @@ export function Terminal({
       {command !== undefined ? (
         <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className="font-mono text-body text-ink whitespace-pre-wrap break-all">
-            <Prompt symbol="$" className={running ? 'animate-pulse' : ''} />
+            <span className={running ? 'animate-pulse' : undefined}>
+              <Prompt symbol="$" />
+            </span>
             <span className="ml-2">{command}</span>
           </span>
           {chips ? (
@@ -100,8 +102,8 @@ interface FooterPillProps {
 
 export function FooterPill({ tone = 'default', children }: FooterPillProps) {
   return (
-    <Badge variant={tone} className="tabular-nums normal-case tracking-normal">
-      {children}
+    <Badge variant={tone}>
+      <span className="tabular-nums">{children}</span>
     </Badge>
   )
 }

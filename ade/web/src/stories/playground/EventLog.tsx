@@ -80,7 +80,6 @@ export const EventLog = forwardRef<EventLogHandle, EventLogProps>(
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 px-2 text-meta"
               onClick={handleClear}
               aria-label="clear event log"
               disabled={events.length === 0}
@@ -90,7 +89,6 @@ export const EventLog = forwardRef<EventLogHandle, EventLogProps>(
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 px-2 text-meta"
               onClick={onToggle}
               aria-label="hide event log"
             >

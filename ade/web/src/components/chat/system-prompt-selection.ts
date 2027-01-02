@@ -170,17 +170,6 @@ export function agentIdForSend(
   return agentIdFromSystemPrompt(s) ?? undefined
 }
 
-export function toggleSkillSelection(
-  current: SkillSelection,
-  id: string,
-): SkillSelection {
-  if (!current?.length) return [id]
-  const next = current.includes(id)
-    ? current.filter((selected) => selected !== id)
-    : [...current, id]
-  return next.length > 0 ? next : undefined
-}
-
 export function skillSelectionForSend(
   current: SkillSelection,
   state: { turnEstablished: boolean; willQueue: boolean },
@@ -188,16 +177,4 @@ export function skillSelectionForSend(
   return state.turnEstablished || state.willQueue || !current?.length
     ? undefined
     : current
-}
-
-/** Radix Select needs string values; `named:` prefixes fs prompt names
- * (names are `[a-z0-9_-]`, so the prefix is unambiguous). */
-export function choiceToValue(c: SystemPromptChoice): string {
-  if (c === 'default' || c === 'custom') return c
-  return `named:${c.named}`
-}
-
-export function valueToChoice(v: string): SystemPromptChoice {
-  if (v === 'default' || v === 'custom') return v
-  return { named: v.slice('named:'.length) }
 }

@@ -1,15 +1,13 @@
 /**
  * Thin READ client over the iii-directory worker for the chat:
  *
- *  - `directory::system-prompts::*` — the new-session identity picker.
- *  - `directory::skills::*` — listed by the session ID filter and offered as
- *    `/skill:<id>` slash commands (only the manual command resolves a body).
+ *  - `directory::skills::*` — offered as `/skill:<id>` slash commands (only the
+ *    manual command resolves a body).
  *  - `directory::kits::list` — kit updates offered on the new-session screen.
  *
- * Neither family is authored from here. Skills are authored in the
- * iii-directory worker's own page; system prompts have no console surface at
- * all — `directory::system-prompts::create` / `update` / `delete`, or editing
- * `system-prompts/*.md` on disk, are the only ways in.
+ * Skills aren't authored from here but in the iii-directory worker's own page.
+ * System prompts have no console surface at all: `directory::system-prompts::*`
+ * or the files in `system-prompts/` are the only ways in.
  */
 
 import type { IiiClient } from '@/lib/iii-client'
@@ -18,16 +16,6 @@ import type { IiiClient } from '@/lib/iii-client'
  * a hung directory worker must fail them fast, not hold the UI to the
  * client's 5-minute default call timeout. */
 const FETCH_TIMEOUT_MS = 10_000
-
-export interface PromptEntry {
-  name: string
-  description: string
-  modified_at: string
-}
-
-export interface PromptBody extends PromptEntry {
-  body: string
-}
 
 export interface SkillEntry {
   id: string
@@ -69,26 +57,6 @@ export function skillBodyWithBaseDir(skill: SkillBody): string {
   if (cut <= 0) return skill.body
   const dir = skill.path.slice(0, cut)
   return `${skill.body}\n\nSkill base directory: ${dir} — resolve the skill's relative paths (scripts/, reference/, …) against it; keep the working directory at the user's project.`
-}
-
-export async function listPrompts(client: IiiClient): Promise<PromptEntry[]> {
-  const res = await client.call<{ prompts: PromptEntry[] }>(
-    'directory::system-prompts::list',
-    {},
-    { timeoutMs: FETCH_TIMEOUT_MS },
-  )
-  return res.prompts
-}
-
-export async function getPrompt(
-  client: IiiClient,
-  name: string,
-): Promise<PromptBody> {
-  return client.call<PromptBody>(
-    'directory::system-prompts::get',
-    { name },
-    { timeoutMs: FETCH_TIMEOUT_MS },
-  )
 }
 
 export async function listSkills(client: IiiClient): Promise<SkillEntry[]> {

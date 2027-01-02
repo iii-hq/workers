@@ -140,9 +140,9 @@ export function PipeView({ input, output, running }: PipeViewProps) {
         </div>
       ) : res?.value_preview ? (
         <div>
-          <Eyebrow as="div" className="px-3 pt-2 text-ink-ghost">
-            preview
-          </Eyebrow>
+          <div className="px-3 pt-2">
+            <Eyebrow as="div">preview</Eyebrow>
+          </div>
           <pre className="overflow-x-auto whitespace-pre-wrap break-all px-3 py-2 font-mono text-body leading-[1.55] text-ink">
             {res.value_preview}
           </pre>

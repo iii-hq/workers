@@ -1,8 +1,8 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { Selector } from '@/components/ui/Selector'
 import { SettingsList, SettingsRow } from '@/components/ui/Settings'
+import { WorkersPicker } from '@/components/ui/WorkersFieldParts'
 import {
   resolveSchema,
   schemaTypes,
@@ -90,7 +90,6 @@ export function WorkerConfigurationReference({ name }: { name: string }) {
               action={
                 <Button
                   variant="outline"
-                  className="wk-press"
                   onClick={() => setAttempt((next) => next + 1)}
                 >
                   Retry
@@ -104,9 +103,9 @@ export function WorkerConfigurationReference({ name }: { name: string }) {
                 its schema.
               </p>
               {state.entries.length ? (
-                <Selector
+                <WorkersPicker
+                  lists="reference"
                   aria-label="Configuration reference entry"
-                  contentClassName="wk-popover wk-reference-picker"
                   placeholder="Choose a registered entry…"
                   searchPlaceholder="Search configuration references"
                   value={picked}

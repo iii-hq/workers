@@ -20,6 +20,8 @@ interface KeyComboProps {
   platform?: Platform
   className?: string
   capClassName?: string
+  /** Flat caps with a hairline, for a list of keys. */
+  framed?: boolean
   /** Selects by position: the stored chord ends in a digit but the shortcut
    *  fires for any of 1 to 9, so the last cap shows the whole range. */
   digitRange?: boolean
@@ -30,6 +32,7 @@ export function KeyCombo({
   platform = shortcutPlatform(),
   className,
   capClassName,
+  framed,
   digitRange = false,
 }: KeyComboProps) {
   const formatted = formatBinding(binding, platform)
@@ -53,7 +56,9 @@ export function KeyCombo({
         ) : (
           // biome-ignore lint/suspicious/noArrayIndexKey: a chord can repeat a cap and position is the identity
           <Fragment key={`${cap}-${index}`}>
-            <Kbd className={capClassName}>{cap}</Kbd>
+            <Kbd framed={framed} className={capClassName}>
+              {cap}
+            </Kbd>
             {!mac && index < caps.length - 1 && caps[index + 1] !== THEN ? (
               <span aria-hidden className="text-meta text-ink-ghost">
                 +

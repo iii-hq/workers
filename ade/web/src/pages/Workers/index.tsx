@@ -14,22 +14,23 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
+import { PageBody } from '@/components/ui/PageChrome'
 import {
-  PageBody,
-  PageHeader,
-  PageMain,
-  PageShell,
-} from '@/components/ui/PageChrome'
-import { PageSidebar } from '@/components/ui/PageSidebar'
-import { Skeleton } from '@/components/ui/Skeleton'
+  WorkersAddButton,
+  WorkersBackButton,
+  WorkersHeader,
+  WorkersMain,
+  WorkersShell,
+  WorkersSidebarFrame,
+  WorkersSkeleton,
+} from '@/components/ui/WorkersPageParts'
 import type { LiveAnnouncement } from '@/hooks/use-live-announcer'
 import { getDefaultBackend } from '@/lib/backend'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
-import { cn } from '@/lib/utils'
 import type {
   ExtensionIii,
   PageCommandsApi,
@@ -74,8 +75,6 @@ interface WorkersProps {
   /** Report unsaved settings so closing the pane asks first. */
   setDirty?: (dirty: boolean | string) => void
 }
-
-const SURFACE = 'wk-surface font-inter'
 
 export type Activity = {
   label: string
@@ -148,9 +147,8 @@ export function Workers(props: WorkersProps) {
   }, [real])
   if (!real) {
     return (
-      <PageShell className={SURFACE} aria-label="workers">
-        <PageHeader
-          className="wk-header"
+      <WorkersShell aria-label="workers">
+        <WorkersHeader
           icon={<Layers />}
           title="Workers"
           onClose={props.onRequestClose}
@@ -160,14 +158,13 @@ export function Workers(props: WorkersProps) {
           title="No live workers here"
           description="Workers are listed when the console is connected to an engine."
         />
-      </PageShell>
+      </WorkersShell>
     )
   }
   if (!client) {
     return (
-      <PageShell className={SURFACE} aria-label="workers">
-        <PageHeader
-          className="wk-header"
+      <WorkersShell aria-label="workers">
+        <WorkersHeader
           icon={<Layers />}
           title="Workers"
           onClose={props.onRequestClose}
@@ -178,9 +175,9 @@ export function Workers(props: WorkersProps) {
           aria-busy="true"
           aria-label="Connecting"
         >
-          <Skeleton className="wk-skeleton-block" />
+          <WorkersSkeleton shape="block" />
         </div>
-      </PageShell>
+      </WorkersShell>
     )
   }
   return <WorkersPage iii={client} {...props} />
@@ -521,7 +518,7 @@ function WorkersPage({
   }, [selection, showSide, query, listLoaded])
 
   const sidebar = (
-    <PageSidebar
+    <WorkersSidebarFrame
       label="Workers"
       side={panelSide}
       narrow={narrow}
@@ -531,7 +528,6 @@ function WorkersPage({
       defaultWidth={288}
       minWidth={220}
       maxWidth={420}
-      className="wk-sidebar"
       header={
         <span className="flex min-w-0 flex-1 items-center gap-2">
           <span className="truncate font-inter text-body font-medium text-foreground">
@@ -567,13 +563,12 @@ function WorkersPage({
         filterRef={filterRef}
         listRef={listRef}
       />
-    </PageSidebar>
+    </WorkersSidebarFrame>
   )
 
   return (
-    <PageShell className={cn('wk-shell', SURFACE)} aria-label="workers">
-      <PageHeader
-        className="wk-header"
+    <WorkersShell aria-label="workers">
+      <WorkersHeader
         icon={<Layers />}
         title="Workers"
         description={
@@ -589,17 +584,16 @@ function WorkersPage({
               label={live.error ? 'Daemon unreachable' : undefined}
               className="mr-1"
             />
-            <Button
+            <WorkersAddButton
               variant="secondary"
               size="default"
-              className="wk-add-worker wk-press"
               // Named here: in a narrow pane the label folds to the +.
               aria-label="Add worker"
               onClick={() => setAdding(true)}
             >
               <Plus data-icon="inline-start" />
               <span className="wk-add-worker-label">Add worker</span>
-            </Button>
+            </WorkersAddButton>
           </>
         }
         onClose={onRequestClose}
@@ -608,16 +602,15 @@ function WorkersPage({
         <PageBody side={panelSide}>
           {showSide ? sidebar : null}
           {showMain ? (
-            <PageMain className="wk-main">
+            <WorkersMain>
               {narrow ? (
-                <Button
+                <WorkersBackButton
                   variant="ghost"
-                  className="wk-back wk-press"
                   onClick={() => setDrilled(false)}
                 >
                   <ChevronLeft data-icon="inline-start" />
                   Workers
-                </Button>
+                </WorkersBackButton>
               ) : null}
               {data && !data.composed ? (
                 <Notice
@@ -632,11 +625,7 @@ function WorkersPage({
                   headline="Workers are unavailable"
                   detail={live.error}
                   action={
-                    <Button
-                      variant="outline"
-                      className="wk-press"
-                      onClick={live.refresh}
-                    >
+                    <Button variant="outline" onClick={live.refresh}>
                       Retry
                     </Button>
                   }
@@ -693,7 +682,6 @@ function WorkersPage({
                       activity.operationId ? (
                         <Button
                           variant="ghost"
-                          className="wk-press"
                           onClick={() =>
                             void api.cancel(activity.operationId as string)
                           }
@@ -720,8 +708,8 @@ function WorkersPage({
                   aria-busy="true"
                   aria-label="Loading"
                 >
-                  <Skeleton className="wk-skeleton-title" />
-                  <Skeleton className="wk-skeleton-block" />
+                  <WorkersSkeleton shape="title" />
+                  <WorkersSkeleton shape="block" />
                 </div>
               ) : selected ? (
                 <ContainerView
@@ -779,7 +767,7 @@ function WorkersPage({
                   description="Its functions and observers show here."
                 />
               )}
-            </PageMain>
+            </WorkersMain>
           ) : null}
         </PageBody>
       </div>
@@ -794,7 +782,7 @@ function WorkersPage({
       />
       {dialog}
       <LiveRegion announcement={announcement} />
-    </PageShell>
+    </WorkersShell>
   )
 }
 

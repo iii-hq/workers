@@ -4,16 +4,15 @@ import { Check, ChevronRight, Copy } from '@iii-workers/icons'
 import { type CSSProperties, type ReactNode, useState } from 'react'
 import { observerDisplayName } from '@/components/observer-activity/model'
 import { Button } from '@/components/shadcn/button'
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
+import { Dialog, DialogClose } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
-import { ObserverIcon } from '@/components/ui/ObserverIcon'
+import {
+  ObserverDialogContent,
+  ObserverDialogDescription,
+  ObserverDialogFooter,
+  ObserverDialogTitle,
+  ObserverStateIcon,
+} from '@/components/ui/ObserverParts'
 import { Pressable } from '@/components/ui/Pressable'
 import { StatusDot } from '@/components/ui/StatusDot'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
@@ -397,8 +396,7 @@ export function ObserverDetailDialog({
         onOpenChange(open)
       }}
     >
-      <DialogContent
-        className="max-h-[min(40rem,calc(100dvh-2rem))] gap-0 overflow-y-auto p-0"
+      <ObserverDialogContent
         style={{ '--dialog-max-width': '32rem' } as CSSProperties}
         data-observer-dialog=""
       >
@@ -406,24 +404,20 @@ export function ObserverDetailDialog({
           <>
             <div className="flex items-start gap-3 p-5 pb-4">
               <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-warn-muted">
-                <ObserverIcon
+                <ObserverStateIcon
                   aria-hidden
-                  className={cn(
-                    'size-4.5',
-                    ended ? 'fill-ink-faint' : 'fill-warn',
-                  )}
+                  className="size-4.5"
+                  tone={ended ? 'faint' : 'warn'}
                 />
               </div>
               <div className="min-w-0 flex-1 pr-6">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <DialogTitle className="text-base font-semibold text-ink">
-                    {name}
-                  </DialogTitle>
+                  <ObserverDialogTitle>{name}</ObserverDialogTitle>
                   <ObserverStatus ended={ended} />
                 </div>
-                <DialogDescription className="mt-1.5 text-sm text-pretty text-ink-faint">
+                <ObserverDialogDescription>
                   {observerSentence(observer)}
-                </DialogDescription>
+                </ObserverDialogDescription>
               </div>
             </div>
 
@@ -545,7 +539,7 @@ export function ObserverDetailDialog({
               ) : null}
             </section>
 
-            <DialogFooter className="m-0 rounded-b-xl border-dialog-edge bg-transparent px-5 py-3">
+            <ObserverDialogFooter>
               {ended ? null : (
                 <Button
                   type="button"
@@ -560,10 +554,10 @@ export function ObserverDetailDialog({
               <DialogClose render={<Button variant="secondary" size="lg" />}>
                 Close
               </DialogClose>
-            </DialogFooter>
+            </ObserverDialogFooter>
           </>
         ) : null}
-      </DialogContent>
+      </ObserverDialogContent>
     </Dialog>
   )
 }

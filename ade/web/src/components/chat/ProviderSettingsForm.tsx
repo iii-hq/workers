@@ -1,7 +1,7 @@
 import { SlidersHorizontal } from '@iii-workers/icons'
 import { useId } from 'react'
 import { SecretKeyField } from '@/components/secrets/SecretKeyField'
-import { Input } from '@/components/ui/Input'
+import { ProviderSettingsInput } from '@/components/ui/ProviderSettingsInput'
 import { KEY_PROVIDERS } from '@/lib/onboarding/catalog'
 import { cn } from '@/lib/utils'
 import type {
@@ -117,10 +117,6 @@ function Field({
   )
 }
 
-/** The control itself: a field that reads as one on the card. */
-const fieldInputClass =
-  'h-10 rounded-md bg-transparent px-3.5 text-sm text-ink ring-1 ring-inset ring-input placeholder:text-ink-ghost dark:bg-input/30 focus:border-transparent focus:ring-ring/50 sm:h-10 sm:text-sm'
-
 /**
  * Friendly fallback for the router's common provider settings. An API-key
  * provider's key goes through the secrets worker like everywhere else in the
@@ -212,7 +208,7 @@ export function ProviderSettingsForm({
               }
               error={fieldError(errors, 'api_url')}
             >
-              <Input
+              <ProviderSettingsInput
                 id={apiUrlId}
                 value={stringValue(current.api_url)}
                 onChange={(next) => patch('api_url', next || undefined)}
@@ -223,7 +219,7 @@ export function ProviderSettingsForm({
                 }
                 preserveCase
                 inputMode="url"
-                className={fieldInputClass}
+                className="sm:h-10"
               />
             </Field>
           ) : null}
@@ -238,7 +234,7 @@ export function ProviderSettingsForm({
               }
               error={fieldError(errors, 'max_tokens')}
             >
-              <Input
+              <ProviderSettingsInput
                 id={maxTokensId}
                 value={
                   typeof current.max_tokens === 'number'
@@ -259,7 +255,8 @@ export function ProviderSettingsForm({
                 }
                 preserveCase
                 inputMode="numeric"
-                className={cn(fieldInputClass, 'max-w-[12rem] tabular-nums')}
+                numeric
+                className="max-w-[12rem] sm:h-10"
               />
             </Field>
           ) : null}

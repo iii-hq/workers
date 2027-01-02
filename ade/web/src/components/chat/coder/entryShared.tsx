@@ -15,7 +15,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { Eyebrow } from '@/components/ui/Eyebrow'
+import { eyebrowClassName } from '@/components/ui/Eyebrow'
+import { cn } from '@/lib/utils'
 import type { EntryKind } from './parsers'
 
 /** "Visible but locked" marker for non_accessible entries (C211 on use). */
@@ -24,10 +25,15 @@ export function LockedBadge() {
     <Tooltip>
       <TooltipTrigger
         render={
-          <Eyebrow className="inline-flex items-center gap-1 text-warn cursor-help">
+          <span
+            className={cn(
+              eyebrowClassName,
+              'inline-flex cursor-help items-center gap-1 text-warn',
+            )}
+          >
             <TriangleAlert aria-hidden className="size-4" />
             locked
-          </Eyebrow>
+          </span>
         }
       />
       <TooltipContent side="bottom">

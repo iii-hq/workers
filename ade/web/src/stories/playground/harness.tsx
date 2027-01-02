@@ -136,14 +136,12 @@ export function PlaygroundHarness({
     <div className="flex h-full min-h-0">
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         <div className="px-9 py-2 border-b border-border flex items-center justify-between">
-          <Eyebrow
-            as="div"
-            size="lg"
-            className="flex items-center gap-2 min-w-0"
-          >
+          <Eyebrow as="div" size="lg" className="flex items-center min-w-0">
             <span>scenario</span>
-            <span className="text-ink-ghost">·</span>
-            <span className="text-ink truncate">{label ?? backend.id}</span>
+            <span className="ml-2 text-ink-ghost">·</span>
+            <span className="ml-2 text-ink truncate">
+              {label ?? backend.id}
+            </span>
           </Eyebrow>
           <button
             type="button"

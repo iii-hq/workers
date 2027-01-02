@@ -1,0 +1,36 @@
+/**
+ * The table a file tool's call shows: a folder's entries, a file's edits.
+ * Names and paths are set in code, what is known about them in faint ink.
+ */
+
+import type { ComponentProps } from 'react'
+import { cn } from '@/lib/utils'
+import { TableCell, TableFrame } from './Table'
+
+export function ToolTableFrame(
+  props: Omit<ComponentProps<typeof TableFrame>, 'className'>,
+) {
+  return <TableFrame {...props} className="px-3" />
+}
+
+/** A name, a path or an edit; `faint` beside the one that leads the row. */
+export function ToolCodeCell({
+  faint = false,
+  className,
+  ...props
+}: ComponentProps<typeof TableCell> & {
+  faint?: boolean
+  /** Layout only (how it wraps). */
+  className?: string
+}) {
+  return (
+    <TableCell
+      {...props}
+      className={cn(
+        'font-code',
+        faint ? 'text-ink-faint' : 'text-ink',
+        className,
+      )}
+    />
+  )
+}

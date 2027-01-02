@@ -9,9 +9,10 @@ import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
 import { Button } from '@/components/ui/Button'
+import { ChatListPanel } from '@/components/ui/ChatAsideParts'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
-import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
+import { PageHeader } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
@@ -836,14 +837,7 @@ export function ChatPanel({
         className={`flex flex-1 min-h-0 min-w-0${panelSide === 'right' ? ' flex-row-reverse' : ''}`}
       >
         {showList ? (
-          <PageSidebar
-            // learn-iii-conversations: tour anchor (workers/learn-iii). Do not remove.
-            className={cn(
-              'learn-iii-conversations bg-sidebar',
-              /* The hairline where the list meets the chat. */
-              'border-border',
-              panelSide === 'right' ? 'border-l' : 'border-r',
-            )}
+          <ChatListPanel
             label="Chats"
             side={panelSide}
             storageKey="console:chat:conversations"
@@ -937,7 +931,7 @@ export function ChatPanel({
                 requestProjectDialog({ mode: 'edit', projectId })
               }
             />
-          </PageSidebar>
+          </ChatListPanel>
         ) : null}
 
         {showChat && displayedConversation ? (

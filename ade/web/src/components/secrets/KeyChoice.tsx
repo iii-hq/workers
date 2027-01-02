@@ -292,7 +292,6 @@ function PasteInput({
         placeholder={`Paste your ${name}`}
         value={value}
         onChange={onChange}
-        className="font-mono"
       />
       {keysUrl ? (
         <a

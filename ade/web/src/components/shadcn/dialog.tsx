@@ -67,6 +67,9 @@ const DIALOG_VARIANT = {
    *  so a height set for a phone's keyboard keeps it at the top. */
   screen:
     'm-0 flex h-full max-h-none max-w-none min-w-0 flex-col overflow-hidden rounded-none sm:max-w-none',
+  /** `sections`: a head, a body that may scroll and a foot, each from edge to
+   *  edge with a line between them. Head and foot take `section`. */
+  sections: 'flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0',
 } as const
 
 function DialogContent({
@@ -123,11 +126,24 @@ function DialogContent({
   )
 }
 
-function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
+function DialogHeader({
+  className,
+  section = false,
+  ...props
+}: React.ComponentProps<'div'> & {
+  /** The head of a `sections` dialog: an icon beside the words, clear of the X. */
+  section?: boolean
+}) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn('flex flex-col gap-2', className)}
+      className={cn(
+        'flex',
+        section
+          ? 'shrink-0 items-start gap-3 border-b border-border py-4 pr-14 pl-5'
+          : 'flex-col gap-2',
+        className,
+      )}
       {...props}
     />
   )
@@ -136,16 +152,22 @@ function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
 function DialogFooter({
   className,
   showCloseButton = false,
+  section = false,
   children,
   ...props
 }: React.ComponentProps<'div'> & {
   showCloseButton?: boolean
+  /** The foot of a `sections` dialog: a word at the start, the buttons at the end. */
+  section?: boolean
 }) {
   return (
     <div
       data-slot="dialog-footer"
       className={cn(
-        '-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t p-4 sm:flex-row sm:justify-end',
+        'flex border-t',
+        section
+          ? 'shrink-0 flex-wrap items-center justify-between gap-3 border-border px-5 py-3'
+          : '-mx-4 -mb-4 flex-col-reverse gap-2 rounded-b-xl p-4 sm:flex-row sm:justify-end',
         className,
       )}
       {...props}

@@ -17,10 +17,10 @@ import {
   useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { Input } from '@/components/shadcn/input'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { SettingsSearchInput } from '@/components/ui/SettingsSearchInput'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { cn } from '@/lib/utils'
 import {
@@ -199,7 +199,7 @@ export function SettingsNavigation({
             className="pointer-events-none absolute left-2.5 top-1/2 size-4 shrink-0 -translate-y-1/2 text-ink-ghost"
             aria-hidden
           />
-          <Input
+          <SettingsSearchInput
             ref={searchRef}
             type="search"
             name="settings-search"
@@ -219,7 +219,6 @@ export function SettingsNavigation({
             aria-keyshortcuts="/"
             autoComplete="off"
             spellCheck={false}
-            className="h-9 rounded-md border-border bg-card pl-8 pr-8 text-sm shadow-none placeholder:text-ink-ghost pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
             onKeyDown={(event) => {
               if (event.key === 'Escape' && query) {
                 // Clear first; a second Escape closes settings.

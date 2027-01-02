@@ -7,6 +7,7 @@ import {
   RegistrySearch,
   useRegistryProviders,
 } from '@/components/RegistrySearch'
+import { ImportSkeleton } from '@/components/ui/ImportDialogParts'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { KEY_PROVIDERS, SUBSCRIPTION_PROVIDERS } from '@/lib/onboarding/catalog'
 import { claudeCommand } from '@/lib/onboarding/claude-install'
@@ -400,7 +401,7 @@ export function ProviderChooser({
           <Rows>
             {[0, 1].map((key) => (
               <div key={key} className="flex h-11 items-center gap-3 px-3.5">
-                <Skeleton className="size-4 rounded-sm" />
+                <ImportSkeleton className="size-4" />
                 <Skeleton className="h-3.5 w-40 max-w-[50%]" />
               </div>
             ))}

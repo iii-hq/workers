@@ -27,7 +27,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
       'phone chrome: the workspace strip snaps one panel at a time on phones, dialog sized against the viewport',
   },
   'components/CommandPalette.tsx': {
-    max: 15,
+    max: 11,
     reason:
       'phone chrome: full-screen on phones vs a centred dialog, keyboard hints only where a keyboard is',
   },
@@ -62,9 +62,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/chat/ModelWaitingIndicator.tsx': { max: 2, reason: TOUCH },
   'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
   'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },
-  'components/chat/SessionAddonsPicker.tsx': { max: 1, reason: TOUCH },
   'components/chat/SystemNotice.tsx': { max: 29, reason: TOUCH },
-  'components/chat/SystemPromptPicker.tsx': { max: 3, reason: TOUCH },
   'components/chat/engine/ObserveView.tsx': { max: 10, reason: TOUCH },
   'components/chat/harness/SpawnView.tsx': { max: 7, reason: TOUCH },
   'components/chat/sandbox/ErrorCard.tsx': { max: 18, reason: TOUCH },
@@ -74,7 +72,7 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   },
   'components/sidebar/ConversationSidebar.tsx': { max: 4, reason: TOUCH },
   'components/observer-activity/ObserverActivityCard.tsx': {
-    max: 18,
+    max: 17,
     reason: TOUCH,
   },
   'components/observer-activity/ObserverDetails.tsx': { max: 7, reason: TOUCH },
@@ -102,6 +100,10 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
   'components/ui/SearchField.tsx': { max: 3, reason: TOUCH },
   'components/ui/OpenDetailsAffordance.tsx': { max: 5, reason: TOUCH },
   'components/ui/PageChrome.tsx': { max: 3, reason: TOUCH },
+  // Moved here with the palette's looks, out of CommandPalette.tsx.
+  'components/ui/PaletteParts.tsx': { max: 4, reason: TOUCH },
+  // Moved here with its look, out of ObserverActivityCard.tsx.
+  'components/ui/ObserverParts.tsx': { max: 1, reason: TOUCH },
   'components/ui/RawValueInput.tsx': {
     max: 2,
     reason: 'phone chrome: the input and its button stack as 44px rows',

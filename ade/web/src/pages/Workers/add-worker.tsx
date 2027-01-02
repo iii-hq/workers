@@ -12,16 +12,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { Select, SelectValue } from '@/components/shadcn/select'
+import { ListItem } from '@/components/ui/List'
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/shadcn/select'
-import { List, ListItem } from '@/components/ui/List'
-import { SegmentedControl } from '@/components/ui/ModeToggle'
-import { Skeleton } from '@/components/ui/Skeleton'
+  WorkersChoice,
+  WorkersResults,
+  WorkersSelectContent,
+  WorkersSelectItem,
+  WorkersSelectTrigger,
+} from '@/components/ui/WorkersFieldParts'
+import { WorkersSkeleton } from '@/components/ui/WorkersPageParts'
 import { FieldLabel, Notice, SearchBox, TextInput } from './components/kit'
 import type {
   ComposeApi,
@@ -101,9 +101,7 @@ export function AddWorkerDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="wk-surface wk-dialog-body">
-          <SegmentedControl
-            variant="radio"
-            className="wk-seg"
+          <WorkersChoice
             aria-label="Where the worker comes from"
             value={mode}
             onChange={(next) => {
@@ -276,16 +274,14 @@ function RegistryPick({
           detail={error}
         />
       ) : null}
-      {settled && !results && !error ? (
-        <Skeleton className="wk-skeleton-block" />
-      ) : null}
+      {settled && !results && !error ? <WorkersSkeleton shape="block" /> : null}
       {results && !results.length ? (
         <p className="wk-note">
           Nothing in the registry is called “{settled}”.
         </p>
       ) : null}
       {results?.length ? (
-        <List aria-label="Registry workers" className="wk-results">
+        <WorkersResults aria-label="Registry workers">
           {results.map((worker) => (
             <ListItem
               key={worker.name}
@@ -303,7 +299,7 @@ function RegistryPick({
               onClick={() => setPick(worker)}
             />
           ))}
-        </List>
+        </WorkersResults>
       ) : null}
       {pick ? (
         <>
@@ -313,19 +309,19 @@ function RegistryPick({
               value={version ?? null}
               onValueChange={(next) => setVersion(next ?? undefined)}
             >
-              <SelectTrigger
+              <WorkersSelectTrigger
                 aria-label="Version"
-                className="wk-select wk-machine w-full max-w-[20rem]"
+                className="w-full max-w-[20rem]"
               >
                 <SelectValue />
-              </SelectTrigger>
-              <SelectContent className="wk-surface wk-popover">
+              </WorkersSelectTrigger>
+              <WorkersSelectContent>
                 {(versions.length ? versions : [pick.version]).map((v, i) => (
-                  <SelectItem key={v} value={v} className="wk-machine">
+                  <WorkersSelectItem key={v} value={v}>
                     {i === 0 ? `${v} (latest)` : v}
-                  </SelectItem>
+                  </WorkersSelectItem>
                 ))}
-              </SelectContent>
+              </WorkersSelectContent>
             </Select>
           </div>
           <Dependencies
@@ -413,7 +409,7 @@ function PathPick({
         </FieldLabel>
         <TextInput
           id="wk-add-path"
-          className="wk-machine"
+          machine
           value={path}
           onChange={setPath}
           placeholder="/path/to/worker"
@@ -421,7 +417,7 @@ function PathPick({
           autoFocus
         />
       </div>
-      {!found && settled ? <Skeleton className="wk-skeleton-field" /> : null}
+      {!found && settled ? <WorkersSkeleton shape="field" /> : null}
       {found && !found.exists ? (
         <Notice
           variant="alert"
@@ -439,7 +435,7 @@ function PathPick({
       {available.length ? (
         <>
           <FieldLabel>Not in this project yet · {available.length}</FieldLabel>
-          <List aria-label="Workers in this folder" className="wk-results">
+          <WorkersResults aria-label="Workers in this folder">
             {available.map((worker) => (
               <ListItem
                 key={worker.path}
@@ -448,7 +444,7 @@ function PathPick({
                 onClick={() => setPath(worker.path)}
               />
             ))}
-          </List>
+          </WorkersResults>
         </>
       ) : null}
       {found?.manifest && name ? (
@@ -486,7 +482,7 @@ function PathPick({
                   </FieldLabel>
                   <TextInput
                     id="wk-add-run"
-                    className="wk-machine"
+                    machine
                     value={run}
                     onChange={setRun}
                     placeholder="./target/release/worker"

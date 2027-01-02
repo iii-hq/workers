@@ -170,7 +170,7 @@ Every page names its `data-autofocus` target. Shared `TableRow interactive` and 
 
 - `DirectoryPicker` and model/provider navigation use hierarchical drill-in
   and mobile sheet flows rather than a flat searchable selector.
-- `SessionAddonsPicker` and evaluation comparison own multi-selection.
+- Evaluation comparison owns multi-selection.
 - `ReviewScopePicker` owns hierarchical submenu selection.
 - `EmptyPane` is a persistent, always-open command palette; it uses shared
   list/panel recipes without adopting popover lifecycle.

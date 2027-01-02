@@ -29,8 +29,8 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { ContextUsage } from '@/components/chat/ContextUsage'
 import { MessageList } from '@/components/chat/MessageList'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
-import { Button } from '@/components/ui/Button'
 import { PageSidebar } from '@/components/ui/PageChrome'
+import { SidebarLeadButton } from '@/components/ui/SidebarLeadButton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { cn } from '@/lib/utils'
 import { DemoEmptyState } from './EmptyState'
@@ -192,16 +192,15 @@ export function LandingDemo({ active = true, loop = false }: LandingDemoProps) {
             label="Chats"
             width={260}
             header={
-              <Button
+              <SidebarLeadButton
                 type="button"
                 variant="primary"
                 size="md"
-                className="flex-1 justify-start px-3"
                 onClick={noop}
               >
                 <Plus aria-hidden />
                 New chat
-              </Button>
+              </SidebarLeadButton>
             }
           >
             <ConversationSidebar

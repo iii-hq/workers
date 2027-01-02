@@ -9,22 +9,29 @@ import {
 import { type ReactNode, useEffect, useState } from 'react'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
+import { CardAction, CardContent, CardHeader } from '@/components/shadcn/card'
 import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/shadcn/card'
-import {
-  Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
 } from '@/components/shadcn/table'
+import {
+  WorkersCard,
+  WorkersCardNote,
+  WorkersCardStack,
+  WorkersCardTitle,
+  WorkersTable,
+  WorkersTableArea,
+  WorkersTableHeadRow,
+  WorkersTableVersionCell,
+  WorkersWaves,
+} from '@/components/ui/WorkersCardParts'
+import {
+  WorkerPillButton,
+  WorkerVersionBadge,
+} from '@/components/ui/WorkersPageParts'
 import { cn } from '@/lib/utils'
 import { Notice } from './components/kit'
 import type { ComposeApi, Snapshot } from './compose-api'
@@ -63,19 +70,14 @@ export function WorkerPill({
   onClick: () => void
 }) {
   return (
-    <Button
-      variant="muted"
-      size="sm"
-      onClick={onClick}
-      className="wk-press gap-2"
-    >
+    <WorkerPillButton onClick={onClick}>
       <span
         aria-hidden
         className={cn('size-2 rounded-full', DOT[toneFor(state).dot])}
       />
       {name}
       <span className="sr-only">{state}</span>
-    </Button>
+    </WorkerPillButton>
   )
 }
 
@@ -256,11 +258,9 @@ export function ProjectView({
           <div className="wk-title-row">
             <h2 className="wk-title">{status.namespace ?? 'Project'}</h2>
             {failed ? (
-              <Badge variant="destructive" className="font-inter">
-                {failed} failed
-              </Badge>
+              <Badge variant="destructive">{failed} failed</Badge>
             ) : null}
-            <Badge variant="secondary" className="wk-badge font-inter">
+            <Badge variant="secondary">
               {ready} of {containers.length} ready
             </Badge>
           </div>
@@ -278,7 +278,6 @@ export function ProjectView({
         <div className="wk-actions">
           <Button
             variant="ghost"
-            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('up')}
           >
@@ -287,7 +286,6 @@ export function ProjectView({
           </Button>
           <Button
             variant="ghost"
-            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('restart')}
           >
@@ -296,18 +294,13 @@ export function ProjectView({
           </Button>
           <Button
             variant="ghost"
-            className="wk-press"
             disabled={busy}
             onClick={() => void lifecycle('down')}
           >
             <Square data-icon="inline-start" />
             Stop all
           </Button>
-          <Button
-            variant="outline"
-            className="wk-press"
-            onClick={() => void validate()}
-          >
+          <Button variant="outline" onClick={() => void validate()}>
             <ShieldCheck data-icon="inline-start" />
             Validate file
           </Button>
@@ -334,15 +327,15 @@ export function ProjectView({
         )
       ) : null}
 
-      <Card size="sm" className="wk-card">
+      <WorkersCard>
         <CardHeader>
-          <CardTitle className="wk-card-title">Start order</CardTitle>
-          <CardDescription className="wk-card-note">
+          <WorkersCardTitle>Start order</WorkersCardTitle>
+          <WorkersCardNote>
             From <span className="wk-machine">start_after</span>; each step
             waits for the one above.
-          </CardDescription>
+          </WorkersCardNote>
         </CardHeader>
-        <CardContent className="wk-waves">
+        <WorkersWaves>
           {waves.map((wave, index) => (
             <div key={wave.join()} className="wk-wave">
               <span className="wk-wave-label">
@@ -366,14 +359,14 @@ export function ProjectView({
               </div>
             </div>
           ))}
-        </CardContent>
-      </Card>
+        </WorkersWaves>
+      </WorkersCard>
 
       <div className="wk-columns">
-        <Card size="sm" className="wk-card">
+        <WorkersCard>
           <CardHeader>
-            <CardTitle className="wk-card-title">Registry packages</CardTitle>
-            <CardDescription className="wk-card-note">
+            <WorkersCardTitle>Registry packages</WorkersCardTitle>
+            <WorkersCardNote>
               {packages.length === 0
                 ? 'Every container runs from a local path.'
                 : outdated.length
@@ -383,12 +376,11 @@ export function ProjectView({
                     : current === packages.length
                       ? `All ${packages.length} up to date.`
                       : `${current} of ${packages.length} known up to date.`}
-            </CardDescription>
+            </WorkersCardNote>
             {outdated.length ? (
               <CardAction>
                 <Button
                   variant="outline"
-                  className="wk-press"
                   disabled={busy}
                   onClick={() => void update(outdated.map((c) => c.name))}
                 >
@@ -400,17 +392,17 @@ export function ProjectView({
             ) : null}
           </CardHeader>
           {packages.length === 0 ? null : (
-            <CardContent className="@container px-0!">
-              <Table className="wk-table">
+            <WorkersTableArea>
+              <WorkersTable>
                 <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead className="pl-4">Package</TableHead>
+                  <WorkersTableHeadRow>
+                    <TableHead>Package</TableHead>
                     <TableHead>Declared</TableHead>
                     <TableHead>Latest</TableHead>
-                    <TableHead className="pr-4 text-right">
+                    <TableHead className="text-right">
                       <span className="sr-only">Action</span>
                     </TableHead>
-                  </TableRow>
+                  </WorkersTableHeadRow>
                 </TableHeader>
                 <TableBody>
                   {packages.map((c) => {
@@ -429,7 +421,7 @@ export function ProjectView({
                         }}
                         tabIndex={0}
                       >
-                        <TableCell className="pl-4">
+                        <TableCell>
                           <span className="inline-flex items-center gap-2.5">
                             <span
                               aria-hidden
@@ -445,22 +437,22 @@ export function ProjectView({
                             </span>
                           </span>
                         </TableCell>
-                        <TableCell className="wk-machine text-muted-foreground">
+                        <WorkersTableVersionCell>
                           {c.version ?? 'unpinned'}
                           {c.resolved && c.resolved !== c.version
                             ? ` · ${c.resolved}`
                             : null}
-                        </TableCell>
+                        </WorkersTableVersionCell>
                         <TableCell>
                           {newer ? (
-                            <Badge className="wk-machine">{newer}</Badge>
+                            <WorkerVersionBadge>{newer}</WorkerVersionBadge>
                           ) : (
                             <span className="font-inter text-xs text-muted-foreground">
                               {latest.current(c.name) ? 'up to date' : '–'}
                             </span>
                           )}
                         </TableCell>
-                        <TableCell className="pr-3 text-right">
+                        <TableCell className="text-right">
                           {newer ? (
                             <div className="flex items-center justify-end gap-2 py-1">
                               {note ? (
@@ -477,7 +469,6 @@ export function ProjectView({
                               ) : null}
                               <Button
                                 variant="ghost"
-                                className="wk-press"
                                 disabled={busy}
                                 onClick={(event) => {
                                   event.stopPropagation()
@@ -493,7 +484,7 @@ export function ProjectView({
                     )
                   })}
                 </TableBody>
-              </Table>
+              </WorkersTable>
               {locals ? (
                 <p className="wk-note px-4 pt-3">
                   {locals === 1
@@ -502,14 +493,14 @@ export function ProjectView({
                   Point one elsewhere from its Source tab.
                 </p>
               ) : null}
-            </CardContent>
+            </WorkersTableArea>
           )}
-        </Card>
+        </WorkersCard>
 
         <div className="wk-stack">
-          <Card size="sm" className="wk-card">
+          <WorkersCard>
             <CardHeader>
-              <CardTitle className="wk-card-title">Compose file</CardTitle>
+              <WorkersCardTitle>Compose file</WorkersCardTitle>
             </CardHeader>
             <CardContent>
               <dl className="wk-facts">
@@ -529,17 +520,17 @@ export function ProjectView({
                 </Fact>
               </dl>
             </CardContent>
-          </Card>
-          <Card size="sm" className="wk-card">
+          </WorkersCard>
+          <WorkersCard>
             <CardHeader>
-              <CardTitle className="wk-card-title">Daemon</CardTitle>
+              <WorkersCardTitle>Daemon</WorkersCardTitle>
               {(list?.daemon_pid ?? status.daemon_pid) ? (
-                <CardDescription className="wk-card-note wk-machine">
+                <WorkersCardNote machine>
                   pid {list?.daemon_pid ?? status.daemon_pid}
-                </CardDescription>
+                </WorkersCardNote>
               ) : null}
             </CardHeader>
-            <CardContent className="flex flex-col gap-3">
+            <WorkersCardStack>
               <dl className="wk-facts">
                 {(list?.projects ?? []).map((p) => (
                   <Fact
@@ -565,15 +556,15 @@ export function ProjectView({
                 </p>
                 <Button
                   variant="destructive"
-                  className="wk-press shrink-0"
+                  className="shrink-0"
                   disabled={busy}
                   onClick={() => void stopDaemon()}
                 >
                   Stop daemon…
                 </Button>
               </div>
-            </CardContent>
-          </Card>
+            </WorkersCardStack>
+          </WorkersCard>
         </div>
       </div>
     </div>

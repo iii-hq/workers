@@ -29,3 +29,15 @@ export function OpenDetailsAffordance({
     </span>
   )
 }
+
+/** On a sub-agent's card: it answers the pointer anywhere on the card. */
+export function OpenSubagentAffordance(
+  props: Omit<OpenDetailsAffordanceProps, 'className'>,
+) {
+  return (
+    <OpenDetailsAffordance
+      {...props}
+      className="group-hover/subagent:bg-surface-active"
+    />
+  )
+}

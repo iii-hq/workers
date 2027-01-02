@@ -17,12 +17,12 @@ import {
   TimelineActivityTrail,
 } from '@/components/chat/TimelineActivityTrail'
 import { Badge } from '@/components/ui/Badge'
+import { CollapsibleCardContent } from '@/components/ui/CollapsibleCard'
 import {
-  CollapsibleCard,
-  CollapsibleCardContent,
-  CollapsibleCardTrigger,
-} from '@/components/ui/CollapsibleCard'
-import { ObserverIcon } from '@/components/ui/ObserverIcon'
+  ObserverActivitySurface,
+  ObserverActivityTrigger,
+  ObserverStateIcon,
+} from '@/components/ui/ObserverParts'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/Tabs'
 import { observerNoticeHeadline } from '@/lib/observer-notice'
 import { timestampMilliseconds } from '@/lib/relative-time'
@@ -146,9 +146,9 @@ export function ObserverActivityCard({
         data-message-role="observer-activity"
       >
         <div className="flex size-10 shrink-0 items-center justify-center rounded-md bg-warn-muted sm:size-9">
-          <ObserverIcon
+          <ObserverStateIcon
             aria-hidden
-            className="size-5 shrink-0 fill-warn sm:size-4"
+            className="size-5 shrink-0 sm:size-4"
           />
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-1 font-sans text-base wrap-break-word sm:text-sm">
@@ -194,12 +194,10 @@ export function ObserverActivityCard({
           activity.kind === 'retirement' ? 'bg-surface' : 'bg-warn-muted',
         )}
       >
-        <ObserverIcon
+        <ObserverStateIcon
           aria-hidden
-          className={cn(
-            'size-6 shrink-0 sm:size-5',
-            activity.kind === 'retirement' ? 'fill-ink-ghost' : 'fill-warn',
-          )}
+          className="size-6 shrink-0 sm:size-5"
+          tone={activity.kind === 'retirement' ? 'ghost' : 'warn'}
         />
       </div>
 
@@ -238,28 +236,18 @@ export function ObserverActivityCard({
       data-observer-activity-kind={activity.kind}
       data-expanded={activity.kind === 'fired' ? open : undefined}
     >
-      <CollapsibleCard
+      <ObserverActivitySurface
         open={activity.kind === 'fired' ? open : undefined}
         onOpenChange={activity.kind === 'fired' ? setOpen : undefined}
-        className={cn(
-          '@container',
-          activity.kind === 'fired' && 'observer-activity-collapsible',
-          activity.kind === 'fired' &&
-            !open &&
-            'observer-activity-collapsible--compact',
-        )}
+        fired={activity.kind === 'fired'}
       >
-        <CollapsibleCardTrigger
+        <ObserverActivityTrigger
           aria-label={
             activity.kind === 'fired'
               ? `${open ? 'Hide' : 'Show'} observer details for ${eventText}`
               : undefined
           }
-          className={
-            activity.kind === 'fired'
-              ? 'group observer-activity-collapsible__trigger select-none'
-              : 'p-4 select-none sm:p-3'
-          }
+          fired={activity.kind === 'fired'}
         >
           {activity.kind === 'fired' ? (
             <div className="flex w-full min-w-0 items-center gap-2">
@@ -273,7 +261,7 @@ export function ObserverActivityCard({
           ) : (
             (display?.node ?? expandedSummary)
           )}
-        </CollapsibleCardTrigger>
+        </ObserverActivityTrigger>
 
         <CollapsibleCardContent>
           {activity.kind === 'fired' ? (
@@ -318,7 +306,7 @@ export function ObserverActivityCard({
             </TabsContent>
           </Tabs>
         </CollapsibleCardContent>
-      </CollapsibleCard>
+      </ObserverActivitySurface>
     </article>
   )
 }

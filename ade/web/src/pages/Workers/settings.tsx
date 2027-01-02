@@ -13,16 +13,22 @@ import { Button } from '@/components/shadcn/button'
 import { CodeEditor, type CodeEditorHandle } from '@/components/ui/CodeEditor'
 import { FileDiff } from '@/components/ui/FileDiff'
 import { IconButton } from '@/components/ui/IconButton'
-import { KeyCombo } from '@/components/ui/KeyCombo'
-import { Selector } from '@/components/ui/Selector'
 import {
-  SettingsField,
   SettingsList,
   SettingsRow,
   SettingsSection,
 } from '@/components/ui/Settings'
-import { Skeleton } from '@/components/ui/Skeleton'
-import { Toolbar } from '@/components/ui/Toolbar'
+import {
+  CommandField,
+  CommandSuggestion,
+  PrimaryKeyCombo,
+  ValidationJump,
+  WorkersPicker,
+} from '@/components/ui/WorkersFieldParts'
+import {
+  WorkerApplyBar,
+  WorkersSkeleton,
+} from '@/components/ui/WorkersPageParts'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 import { Notice, type NoticeVariant, TextInput } from './components/kit'
@@ -188,14 +194,14 @@ export function SettingsTab(props: SettingsProps) {
         aria-label={`Loading settings for ${name}`}
       >
         <span className="sr-only">Loading worker settings</span>
-        <Skeleton className="wk-loading-apply" />
+        <WorkersSkeleton shape="apply" />
         <div className="wk-form" aria-hidden>
           {['command', 'dependencies', 'environment', 'override'].map(
             (section) => (
               <div key={section} className="wk-loading-section">
-                <Skeleton className="wk-loading-title" />
-                <Skeleton className="wk-loading-description" />
-                <Skeleton className="wk-loading-field" data-section={section} />
+                <WorkersSkeleton shape="section-title" />
+                <WorkersSkeleton shape="section-description" />
+                <WorkersSkeleton shape="section-field" data-section={section} />
               </div>
             ),
           )}
@@ -830,11 +836,10 @@ function SettingsForm({
         else reveal()
       }}
     >
-      <Toolbar
+      <WorkerApplyBar
         as="section"
         role="region"
         aria-label="Apply worker settings"
-        className="wk-applybar"
         end={
           <>
             <Button
@@ -852,12 +857,7 @@ function SettingsForm({
                 {previewVisible ? 'Hide' : 'Preview'}
               </span>
             </Button>
-            <Button
-              variant="ghost"
-              className="wk-press"
-              disabled={!dirty || busy}
-              onClick={discard}
-            >
+            <Button variant="ghost" disabled={!dirty || busy} onClick={discard}>
               Discard
             </Button>
             <Button
@@ -870,11 +870,7 @@ function SettingsForm({
               {saving ? 'Saving…' : 'Save and restart'}
               {commands ? (
                 <span className="wk-save-shortcut" aria-hidden>
-                  <KeyCombo
-                    binding="Mod+S"
-                    capClassName="bg-transparent text-primary-foreground/80"
-                    className="[&>span]:text-primary-foreground/80"
-                  />
+                  <PrimaryKeyCombo binding="Mod+S" />
                 </span>
               ) : null}
             </Button>
@@ -884,16 +880,15 @@ function SettingsForm({
         <div className="wk-apply-copy" ref={applyCopy}>
           <span className="wk-apply-state" role="status" aria-live="polite">
             {errorCount ? (
-              <Button
+              <ValidationJump
                 variant="ghost"
-                className="wk-validation-jump wk-press"
                 aria-describedby={validationSummaryId}
                 disabled={busy}
                 onClick={fixFirstError}
               >
                 Fix {errorCount} field{errorCount === 1 ? '' : 's'} before
                 saving
-              </Button>
+              </ValidationJump>
             ) : dirty ? (
               `${changes} pending change${changes === 1 ? '' : 's'}`
             ) : awaitingReload ? (
@@ -917,7 +912,7 @@ function SettingsForm({
               : ' No other worker depends on it.'}
           </p>
         </div>
-      </Toolbar>
+      </WorkerApplyBar>
       {notice ? (
         <section
           ref={result}
@@ -949,12 +944,7 @@ function SettingsForm({
                     </Button>
                   ) : null}
                   {notice.retry === 'restart' ? (
-                    <Button
-                      variant="ghost"
-                      className="wk-press"
-                      disabled={busy}
-                      onClick={onOpenLog}
-                    >
+                    <Button variant="ghost" disabled={busy} onClick={onOpenLog}>
                       <FileText />
                       Open Log
                     </Button>
@@ -1057,8 +1047,7 @@ function SettingsForm({
               }
             >
               <SettingsList>
-                <SettingsField
-                  className="wk-command-field"
+                <CommandField
                   label="Command"
                   description={<span className="wk-mono">scripts.run</span>}
                   layout="stacked"
@@ -1092,7 +1081,7 @@ function SettingsForm({
                   renderControl={(control) => (
                     <TextInput
                       {...control}
-                      className="wk-machine"
+                      machine
                       value={draft.run}
                       onChange={(run) => set({ run })}
                       spellCheck={false}
@@ -1102,9 +1091,8 @@ function SettingsForm({
                 />
               </SettingsList>
               {PREBUILT.test(draft.run) ? (
-                <Button
+                <CommandSuggestion
                   variant="secondary"
-                  className="wk-suggestion wk-press"
                   onClick={() =>
                     set({ run: `cargo run --locked --bin ${name}` })
                   }
@@ -1113,7 +1101,7 @@ function SettingsForm({
                   <span className="wk-mono">
                     cargo run --locked --bin {name}
                   </span>
-                </Button>
+                </CommandSuggestion>
               ) : null}
             </SettingsSection>
             <SettingsSection
@@ -1162,9 +1150,9 @@ function SettingsForm({
                       : 'Starts with the engine'
                   }
                   control={
-                    <Selector
+                    <WorkersPicker
+                      lists="dependency"
                       aria-label="Add dependency"
-                      contentClassName="wk-popover wk-dependency-picker"
                       placeholder="Add dependency…"
                       searchPlaceholder="Search dependencies"
                       value={undefined}
@@ -1308,7 +1296,6 @@ function SettingsForm({
               action={
                 <Button
                   variant="destructive"
-                  className="wk-press"
                   disabled={busy}
                   onClick={onRemove}
                 >

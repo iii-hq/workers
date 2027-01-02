@@ -33,23 +33,23 @@ import {
 } from 'react'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
 import { Button } from '@/components/shadcn/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
+import { Dialog } from '@/components/shadcn/dialog'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { Checkbox } from '@/components/ui/Checkbox'
+import {
+  ImportDialogContent,
+  ImportDialogDescription,
+  ImportDialogTitle,
+  ImportSkeleton,
+} from '@/components/ui/ImportDialogParts'
 import { Input } from '@/components/ui/Input'
 import { Pressable } from '@/components/ui/Pressable'
 import { SearchField } from '@/components/ui/SearchField'
 import { Select, type SelectOption } from '@/components/ui/Select'
-import { Skeleton } from '@/components/ui/Skeleton'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
@@ -590,13 +590,13 @@ function SkeletonRows() {
           className="flex items-start gap-3 px-3 py-2.5"
           style={{ opacity: 1 - index * 0.16 }}
         >
-          <Skeleton className="size-4.5 rounded-sm" />
+          <ImportSkeleton className="size-4.5" />
           <div className="min-w-0 flex-1 pt-0.5">
-            <Skeleton
-              className="block h-3 rounded-sm"
+            <ImportSkeleton
+              className="block h-3"
               style={{ width: `${width * 100}%` }}
             />
-            <Skeleton className="mt-2 block h-2.5 w-2/5 rounded-sm opacity-70" />
+            <ImportSkeleton faint className="mt-2 block h-2.5 w-2/5" />
           </div>
         </div>
       ))}
@@ -608,17 +608,17 @@ function PreviewSkeleton() {
   return (
     <div aria-hidden className="flex flex-col gap-5">
       <div className="ml-auto w-3/5 rounded-xl bg-surface px-3.5 py-3">
-        <Skeleton className="block h-2.5 w-full rounded-sm" />
-        <Skeleton className="mt-2 block h-2.5 w-2/3 rounded-sm" />
+        <ImportSkeleton className="block h-2.5 w-full" />
+        <ImportSkeleton className="mt-2 block h-2.5 w-2/3" />
       </div>
       <div className="flex flex-col gap-2">
-        <Skeleton className="block h-2.5 w-full rounded-sm" />
-        <Skeleton className="block h-2.5 w-11/12 rounded-sm" />
-        <Skeleton className="block w-3/5 h-2.5 rounded-sm" />
+        <ImportSkeleton className="block h-2.5 w-full" />
+        <ImportSkeleton className="block h-2.5 w-11/12" />
+        <ImportSkeleton className="block w-3/5 h-2.5" />
       </div>
       <div className="flex flex-col gap-2.5">
-        <Skeleton className="block h-2.5 w-1/2 rounded-sm opacity-70" />
-        <Skeleton className="block h-2.5 w-2/5 rounded-sm opacity-70" />
+        <ImportSkeleton faint className="block h-2.5 w-1/2" />
+        <ImportSkeleton faint className="block h-2.5 w-2/5" />
       </div>
     </div>
   )
@@ -1828,14 +1828,12 @@ export function ImportConversationsDialog({
         if (!busy) onOpenChange(next)
       }}
     >
-      <DialogContent className="flex h-[min(720px,calc(100dvh-2rem))] w-[calc(100%-2rem)] max-w-250 [--dialog-max-width:1000px] flex-col gap-0 overflow-hidden p-0">
+      <ImportDialogContent>
         <div className="shrink-0 px-5 pt-5 pr-12">
-          <DialogTitle className="font-inter text-base font-semibold tracking-[-0.01em] text-ink">
-            Import chats
-          </DialogTitle>
-          <DialogDescription className="mt-1 font-inter text-sm text-ink-faint">
+          <ImportDialogTitle>Import chats</ImportDialogTitle>
+          <ImportDialogDescription>
             Pick up your agents' sessions from this machine where they left off.
-          </DialogDescription>
+          </ImportDialogDescription>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 pt-4 pb-3">
@@ -1985,7 +1983,7 @@ export function ImportConversationsDialog({
                 <div className="flex h-9 shrink-0 items-center gap-3 px-3 font-inter">
                   {showSkeleton ? (
                     <>
-                      <Skeleton className="size-4.5 rounded-sm" />
+                      <ImportSkeleton className="size-4.5" />
                       <span
                         role={listedAgent ? 'status' : undefined}
                         className="flex items-center gap-1.5 text-body text-ink-faint"
@@ -2260,7 +2258,7 @@ export function ImportConversationsDialog({
             }}
           />
         </div>
-      </DialogContent>
+      </ImportDialogContent>
     </Dialog>
   )
 }

@@ -23,12 +23,13 @@ import {
 } from '@iii-workers/icons'
 import { Fragment, useContext, useId, useState } from 'react'
 import { Chip, type ChipTone } from '@/components/ui/Chip'
+import { CollapsibleCardContent } from '@/components/ui/CollapsibleCard'
+import { Fact } from '@/components/ui/FactCard'
+import { NoticeFacts } from '@/components/ui/NoticeParts'
 import {
-  CollapsibleCard,
-  CollapsibleCardContent,
-  CollapsibleCardTrigger,
-} from '@/components/ui/CollapsibleCard'
-import { Fact, FactList } from '@/components/ui/FactCard'
+  ObserverActivitySurface,
+  ObserverActivityTrigger,
+} from '@/components/ui/ObserverParts'
 import { Card, CardHighlight } from '@/components/ui/Surface'
 import { LockedAccountContext } from '@/lib/limit-card'
 import { rememberedProvider } from '@/lib/models-catalog'
@@ -245,7 +246,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
       data-failure-owner={presentation.owner}
       aria-labelledby={titleId}
     >
-      <Card className="@container gap-0 py-0">
+      <Card className="@container">
         <div className="flex flex-col gap-3 p-4 sm:p-3.5">
           <header className="flex min-w-0 items-start gap-2.5">
             {/* The status colour is on the glyph alone: a tinted tile, the
@@ -410,16 +411,9 @@ function WorkingDirMarker({
       data-working-dir-cause={scope.cause}
       data-expanded={open}
     >
-      <CollapsibleCard
-        open={open}
-        onOpenChange={setOpen}
-        className={cn(
-          '@container observer-activity-collapsible',
-          !open && 'observer-activity-collapsible--compact',
-        )}
-      >
-        <CollapsibleCardTrigger
-          className="group observer-activity-collapsible__trigger select-none"
+      <ObserverActivitySurface fired open={open} onOpenChange={setOpen}>
+        <ObserverActivityTrigger
+          fired
           aria-label={`${open ? 'Hide' : 'Show'} working directory details`}
         >
           <div className="flex w-full min-w-0 items-center gap-2">
@@ -457,7 +451,7 @@ function WorkingDirMarker({
             </div>
             <TimelineActivityDisclosure />
           </div>
-        </CollapsibleCardTrigger>
+        </ObserverActivityTrigger>
 
         <CollapsibleCardContent>
           <div className="flex flex-col gap-4 border-t border-edge p-4 sm:p-3">
@@ -475,18 +469,14 @@ function WorkingDirMarker({
                 </p>
               </div>
             </div>
-            <CardHighlight className="p-3">
-              <FactList className="gap-y-2">
+            <CardHighlight padded>
+              <NoticeFacts>
                 {scope.cause !== 'selected' || previous !== null ? (
                   <Fact label="Before" mono muted>
                     {previous ?? 'unscoped'}
                   </Fact>
                 ) : null}
-                <Fact
-                  label="Now"
-                  mono
-                  className="flex min-w-0 items-baseline gap-2"
-                >
+                <Fact label="Now" mono className="flex min-w-0 items-baseline">
                   <span className="min-w-0 wrap-break-word">
                     {scope.path ?? 'unscoped'}
                   </span>
@@ -494,15 +484,15 @@ function WorkingDirMarker({
                     <CopyMessageButton
                       text={scope.path}
                       label="copy path"
-                      className="shrink-0 self-center"
+                      className="ml-2 shrink-0 self-center"
                     />
                   ) : null}
                 </Fact>
-              </FactList>
+              </NoticeFacts>
             </CardHighlight>
           </div>
         </CollapsibleCardContent>
-      </CollapsibleCard>
+      </ObserverActivitySurface>
     </article>
   )
 }
@@ -609,16 +599,9 @@ function SkillsMarker({
       data-skills-count={update.entries.length}
       data-expanded={open}
     >
-      <CollapsibleCard
-        open={open}
-        onOpenChange={setOpen}
-        className={cn(
-          '@container observer-activity-collapsible',
-          !open && 'observer-activity-collapsible--compact',
-        )}
-      >
-        <CollapsibleCardTrigger
-          className="group observer-activity-collapsible__trigger select-none"
+      <ObserverActivitySurface fired open={open} onOpenChange={setOpen}>
+        <ObserverActivityTrigger
+          fired
           aria-label={`${open ? 'Hide' : 'Show'} the skill index`}
         >
           <div className="flex w-full min-w-0 items-center gap-2">
@@ -648,7 +631,7 @@ function SkillsMarker({
             </div>
             <TimelineActivityDisclosure />
           </div>
-        </CollapsibleCardTrigger>
+        </ObserverActivityTrigger>
 
         <CollapsibleCardContent>
           <div className="flex flex-col gap-4 border-t border-edge p-4 sm:p-3">
@@ -675,7 +658,7 @@ function SkillsMarker({
               </div>
             </div>
             {update.entries.length > 0 ? (
-              <CardHighlight className="p-3">
+              <CardHighlight padded>
                 <ul data-skills-list className="flex flex-col gap-2.5 sm:gap-2">
                   {update.entries.map((entry) => (
                     <li
@@ -704,7 +687,7 @@ function SkillsMarker({
             ) : null}
           </div>
         </CollapsibleCardContent>
-      </CollapsibleCard>
+      </ObserverActivitySurface>
     </article>
   )
 }
@@ -805,7 +788,7 @@ function TechnicalDetails({
         <span>Technical details</span>
       </summary>
       <div className="mt-2 flex flex-col gap-2">
-        <FactList className="gap-y-1.5">
+        <NoticeFacts tight>
           {rows.map(([label, value]) => (
             <Fact
               key={label}
@@ -817,7 +800,7 @@ function TechnicalDetails({
               {value}
             </Fact>
           ))}
-        </FactList>
+        </NoticeFacts>
         <div className="flex items-center gap-1.5 font-sans text-sm text-ink-faint sm:text-body">
           <CopyMessageButton text={copyText} label="copy technical details" />
           <span>Copy for a bug report</span>

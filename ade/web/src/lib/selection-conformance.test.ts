@@ -77,7 +77,6 @@ describe('neutral selection contract', () => {
       'ade/web/src/components/workspace/EmptyPane.tsx',
       'ade/web/src/components/workspace/MobileWorkspaceMenu.tsx',
       'ade/web/src/components/chat/ModelPicker.tsx',
-      'ade/web/src/components/chat/SessionAddonsPicker.tsx',
       'ade/web/src/components/chat/MemoryChip.tsx',
       'ade/web/src/pages/Configuration/index.tsx',
       'packages/traces-ui/src/components/ViewsDropdown.tsx',
