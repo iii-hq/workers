@@ -24,13 +24,23 @@ const cleanups: Array<() => void> = []
 async function render(initial: ConfigStatus) {
   let backend = initial
   const call = vi.fn(async () => backend)
-  const host = { iii: { call, on: () => () => {}, observe: () => () => {}, browserId: 'test' } } as unknown as Host
+  const observers: Array<{ source: { function_id: string }; target: string }> = []
+  const handlers = new Map<string, () => void>()
+  let connection: (state: string) => void = () => {}
+  const host = { iii: {
+    call, browserId: 'test',
+    on: (id: string, handler: () => void) => { handlers.set(`${id}::test`, handler); return () => handlers.delete(`${id}::test`) },
+    observe: (source: { function_id: string }, target: string) => { observers.push({ source, target }); return () => {} },
+    addConnectionStateListener: (listener: typeof connection) => { connection = listener; listener('connected'); return () => {} },
+  } } as unknown as Host
+  /** The worker has taken over a configuration. */
+  const tell = () => act(async () => { for (const { source, target } of observers) if (source.function_id === 'whatsapp::on-config-applied') handlers.get(target)?.() })
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   await act(async () => root.render(<RuntimeStatus host={host} quietWhenApplied />))
   cleanups.push(() => { act(() => root.unmount()); container.remove() })
-  return { container, call, setBackend(next: ConfigStatus) { backend = next } }
+  return { container, call, tell, connection: (state: string) => act(async () => connection(state)), setBackend(next: ConfigStatus) { backend = next } }
 }
 
 afterEach(() => {
@@ -47,7 +57,7 @@ describe('configuration environment overrides', () => {
     expect(view.container.querySelector('summary')?.textContent).toBe('View overridden fields (2)')
     expect(view.container.textContent).toContain('Access token: WHATSAPP_CLOUD_ACCESS_TOKEN')
     expect(view.container.textContent).toContain('Enable Cloud API: WHATSAPP_CLOUD_ENABLED')
-    expect(view.call).toHaveBeenCalledWith('whatsapp::config-status')
+    expect(view.call).toHaveBeenCalledWith('whatsapp::config-status', undefined, { timeoutMs: 30_000 })
   })
 
   it.each([undefined, {}])('keeps quiet status empty when there are no reported overrides: %s', async (environment_overrides) => {
@@ -72,7 +82,44 @@ describe('configuration environment overrides', () => {
     vi.useFakeTimers()
     const view = await render({ ...applied, environment_overrides: overrides })
     view.setBackend(applied)
+    // No timer: only the worker's word.
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(view.call).toHaveBeenCalledTimes(1)
+    await view.tell()
+    expect(view.container.textContent).toBe('')
+  })
+
+  // Prevents: a worker that was away for a moment, and a page that says so for good.
+  it('asks again by itself only after a read that failed', async () => {
+    vi.useFakeTimers()
+    const view = await render(applied)
+    view.call.mockRejectedValueOnce(new Error('Worker unavailable'))
+    await view.tell()
+    expect(view.container.textContent).toContain('Worker unavailable')
     await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
     expect(view.container.textContent).toBe('')
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    expect(view.call).toHaveBeenCalledTimes(3)
+  })
+
+  // Prevents: a laptop that slept through the worker's word.
+  it('reads again when the person comes back', async () => {
+    const view = await render({ ...applied, environment_overrides: overrides })
+    view.setBackend(applied)
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(view.container.textContent).toBe('')
+  })
+
+  // Prevents: an event that nobody heard while the connection was away.
+  it('reads again once when the connection comes back', async () => {
+    const view = await render({ ...applied, environment_overrides: overrides })
+    const before = view.call.mock.calls.length
+    view.setBackend(applied)
+    await view.connection('connected')
+    expect(view.call).toHaveBeenCalledTimes(before)
+    await view.connection('reconnecting')
+    await view.connection('connected')
+    expect(view.container.textContent).toBe('')
+    expect(view.call).toHaveBeenCalledTimes(before + 1)
   })
 })

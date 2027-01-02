@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -239,6 +240,79 @@ func databaseUnavailableError() error {
 	return &iii.InvocationError{Code: "unavailable", Message: databasestore.ErrUnavailable.Error()}
 }
 
+// onConfigAppliedFn tells that this worker has taken over a configuration, or
+// refused one: whatsapp::config-status and whatsapp::cloud::status answer
+// differently now. configuration::on-updated comes before that, and
+// whatsapp::on-config-change cannot be observed because it is called with
+// credentials; this event has none.
+const onConfigAppliedFn = "whatsapp::on-config-applied"
+
+type configApplied struct {
+	ID      string `json:"id"`
+	Outcome string `json:"outcome"`
+}
+
+var configAppliedSchema = json.RawMessage(`{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WhatsApp configuration taken over",
+  "description": "The worker has read its configuration and applied or refused it. It carries no settings; read them with whatsapp::config-status or whatsapp::cloud::status.",
+  "type": "object",
+  "required": ["id", "outcome"],
+  "properties": {
+    "id": {"type": "string", "description": "The configuration entry the worker uses."},
+    "outcome": {"type": "string", "enum": ["applied", "restart_required", "rejected"]}
+  },
+  "additionalProperties": true
+}`)
+
+// forObserver is the metadata of a call that one observer alone gets.
+type forObserver struct {
+	ID string `json:"for_observer"`
+}
+
+// tellNewObservers calls tell for each observer of the event, once, as soon as
+// it is accepted and started is closed: a page that stayed open over a restart
+// still shows what the worker before had, and it may come back at any time
+// after the start. Calls without an observer in their metadata reach them all.
+func tellNewObservers(ctx context.Context, client *iii.Client, started <-chan struct{}, tell func(observer string)) {
+	client.OnObserverAddedFor(onConfigAppliedFn, func(_ context.Context, obs *iii.Observer) error {
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-started:
+			}
+			if obs.Accepted(ctx) == nil {
+				tell(obs.ID)
+			}
+		}()
+		return nil
+	})
+	client.OnObservationMatchFor(onConfigAppliedFn, iii.MatchFunc(func(obs *iii.Observer, call *iii.Call) bool {
+		var meta forObserver
+		_ = json.Unmarshal(call.Metadata, &meta)
+		return meta.ID == "" || meta.ID == obs.ID
+	}))
+}
+
+// emitConfigApplied does not wait for the observers. An empty observer means
+// all of them.
+func emitConfigApplied(ctx context.Context, event configApplied, observer string, call func(context.Context, iii.CallRequest) (json.RawMessage, error)) {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	request := iii.CallRequest{FunctionID: onConfigAppliedFn, Payload: data, Action: iii.VoidAction()}
+	if observer != "" {
+		if request.Metadata, err = json.Marshal(forObserver{ID: observer}); err != nil {
+			return
+		}
+	}
+	if _, err := call(ctx, request); err != nil && ctx.Err() == nil {
+		log.Print("WhatsApp configuration event delivery failed")
+	}
+}
+
 func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, local bool) error {
 	active, err := m.ConfigContext(ctx)
 	if err != nil {
@@ -282,7 +356,25 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 	}, internal); err != nil {
 		return err
 	}
+	started := make(chan struct{})
+	if !m.interfaceOnly {
+		tellNewObservers(ctx, client, started, func(observer string) {
+			mu.Lock()
+			event := configApplied{ID: status.ID, Outcome: status.LastOutcome}
+			mu.Unlock()
+			emitConfigApplied(ctx, event, observer, client.Call)
+		})
+	}
+	if _, err := client.RegisterFunction(onConfigAppliedFn, iii.Identity, iii.FunctionOptions{
+		Description:    "This worker has applied or refused a configuration. Carries no settings.",
+		RequestFormat:  configAppliedSchema,
+		ResponseFormat: configAppliedSchema,
+		Private:        true,
+	}); err != nil {
+		return err
+	}
 	if local {
+		close(started)
 		return nil
 	}
 	// suspect: a secret:// or env:// reference secrets::on-changed named, whose
@@ -291,12 +383,21 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 		if err := lockSessionContext(ctx, &mu); err != nil {
 			return err
 		}
-		defer mu.Unlock()
+		changed := false
+		// After the unlock: whoever hears of it reads the status next.
+		defer func() {
+			event := configApplied{ID: status.ID, Outcome: status.LastOutcome}
+			mu.Unlock()
+			if changed {
+				emitConfigApplied(ctx, event, "", client.Call)
+			}
+		}()
+		before := m.Config()
 		cfg, err := fetchConfig(ctx, client)
 		var accepted Config
 		var pending []string
 		if err == nil {
-			cfg.Cloud = resolveCloudCredentials(ctx, busSecretResolver(client), cfg.Cloud, m.Config().Cloud, suspect)
+			cfg.Cloud = resolveCloudCredentials(ctx, busSecretResolver(client), cfg.Cloud, before.Cloud, suspect)
 			accepted, pending, err = m.applyConfigSnapshotContext(ctx, cfg)
 		}
 		if err != nil {
@@ -304,13 +405,16 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 			status.LastError = &message
 			status.LastOutcome = "rejected"
 			status.RejectedReloads++
+			changed = true
 			return nil
 		}
-		status.LastError = nil
-		status.LastOutcome = "applied"
+		outcome := "applied"
 		if len(pending) > 0 {
-			status.LastOutcome = "restart_required"
+			outcome = "restart_required"
 		}
+		changed = changed || accepted != before || status.LastOutcome != outcome || !slices.Equal(status.RestartRequiredFields, pending)
+		status.LastError = nil
+		status.LastOutcome = outcome
 		status.RestartRequiredFields = pending
 		status.EnvironmentOverrides = cloudEnvironmentOverrides()
 		status.Active = accepted.Redacted()
@@ -375,7 +479,11 @@ func registerConfiguration(ctx context.Context, client *iii.Client, m *Manager, 
 		return nil
 	}
 	go refreshSecretReferences(ctx, m, func(ctx context.Context) error { return reload(ctx, "") })
-	return reload(ctx, "")
+	if err := reload(ctx, ""); err != nil {
+		return err
+	}
+	close(started)
+	return nil
 }
 
 // refreshSecretReferences re-reads the configuration while a reference is

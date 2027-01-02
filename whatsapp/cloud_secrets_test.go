@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -282,6 +284,227 @@ func TestConfigurationReloadResolvesAndFollowsSecretChanges(t *testing.T) {
 	// The secrets worker admits only callers from its own namespace.
 	if resolvedIn != `"team-a"` {
 		t.Fatalf("secrets::resolve called in namespace %s", resolvedIn)
+	}
+}
+
+// Prevents: a page that shows the old account until somebody reloads it, an
+// event for every re-read, and a credential in an event anybody may observe.
+func TestConfigurationTellsWhenItIsAppliedOrRefused(t *testing.T) {
+	clearCloudEnvironment(t)
+	c := DefaultConfig()
+	c.DataDir = t.TempDir()
+	c.Cloud.Enabled, c.Cloud.BusinessAccountID, c.Cloud.PhoneNumberID = true, "1234", "100"
+	c.Cloud.AccessToken = "configured-token-value"
+	var mu sync.Mutex
+	current, available := c, true
+	var events []json.RawMessage
+	peer := newCallbackPeer(t, func(msg map[string]json.RawMessage) map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		switch string(msg["function_id"]) {
+		case `"configuration::get"`:
+			if len(msg["invocation_id"]) == 0 {
+				return nil
+			}
+			reply := callbackInvocationReply(msg)
+			if !available {
+				reply["error"] = map[string]any{"code": "unavailable", "message": "stopped"}
+				return reply
+			}
+			reply["result"] = map[string]any{"value": current}
+			return reply
+		case `"` + onConfigAppliedFn + `"`:
+			if string(msg["type"]) == `"invokefunction"` {
+				events = append(events, msg["data"])
+			}
+		}
+		return nil
+	})
+	peer.registerWorker(t)
+	manager, err := newTestManager(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Shutdown(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := registerConfiguration(ctx, peer.client, manager, false); err != nil {
+		t.Fatal(err)
+	}
+	outcomes := func(want int) []string {
+		t.Helper()
+		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			mu.Lock()
+			seen := append([]json.RawMessage(nil), events...)
+			mu.Unlock()
+			if len(seen) >= want || time.Now().After(deadline) {
+				got := make([]string, 0, len(seen))
+				for _, raw := range seen {
+					var event map[string]string
+					if err := json.Unmarshal(raw, &event); err != nil || len(event) != 2 || event["id"] != ConfigID() {
+						t.Fatalf("event %s: %v", raw, err)
+					}
+					got = append(got, event["outcome"])
+				}
+				return got
+			}
+		}
+	}
+	reload := func(change func()) {
+		t.Helper()
+		mu.Lock()
+		change()
+		mu.Unlock()
+		if _, remote, err := peer.invoke(ctx, "whatsapp::on-config-change", json.RawMessage(`{}`)); err != nil || remote != nil {
+			t.Fatal(remote, err)
+		}
+	}
+	reload(func() {}) // the same configuration again: nothing to tell
+	reload(func() { current.Cloud.PhoneNumberID = "200" })
+	reload(func() { current.DataDir += "-moved" })
+	reload(func() { available = false })
+	if got, want := outcomes(3), []string{"applied", "restart_required", "rejected"}; !slices.Equal(got, want) {
+		t.Fatalf("outcomes %v, want %v", got, want)
+	}
+}
+
+// Prevents: a page that stayed open over a restart and shows what the worker
+// before had, because it came back after the event went out, and a page that
+// hears of the start again with every other page that comes.
+func TestEachObserverIsToldOnceWhenItIsAccepted(t *testing.T) {
+	clearCloudEnvironment(t)
+	c := DefaultConfig()
+	c.DataDir = t.TempDir()
+	var mu sync.Mutex
+	current := c
+	available := false
+	var peer *callbackPeer
+	observe := func(id string, revision int) {
+		if err := peer.write(context.Background(), map[string]any{"type": "observeradded", "function_id": onConfigAppliedFn, "namespace": "default", "revision": revision,
+			"observer": map[string]any{"id": id, "target": "page::" + id, "capture": []string{"output"}, "on": "success"}}); err != nil {
+			t.Error(err)
+		}
+	}
+	early := sync.OnceFunc(func() { observe("early", 1) })
+	calls, heard := 0, map[string][]string{}
+	connected := newCallbackPeer(t, func(msg map[string]json.RawMessage) map[string]any {
+		mu.Lock()
+		defer mu.Unlock()
+		var function string
+		_ = json.Unmarshal(msg["function_id"], &function)
+		// The worker's answer names the observers the call is for, and the engine
+		// tells those.
+		if string(msg["type"]) == `"invocationresult"` && function == onConfigAppliedFn {
+			var event configApplied
+			if err := json.Unmarshal(msg["result"], &event); err != nil || event.ID != ConfigID() {
+				t.Errorf("event %s: %v", msg["result"], err)
+			}
+			var matched []string
+			if err := json.Unmarshal(msg["matched"], &matched); err != nil {
+				t.Errorf("matched %s: %v", msg["matched"], err)
+			}
+			for _, page := range matched {
+				heard[page] = append(heard[page], event.Outcome)
+			}
+			return nil
+		}
+		// The SDK takes observers only once the engine has confirmed the function.
+		if string(msg["type"]) == `"registerfunction"` && string(msg["id"]) == `"`+onConfigAppliedFn+`"` {
+			return map[string]any{"type": "functionregistered", "id": onConfigAppliedFn, "namespace": "default", "revision": 0, "local_dispatch": false, "observers": []any{}}
+		}
+		if string(msg["type"]) != `"invokefunction"` {
+			return nil
+		}
+		switch function {
+		case "configuration::get":
+			early() // while the worker still reads its configuration
+			reply := callbackInvocationReply(msg)
+			if !available {
+				reply["error"] = map[string]any{"code": "unavailable", "message": "stopped"}
+				return reply
+			}
+			reply["result"] = map[string]any{"value": current}
+			return reply
+		case onConfigAppliedFn:
+			// The engine gives the call an id and routes it back to the worker that
+			// owns the function.
+			calls++
+			call := map[string]any{"type": "invokefunction", "function_id": function, "data": msg["data"],
+				"invocation_id": fmt.Sprintf("00000000-0000-4000-9000-%012d", calls)}
+			if len(msg["metadata"]) > 0 {
+				call["metadata"] = msg["metadata"]
+			}
+			return call
+		}
+		return nil
+	})
+	mu.Lock()
+	peer = connected
+	mu.Unlock()
+	peer.registerWorker(t)
+	manager, err := newTestManager(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Shutdown(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := registerConfiguration(ctx, peer.client, manager, false); err != nil {
+		t.Fatal(err)
+	}
+	// settled waits until page heard want events and nobody hears more.
+	settled := func(page string, want int) map[string][]string {
+		t.Helper()
+		total := func() (here, all int) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, outcomes := range heard {
+				all += len(outcomes)
+			}
+			return len(heard[page]), all
+		}
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if here, _ := total(); here >= want {
+				break
+			}
+		}
+		for {
+			_, before := total()
+			time.Sleep(200 * time.Millisecond)
+			if _, after := total(); after == before {
+				break
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		got := map[string][]string{}
+		for page, outcomes := range heard {
+			got[page] = slices.Clone(outcomes)
+		}
+		return got
+	}
+	// The start's own event may reach it as well, but never an outcome from
+	// before the configuration was read.
+	start := settled("early", 1)["early"]
+	if len(start) == 0 || len(start) > 2 || slices.ContainsFunc(start, func(outcome string) bool { return outcome != "rejected" }) {
+		t.Fatalf("the page that was open heard %v", start)
+	}
+
+	observe("late", 2)
+	got := settled("late", 1)
+	if !slices.Equal(got["late"], []string{"rejected"}) || !slices.Equal(got["early"], start) {
+		t.Fatalf("after a second page came: %v", got)
+	}
+
+	mu.Lock()
+	available = true
+	mu.Unlock()
+	if _, remote, err := peer.invoke(ctx, "whatsapp::on-config-change", json.RawMessage(`{}`)); err != nil || remote != nil {
+		t.Fatal(remote, err)
+	}
+	got = settled("late", 2)
+	if !slices.Equal(got["late"], []string{"rejected", "applied"}) || !slices.Equal(got["early"], append(start, "applied")) {
+		t.Fatalf("a change reaches every page once: %v", got)
 	}
 }
 

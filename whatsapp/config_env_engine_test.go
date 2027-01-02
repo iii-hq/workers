@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -9,7 +10,63 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	iii "github.com/iii-hq/iii/sdk/packages/go/iii"
 )
+
+// observeConfigApplied is a page that is open before the worker runs: it
+// observes the event from its own namespace while nothing answers yet. next
+// waits for one event and leaves out those that follow at once: a start that
+// changes something tells everybody, and each page that comes back as well.
+func observeConfigApplied(t *testing.T, engineURL, namespace, name string, secrets map[string]string) (next func(what string)) {
+	t.Helper()
+	page := iii.New(engineURL, iii.WithName(name), iii.WithNamespace(namespace+"-"+name))
+	t.Cleanup(func() { _ = page.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := page.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	received := make(chan string, 64)
+	if _, err := page.RegisterFunction("config-applied-page::heard", func(_ context.Context, raw json.RawMessage) (any, error) {
+		received <- string(observedOutput(raw))
+		return map[string]bool{"ok": true}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := page.Observe(iii.Source{FunctionID: onConfigAppliedFn, Namespace: namespace, Capture: []iii.Capture{iii.CaptureOutput}}, "config-applied-page::heard"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(raw string) {
+		var event map[string]string
+		if err := json.Unmarshal([]byte(raw), &event); err != nil || len(event) != 2 || event["id"] != namespace || event["outcome"] != "applied" {
+			t.Fatalf("event %s: %v", raw, err)
+		}
+		for _, secret := range secrets {
+			if strings.Contains(raw, secret) {
+				t.Fatal("the event exposed a setting")
+			}
+		}
+	}
+	return func(what string) {
+		t.Helper()
+		select {
+		case raw := <-received:
+			check(raw)
+		case <-time.After(20 * time.Second):
+			t.Fatalf("no event: %s", what)
+		}
+		for {
+			select {
+			case raw := <-received:
+				check(raw)
+			case <-time.After(time.Second):
+				return
+			}
+		}
+	}
+}
 
 // The configuration service deliberately has no Cloud environment variables.
 // Only the child worker receives credentials, which must stay out of its seed.
@@ -106,11 +163,21 @@ func TestCloudEnvironmentEngine(t *testing.T) {
 			for name, value := range environment {
 				childEnvironment = append(childEnvironment, name+"="+value)
 			}
-			smokeProcess(t, dir, namespace, worker, args, childEnvironment...)
+			heard := observeConfigApplied(t, engineURL, namespace, "page", environment)
+			stop := smokeProcess(t, dir, namespace, worker, args, childEnvironment...)
 			smokeWait(t, "Cloud environment configuration", func() bool {
 				status, err := smokeCall(engine, engineURL, namespace, "whatsapp::config-status", map[string]any{})
 				return err == nil && status["source"] == source && status["last_outcome"] == "applied"
 			})
+
+			heard("the worker has started")
+			observeConfigApplied(t, engineURL, namespace, "late-page", environment)("a page that came after the start")
+			restart := func() {
+				t.Helper()
+				stop()
+				smokeProcess(t, dir, namespace+"-again", worker, args, childEnvironment...)
+				heard("the worker has started again")
+			}
 
 			checkRuntime := func(wantSessions int) {
 				t.Helper()
@@ -166,6 +233,7 @@ func TestCloudEnvironmentEngine(t *testing.T) {
 				if err == nil && raw["value"] != nil {
 					t.Fatal("local configuration must not publish a central seed")
 				}
+				restart()
 				return
 			}
 			checkStored(stored)
@@ -183,6 +251,8 @@ func TestCloudEnvironmentEngine(t *testing.T) {
 			})
 			checkRuntime(stored.MaxSessions)
 			checkStored(stored)
+			heard("the configuration was changed")
+			restart()
 		})
 	}
 }

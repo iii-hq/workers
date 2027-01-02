@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -65,7 +66,10 @@ func TestCallbackWireSchemasAndResponses(t *testing.T) {
 				if err := json.Unmarshal(frame["id"], &id); err != nil {
 					t.Fatal(err)
 				}
-				registrations[id] = frame
+				// The event of an applied configuration is no callback.
+				if slices.Contains(ids, id) {
+					registrations[id] = frame
+				}
 			}
 		case <-ctx.Done():
 			t.Fatalf("missing callback registrations: %v", ctx.Err())

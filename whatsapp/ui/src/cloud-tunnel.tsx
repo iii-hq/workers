@@ -5,6 +5,7 @@ import { Check, Copy, RefreshCw } from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { CloudTunnelStatus } from './cloud-model'
 import { requestScope } from './model'
+import { STATUS_READ, useTimedRefresh } from './use-timed-refresh'
 
 const STATUS_LABEL: Record<CloudTunnelStatus['status'], string> = {
   stopped: 'Stopped', starting: 'Starting', ready: 'Ready', reconnecting: 'Reconnecting', failed: 'Failed', unavailable: 'Unavailable',
@@ -19,20 +20,23 @@ export function CloudTunnel({ host, webhookReady }: { host: Host; webhookReady: 
   const [pending, setPending] = useState<'start' | 'stop' | null>(null)
   const [actionError, setActionError] = useState<{ action: 'start' | 'stop'; message: string } | null>(null)
   const [actionStatus, setActionStatus] = useState<CloudTunnelStatus | null>(null)
-  const live = useWorkerLive<Snapshot>({ iii: host.iii, sources: [], pollMs: 4000,
+  const live = useWorkerLive<Snapshot>({ iii: host.iii,
+    sources: [{ function_id: 'tunnel::on-changed', filters: { 'input.tunnel_id': { $eq: 'webhooks' } } }],
     handlerId: `iii::whatsapp-ui::cloud-tunnel::${instance}`,
     fetch: async () => {
       const current = revision.current
-      const status = await host.iii.call<CloudTunnelStatus>('whatsapp::cloud::tunnel::status', {})
+      const status = await host.iii.call<CloudTunnelStatus>('whatsapp::cloud::tunnel::status', {}, STATUS_READ)
       if (current === revision.current && !busy.current) {
         setActionError((previous) => previous && (previous.action === 'start' ? status.enabled : !status.enabled) ? null : previous)
       }
       return { revision: current, status }
     },
   })
+  // The event tells of the tunnel's own changes. A changed listener, or a tunnel worker that is gone, sends none.
+  useTimedRefresh(live, 10000)
   useEffect(() => () => scope.current.invalidate(), [])
 
-  // A poll started before or during a mutation cannot restore the previous URL.
+  // A read started before or during a mutation cannot restore the previous URL.
   const fresh = live.data?.revision === revision.current && !pending ? live.data.status : null
   const known = fresh ?? actionStatus ?? live.data?.status
   const webhookUrl = !live.error && fresh?.enabled && fresh.status === 'ready' && !fresh.error && webhookReady ? fresh.webhook_url : null
