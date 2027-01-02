@@ -225,6 +225,25 @@ it('a file that a composer which is gone was still reading joins the newer draft
   Object.assign(ctx, before)
 })
 
+it('keeps draft positions and counts edits but not hydration as use', async () => {
+  const onUsed = vi.fn()
+  const save = vi.spyOn(ctx, 'setDraftText')
+  try {
+    await show(chat('One'), undefined, { onUsed })
+    await tick()
+    act(() => given.onAttachmentsChange?.([], { reason: 'hydrate' }))
+    expect(onUsed).not.toHaveBeenCalled()
+    const places = new Map([['file', 2]])
+    act(() => given.onTextChange?.('hi', places))
+    expect(save).toHaveBeenCalledWith('s_1', 'hi', places)
+    expect(onUsed).toHaveBeenCalledTimes(1)
+    act(() => given.onAttachmentsChange?.([], { reason: 'attach' }))
+    expect(onUsed).toHaveBeenCalledTimes(2)
+  } finally {
+    save.mockRestore()
+  }
+})
+
 it('a kept composer saves what is typed through the newest store', async () => {
   await show(chat('One'))
   await tick()
@@ -263,7 +282,7 @@ it('a kept composer keeps files through the newest store, and stops its chat', a
   use('new')
   await show(chat('One two'), undefined, { backend: stoppable })
   expect(drawn).not.toContain('composer')
-  await act(async () => given.onAttachmentsChange?.([], 'edit' as never))
+  await act(async () => given.onAttachmentsChange?.([], { reason: 'edit' }))
   await act(async () => given.onStop?.())
   ctx.setDraftAttachments = before
   expect(did).toEqual(['new: files of s_1', 'stops s_1'])
