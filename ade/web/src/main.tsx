@@ -23,6 +23,7 @@ import { ModelPickerLookSync } from '@/hooks/use-model-picker-look'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
+import { HiddenModelsSync } from '@/lib/hidden-models'
 import { getIiiClient } from '@/lib/iii-client'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
@@ -149,6 +150,7 @@ createRoot(root).render(
     <QueryClientProvider client={queryClient}>
       <ConsoleDateTime />
       <ModelPickerLookSync />
+      <HiddenModelsSync />
       <TooltipProvider>
         <Root injectableUiRuntime={injectableUiRuntime} />
         {DevAgentation ? (
