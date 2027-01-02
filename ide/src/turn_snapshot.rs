@@ -29,6 +29,7 @@ use tokio::process::Command;
 #[cfg(test)]
 use crate::config::DEFAULT_SNAPSHOT_MAX_FILE_BYTES;
 use crate::quiet_git;
+use crate::worktree::free_bytes;
 
 /// Untracked paths a snapshot never takes, on top of the root's own
 /// ignore rules: dependency trees, build output, and the engine's own
@@ -834,26 +835,6 @@ fn exclude_rules(root: &Path, store_dir: &Path, compose_dir: Option<&Path>) -> S
     format!("{}\n", rules.join("\n"))
 }
 
-/// Bytes free for this user on the filesystem holding `path`.
-#[cfg(unix)]
-#[allow(clippy::unnecessary_cast)] // `statvfs` field widths differ between platforms.
-fn free_bytes(path: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `path` is NUL-terminated and `stat` is a valid place for the
-    // call to write; it is only read after the call reports success.
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
-        return None;
-    }
-    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
-}
-
-#[cfg(not(unix))]
-fn free_bytes(_path: &Path) -> Option<u64> {
-    None
-}
-
 /// A path git printed with `-z`, as the filesystem spells it.
 #[cfg(unix)]
 fn path_from_bytes(bytes: &[u8]) -> PathBuf {
@@ -1345,9 +1326,8 @@ mod tests {
 
     #[test]
     fn free_bytes_reads_the_disk() {
-        if cfg!(unix) {
-            assert!(free_bytes(Path::new("/")).is_some_and(|free| free > 0));
-        }
+        assert!(free_bytes(&std::env::temp_dir()).is_some_and(|free| free > 0));
+        assert_eq!(free_bytes(Path::new("/not/there")), None);
     }
 
     /// Below the free-space floor nothing is written: the snapshot is

@@ -742,6 +742,7 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::todo::delete(&deps.iii, id, timeout).await?;
     crate::ask_settlement::purge(deps, id, timeout).await?;
     crate::ask_store::purge(deps, id).await?;
+    crate::limit_wait::forget(deps, id).await?;
     crate::chat_key::end(deps, id).await?;
     crate::side_chat::delete_lock(deps, id).await?;
     crate::file_ledger::forget(deps, id, timeout).await?;
@@ -929,6 +930,8 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
         written_at: None,
         turn_opts: None,
         voice: None,
+        carry_on: false,
+        carry_on_at: None,
         queued_at: AgentMessage::now_ms(),
         hold_on_restart: false,
         held: false,
@@ -976,7 +979,13 @@ async fn notify_parent(deps: &Deps, parent: &str, op: &Operation) -> Result<(), 
                 deps,
                 &cfg,
                 parent,
-                prior.options.clone(),
+                crate::types::turn::TurnOptions {
+                    // Its message asked for that, not this notice.
+                    carry_on: false,
+                    news: false,
+                    carry_on_at: None,
+                    ..prior.options.clone()
+                },
                 Some(prior),
                 super::send::Opening {
                     preview: Some("User cancelled a child subtree".into()),

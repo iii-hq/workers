@@ -2690,6 +2690,99 @@ async fn resolves_after_a_stop_keep_its_stopping_ack() {
     assert_eq!(phases(&calls), ["stopping", "harness::turn", "stopped"]);
 }
 
+// Prevents: a person's message held behind a usage limit because news came with it, and
+// news sent into one because a person wrote earlier, and had their answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
+    for person in [false, true] {
+        let (result, _, turn) =
+            run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+                let timeout = deps.cfg().await.session_timeout_ms;
+                let news = crate::functions::send::DeliveryChannel::Notification;
+                let written = crate::functions::send::DeliveryChannel::Direct;
+                for (n, channel, written_at) in [(1, news, None), (2, written, Some(9))] {
+                    if n == 2 && !person {
+                        continue;
+                    }
+                    let row = crate::state::QueuedMessage {
+                        id: format!("q_{n}"),
+                        session_id: "s".into(),
+                        message: AgentMessage::user_text("[notification] fired"),
+                        entry_id: format!("e_{n}"),
+                        origin: None,
+                        channel: Some(channel),
+                        sender: None,
+                        written_at,
+                        turn_opts: None,
+                        voice: None,
+                        hold_on_restart: false,
+                        held: false,
+                        carry_on: false,
+                        carry_on_at: None,
+                        queued_at: n,
+                    };
+                    crate::state::enqueue_message(&deps.iii, &row, timeout)
+                        .await
+                        .unwrap();
+                }
+                let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                (record.asked_now, record.written_at) = (true, Some(5));
+                finalize_completed(&deps, &deps.session().await, &mut record, None).await
+            })
+            .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed);
+        assert_ne!(turn["turn_id"], "t1", "{turn}");
+        assert_eq!(turn["asked_now"] == true, person, "{turn}");
+        assert_eq!(turn["options"]["carry_on"] == true, !person, "{turn}");
+    }
+}
+
+// Prevents: a schedule's message that came right after a Stop and is not carried on, and
+// one that is because the stopped message was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
+    for (stopped_one, next_one) in [(true, false), (false, true)] {
+        let (result, _, turn) =
+            run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+                let timeout = deps.cfg().await.session_timeout_ms;
+                let row = crate::state::QueuedMessage {
+                    id: "q_next".into(),
+                    session_id: "s".into(),
+                    message: AgentMessage::user_text("every morning"),
+                    entry_id: "e_next".into(),
+                    origin: None,
+                    channel: None,
+                    sender: None,
+                    written_at: Some(9),
+                    turn_opts: None,
+                    voice: None,
+                    hold_on_restart: false,
+                    held: false,
+                    carry_on: next_one,
+                    carry_on_at: None,
+                    queued_at: 9,
+                };
+                crate::state::enqueue_message(&deps.iii, &row, timeout)
+                    .await
+                    .unwrap();
+                let mut record = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                (record.stopped_at, record.written_at) = (Some(5), Some(9));
+                record.options.carry_on = stopped_one;
+                finalize_completed(&deps, &deps.session().await, &mut record, None).await
+            })
+            .await;
+        assert_eq!(result.unwrap().status, TurnStatus::Completed);
+        assert_ne!(turn["turn_id"], "t1", "{turn}");
+        assert_eq!(turn["options"]["carry_on"] == true, next_one, "{turn}");
+    }
+}
+
 /// A notification queued during a parking turn's final step reseeds the session once
 /// the turn finishes. The parking turn is not the run's outcome: a consumer
 /// that settled on it lost the reseeded turn.
@@ -2710,9 +2803,11 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 written_at: None,
                 turn_opts: None,
                 voice: None,
-                queued_at: 1,
                 hold_on_restart: false,
                 held: false,
+                carry_on: false,
+                carry_on_at: None,
+                queued_at: 1,
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
                 .await
@@ -2801,6 +2896,73 @@ async fn a_terminal_completion_marks_its_exchange_finished() {
     assert_eq!(result.unwrap().status, TurnStatus::Completed);
     assert_eq!(completions(&calls), [(json!("t1"), json!(true))]);
     assert_eq!(turn["exchange_finished"], true, "{turn}");
+}
+
+/// Every way a turn of iii's loop ends reaches the chat's wait for its usage
+/// limit: at the limit it starts one, and any other end looks for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_end_of_a_turn_reaches_the_wait_for_a_usage_limit() {
+    let (_, calls, _) =
+        run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+            let timeout = deps.cfg().await.session_timeout_ms;
+            let session = deps.session().await;
+            let running = crate::state::get_turn_unhydrated(&deps.iii, "s", timeout)
+                .await
+                .unwrap()
+                .unwrap();
+            let limit = FailureInfo {
+                code: crate::accounts::USAGE_LIMIT_CODE,
+                ..INTERNAL_FAILURE
+            };
+            let mut record = running.clone();
+            Box::pin(finalize_failed(
+                &deps,
+                &session,
+                &mut record,
+                "limit",
+                limit,
+            ))
+            .await
+            .unwrap();
+            // The turn a queued message was to get could not be started.
+            record.continues = true;
+            Box::pin(settle_unreseeded(&deps, &mut record, timeout))
+                .await
+                .unwrap();
+            let mut record = running.clone();
+            Box::pin(finalize_cancelled(
+                &deps,
+                &session,
+                &mut record,
+                "cancelled",
+            ))
+            .await
+            .unwrap();
+            // Last: it reads all records, and then knows that this store keeps none.
+            let mut record = running;
+            Box::pin(finalize_completed(&deps, &session, &mut record, None))
+                .await
+                .unwrap();
+        })
+        .await;
+    let of_wait = |function: &str| -> Vec<Value> {
+        let own = |(f, data): &&(String, Value)| {
+            f == function && data["scope"] == crate::limit_wait::SCOPE
+        };
+        let found = calls.iter().filter(own);
+        found.map(|(_, data)| data["value"].clone()).collect()
+    };
+    // The four ends, and each failure once more: its event says whether the chat waits.
+    assert_eq!(of_wait("harness::state::get").len(), 4 + 2);
+    // The fake store keeps nothing, so each of the two failures writes anew.
+    let written = of_wait("harness::state::compare-and-set");
+    assert_eq!(written.len(), 2, "{written:?}");
+    for wait in written {
+        assert_eq!(
+            (&wait["turn_id"], &wait["state"]),
+            (&json!("t1"), &json!("off"))
+        );
+    }
 }
 
 /// A sub-agent's end for good emits the report event stamped for its parent: the
@@ -3191,6 +3353,8 @@ async fn queue_three_messages(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
+            carry_on_at: None,
             queued_at,
             hold_on_restart: false,
             held: false,
@@ -3285,6 +3449,8 @@ async fn queue_notification_then_message(deps: &Deps) {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
+            carry_on_at: None,
             queued_at,
             hold_on_restart: false,
             held: false,
@@ -4178,6 +4344,8 @@ async fn finalize_t1_after_queueing_a_notification(
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         sender: None,
         voice: None,
+        carry_on: false,
+        carry_on_at: None,
         queued_at: 1,
         channel: None,
         written_at: None,

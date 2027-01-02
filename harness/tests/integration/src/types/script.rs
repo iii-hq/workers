@@ -174,6 +174,10 @@ pub struct ScriptedGenerationV1 {
     pub captures: Vec<CaptureV1>,
     pub frames: Vec<AssistantMessageEvent>,
     pub response: RouterChatResponse,
+    /// The usage limit this generation fails at ends so long after it is
+    /// served: a wait that a scenario can sit out names no time in advance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_in_ms: Option<u64>,
     /// Hold the matched router call at a named runner-controlled barrier
     /// before any response frame is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]

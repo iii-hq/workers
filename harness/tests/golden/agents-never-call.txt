@@ -70,6 +70,10 @@ harness::switch
 harness::teardown
 harness::turn::report
 harness::unqueue
+harness::usage-limits::carry-on
+harness::usage-limits::check
+harness::usage-limits::dont-wait
+harness::usage-limits::list
 home::state::compare-and-set
 iii::background::list
 iii::background::on-changed

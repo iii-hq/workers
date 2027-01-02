@@ -456,6 +456,10 @@ harness::turn  each time
 harness::turn::report  each time
 harness::unlink  asks
 harness::unobserve  act
+harness::usage-limits::carry-on  each time
+harness::usage-limits::check  asks
+harness::usage-limits::dont-wait  asks
+harness::usage-limits::list  asks
 iii-cloud::agent::answer  each time
 iii-cloud::agent::feed  each time
 iii-cloud::agent::send  each time

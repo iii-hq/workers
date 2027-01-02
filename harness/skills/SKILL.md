@@ -332,6 +332,10 @@ them (see [Agent observers](#agent-observers)).
   `harness::projects::list { version: 2 }`.
 - `harness::chat-settings::on-changed` — the Chat settings changed
   (`{ settings }`).
+- `harness::usage-limits::on-changed` — a chat hit its provider's usage limit, waits
+  for it, tries again or is past it (`{ session_id, wait }`). `wait: null` with a
+  `provider_wait` is no end: the chat waits for its provider, or for a new sign-in
+  (`reason`), and is tried again while its `state` is `waiting`.
 
 None takes args: filter on `input.session_id`, or on
 `input.parent_session_id` / `input.parent.session_id` to watch the children a

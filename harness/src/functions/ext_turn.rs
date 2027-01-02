@@ -30,6 +30,7 @@ use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
+use crate::limit_wait::Trier;
 use crate::state::QueuedMessage;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
@@ -106,10 +107,22 @@ pub struct TurnOpts {
     /// message may not be a command of its agent's (`!ls`, `/login`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
+    /// `options.carry_on` of the turn's message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
+    /// `carry_on` is there only because the message is news: no send asked for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
+    /// When that was asked last (epoch ms): what somebody ended since then is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
     /// The harness's own worker tells of work its agent already does
     /// ([`from_own_worker`]): to refuse it would only hide it.
     #[serde(skip)]
     pub already_runs: bool,
+    /// Somebody asks for a failed turn again, or their next message waits behind it.
+    #[serde(skip)]
+    pub asked_now: bool,
 }
 
 /// The limits a conversation has with a message that brings `sent`, or none.
@@ -124,6 +137,13 @@ fn in_force<'a>(
 }
 
 impl TurnOpts {
+    /// As [`crate::types::turn::TurnOptions::carry_on_news`].
+    fn carry_on_news(&mut self, at: i64) {
+        if !self.carry_on {
+            (self.carry_on, self.news, self.carry_on_at) = (true, true, Some(at));
+        }
+    }
+
     /// What the conversation keeps of its last turn where this one names
     /// nothing new.
     fn keep(&mut self, last: &ExtTurnRecord) {
@@ -143,6 +163,8 @@ impl TurnOpts {
     fn wire(&self) -> Map<String, Value> {
         let mut own = self.clone();
         let limits = own.limits.take();
+        // The harness's own to keep.
+        (own.carry_on, own.news, own.carry_on_at) = (false, false, None);
         own.person &= limits.is_some();
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
@@ -255,6 +277,10 @@ pub struct ExtTurnRecord {
     /// report event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+    /// The code of the error the harness ended the turn with, when its worker
+    /// did not ([`TurnEnd::error_notice`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_notice: Option<String>,
     /// [`TurnOpts::instructions`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
@@ -268,6 +294,18 @@ pub struct ExtTurnRecord {
     /// tries again, and starts nothing while it cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unheld_since: Option<i64>,
+    /// [`TurnOpts::carry_on`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carry_on: bool,
+    /// [`TurnOpts::news`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
+    /// [`TurnOpts::carry_on_at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on_at: Option<i64>,
+    /// The worker was there and did not take the turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 impl ExtTurnRecord {
@@ -299,7 +337,11 @@ impl ExtTurnRecord {
             instructions: self.instructions.clone(),
             limits: self.limits.clone(),
             person: false,
+            carry_on: false,
+            news: false,
+            carry_on_at: None,
             already_runs: false,
+            asked_now: false,
         }
     }
 
@@ -307,11 +349,14 @@ impl ExtTurnRecord {
     fn again(&self) -> TurnOpts {
         TurnOpts {
             person: self.person,
+            carry_on: self.carry_on,
+            news: self.news,
+            carry_on_at: self.carry_on_at,
             ..self.opts()
         }
     }
 
-    fn target(&self) -> ForeignTarget {
+    pub(crate) fn target(&self) -> ForeignTarget {
         ForeignTarget {
             harness: self.harness.clone(),
             namespace: self.namespace.clone(),
@@ -367,6 +412,8 @@ pub struct TurnEnd {
     /// The agent never got the turn's message: the failed or stopped record keeps
     /// [`ExtTurnRecord::undelivered_entry_id`] for a retry or a resume.
     pub undelivered: bool,
+    /// [`ExtTurnRecord::refused`].
+    pub refused: bool,
 }
 
 impl TurnEnd {
@@ -384,14 +431,42 @@ impl TurnEnd {
             phase: Some("pre_turn"),
             detail,
             undelivered: true,
+            refused: false,
         }
     }
+}
+
+/// The end of a turn that nobody sits in front of and that would surely run into a
+/// usage limit: its message waits for that one, and its harness is not asked.
+async fn at_known_limit(deps: &Deps, record: &ExtTurnRecord) -> Option<TurnEnd> {
+    let ran = crate::limit_wait::CheckRequest {
+        harness: Some(record.harness.clone()),
+        provider: record.provider.clone(),
+        model: record.model.clone(),
+        account: record.account.as_ref().map(|account| account.id.clone()),
+        ..Default::default()
+    };
+    let session_id = &record.session_id;
+    let limit = crate::limit_wait::known_limit(deps, session_id, ran).await?;
+    let failure = TurnFailure {
+        code: crate::accounts::USAGE_LIMIT_CODE.into(),
+        retryable: false,
+        details: Some(TurnFailureDetails {
+            usage_limit: true,
+            window: limit.window,
+            resets_at_ms: limit.resets_at_ms,
+            account: record.account.as_ref().map(|account| account.id.clone()),
+            ..Default::default()
+        }),
+    };
+    let message = crate::accounts::KNOWN_LIMIT_MESSAGE.to_string();
+    Some(TurnEnd::refused(message, failure, None))
 }
 
 /// The family a foreign turn resolves its account in: the one its harness
 /// declares, Claude Code's for one that declares `accounts` (records of
 /// before harness-hub W8 have only that), else none.
-fn family_of(target: &ForeignTarget) -> Option<&str> {
+pub(crate) fn family_of(target: &ForeignTarget) -> Option<&str> {
     let declared = target.account_family.as_deref();
     declared.or(target.accounts.then_some(crate::accounts::PROVIDER))
 }
@@ -438,12 +513,18 @@ fn accounts_unavailable(detail: String, family: &str) -> TurnEnd {
     TurnEnd::refused(message, failure, Some(detail))
 }
 
+/// Why a worker did not take a turn, and whether it was there to say so.
+struct NotTaken {
+    why: String,
+    refused: bool,
+}
+
 /// The end of a turn that the worker did not take: its harness is away, or
 /// answered with an error.
-fn not_started(target: &ForeignTarget, error: String) -> TurnEnd {
+fn not_started(target: &ForeignTarget, NotTaken { why, refused }: NotTaken) -> TurnEnd {
     TurnEnd {
         status: TurnStatus::Failed,
-        reason: Some(format!("{} did not start the turn: {error}", target.name)),
+        reason: Some(format!("{} did not start the turn: {why}", target.name)),
         result_error: None,
         error_notice: Some("harness_start_failed".into()),
         context: None,
@@ -454,12 +535,13 @@ fn not_started(target: &ForeignTarget, error: String) -> TurnEnd {
         // Even a timeout: the message sent twice beats a retry that types
         // "continue" into a session that never got it.
         undelivered: true,
+        refused,
     }
 }
 
 /// The code of a message under a policy that asks, for a harness that holds
 /// nobody to one.
-const LIMITS_NOT_HELD: &str = "limits_not_held";
+pub(crate) const LIMITS_NOT_HELD: &str = "limits_not_held";
 
 /// Whether `target`, as it was described, may get a message under `limits`: it
 /// holds the conversation to them, or their sender knows that it does not.
@@ -550,7 +632,14 @@ async fn unheld_end(
             };
             Some(TurnEnd::refused(not_held(deps, &now).await, failure, None))
         }
-        Err(error) => Some(not_started(target, error.to_string())),
+        Err(error) => {
+            let why = error.to_string();
+            let away = NotTaken {
+                why,
+                refused: false,
+            };
+            Some(not_started(target, away))
+        }
     }
 }
 
@@ -751,7 +840,11 @@ pub async fn send(
         instructions: instructions(&target, options.system_prompt.as_deref())?,
         limits: options.functions.filter(FunctionPolicy::asks),
         person,
+        carry_on: options.carry_on.unwrap_or_default(),
+        news: false,
+        carry_on_at: (options.carry_on.unwrap_or_default()).then(AgentMessage::now_ms),
         already_runs: from_own_worker(&target),
+        asked_now: false,
     };
     // Before a session is made, or anything is written in one.
     let mut last = match req.session_id.as_deref() {
@@ -884,9 +977,13 @@ pub async fn send(
                 && deps.expected_held.came_before(session_id, written_at))
     };
     let arrives_held = last.is_some() && expected_held(&session_id);
+    let brings = match opts.carry_on {
+        true => Brings::Send,
+        false => Brings::Person,
+    };
     let behind = match &last {
         Some(record) if arrives_held => Some(record.turn_id.clone()),
-        _ => wait_behind(deps, &target, &session_id, &mut last).await?,
+        _ => wait_behind(deps, &target, &session_id, &mut last, brings).await?,
     };
     // The conversation gets its first limits with this message: the turn that
     // runs began without them, so the message waits for one that has them.
@@ -897,6 +994,11 @@ pub async fn send(
         let had = record.limits.is_some();
         keep_now(deps, record, &mut opts).await?;
         limits_begin = !had && record.limits.is_some();
+        // The refused message failed again before it had what this one asks for: it
+        // goes first, so this one gets its answer only if that is carried on.
+        if opts.carry_on && record.status == TurnStatus::Failed {
+            Box::pin(crate::limit_wait::foreign_turn_ended(deps, record)).await;
+        }
     }
     let steered = match last.as_ref().filter(|r| {
         was_running && !arrives_held && !limits_begin && behind.as_ref() == Some(&r.turn_id)
@@ -948,6 +1050,8 @@ pub async fn send(
                 voice,
                 hold_on_restart: options.hold_on_restart,
                 held,
+                carry_on: false,
+                carry_on_at: None,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -1046,6 +1150,9 @@ async fn keep_now(
     }
     let limits = opts.limits.take();
     next.limits = in_force(record.limits.as_ref(), limits.as_ref()).cloned();
+    next.news &= !opts.carry_on;
+    next.carry_on |= opts.carry_on;
+    next.carry_on_at = next.carry_on_at.max(opts.carry_on_at);
     if next == *record {
         return Ok(());
     }
@@ -1127,7 +1234,9 @@ pub(crate) async fn inject(
         crate::state::delete_queued(&deps.iii, session_id, id, cfg.session_timeout_ms).await?;
     }
     let mut previous = previous;
-    if let Some(live_turn_id) = wait_behind(deps, &target, session_id, &mut previous).await? {
+    if let Some(live_turn_id) =
+        wait_behind(deps, &target, session_id, &mut previous, Brings::News).await?
+    {
         queue_notification(deps, session_id, message, entry_id, marks).await?;
         return Ok(outcome(live_turn_id, true, false));
     }
@@ -1147,6 +1256,11 @@ pub(crate) async fn inject(
             ..Default::default()
         }
     });
+    // Nobody sits in front of news.
+    let mut opts = opts;
+    if Box::pin(crate::limit_wait::may_wait(deps, session_id)).await {
+        opts.carry_on_news(AgentMessage::now_ms());
+    }
     let turn_id = start_turn_locked(
         deps,
         &target,
@@ -1231,7 +1345,9 @@ pub(crate) async fn delegate(
             ));
         }
     }
-    if let Some(live_turn_id) = wait_behind(deps, target, session_id, &mut last).await? {
+    if let Some(live_turn_id) =
+        wait_behind(deps, target, session_id, &mut last, Brings::News).await?
+    {
         let timeout = deps.cfg().await.session_timeout_ms;
         let row = QueuedMessage {
             id: ids::new_queued_id(),
@@ -1244,6 +1360,8 @@ pub(crate) async fn delegate(
             written_at: None,
             turn_opts: Some(opts),
             voice: None,
+            carry_on: false,
+            carry_on_at: None,
             queued_at: AgentMessage::now_ms(),
             hold_on_restart: false,
             held: false,
@@ -1297,6 +1415,8 @@ async fn queue_notification(
         written_at: None,
         turn_opts: None,
         voice: None,
+        carry_on: false,
+        carry_on_at: None,
         queued_at: AgentMessage::now_ms(),
         hold_on_restart: false,
         held: false,
@@ -1457,15 +1577,9 @@ pub(crate) async fn start_turn_locked(
     marks: Marks<'_>,
 ) -> Result<String, HarnessError> {
     append_user(deps, session_id, &message, &entry_id, marks).await?;
-    let (turn_id, failed) = launch(
-        deps,
-        target,
-        session_id,
-        Some((&message, &entry_id, marks.sender)),
-        None,
-        opts,
-    )
-    .await?;
+    let message = Some((&message, entry_id.as_str(), marks.sender));
+    let by = Trier::Person;
+    let (turn_id, failed) = launch(deps, target, session_id, message, None, opts, by).await?;
     if let Some(end) = failed {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
@@ -1571,6 +1685,7 @@ async fn launch(
     message: Option<(&AgentMessage, &str, Option<&Sender>)>,
     waited: Option<(&QueuedMessage, crate::locks::LockGuard)>,
     opts: TurnOpts,
+    by: Trier,
 ) -> Result<(String, Option<TurnEnd>), HarnessError> {
     let turn_id = ids::new_turn_id();
     let given = conversations::giving(&deps.iii);
@@ -1631,13 +1746,30 @@ async fn launch(
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
+        error_notice: None,
         instructions: opts.instructions.clone(),
         limits: opts.limits.clone(),
         person: opts.person,
         unheld_since: None,
+        carry_on: opts.carry_on,
+        news: opts.news,
+        carry_on_at: opts.carry_on_at,
+        refused: false,
     };
     if refused.is_none() && !opts.already_runs {
         refused = unheld_end(deps, target, opts.limits.as_ref()).await;
+    }
+    if by == Trier::Harness && refused.is_none() {
+        Box::pin(crate::limit_wait::may_start_on(
+            deps,
+            session_id,
+            record.account.as_ref(),
+        ))
+        .await?;
+    }
+    Box::pin(crate::limit_wait::starting(deps, session_id, by)).await?;
+    if refused.is_none() && opts.carry_on && target.retry && !opts.already_runs && !opts.asked_now {
+        refused = Box::pin(at_known_limit(deps, &record)).await;
     }
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1828,24 +1960,50 @@ async fn end_unstarted(
 
 /// An error, a timeout or an answer without `accepted: true` means the
 /// worker did not take the turn.
-async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(), String> {
+async fn call_turn(deps: &Deps, function_id: &str, payload: Value) -> Result<(), NotTaken> {
     let call = deps.iii.call(CallRequest {
         function_id: function_id.to_string(),
         payload,
         action: None,
         timeout_ms: Some(TURN_START_TIMEOUT_MS),
     });
+    let refused = |why: String| NotTaken { why, refused: true };
+    let away = |why: String| NotTaken {
+        why,
+        refused: false,
+    };
     match tokio::time::timeout(Duration::from_millis(TURN_START_TIMEOUT_MS), call).await {
-        Err(_) => Err(format!(
+        Err(_) => Err(away(format!(
             "it did not answer within {} s",
             TURN_START_TIMEOUT_MS / 1000
-        )),
-        Ok(Err(error)) => Err(error.to_string()),
+        ))),
+        Ok(Err(error)) => Err(match is_the_workers_own(&error) {
+            true => refused(error.to_string()),
+            false => away(error.to_string()),
+        }),
         Ok(Ok(answer)) if answer.get("accepted") == Some(&Value::Bool(true)) => Ok(()),
-        Ok(Ok(answer)) => Err(match answer["reason"].as_str() {
+        Ok(Ok(answer)) => Err(refused(match answer["reason"].as_str() {
             Some(reason) => reason.to_string(),
             None => format!("it answered {answer}"),
-        }),
+        })),
+    }
+}
+
+/// Whether a worker answered with `error`, and not the engine for one that is away or
+/// went away.
+fn is_the_workers_own(error: &iii_sdk::errors::Error) -> bool {
+    let engines = [
+        "function_not_found",
+        "not_found",
+        "invocation_stopped",
+        "channel_send_failed",
+        "timeout",
+    ];
+    match error {
+        iii_sdk::errors::Error::Remote { code, .. } => !engines
+            .iter()
+            .any(|engines| code.eq_ignore_ascii_case(engines)),
+        _ => false,
     }
 }
 
@@ -2065,6 +2223,20 @@ pub async fn report(
             if req.error_kind == Some(ErrorKind::WorkerRestarted) {
                 hold_after_restart(deps, session_id).await;
             }
+            let signed_out = req.error_kind == Some(ErrorKind::AuthRequired);
+            let failure = match req.failure {
+                Some(mut own) => {
+                    if signed_out && !crate::limit_wait::is_sign_in(&own.code) {
+                        own.details.get_or_insert_with(Default::default).signed_out = true;
+                    }
+                    Some(own)
+                }
+                None => signed_out.then(|| TurnFailure {
+                    code: "llm.auth_expired".into(),
+                    retryable: false,
+                    details: None,
+                }),
+            };
             // The worker wrote its own message for the end, so no notice here.
             let end = TurnEnd {
                 status,
@@ -2073,10 +2245,11 @@ pub async fn report(
                 error_notice: None,
                 context: req.context,
                 harness_ended: false,
-                failure: req.failure.filter(|_| status == TurnStatus::Failed),
+                failure: failure.filter(|_| status == TurnStatus::Failed),
                 phase: None,
                 detail: None,
                 undelivered: req.undelivered,
+                refused: false,
             };
             if !finalize_locked(deps, session_id, &req.turn_id, end).await? {
                 return Ok(TurnReportResponse::stale(None));
@@ -2251,8 +2424,29 @@ pub(crate) async fn finalize_locked(
     let Some((finished, queued)) = settle(deps, session_id, turn_id, end).await? else {
         return Ok(false);
     };
-    start_or_hold(deps, &finished, queued).await?;
-    Ok(true)
+    let started = Box::pin(start_or_hold(deps, &finished, queued)).await;
+    if started.is_err()
+        && let Ok(Some(last)) = get_record(deps, session_id).await
+        && last.turn_id == finished.turn_id
+    {
+        // [`settle`] left to the message that was to follow what the chat does
+        // at a usage limit.
+        Box::pin(crate::limit_wait::foreign_turn_ended(deps, &finished)).await;
+    }
+    started.map(|()| true)
+}
+
+/// Whether somebody sits in front of a message that waits: not news, and not one whose
+/// send said that nobody does.
+fn wants_an_answer_now(row: &QueuedMessage) -> bool {
+    let nobody = row.turn_opts.as_ref().is_some_and(|opts| opts.carry_on);
+    row.channel != Some(DeliveryChannel::Notification) && !nobody
+}
+
+/// When the send of a message that waits asked to be carried on, if it did.
+fn carry_on_asked_at(row: &QueuedMessage) -> Option<i64> {
+    let opts = row.turn_opts.as_ref().filter(|opts| opts.carry_on)?;
+    opts.carry_on_at.or(Some(row.queued_at))
 }
 
 /// [`start_queued`]. When it fails, what the person wrote is held, so that it has a
@@ -2312,7 +2506,21 @@ async fn start_queued(
             queued = waiting(deps, session_id, timeout).await?;
             continue;
         };
-        let opts = row.turn_opts.clone().unwrap_or_else(|| last.opts());
+        let mut opts = row.turn_opts.clone().unwrap_or_else(|| last.opts());
+        opts.carry_on_at = carry_on_asked_at(&row);
+        // Nobody sits in front of news.
+        if row.channel == Some(DeliveryChannel::Notification) {
+            // Held at a known limit, it holds what waits behind it, and so it goes on for
+            // the send that asked.
+            if let Some(at) = queued.iter().filter_map(carry_on_asked_at).max() {
+                (opts.carry_on, opts.news, opts.carry_on_at) = (true, false, Some(at));
+            } else if Box::pin(crate::limit_wait::may_wait(deps, session_id)).await {
+                opts.carry_on_news(row.queued_at);
+            }
+        }
+        // Held, it would hold what somebody wrote after it too. And whoever let it go is
+        // there.
+        opts.asked_now = asked_at.is_some() || queued.iter().any(wants_an_answer_now);
         let (next, failed) = launch(
             deps,
             &target,
@@ -2320,6 +2528,7 @@ async fn start_queued(
             Some((&row.message, &row.entry_id, row.sender.as_ref())),
             Some((&row, claim)),
             opts,
+            Trier::Person,
         )
         .await?;
         if row.channel == Some(DeliveryChannel::Notification) {
@@ -2363,7 +2572,7 @@ pub(crate) async fn resume_locked(
     let started = async {
         let mut last = Some(record.clone());
         // A refused message goes before them, and its turn's end starts them.
-        if wait_behind(deps, &target, &session_id, &mut last)
+        if wait_behind(deps, &target, &session_id, &mut last, Brings::Person)
             .await?
             .is_some()
         {
@@ -2392,8 +2601,9 @@ async fn waiting(
     Ok(rows)
 }
 
-/// The end of one turn: its terminal record, the session status, the
-/// notices and `harness::on-turn-completed`. Answers the terminal record and
+/// The end of one turn: its terminal record, the notices, what the chat does
+/// at a usage limit, the session status and `harness::on-turn-completed`, in
+/// this order. Answers the terminal record and
 /// the queued messages to start now, oldest first: none while the turn holds
 /// the queue ([`holds_queue`]), and none when the queue cannot be read (its
 /// messages then start when the session's next turn ends). `None` when the
@@ -2421,6 +2631,8 @@ async fn settle(
     done.ended_at = Some(AgentMessage::now_ms());
     done.reason = end.reason.clone();
     done.result_error = end.result_error.clone();
+    done.error_notice = end.error_notice.clone();
+    done.refused = end.refused;
     done.failure = end
         .failure
         .clone()
@@ -2447,12 +2659,6 @@ async fn settle(
         .stop_timers
         .cancel(&stop_timer_id(session_id));
     let session = deps.session().await;
-    if let Some((status, reason)) =
-        crate::session_status::projection_for(end.status, end.reason.as_deref(), false)
-        && let Err(error) = session.set_status(session_id, status, reason).await
-    {
-        tracing::warn!(session_id, %error, "could not write the foreign session's status");
-    }
     let origin = json!({ "turn_id": turn_id });
     if end.status == TurnStatus::Cancelled {
         // The shape iii's stop notice has; the ADE dedupes on its id.
@@ -2511,9 +2717,23 @@ async fn settle(
         TurnStatus::Cancelled => "cancelled",
         _ => "failed",
     };
+    // Before the event, so whoever hears of the failure finds what the chat
+    // does about it. A queued message that starts now decides at its own end.
+    if queued.is_empty() || done.status != TurnStatus::Failed {
+        Box::pin(crate::limit_wait::foreign_turn_ended(deps, &done)).await;
+    }
+    // After it, as in iii's own loop: a list of chats would call one that waits
+    // failed until the wait is known.
+    if let Some((status, reason)) =
+        crate::session_status::projection_for(end.status, end.reason.as_deref(), false)
+        && let Err(error) = session.set_status(session_id, status, reason).await
+    {
+        tracing::warn!(session_id, %error, "could not write the foreign session's status");
+    }
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
+    let waits = crate::limit_wait::waiting_after(deps, session_id, turn_id, done.status).await;
     deps.events
         .emit_completed(
             session_id,
@@ -2528,6 +2748,7 @@ async fn settle(
             foreign_snapshot(&done).as_ref(),
             open_asks,
             None,
+            waits,
             done.stopped_by.as_ref(),
         )
         .await;
@@ -2556,6 +2777,17 @@ pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
         && record.undelivered_entry_id.is_some()
 }
 
+/// The new work that comes to a conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Brings {
+    /// A person's message: they wait for the answer.
+    Person,
+    /// A send that asks to be carried on (`options.carry_on`).
+    Send,
+    /// News, or an agent's task: nobody sits in front of it.
+    News,
+}
+
 /// The turn new work queues behind, under the session lock: the running
 /// one, or one that holds the queue ([`holds_queue`]). That one is handed
 /// its refused message again first, as `harness::retry` does, so the new
@@ -2571,6 +2803,7 @@ async fn wait_behind(
     target: &ForeignTarget,
     session_id: &str,
     last: &mut Option<ExtTurnRecord>,
+    brings: Brings,
 ) -> Result<Option<String>, HarnessError> {
     let Some(record) = last.clone() else {
         return Ok(None);
@@ -2584,7 +2817,43 @@ async fn wait_behind(
     let Some(message) = undelivered_message(deps, session_id, &record).await? else {
         return Ok(None);
     };
-    relaunch_locked(deps, target, session_id, record.again(), Some(&message)).await?;
+    let asked_now = brings == Brings::Person || {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        // One that is held gets no answer now either.
+        let queued = waiting(deps, session_id, timeout).await?;
+        queued.iter().any(wants_an_answer_now)
+    };
+    // The refused message goes on waiting as it did unless a person is there now, or has
+    // said that it shouldn't.
+    let carry_on = record.carry_on
+        && match brings {
+            Brings::Send => true,
+            Brings::News => Box::pin(crate::limit_wait::may_wait(deps, session_id)).await,
+            Brings::Person => Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await,
+        };
+    let mut held = record;
+    // News alone has it go on: it gives no wait back to a send that has lost it to the
+    // setting or a person.
+    if brings == Brings::News
+        && carry_on
+        && !Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await
+    {
+        (held.news, held.carry_on_at) = (true, Some(AgentMessage::now_ms()));
+    }
+    let start = Relaunch {
+        by: Trier::Person,
+        asked_now,
+        carry_on,
+    };
+    relaunch_locked(
+        deps,
+        target,
+        session_id,
+        held.again(),
+        Some(&message),
+        start,
+    )
+    .await?;
     *last = get_record(deps, session_id).await?;
     Ok(last
         .as_ref()
@@ -2636,6 +2905,15 @@ async fn undelivered_message(
         .map(|(message, sender)| (message, entry_id.to_string(), sender)))
 }
 
+/// How a failed turn starts again.
+struct Relaunch {
+    by: Trier,
+    /// A known limit doesn't hold it back.
+    asked_now: bool,
+    /// Whether the harness still carries it on, where it did so far.
+    carry_on: bool,
+}
+
 /// Start a failed turn again on its inputs and a newly resolved account:
 /// with the message it never handed over, else with `retry: true`. A turn
 /// refused again ends here. The caller holds the session lock.
@@ -2643,11 +2921,16 @@ async fn relaunch_locked(
     deps: &Deps,
     target: &ForeignTarget,
     session_id: &str,
-    opts: TurnOpts,
+    mut opts: TurnOpts,
     message: Option<&Undelivered>,
+    start: Relaunch,
 ) -> Result<String, HarnessError> {
     let message = message.map(|(message, id, sender)| (message, id.as_str(), sender.as_ref()));
-    let (turn_id, refused) = launch(deps, target, session_id, message, None, opts).await?;
+    opts.carry_on = start.carry_on;
+    opts.news &= start.carry_on;
+    opts.asked_now = start.asked_now;
+    let (turn_id, refused) =
+        launch(deps, target, session_id, message, None, opts, start.by).await?;
     if let Some(end) = refused {
         finalize_locked(deps, session_id, &turn_id, end).await?;
     }
@@ -2842,6 +3125,10 @@ pub(crate) async fn stop_within(
     let _guard = deps.locks.guard(session_id).await;
     let answer = |stopping| Ok(Some(StopResponse { stopping }));
     let Some(record) = get_record(deps, session_id).await?.filter(stops) else {
+        // It may wait for its usage limit. Under the lock, so a turn that was
+        // just ending has noted that by now.
+        let turn_id = req.turn_id.as_deref();
+        Box::pin(crate::limit_wait::stopped(deps, session_id, turn_id)).await?;
         return answer(false);
     };
     // Again: the turn may only have started during the wait.
@@ -2912,6 +3199,7 @@ fn arm_stop_deadline(deps: &Deps, record: &ExtTurnRecord, deadline_ms: i64) {
                 phase: None,
                 detail: None,
                 undelivered: false,
+                refused: false,
             };
             if let Err(error) = finalize_locked(&deps, &session_id, &turn_id, end).await {
                 tracing::warn!(%session_id, %turn_id, %error, "could not end the stopped foreign turn");
@@ -3016,6 +3304,7 @@ pub async fn liveness_pass(deps: &Deps, now_ms: i64, grace_ms: i64) -> LivenessP
                 phase: None,
                 detail: None,
                 undelivered: false,
+                refused: false,
             };
             hold_after_restart(deps, &record.session_id).await;
             match finalize_locked(deps, &record.session_id, &record.turn_id, end).await {
@@ -3083,17 +3372,20 @@ pub async fn run_liveness(deps: Arc<Deps>) {
 
 /// Drop a deleted session's record, and tell a running turn's worker to
 /// cancel so the agent stops. A later report then answers stale. The caller
-/// holds the session lock.
+/// holds the session lock. A wait for a usage limit goes first: it has no
+/// failed turn left to carry on.
 pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
+    // A failure is told at the end: the agent has to stop all the same.
+    let forgot = crate::limit_wait::forget(deps, session_id).await;
     for _ in 0..3 {
         let Some(record) = get_record(deps, session_id).await? else {
-            return Ok(());
+            return forgot;
         };
         if swap_record(deps, Some(&record), None).await? {
             if record.status == TurnStatus::Running {
                 spawn_cancel(deps, &record);
             }
-            return Ok(());
+            return forgot;
         }
     }
     Err(HarnessError::State(format!(
@@ -3108,9 +3400,23 @@ pub async fn status(
     deps: &Deps,
     req: &StatusRequest,
 ) -> Result<Option<StatusReport>, HarnessError> {
-    let Some(record) = get_record(deps, &req.session_id).await? else {
+    let Some(mut record) = get_record(deps, &req.session_id).await? else {
         return Ok(None);
     };
+    let end = crate::limit_wait::end_noted(
+        deps,
+        &record.session_id,
+        &record.turn_id,
+        record.status,
+        record.failure.as_ref(),
+        record.carry_on,
+    )
+    .await?;
+    if end == crate::limit_wait::EndNoted::Since
+        && let Some(again) = get_record(deps, &req.session_id).await?
+    {
+        record = again;
+    }
     let queued = if req.verbose {
         let timeout = deps.cfg().await.session_timeout_ms;
         Some(crate::state::list_queued(&deps.iii, &req.session_id, timeout).await?)
@@ -3118,6 +3424,11 @@ pub async fn status(
     } else {
         None
     };
+    let waits =
+        crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id, record.status)
+            .await?;
+    let goes_on = waits.is_some() || end == crate::limit_wait::EndNoted::NotYet;
+    let (waiting_for_limit, waiting_for_provider) = crate::limit_wait::WaitsFor::fields(waits);
     Ok(Some(StatusReport {
         session_id: record.session_id.clone(),
         turn_id: Some(record.turn_id.clone()),
@@ -3144,8 +3455,8 @@ pub async fn status(
             .flatten(),
         skip_permissions: record.skip_permissions.filter(|_| req.verbose),
         children: Vec::new(),
-        observing: false,
-        expects_wake: false,
+        observing: goes_on,
+        expects_wake: goes_on,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
         observers: None,
         armed_wakes: None,
@@ -3159,6 +3470,8 @@ pub async fn status(
             .failure
             .clone()
             .filter(|_| record.status == TurnStatus::Failed),
+        waiting_for_limit,
+        waiting_for_provider,
         context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
         todo: None,
     }))
@@ -3206,6 +3519,16 @@ fn unsupported(harness: &str, what: &str) -> HarnessError {
 /// transcript, since the worker continues the conversation itself. Any
 /// other harness refuses it with `unsupported_by_harness`.
 pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, HarnessError> {
+    let _guard = deps.locks.guard(session_id).await;
+    retry_locked(deps, session_id, Trier::Person).await
+}
+
+/// [`retry`] under the session lock its caller holds, for whoever starts it.
+pub(crate) async fn retry_locked(
+    deps: &Deps,
+    session_id: &str,
+    by: Trier,
+) -> Result<Option<String>, HarnessError> {
     let stored = deps.session().await.stored(session_id).await?;
     let Some(harness) = stored
         .and_then(|s| s.harness)
@@ -3225,7 +3548,6 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
     if let Some(stored) = stored.as_ref() {
         super::send::ensure_writable(&stored.metadata, session_id)?;
     }
-    let _guard = deps.locks.guard(session_id).await;
     let failed = match get_record(deps, session_id).await? {
         Some(record) if record.status == TurnStatus::Running => {
             return Err(crate::accounts::busy(session_id));
@@ -3238,8 +3560,18 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
     // message: the retry hands it over now. Gone from the transcript, the
     // worker continues as for any other failure.
     let undelivered = undelivered_message(deps, session_id, &failed).await?;
-    let opts = failed.again();
-    let turn_id = relaunch_locked(deps, &target, session_id, opts, undelivered.as_ref()).await?;
+    let message = undelivered.as_ref();
+    // Somebody who starts it themselves is there, unless it still waits for its send.
+    let carry_on = failed.carry_on
+        && (by == Trier::Harness
+            || Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await);
+    let start = Relaunch {
+        by,
+        asked_now: by == Trier::Person,
+        carry_on,
+    };
+    let turn_id =
+        relaunch_locked(deps, &target, session_id, failed.again(), message, start).await?;
     Ok(Some(turn_id))
 }
 
@@ -3304,10 +3636,16 @@ pub(crate) async fn go_on(
         opts.person = false;
         message = Some((go_on, format!("e_{turn_id}{GO_ON_SUFFIX}"), None));
     }
+    // They are there, unless it still waits for its send.
+    let start = Relaunch {
+        by: Trier::Person,
+        asked_now: true,
+        carry_on: last.carry_on && Box::pin(crate::limit_wait::for_a_send(deps, session_id)).await,
+    };
     // A sub-agent's parent heard the turn end: it hears this one's end too.
     let child = ChildTurn::Foreign(Box::new(last));
     let readded = crate::child_report::observe_again_for_retry(deps, &child).await;
-    let turn_id = relaunch_locked(deps, target, session_id, opts, message.as_ref()).await;
+    let turn_id = relaunch_locked(deps, target, session_id, opts, message.as_ref(), start).await;
     if let (Err(_), Some(report)) = (&turn_id, &readded) {
         crate::child_report::roll_back_report(deps, report).await;
     }

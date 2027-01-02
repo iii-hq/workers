@@ -438,6 +438,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             // allow in it, who runs the Dashboard's chat and what it may do: a
             // guest must not say yes in their place.
             "harness::limits::",
+            // What a chat does at its usage limit is the person's call.
+            "harness::usage-limits::",
             // Calls made for a conversation outside its turns, and the
             // person's yes to them.
             "harness::outside::",

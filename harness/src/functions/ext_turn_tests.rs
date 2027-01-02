@@ -21,8 +21,11 @@ pub(crate) struct Data {
     /// The stored `harness` `session::ensure` answers; unset, `harness`.
     pub(crate) ensured_harness: Value,
     /// `acp-fake::harness::turn`, and the turn of a harness a test
-    /// describes, answer an error.
+    /// describes, answer the engine's error for a worker that is away.
     pub(crate) fail_turn: bool,
+    /// The turn of a harness a test describes answers this, `Err` for an error
+    /// of the worker's own.
+    pub(crate) refuse_turn: Option<Result<Value, String>>,
     /// `session::get` answers an error.
     pub(crate) fail_session_get: bool,
     /// The ids `engine::functions::list` answers.
@@ -39,12 +42,21 @@ pub(crate) struct Data {
     /// read the record.
     pub(crate) lose_record_swap: bool,
     pub(crate) record_lost: bool,
-    /// Every read of a row of the scope, and every write, answers an error.
+    /// Every read of a row of the scope, and every write, answers an error; so does
+    /// a list of the chats that wait for their usage limit.
     pub(crate) fail_scope: Option<&'static str>,
+    /// Writing a chat's wait for its usage limit fails.
+    pub(crate) fail_limit_swap: bool,
+    /// The next writes of a chat's wait answer an error, `true` after they wrote.
+    pub(crate) limit_swap_errors: Vec<bool>,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
     /// Nothing can be put on a queue.
     pub(crate) fail_enqueue: bool,
+    /// The provider llm-router picks for any model; unset, it doesn't answer.
+    pub(crate) picked_provider: Option<&'static str>,
+    /// How the last look of the provider `openai` for its models went.
+    pub(crate) discovery: Option<&'static str>,
     /// `session::messages` answers an error.
     pub(crate) fail_messages: bool,
     /// A state row written when `session::messages` answers: what changed
@@ -140,6 +152,11 @@ impl Data {
             } else {
                 self.release.clone()
             }),
+            "router::provider::list" if self.discovery.is_some() => Ok(json!({ "providers": [
+                { "id": "openai", "discovery": { "outcome": self.discovery } } ] })),
+            "router::models::get" if self.picked_provider.is_some() => Ok(json!({ "model": {
+                "id": p["id"], "provider": self.picked_provider,
+                "context_window": 1, "max_output_tokens": 1 } })),
             "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
             "session::set-harness" => {
                 self.harness = p["harness"].clone();
@@ -161,7 +178,12 @@ impl Data {
             "state::get" | "harness::state::get" if self.record_lost && scope == SCOPE => {
                 Err("state unavailable".into())
             }
-            "harness::state::get" if self.fail_scope == Some(scope) => {
+            "state::get" | "harness::state::get" if self.fail_scope == Some(scope) => {
+                Err("state unavailable".into())
+            }
+            "state::list" | "harness::state::list"
+                if self.fail_scope == Some(scope) && scope == crate::limit_wait::SCOPE =>
+            {
                 Err("state unavailable".into())
             }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
@@ -200,6 +222,20 @@ impl Data {
                 .filter(|(s, _)| s == scope)
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>() })),
+            "harness::state::compare-and-set"
+                if self.fail_limit_swap && scope == crate::limit_wait::SCOPE =>
+            {
+                Err("state unavailable".into())
+            }
+            "harness::state::compare-and-set"
+                if scope == crate::limit_wait::SCOPE && !self.limit_swap_errors.is_empty() =>
+            {
+                if self.limit_swap_errors.remove(0) {
+                    self.state
+                        .insert((scope.into(), key.into()), p["value"].clone());
+                }
+                Err("no answer in time".into())
+            }
             "harness::state::compare-and-set"
                 if (self.fail_record_swap && scope == SCOPE) || self.fail_scope == Some(scope) =>
             {
@@ -310,6 +346,7 @@ impl Data {
                 }
                 Ok(json!({ "messages": path }))
             }
+            "session::get-message" if self.fail_messages => Err("store unavailable".into()),
             "session::get-message" => Ok(self
                 .messages
                 .get(session)
@@ -354,7 +391,9 @@ impl Data {
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
             | crate::events::ON_MESSAGE_RETURNED_FN
-            | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
+            | crate::events::ON_TURN_COMPLETED_FN
+            | crate::limit_wait::ON_CHANGED_FN
+            | crate::child_report::SOURCE_ID => Ok(json!({})),
             "approval::evaluate" if !self.verdict.is_null() => {
                 Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
             }
@@ -395,7 +434,8 @@ impl Data {
                 if self.fail_turn {
                     Err("no agent here".into())
                 } else {
-                    Ok(json!({"accepted":true}))
+                    let refused = self.refuse_turn.clone();
+                    refused.unwrap_or_else(|| Ok(json!({"accepted":true})))
                 }
             }
             _ => Err(format!("unexpected isolated foreign-turn RPC {function}")),
@@ -465,7 +505,9 @@ impl Stack {
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
                         || request["id"] == crate::events::ON_MESSAGE_RETURNED_FN
-                        || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
+                        || request["id"] == crate::events::ON_TURN_COMPLETED_FN
+                        || request["id"] == crate::limit_wait::ON_CHANGED_FN
+                        || request["id"] == crate::child_report::SOURCE_ID;
                     let gate = approval_gate
                         && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
@@ -490,10 +532,12 @@ impl Stack {
                     match result {
                         Ok(value) => reply["result"] = value,
                         Err(error) => {
-                            let code = if error == "not_found" {
-                                "not_found"
-                            } else {
-                                "offline_denied"
+                            let code = match error.as_str() {
+                                "no agent here" => "function_not_found",
+                                "not_found" | "channel_send_failed" | "invocation_stopped" => {
+                                    error.as_str()
+                                }
+                                _ => "offline_denied",
                             };
                             reply["error"] = json!({"code":code,"message":error})
                         }
@@ -529,6 +573,8 @@ impl Stack {
             crate::events::TurnEvents::register(&iii),
             crate::hooks::HookRegistry::register(&iii),
         );
+        // No gate here: nothing is held.
+        deps.needs_you.note_approvals_read(false);
         Self { deps, data, server }
     }
     /// `acp-fake`'s functions in the registry snapshot routing reads.
@@ -1128,10 +1174,15 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        error_notice: None,
         instructions: None,
         limits: None,
         person: false,
         unheld_since: None,
+        carry_on: false,
+        news: false,
+        carry_on_at: None,
+        refused: false,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1195,6 +1246,7 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
         phase: None,
         detail: None,
         undelivered: false,
+        refused: false,
     };
     let _guard = stack.deps.locks.guard("s1").await;
     assert!(
@@ -1268,10 +1320,15 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        error_notice: None,
         instructions: None,
         limits: None,
         person: false,
         unheld_since: None,
+        carry_on: false,
+        news: false,
+        carry_on_at: None,
+        refused: false,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -2110,10 +2167,15 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        error_notice: None,
         instructions: None,
         limits: None,
         person: false,
         unheld_since: None,
+        carry_on: false,
+        news: false,
+        carry_on_at: None,
+        refused: false,
     }
 }
 
@@ -2603,6 +2665,7 @@ fn only_a_gone_worker_withdraws_with_hook_gone() {
         phase: None,
         detail: None,
         undelivered: false,
+        refused: false,
     };
     assert_eq!(
         withdraw_reason(&end(TurnStatus::Failed, Some("harness_worker_gone"))),
@@ -3410,7 +3473,7 @@ async fn a_conversation_that_names_no_account_follows_the_global_one() {
 /// A harness that declares `account_family: "codex"`, as acp-client's
 /// built-in Codex does, running session `s1`; the Codex owner answers
 /// `owner` (see [`Data::codex_owner`]).
-async fn codex_harness(metadata: Value, owner: Value) -> (Stack, tempfile::TempDir) {
+pub(crate) async fn codex_harness(metadata: Value, owner: Value) -> (Stack, tempfile::TempDir) {
     let mut registry = vec!["acp-codex::harness::describe", "acp-codex::harness::turn"];
     if !owner.is_null() {
         registry.push("provider::openai-codex::accounts::describe");
@@ -3446,7 +3509,7 @@ fn codex_owner_describe() -> Value {
 
 /// The Codex owner's list: Personal (built in) and Studio, `default` the
 /// default account.
-fn codex_accounts(default: Value) -> Value {
+pub(crate) fn codex_accounts(default: Value) -> Value {
     let account = |id: &str, name: &str| {
         json!({"id":id,"name":name,"color":"blue","builtin":id == "default","state":"ok",
             "usage":null,"used_by":{"conversations":0,"windows":0}})

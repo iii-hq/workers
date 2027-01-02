@@ -85,6 +85,8 @@ pub struct Deps {
     pub own_connection: crate::calling_chat::OwnConnection,
     /// What waits on a person, across sessions; see [`crate::needs_you`].
     pub needs_you: crate::needs_you::NeedsYou,
+    /// Which chats stand at a usage limit; see [`crate::limit_wait`].
+    pub limit_waits: crate::limit_wait::LimitWaits,
     /// The private forms agents asked a person to fill in; see
     /// [`crate::private_form`].
     pub private_forms: crate::private_form::Forms,
@@ -150,6 +152,7 @@ impl Deps {
             ext_turns: crate::functions::ext_turn::ExtTurns::default(),
             own_connection: crate::calling_chat::OwnConnection::default(),
             needs_you: crate::needs_you::NeedsYou::default(),
+            limit_waits: crate::limit_wait::LimitWaits::default(),
             private_forms: crate::private_form::Forms::default(),
             background: crate::background::Background::default(),
             accounts_facade: crate::accounts_facade::Hub::default(),

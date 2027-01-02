@@ -164,6 +164,13 @@ pub struct SendOptions {
     /// yes to the provider whose model consults that conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consult: Option<crate::side_chat::consult::ConsultOptions>,
+    /// Nobody sits in front of this message, as with a schedule's: a turn that
+    /// answers it and fails at the provider's usage limit goes on by itself, and so
+    /// does one that got no answer because the provider is away or wants a new
+    /// sign-in, unless it had written something. `harness::status` says so meanwhile
+    /// (`waiting_for_limit`, `waiting_for_provider`). Not for a later message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry_on: Option<bool>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -1730,7 +1737,13 @@ pub(crate) async fn inject_from(
 
     let options = crate::state::get_turn(&deps.iii, session_id, cfg.session_timeout_ms)
         .await?
-        .map(|rec| rec.options)
+        .map(|rec| TurnOptions {
+            // Its message asked for that, not this notification.
+            carry_on: false,
+            news: false,
+            carry_on_at: None,
+            ..rec.options
+        })
         .ok_or_else(|| {
             HarnessError::InvalidRequest(format!(
                 "cannot deliver notification to session `{session_id}`: it has no prior turn to \
@@ -2149,6 +2162,8 @@ async fn try_enqueue(
         voice: d.voice.cloned(),
         hold_on_restart: d.hold_on_restart,
         held: arrives_held,
+        carry_on: options.carry_on,
+        carry_on_at: options.carry_on_at,
         queued_at: AgentMessage::now_ms(),
     };
     let topology = deps.topology.lock().await;
@@ -2843,6 +2858,9 @@ fn build_options(
         preloaded_contracts: agent.map(|a| a.contract_digests.clone()),
         seeded_contracts: None,
         agent_extensions: Vec::new(),
+        carry_on: opts.carry_on.unwrap_or_default(),
+        news: false,
+        carry_on_at: opts.carry_on.unwrap_or_default().then(AgentMessage::now_ms),
         // Resolved in `start` once the message is normalised.
         response_language: None,
         composer_args: None,
@@ -3622,6 +3640,9 @@ async fn seed_or_merge(
         existing.is_none() && copy.is_none(),
         cfg.resolved_default_filesystem_root().as_deref(),
     );
+    // Nobody sits in front of news that starts a turn of its own.
+    let news = d.channel == DeliveryChannel::Notification
+        && Box::pin(crate::limit_wait::may_wait(deps, session_id)).await;
     match existing {
         Some(rec) if !rec.status.is_terminal() => {
             // Merge path: the message is already appended; the running loop's
@@ -3637,6 +3658,7 @@ async fn seed_or_merge(
                     let changed = r.options.refresh_filesystem_root_from(&options)
                         | r.options.adopt_response_language_from(&options)
                         | crate::side_chat::voice::adopt(&mut r.options, &options)
+                        | (!queued && r.options.carry_on_with(options.carry_on_at))
                         | merge_explicit_skill_filter(&mut r.options, &options, skills_explicit)?
                         | crate::bindings::note_fired_observer(
                             &mut r,
@@ -3649,6 +3671,7 @@ async fn seed_or_merge(
                     let after_stop = |at| deps.cancels.later_than(at, r.stopped_at);
                     let written_at = d.written_at.filter(|_| !queued).map(after_stop);
                     r.written_at = r.written_at.max(written_at);
+                    r.asked_now |= written_at.is_some() && !options.carry_on;
                     let send = d.idem_record(session_id, &r.turn_id).filter(|_| !queued);
                     if changed || written_at.is_some() || send.is_some() {
                         r.sends.extend(send);
@@ -3666,6 +3689,9 @@ async fn seed_or_merge(
                 }
                 recheck => {
                     let previous = latest_seed_record(&rec, recheck.as_ref());
+                    if news {
+                        options.carry_on_news(AgentMessage::now_ms());
+                    }
                     rebase_seed_options(&mut options, Some(previous), d)?;
                     boxed(|| {
                         seed_new(
@@ -3683,6 +3709,9 @@ async fn seed_or_merge(
             }
         }
         previous => {
+            if news {
+                options.carry_on_news(AgentMessage::now_ms());
+            }
             rebase_seed_options(&mut options, previous.as_ref(), d)?;
             boxed(|| {
                 seed_new(
@@ -3779,6 +3808,10 @@ pub(crate) struct Opening {
     /// The send that opens it, for [`TurnRecord::sends`]: the turn has its id
     /// only once it is seeded.
     pub send: Option<IdemRecord>,
+    /// Who starts it, for a chat that waits for its usage limit.
+    pub by: crate::limit_wait::Trier,
+    /// See [`TurnRecord::asked_now`].
+    pub asked_now: bool,
 }
 
 impl Opening {
@@ -3788,6 +3821,8 @@ impl Opening {
             written_at: d.written_at,
             // Whoever takes a queued message off the queue notes its key.
             send: d.idem_record(session_id, "").filter(|_| !queued),
+            by: Default::default(),
+            asked_now: false,
         }
     }
 }
@@ -3924,6 +3959,7 @@ pub(crate) async fn seed_new(
         stopped_by: stopper(),
         written_at,
         opened_at: written_at,
+        asked_now: opening.asked_now,
         sends,
         dispatch_only_functions: lineage.dispatch_only_functions.clone(),
         native_names: Default::default(),
@@ -3943,6 +3979,7 @@ pub(crate) async fn seed_new(
         let timeout = cfg.session_timeout_ms;
         boxed(|| crate::state::note_sends(&deps.iii, prior.taken(), timeout)).await;
     }
+    Box::pin(crate::limit_wait::starting(deps, session_id, opening.by)).await?;
     crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
     // One that comes just now reads the record after it noted itself, so it
     // finds this turn or is found here.
@@ -3964,6 +4001,8 @@ pub(crate) async fn seed_new(
         // Finalize it as failed so the error is visible and the session
         // accepts new sends.
         let mut record = record;
+        // Whoever sent it hears the error, and sends it again or not.
+        record.options.carry_on &= opening.by == crate::limit_wait::Trier::Harness;
         boxed(|| turn_loop::fail_unenqueued_turn(deps, &mut record, &error)).await;
         return Err(error);
     }
@@ -4936,6 +4975,8 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
+                carry_on_at: None,
                 queued_at: 0,
                 hold_on_restart: false,
                 held: false,
@@ -4961,6 +5002,8 @@ mod tests {
                 written_at: None,
                 turn_opts: None,
                 voice: None,
+                carry_on: false,
+                carry_on_at: None,
                 queued_at: at,
                 hold_on_restart: false,
                 held: false,
@@ -5007,6 +5050,8 @@ mod tests {
             written_at: None,
             turn_opts: None,
             voice: None,
+            carry_on: false,
+            carry_on_at: None,
             queued_at: 4242,
             hold_on_restart: false,
             held: false,
@@ -5106,6 +5151,9 @@ mod tests {
             system_prompt_ref: None,
             response_language: None,
             composer_args: None,
+            carry_on: false,
+            news: false,
+            carry_on_at: None,
         }
     }
 
@@ -5155,6 +5203,7 @@ mod tests {
             stopped_by: None,
             written_at: None,
             opened_at: None,
+            asked_now: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),
