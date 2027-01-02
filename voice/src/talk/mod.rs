@@ -78,7 +78,7 @@ pub enum TalkState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum TalkOver {
-    /// `voice::talk::stop`.
+    /// `voice::talk::stop`, or somebody switched voice chat off.
     Stopped,
     /// Nobody spoke and nothing was looked up.
     Idle,

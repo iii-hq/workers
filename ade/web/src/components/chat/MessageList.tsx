@@ -99,6 +99,7 @@ import {
 import {
   nextTailScrollTop,
   type PrependScrollMetrics,
+  STOP_FOLLOWING,
   scrollTopAfterPrepend,
   TAIL_GLIDE_SETTLE_DISTANCE_PX,
   TAIL_REARM_DISTANCE_PX,
@@ -1384,6 +1385,13 @@ export function MessageList({
   useEffect(() => cancelTailAnimation, [cancelTailAnimation])
 
   const pauseTailFollow = useCallback(() => {
+    cancelTailAnimation()
+    transitionTailState('paused')
+  }, [cancelTailAnimation, transitionTailState])
+
+  // A gesture only leaves the tail if there's room to scroll. A worker can
+  // ask to stay put before the next reply makes the list overflow.
+  const pauseOnGesture = useCallback(() => {
     const container = containerRef.current
     if (
       !container ||
@@ -1391,9 +1399,28 @@ export function MessageList({
     ) {
       return
     }
-    cancelTailAnimation()
-    transitionTailState('paused')
-  }, [cancelTailAnimation, transitionTailState])
+    pauseTailFollow()
+  }, [pauseTailFollow])
+
+  // A worker that shows something further up, as reading aloud does, asks for
+  // it (`ade/skills/injectable-ui.md`). Claimed, so that it knows it was heard.
+  // With the list itself: an empty chat has none yet.
+  const listRef = useCallback(
+    (list: HTMLElement | null) => {
+      containerRef.current = list
+      if (!list) return
+      const stop = (event: Event) => {
+        event.preventDefault()
+        pauseTailFollow()
+      }
+      list.addEventListener(STOP_FOLLOWING, stop)
+      return () => {
+        list.removeEventListener(STOP_FOLLOWING, stop)
+        containerRef.current = null
+      }
+    },
+    [pauseTailFollow],
+  )
 
   const handleScroll = useCallback(
     (event: UIEvent<HTMLElement>) => {
@@ -1423,9 +1450,9 @@ export function MessageList({
 
   const handleWheel = useCallback(
     (event: WheelEvent<HTMLElement>) => {
-      if (event.deltaY < 0) pauseTailFollow()
+      if (event.deltaY < 0) pauseOnGesture()
     },
-    [pauseTailFollow],
+    [pauseOnGesture],
   )
 
   const handleMouseDown = useCallback(() => {
@@ -1448,11 +1475,11 @@ export function MessageList({
       const nextY = event.touches[0]?.clientY
       const previousY = lastTouchYRef.current
       if (nextY !== undefined && previousY !== null && nextY > previousY) {
-        pauseTailFollow()
+        pauseOnGesture()
       }
       lastTouchYRef.current = nextY ?? null
     },
-    [pauseTailFollow],
+    [pauseOnGesture],
   )
 
   const clearTouchPosition = useCallback(() => {
@@ -1775,6 +1802,7 @@ export function MessageList({
         >
           <Message
             message={summary}
+            sessionId={sessionId}
             copyText={copyText}
             agentName={agentName}
             showHeader={headerIds.has(summary.id)}
@@ -1867,7 +1895,7 @@ export function MessageList({
         alt={zoomedImage?.alt ?? 'image'}
       />
       <section
-        ref={containerRef}
+        ref={listRef}
         data-message-list=""
         data-tail-scroll={tailState}
         data-turn-phase={turnVisualPhase}
@@ -1903,7 +1931,7 @@ export function MessageList({
             event.key === 'Home' ||
             (event.key === ' ' && event.shiftKey)
           ) {
-            pauseTailFollow()
+            pauseOnGesture()
             return
           }
           if (event.key !== 'Enter' && event.key !== ' ') return

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { type JsonObject, patchConfig, readConfig, setPath } from './config'
+import { type JsonObject, partsWith, patchConfig, readConfig, setPath } from './config'
 
 describe('voice configuration identity', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -54,6 +54,15 @@ describe('voice configuration identity', () => {
       ? { model: 'whisper-base' }
       : { model: 'whisper-base', custom_models: ['/models/custom.bin'] } } })
     expect(stored).toEqual(await second)
+  })
+})
+
+describe('partsWith', () => {
+  it('keeps only what is off, so an older worker still reads what nobody changed', () => {
+    const off = partsWith({ max_sessions: 4 }, 'dictation', false)
+    expect(off).toEqual({ max_sessions: 4, parts: { dictation: false } })
+    expect(partsWith(partsWith(off, 'voice_chat', false), 'dictation', true)).toEqual({ max_sessions: 4, parts: { voice_chat: false } })
+    expect(partsWith(off, 'dictation', true)).toEqual({ max_sessions: 4 })
   })
 })
 

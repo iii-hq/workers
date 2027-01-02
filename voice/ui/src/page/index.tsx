@@ -34,6 +34,7 @@ import { ChoiceSection } from './ChoiceSection'
 import { DictateSection } from './DictateSection'
 import { ModelsSection } from './ModelsSection'
 import { type Notice, Overview } from './Overview'
+import { PartsCard } from './PartsCard'
 import { ReadAloudSection } from './ReadAloudSection'
 import { SectionNav } from '../ui/section-nav'
 import { SetupSection } from './SetupSection'
@@ -41,6 +42,9 @@ import { LoadingRows } from './shared'
 import { TranscribeSection } from './TranscribeSection'
 
 type SectionId = 'overview' | 'setup' | 'dictate' | 'transcribe' | 'models' | 'speak'
+
+/** On a worker from before the switches everything is. */
+const ALL_ON = { dictation: true, read_aloud: true, voice_chat: true }
 
 const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'setup', label: 'Setup', icon: AudioLines },
@@ -77,13 +81,25 @@ export function VoicePage({
   useEffect(() => {
     if (landing) setSection((selected) => selected ?? landing)
   }, [landing])
-  const section = selectedSection ?? 'setup'
+  const parts = report?.parts ?? ALL_ON
+  const sections = SECTIONS.filter(({ id }) => (id === 'dictate' ? parts.dictation : id === 'speak' ? parts.read_aloud || parts.voice_chat : true))
+  const section = sections.find(({ id }) => id === selectedSection)?.id ?? 'setup'
+  // What is switched off while it is open doesn't come back, or start, by itself when it is on again.
+  const closed = selectedSection !== null && section !== selectedSection
+  useEffect(() => {
+    if (!closed) return
+    setSection('setup')
+    setAutoDictate(0)
+  }, [closed])
   const listening = dictation.status === 'listening' || dictation.status === 'starting'
 
+  const asked = useRef(0)
   const refresh = useCallback(async () => {
     setRefreshing(true)
+    const mine = ++asked.current
     try {
       const [nextReport, nextSessions] = await Promise.all([doctor(host.iii), dictationList(host.iii)])
+      if (mine !== asked.current) return
       setReport(nextReport)
       setSessions(nextSessions.sessions)
       setReportError(null)
@@ -103,6 +119,11 @@ export function VoicePage({
   useEffect(() => {
     if (dictation.status === 'idle' || dictation.status === 'listening') void refresh()
   }, [dictation.status, refresh])
+
+  // Another screen changed a choice or a switch.
+  useEffect(() => {
+    if (choices) void refresh()
+  }, [choices, refresh])
 
   const choiceChanged = useCallback(async () => {
     await Promise.all([refresh(), refreshChoices()])
@@ -182,10 +203,10 @@ export function VoicePage({
             models={models}
             sessions={sessions}
             progress={progress}
-            onDictate={() => {
+            onDictate={parts.dictation ? () => {
               setSection('dictate')
               setAutoDictate((n) => n + 1)
-            }}
+            } : null}
             onConfigure={() => setConfiguring('voice')}
             onNotice={setNotice}
             onChanged={() => void refresh()}
@@ -195,11 +216,13 @@ export function VoicePage({
         return (
           <>
             {choicesError ? <StatusPanel variant="alert" headline="Something failed" detail={choicesError} /> : null}
-            {(['listening', 'reading'] as const).map((side) => (
+            <PartsCard host={host} parts={parts} onChanged={choiceChanged} />
+            {(['listening', 'reading'] as const).filter((side) =>
+              parts.voice_chat || (side === 'listening' ? parts.dictation : parts.read_aloud)).map((side) => (
               <ChoiceSection key={side} host={host} side={side} data={choices?.[side] ?? null}
                 onChanged={choiceChanged} onConfigureRouter={() => setConfiguring('llm-router')} />
             ))}
-            <SetupSection
+            {parts.dictation ? <SetupSection
               host={host}
               models={models?.models ?? null}
               liveModel={report.stt.live_model}
@@ -209,7 +232,7 @@ export function VoicePage({
               microphoneBusy={listening}
               onChanged={() => void choiceChanged()}
               onContinue={() => setSection('dictate')}
-            />
+            /> : null}
           </>
         )
       case 'dictate':
@@ -228,7 +251,7 @@ export function VoicePage({
           />
         )
       case 'speak':
-        return <ReadAloudSection host={host} report={report} />
+        return <ReadAloudSection host={host} report={report} onSetup={() => setSection('setup')} />
       default:
         return null
     }
@@ -263,7 +286,7 @@ export function VoicePage({
         >
           <SectionNav
             aria-label="Voice sections"
-            items={SECTIONS.map((item) => ({ ...item, meta: sectionMeta(item.id) }))}
+            items={sections.map((item) => ({ ...item, meta: sectionMeta(item.id) }))}
             current={section}
             onSelect={setSection}
           />

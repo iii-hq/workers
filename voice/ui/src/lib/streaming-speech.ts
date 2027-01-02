@@ -6,7 +6,18 @@ export interface SpeechSnapshot extends SessionMessageEntry {
   timestamp: number
   revision?: number
 }
+/** The console numbers every content block, including thoughts and calls. */
+export interface ReplyBlock { id: string; text: string }
+
+export function replySnapshot(entry: SessionMessageEntry) {
+  const blocks = (entry.message?.content ?? []).flatMap((block, index) =>
+    block.type === 'text' ? [{ id: `${entry.entry_id}:${index}`, text: block.text ?? '' }] : [])
+  const text = blocks.map((block) => block.text).join('\n')
+  return { text, blocks: blocks.length > 1 ? blocks : undefined }
+}
+
 interface Entry {
+  blocks?: ReplyBlock[]
   raw: string
   revision: number
   spoken: string
@@ -59,12 +70,14 @@ export class StreamingSpeech {
   constructor(private options: {
     prepare: (text: string, complete: boolean) => Promise<PreparedSpeech>
     onChunk: (text: string) => void
+    /** All that is said of a message so far, before the chunks that are new in it, and the longest one the voice takes. */
+    onText?: (messageId: string, text: string, limit: number, blocks?: ReplyBlock[]) => void
     onError: (error: unknown) => void
   }) {}
 
   update(event: SpeechSnapshot, complete = false) {
     if (!this.active || event.message?.role !== 'assistant' || event.elided) return
-    const raw = (event.message.content ?? []).filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n')
+    const { text: raw, blocks } = replySnapshot(event)
     const previous = this.entries.get(event.entry_id)
     const revision = event.revision ?? 0
     if (!Number.isSafeInteger(revision) || revision < 0 || (previous && revision <= previous.revision && !complete)) return
@@ -73,8 +86,9 @@ export class StreamingSpeech {
       if (this.entries.size >= 128 || raw.length > 262144) { this.fail(new Error('Streaming read-aloud message limit reached.')); return }
       if (this.current) this.finishEntry(this.current)
       this.current = event.entry_id
-      this.entries.set(event.entry_id, { raw, revision, spoken: '', complete })
+      this.entries.set(event.entry_id, { raw, blocks, revision, spoken: '', complete })
     } else {
+      previous.blocks = blocks
       previous.raw = raw; previous.revision = revision; previous.complete ||= complete
     }
     this.timestamp = Math.max(this.timestamp, event.timestamp)
@@ -87,13 +101,18 @@ export class StreamingSpeech {
     if (entry) { entry.complete = true; this.dirty.add(id) }
   }
 
-  finish(reply?: { id: string; text: string } | null) {
+  finish(reply?: { id: string; text: string; blocks?: ReplyBlock[] } | null) {
     if (!this.active) return
     if (reply) {
+      if (!this.entries.has(reply.id)) {
+        this.update({ session_id: '', entry_id: reply.id, timestamp: this.timestamp,
+          message: { role: 'assistant', content: [{ type: 'text', text: reply.text }] } }, true)
+      }
       const entry = this.entries.get(reply.id)
-      if (entry) { entry.raw = reply.text; this.finishEntry(reply.id) }
-      else this.update({ session_id: '', entry_id: reply.id, timestamp: this.timestamp,
-        message: { role: 'assistant', content: [{ type: 'text', text: reply.text }] } }, true)
+      if (entry) {
+        entry.raw = reply.text
+        entry.blocks = reply.blocks
+      }
     }
     for (const id of this.entries.keys()) this.finishEntry(id)
     this.schedule()
@@ -111,7 +130,7 @@ export class StreamingSpeech {
         const id = this.dirty.values().next().value!
         this.dirty.delete(id)
         const entry = this.entries.get(id)!
-        const raw = entry.raw, complete = entry.complete
+        const { raw, complete, blocks } = entry
         if (raw.length > 262144) throw new Error('Streaming read-aloud message limit reached.')
         const prepared = await this.options.prepare(raw, complete)
         if (!this.active) return
@@ -121,6 +140,7 @@ export class StreamingSpeech {
         if (!prepared.text.startsWith(entry.spoken)) throw new Error('The streamed reply changed after it was read. Read the final reply manually.')
         const { chunks, consumed } = speechChunks(prepared.text.slice(entry.spoken.length), complete, prepared.max_chunk_chars)
         entry.spoken += consumed
+        if (chunks.length) this.options.onText?.(id, prepared.text, prepared.max_chunk_chars, blocks)
         for (const chunk of chunks) {
           if (!this.active) return
           this.options.onChunk(chunk)

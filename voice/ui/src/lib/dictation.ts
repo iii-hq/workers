@@ -143,6 +143,8 @@ export class DictationController {
   /** Whether the last dictation to end was thrown away, by any path (bar, key, held mic). */
   private lastDiscard = false
   private said: Said | null = null
+  /** Takes what the worker wrote of a dictation that it ended because dictation was switched off. */
+  private onSwitchedOff: ((text: string) => void) | null = null
   private generation = 0
   private seq = 0
   private inflight = 0
@@ -323,6 +325,9 @@ export class DictationController {
         // Final/closed events may arrive before the Stop response. Keep every
         // surface out of listening until that one shared shutdown has settled.
         this.set(this.stopping && event.kind !== 'error' ? { ...next, status: 'stopping' } : next)
+        // At once: the next press would take the place these words are for.
+        const text = next.committed.join(' ')
+        if (event.kind === 'closed' && event.reason === 'switched_off' && !this.stopping && text) this.onSwitchedOff?.(text)
       })
       this.offHandler = () => { active = false; off() }
       // The microphone opens alongside the session, not after it: still
@@ -390,6 +395,11 @@ export class DictationController {
   }
 
   stop = (): Promise<string> => this.finish(false)
+
+  /** `deliver` gets the words of a dictation that the worker ends before this page does, as dictation is switched off. */
+  whenSwitchedOff(deliver: (text: string) => void): void {
+    this.onSwitchedOff = deliver
+  }
 
   private finish(discard: boolean): Promise<string> {
     if (this.stopPromise) {

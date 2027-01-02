@@ -16,7 +16,7 @@ use crate::call::machine::{LONGEST_SECS, NO_AUDIO_SECS, SILENCE_SECS};
 use crate::call::{CallState, CallTurn, EndReason, Playing, tap};
 use crate::config::{TtsBackend, WorkerConfig};
 use crate::language_choice;
-use crate::problem::{Problem, Side};
+use crate::problem::{Part, Problem, Side};
 use crate::router::{self, Asked};
 use crate::session::validate_output_function_id;
 use crate::tts::{self, HOST_MISSING};
@@ -280,6 +280,9 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     let language = language_choice::tag(req.language.as_deref())?;
     let voice = req.voice.filter(|voice| !voice.trim().is_empty());
     let cfg = state.cfg.read().await.clone();
+    if !cfg.parts.voice_chat {
+        return Err(Problem::switched_off(Part::VoiceChat).into());
+    }
     let agreed = BySide::of(req.agreed, req.agreed_for);
     let cfg = agreed_to(state, cfg, Side::Listening, &agreed.listening).await?;
     let cfg = agreed_to(state, cfg, Side::Reading, &agreed.reading).await?;
@@ -309,6 +312,10 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
             },
         )
         .await?;
+    if let Some(refusal) = state.off_by_now(Part::VoiceChat).await {
+        call.end(EndReason::Stopped).await;
+        return Err(refusal);
+    }
     let session = session.lock().await;
     Ok(StartResponse {
         call_id: call.id.clone(),

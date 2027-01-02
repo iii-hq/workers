@@ -1,5 +1,8 @@
 export type TailScrollState = 'initializing' | 'following' | 'paused'
 
+/** Sent to `[data-message-list]` by who wants the list to stay where it is. */
+export const STOP_FOLLOWING = 'iii:stop-following'
+
 /** Only the actual end re-arms follow; this tolerance covers sub-pixel layout. */
 export const TAIL_REARM_DISTANCE_PX = 2
 

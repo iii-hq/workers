@@ -323,6 +323,21 @@ pub struct Spoken {
     /// or MP3.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_secs: Option<f64>,
+    /// When each word is said. Only when asked with `words`, from a voice that
+    /// knows; left out as well when what it says of a word can't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<WordTime>>,
+}
+
+/// When one word of the text is said, in seconds from the start of the audio.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub struct WordTime {
+    /// The word as it stands in the text.
+    pub text: String,
+    /// Where the word begins.
+    pub start: f64,
+    /// Where it ends.
+    pub end: f64,
 }
 
 pub struct Speaker;
@@ -390,6 +405,7 @@ impl Speaker {
                     played: false,
                     audio_base64: Some(BASE64_STANDARD.encode(audio)),
                     mime: Some("audio/wav".into()),
+                    ..Spoken::default()
                 })
             }
             TtsBackend::Openai => {

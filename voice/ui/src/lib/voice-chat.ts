@@ -1,7 +1,7 @@
 import type { ExtensionIii, SessionMessageEntry } from './types'
-import { StreamingSpeech, type PreparedSpeech, type SpeechSnapshot } from './streaming-speech'
+import { replySnapshot, type ReplyBlock, StreamingSpeech, type PreparedSpeech, type SpeechSnapshot } from './streaming-speech'
 
-export interface SpokenReply { id: string; text: string }
+export interface SpokenReply { id: string; text: string; blocks?: ReplyBlock[] }
 interface TurnEvent {
   session_id: string
   turn_id: string
@@ -15,8 +15,9 @@ export function finalReply(entry: SessionMessageEntry, turnId?: string): SpokenR
   if (entry.message?.role !== 'assistant' || entry.elided || (turnId && entry.origin?.turn_id !== turnId)) return null
   const content = entry.message.content ?? []
   if (content.some((block) => block.type === 'function_call')) return null
-  const text = content.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n').trim()
-  return text ? { id: entry.entry_id, text } : null
+  const snapshot = replySnapshot(entry)
+  const text = snapshot.text.trim()
+  return text ? { id: entry.entry_id, text, blocks: snapshot.blocks } : null
 }
 
 /** Start at the newest messages, not the first 2,000 messages of a long chat. */
@@ -46,6 +47,7 @@ export function subscribeAutoReplies(iii: ExtensionIii, sessionId: string, optio
   streaming?: {
     prepare: (text: string, complete: boolean) => Promise<PreparedSpeech>
     onChunk: (text: string) => void
+    onText?: (messageId: string, text: string, limit: number, blocks?: ReplyBlock[]) => void
   }
 }): () => void {
   let active = true

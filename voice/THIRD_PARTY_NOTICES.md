@@ -82,6 +82,8 @@ The dictation waveform (`ui/src/lib/live-waveform.tsx`) is adapted from the `Liv
 
 Which Escape is the dictation's (`ui/src/lib/escape.ts`) follows T3 Code, https://github.com/pingdotgg/t3code, commit `80e9d12fb79`, under the same MIT terms, Copyright (c) 2026 T3 Tools Inc.
 
+How a reply's words are matched to the page and lit while they are read, how the page goes along, and the player (`ui/src/read/`), is adapted from T3 Code, https://github.com/pingdotgg/t3code, commit `80e9d12fb79`, under the same MIT terms, Copyright (c) 2026 T3 Tools Inc.
+
 ## Markdown speech preparation
 
 The worker uses `pulldown-cmark` 0.13 (MIT) to extract spoken prose from

@@ -154,6 +154,12 @@
 - **Search says why it found a chat by its pull request or branch.** With no message to show, the
   palette names it under the title: `acme/shop#12` or `feat/login-fix`. Needs the session-manager
   that finds chats by them.
+- **A worker can put a button under a reply.** `host.chat.registerReplyAction` adds one after "Copy
+  reply", with the reply's text and the place it is drawn in, such as for reading it aloud.
+- **A worker can ask a chat to stay where it is.** `iii:stop-following` on the message list stops it
+  from going back to its end, for a worker that shows a place further up, as reading aloud does.
+- **The click that installs Voice again starts the dictation** also in a browser that remembers
+  dictation as switched off: it waits for a microphone that can start.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A draft you wrote in another browser is there when you open its chat,** come back to the window,

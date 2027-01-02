@@ -20,6 +20,36 @@
   heard and go to no other model. A router too old to carry that choice (its
   `router::kinds` answers without it), or without `router::kinds` at all, leaves the
   clean-up on Voice's own model.
+- **One switch each for dictation, reading aloud and voice chat.** On Voice → Setup,
+  and as `parts` in the configuration. What is off is gone from every screen: no mic,
+  no key, no button under a reply. Its functions refuse to start, what runs of it
+  ends with what was said so far, and no model is loaded for it. `voice::doctor` says
+  what is on, and `voice::speak` takes `voice_chat` for an answer in a voice chat. Choosing **Off** under Who listens or
+  Who reads aloud takes the mic or the buttons away too.
+- **Set how you like to be read to.** On Voice → Read aloud, per person and kept in
+  the browser: speed, volume, your own voice, language, reading new answers by
+  themselves, and whether code, tables and web addresses are read.
+  `voice::speech::prepare` takes `code`, `tables` and `links` for it.
+- **A player for what is read aloud.** Pause, back to the word that is heard, how
+  loud, how fast (0.75 to 2 times) and stop, above the message box of the chat
+  that is read, and at the bottom of the screen while that chat is out of sight.
+  Speed and volume change what is heard at once, on every voice, without making
+  the sound again, and are kept in your browser. Dictating pauses the reading.
+- **Pause and stop on the lock screen.** While a chat is read aloud, a phone's lock screen and a
+  computer's media panel can pause it, go on and stop it. They say "Reading aloud", never what is read.
+  The browser decides when it shows them: Chrome leaves out a clip of under about five seconds, so a
+  short reply has none.
+- **The word you hear lights up.** While a reply, a selection or a voice chat is
+  read in the chat, its words light up one after another and the chat goes
+  along; a click on a word reads on from there. A long reply is read in clips of
+  whole sentences, so it starts sooner and `tts.max_speak_chars` no longer ends
+  it.
+- **Read aloud under every reply, and from any place in it.** A button beside Copy
+  reads that reply, or from the text on that you marked in it. It needs an ADE that
+  has a place for it, and shows while reading aloud is on and there is a voice.
+- **`voice::speak` says when each word is said.** With `words: true` the answer
+  has `words`, `{text, start, end}` in seconds, from the voices of the router
+  that know it. Reading in the chat asks for it.
 - **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what

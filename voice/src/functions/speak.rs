@@ -7,7 +7,7 @@ use base64::Engine as _;
 
 use super::{AppState, agreed_to};
 use crate::config::{TtsBackend, WorkerConfig};
-use crate::problem::Side;
+use crate::problem::{Part, Problem, Side};
 use crate::tts::Spoken;
 use crate::{language_choice, router};
 
@@ -16,7 +16,8 @@ pub const DESC: &str = "Synthesize text and return audio_base64 plus mime to the
                         Every backend (host, piper, openai, router) returns audio for client-side playback; \
                         nothing plays on the worker machine. Markdown formatting is omitted by default; \
                         set text_format=plain for literal text. host uses say/espeak; piper uses a local neural voice, \
-                        the one in voice or an installed one of language. duration_secs is the length of the audio.";
+                        the one in voice or an installed one of language. duration_secs is the length of the audio; \
+                        words=true also asks when each word is said, which some router voices know.";
 
 pub const STOP_ID: &str = "voice::speak::stop";
 pub const STOP_DESC: &str = "Legacy server-playback stop (returns stopped=0). Audio is now returned \
@@ -49,11 +50,19 @@ pub struct Request {
     /// pace (router backend).
     #[serde(default)]
     pub speed: Option<f64>,
+    /// Ask when each word is said, for a reader that shows the words (router
+    /// backend). A voice that doesn't know answers without `words`.
+    #[serde(default)]
+    pub words: bool,
     /// Who the person said yes to: the text goes to no other service, and is
     /// refused with `not_agreed` and that service. As in
     /// `voice::dictation::start`; absent, nothing is refused.
     #[serde(default)]
     pub agreed: Option<Vec<String>>,
+    /// The text is an answer in a voice chat: then the switch of voice chat
+    /// (`parts` of the configuration) counts, and not the one of reading aloud.
+    #[serde(default)]
+    pub voice_chat: bool,
 }
 
 /// The slowest and fastest speaking rates a caller may ask for.
@@ -75,6 +84,14 @@ pub type Response = Spoken;
 
 pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> {
     let cfg = state.cfg.read().await.clone();
+    let (is_on, part) = if req.voice_chat {
+        (cfg.parts.voice_chat, Part::VoiceChat)
+    } else {
+        (cfg.parts.read_aloud, Part::ReadAloud)
+    };
+    if !is_on {
+        return Err(Problem::switched_off(part).into());
+    }
     state.refuse_paid_step(ID, &cfg, Side::Reading).await?;
     check_speed(req.speed)?;
     let agreed = req.agreed.clone().into();
@@ -99,6 +116,7 @@ pub(crate) async fn read(
         accent: accent.as_deref(),
         speed: req.speed,
         rate_wpm: req.rate_wpm,
+        words: req.words,
     };
     say_with(state, cfg, say).await
 }
@@ -113,6 +131,8 @@ pub(super) struct Say<'a> {
     pub accent: Option<&'a str>,
     pub speed: Option<f64>,
     pub rate_wpm: Option<u32>,
+    /// Ask when each word is said.
+    pub words: bool,
 }
 
 /// Read it with the voice that `cfg` names.
@@ -132,15 +152,20 @@ pub(super) async fn say_with(
             language: req.language,
             accent: req.accent.filter(|_| told),
             speed: req.speed,
+            words: req.words,
         };
-        let (audio, mime, _model) = router::speak(&state.iii, cfg, text, opts).await?;
+        let speech = router::speak(&state.iii, cfg, text, opts).await?;
         return Ok(Spoken {
-            duration_secs: crate::audio::encoded_secs(&audio),
+            duration_secs: crate::audio::encoded_secs(&speech.audio),
             backend: "router".into(),
             speech_id: format!("s_{}", uuid::Uuid::new_v4().simple()),
             played: false,
-            audio_base64: Some(base64::engine::general_purpose::STANDARD.encode(audio)),
-            mime: Some(mime),
+            audio_base64: Some(base64::engine::general_purpose::STANDARD.encode(speech.audio)),
+            mime: Some(speech.mime),
+            // A reader goes by the length of the audio without them.
+            words: speech
+                .words
+                .and_then(|words| serde_json::from_value(words).ok()),
             ..Spoken::default()
         });
     }

@@ -42,6 +42,8 @@ struct Seen {
     talk: Option<Value>,
     /// It fails at once with this.
     refuses: Option<&'static str>,
+    /// Voice chat is switched off.
+    is_off: bool,
     /// By name and direction.
     channels: HashMap<String, Socket>,
 }
@@ -314,6 +316,7 @@ impl Seen {
                 json!({ "turn_id": format!("t_{made}"), "queued": made > 1, "merged": made == 2 })
             }
             "harness::send" => json!({ "turn_id": format!("t_{made}") }),
+            _ if self.is_off => json!({ "value": { "parts": { "voice_chat": false } } }),
             _ => json!({ "value": {} }),
         }
     }
@@ -648,6 +651,44 @@ async fn a_link_that_does_not_open_says_why_and_another_talk_takes_the_first_ove
     stranger["talk_token"] = first["talk_token"].clone();
     let refused = engine.refused("voice::talk::push", stranger).await;
     assert_eq!(refused["code"], "wrong_talk_token");
+}
+
+async fn switches_voice_chat_off(engine: &Engine) {
+    engine.seen.lock().unwrap().is_off = true;
+    let changed = json!({ "id": "voice" });
+    engine.call("voice::on-config-change", changed).await;
+}
+
+/// It is paid by the minute: the provider's link closes, and nothing waits for
+/// somebody to press Stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_talk_ends_when_voice_chat_is_switched_off() {
+    let (engine, _worker, _dir) = voice().await;
+    let (talk, talker) = engine.start_a_talk().await;
+    switches_voice_chat_off(&engine).await;
+    talker.closes(&engine).await;
+    let reason = engine.event("the end", |event| {
+        (event["state"] == "ended").then(|| event["reason"].clone())
+    });
+    assert_eq!(reason.await, "stopped");
+    let refused = engine.refused("voice::talk::push", push(&talk, 1, &[]));
+    assert_eq!(refused.await["code"], "talk_ended");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_talk_that_was_starting_while_voice_chat_is_switched_off_is_refused() {
+    let (engine, _worker, _dir) = voice().await;
+    let switched = async {
+        // Asked for, and not heard yet.
+        engine
+            .until("router::talk", |seen| seen.talk.is_some().then_some(()))
+            .await;
+        switches_voice_chat_off(&engine).await;
+        engine.talker().await.closes(&engine).await;
+    };
+    let start = engine.refused("voice::talk::start", start());
+    let (refused, ()) = tokio::join!(start, switched);
+    assert_eq!(refused["code"], "voice_chat_switched_off");
 }
 
 const HOME: &str = "s_home";

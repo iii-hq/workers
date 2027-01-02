@@ -28,7 +28,8 @@ import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import { modelOptions } from '../lib/models'
 import { useModelProgress } from '../lib/progress'
 import { VoicePicker } from '../lib/VoicePicker'
-import { booleanAt, DEFAULTS, NONE, numberAt, setPath, stringAt } from '../lib/config'
+import { booleanAt, DEFAULTS, NONE, numberAt, partsWith, setPath, stringAt } from '../lib/config'
+import { PARTS } from '../page/PartsCard'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import { OptionSelect } from '../ui/option-select'
 import type { ModelInfo } from '../lib/types'
@@ -139,6 +140,19 @@ export function createVoiceConfigForm(host: Host) {
     return (
       <>
         {downloadError ? <StatusPanel variant="alert" headline="Couldn't load or download models" detail={downloadError} /> : null}
+        <SettingsSection title="What Voice does" description="What is off is gone from every screen, and no model is loaded for it.">
+          <SettingsList>
+            {PARTS.map(({ id, label, hint }) => (
+              <SettingsField key={id} label={label} description={hint} controlSize="compact"
+                renderControl={(c) => (
+                  <Switch id={c.id} checked={booleanAt(value, ['parts', id], true)}
+                    onChange={(event) => onChange(partsWith(value, id, event.target.checked))} />
+                )}
+              />
+            ))}
+          </SettingsList>
+        </SettingsSection>
+
         <SettingsSection
           title="Speech to text"
           description="Local engines keep your audio on this machine."

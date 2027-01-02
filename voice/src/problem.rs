@@ -22,6 +22,14 @@ pub enum Side {
     Reading,
 }
 
+/// What Voice does, one switch each (`parts` of the configuration).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Dictation,
+    ReadAloud,
+    VoiceChat,
+}
+
 /// What a person can do about it, best first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -208,6 +216,17 @@ impl Problem {
             side: Some(side),
             ..Self::new(code, message, &[WayOut::Choose])
         }
+    }
+
+    /// The whole part is switched off, whoever would do it.
+    pub fn switched_off(part: Part) -> Self {
+        let (code, name) = match part {
+            Part::Dictation => ("dictation_switched_off", "Dictation"),
+            Part::ReadAloud => ("read_aloud_switched_off", "Reading aloud"),
+            Part::VoiceChat => ("voice_chat_switched_off", "Voice chat"),
+        };
+        let message = format!("{name} is switched off. The switch is on Voice, under Setup.");
+        Self::new(code, message, &[WayOut::Choose])
     }
 
     /// Somebody the person did not say yes to would get the sound or the text.

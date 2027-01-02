@@ -63,6 +63,11 @@ pub struct WorkerConfig {
     #[serde(default = "default_unload_after_minutes")]
     pub unload_after_minutes: u64,
 
+    /// What Voice does here at all, one switch each.
+    // As `talk`: only there once changed.
+    #[serde(default, skip_serializing_if = "PartsConfig::is_default")]
+    pub parts: PartsConfig,
+
     /// What Voice's own screens put on this engine, and so may take out again.
     #[serde(default, skip_serializing_if = "Added::is_empty")]
     pub added: Added,
@@ -72,6 +77,41 @@ pub struct WorkerConfig {
     // A worker of before refuses the key: it is only there once changed.
     #[serde(default, skip_serializing_if = "TalkConfig::is_default")]
     pub talk: TalkConfig,
+}
+
+/// A part that is off is gone from every screen, its functions refuse to start,
+/// and no model is loaded for it. Who listens and who reads stays chosen.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct PartsConfig {
+    /// Speech into text wherever somebody writes: the microphone, its keys.
+    pub dictation: bool,
+    /// Replies and marked text read aloud.
+    pub read_aloud: bool,
+    /// Conversations by voice: `voice::call::*`, `voice::talk::*`, and answers
+    /// read as they are written.
+    pub voice_chat: bool,
+}
+
+impl Default for PartsConfig {
+    fn default() -> Self {
+        Self {
+            dictation: true,
+            read_aloud: true,
+            voice_chat: true,
+        }
+    }
+}
+
+impl PartsConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether anybody can speak to it by a microphone.
+    pub fn listens(&self) -> bool {
+        self.dictation || self.voice_chat
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
@@ -767,6 +807,7 @@ impl Default for WorkerConfig {
             max_sessions: default_max_sessions(),
             session_idle_secs: default_session_idle_secs(),
             unload_after_minutes: default_unload_after_minutes(),
+            parts: PartsConfig::default(),
             added: Added::default(),
             talk: TalkConfig::default(),
         }
@@ -1165,6 +1206,19 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn every_part_is_on_until_somebody_switches_it_off() {
+        use serde_json::json;
+        let config = WorkerConfig::from_json(&json!({})).unwrap();
+        assert!(config.parts.dictation && config.parts.read_aloud && config.parts.voice_chat);
+        assert_eq!(config.to_json().get("parts"), None);
+        let changed = json!({ "parts": { "dictation": false } });
+        let config = WorkerConfig::from_json(&changed).unwrap();
+        assert!(!config.parts.dictation && config.parts.read_aloud && config.parts.listens());
+        assert_eq!(config.to_json()["parts"]["dictation"], false);
+        assert!(WorkerConfig::from_json(&json!({ "parts": { "dictaton": false } })).is_err());
     }
 
     #[test]

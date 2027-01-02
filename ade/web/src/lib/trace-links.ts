@@ -18,6 +18,7 @@
  */
 
 import { useSyncExternalStore } from 'react'
+import type { EntryText } from './turn-anchor'
 
 /** Traces → chat: land the transcript on one turn's messages. Context pane
  * → another chat: land on one entry ("Show in conversation" for a row a
@@ -31,6 +32,8 @@ export interface ChatMessageFocusEvent {
   turnId: string
   /** A transcript entry to land on (`e_…`), which wins over `turnId`. */
   entryId?: string
+  /** Which text of that entry is meant, when it has several. */
+  text?: EntryText
 }
 
 let nextEventId = 1
@@ -51,13 +54,17 @@ function subscribeChatMessageFocus(listener: () => void): () => void {
 export function requestChatMessageFocus(
   request:
     | { sessionId: string; turnId: string }
-    | { sessionId: string; entryId: string },
+    | { sessionId: string; entryId: string; text?: EntryText },
 ): ChatMessageFocusEvent {
   chatMessageFocus = {
     id: nextEventId++,
     sessionId: request.sessionId,
     ...('entryId' in request
-      ? { turnId: '', entryId: request.entryId }
+      ? {
+          turnId: '',
+          entryId: request.entryId,
+          text: request.text,
+        }
       : { turnId: request.turnId }),
   }
   emit()

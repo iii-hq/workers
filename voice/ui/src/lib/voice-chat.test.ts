@@ -229,6 +229,12 @@ describe('final text lookup', () => {
     ] } }))).toBeNull()
     expect(finalReply(entry({ message: { role: 'user', content: [{ type: 'text', text: 'User' }] } }))).toBeNull()
   })
+  it('keeps each text at its transcript position for reading a whole reply', () => {
+    const content = [{ type: 'text', text: 'One.' }, { type: 'thinking' }, { type: 'text', text: 'Two.' }]
+    expect(finalReply(entry({ message: { role: 'assistant', content } }))).toEqual({
+      id: 'reply', text: 'One.\nTwo.', blocks: [{ id: 'reply:0', text: 'One.' }, { id: 'reply:2', text: 'Two.' }],
+    })
+  })
   it('preserves source Markdown so the worker parses it once before synthesis', () => {
     const text = '**Olá** com *ênfase*.\n\n```js\nconst raw = "**code**"\n```'
     expect(finalReply(entry({ message: { role: 'assistant', content: [{ type: 'text', text }] } })))

@@ -14,6 +14,7 @@ pub mod accents;
 mod alignment;
 pub(crate) mod answers;
 pub mod check;
+mod configuration;
 pub mod discovery;
 pub mod errors;
 pub mod live;

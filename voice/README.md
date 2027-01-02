@@ -46,10 +46,35 @@ Three surfaces, one worker:
    [`voice::cleanup`](#a-text-you-already-have).
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
-   controls above the composer (off by default).
+   controls above the composer (off by default). A button under each finished reply
+   is there as soon as there is a voice and the console has a place for it; it reads
+   from the text that is marked in the reply, else from the start. A mark in another
+   reply does not count. While a reply is read, the
+   word you hear lights up in it and the chat goes along, until you scroll
+   away; click a word to read on from there. The light follows the times the
+   voice gives (ElevenLabs does), else it is guessed from the length of the
+   sound, and a click then asks for the sound from that word on.
 4. **A voice page.** The `voice` page shows the engine state, downloads the
    model, transcribes a WAV file with per-segment timestamps, and runs a
    dictation test.
+
+Each of dictation, reading aloud and voice chat has one switch, on **Setup**
+under **What Voice does** ([`parts`](#configuration)). Off means gone: no mic and no
+key that listens, no button under a reply, nothing in the palette, a refusal from
+the function that would start it, and no model in memory once neither dictation nor
+voice chat is on. A call or a talk that runs ends, and a dictation closes with what was
+said so far. Who listens and who reads stays chosen for when it is on again. The
+switches are about the microphone and the loudspeaker: `voice::transcribe` still writes
+down a file, with its model in memory for as long as that takes. A worker from before
+the switches refuses a configuration with `parts`: before you go back to one, turn
+everything on again, and take `parts` out of the configuration if it still stands there,
+as it does when somebody wrote it by hand.
+
+An app of your own, on a phone or a desktop, follows the same switches: ask
+`voice::doctor` for `parts` (`dictation`, `read_aloud`, `voice_chat`; a worker without
+them does everything), leave out what is `false`, and ask again on `voice::on-choice`,
+which also comes when a switch was turned. When it reads an answer in a voice chat, it
+sends `voice_chat: true` to `voice::speak`, and the switch of voice chat counts.
 
 Agents get the same through `voice::*` functions and by observing
 `voice::on-transcript`.
@@ -522,9 +547,9 @@ punctuation and symbols are preserved rather than deleting all asterisks or
 underscores: `2 * 3`, `snake_case` and escaped markers remain literal.
 
 The `voice::speak` request accepts `text_format: "markdown"` (default) or
-`text_format: "plain"` to preserve text literally. The chat's selected-passage
-button uses `plain` because it receives already-rendered text; full replies,
-automatic reading and the Voice text area use `markdown`. Conversion affects
+`text_format: "plain"` to preserve text literally. The chat uses `plain`: a
+selected passage is rendered already, and a reply goes through
+`voice::speech::prepare` first. The Voice text area uses `markdown`. Conversion affects
 only the speech input, never the saved message. `tts.max_speak_chars` is checked
 against the converted text; if no readable prose remains, the request reports
 an empty-text error instead of generating audio for formatting symbols.
@@ -670,9 +695,30 @@ tts:
     model: piper-pt-br-faber-medium
 ```
 
+While something is read, a player stands above the message box of its chat, and at
+the bottom of the screen while that chat is out of sight: pause, a way back to the
+word that is heard, volume, speed (0.75 to 2 times) and stop. The player itself
+changes speed and volume, so they hold for every voice and are heard at once; they
+are kept in this browser. An iPhone and an iPad leave the volume to their own keys. Dictating pauses the reading. What you asked to hear goes
+on when you open another chat.
+
+**How you like it read** is on Voice → Read aloud, for you and kept in this browser:
+speed, volume, a voice of your own from the service that reads, the language, whether
+new answers are read by themselves, and whether code, tables and written-out web
+addresses are read (code is not, by default). By themselves, answers are read in the
+chat you have open, also where `tts.chat_controls` is off, and once however many
+panes and tabs show it (a page that is not secure only knows its own panes). What
+you asked to hear is read to its end first. Who reads aloud, and
+with which model, is chosen for the whole engine on Setup.
+Your voice reads every language, and waits while another service or model reads than
+the one you chose it for. Where you chose a speed, the voice is asked for its own pace
+and the player does the rest.
+
 The chat footer has three independent controls:
 
-- **Read aloud** reads the last final assistant reply.
+- **Read aloud** reads the last final assistant reply, in clips of whole
+  sentences of at most 600 characters (or the configured speech cap, whichever
+  is smaller), with one clip made ahead.
 - **Read selection** appears when you highlight a passage in this conversation's
   messages. It reads only that passage, not selections in other panes or forms.
   The Voice → Read aloud text area also supports selecting only a passage.
@@ -686,8 +732,13 @@ The chat footer has three independent controls:
   include text already generated in that current message.
   Duplicate/out-of-order message revisions are ignored. Completion flushes only
   the unread tail, not the full response again. A new turn or cancellation clears
-  the old queue. **Stop** also turns automatic reading off. Switching chats,
-  closing the view, or a playback error disables it; other clients are unaffected.
+  the old queue. **Stop** in the player also turns automatic reading off. Switching
+  chats, closing the view, or a playback error disables it; other clients are unaffected.
+
+While a chat is read, by any of the three, a phone's lock screen and a computer's
+media panel can pause it, go on and stop it, without saying what is read. The
+browser decides when it shows them; Chrome leaves out a clip of under about five
+seconds.
 
 Streaming speech still synthesizes on the worker, one short text request
 at a time, with at most one next clip prepared ahead of the current audio. It is not
@@ -700,7 +751,8 @@ final flush. A message rewrite that changes already-queued speech stops automati
 reading with an error rather than repeating/replacing words already heard.
 
 `voice::speech::prepare` is stateless and returns plain text plus the configured
-chunk cap without generating audio. The browser then queues `voice::speak` with
+chunk cap without generating audio. `code: true` reads blocks of code too, `tables:
+false` and `links: false` leave tables and written-out addresses out. The browser then queues `voice::speak` with
 `text_format: plain`. Queue overflow (128 waiting clips), oversized messages
 (256 KiB), or more than 128 message entries in one turn stops with an actionable
 error. Stopping discards local pending work and late audio; it cannot cancel an
@@ -719,8 +771,16 @@ or fixing its executable, retry Read aloud without reloading the conversation.
 
 The browser may block automatic playback according to its autoplay policy; errors
 are shown rather than claiming playback succeeded. Piper loads its model per
-request and returns the completed WAV, so there is a generation delay. The
-configured `tts.max_speak_chars` still applies; select a shorter passage if needed.
+request and returns the completed WAV, so there is a generation delay.
+
+The word that is heard is lit in the message, with the paragraph around it. What
+is said and what is shown differ (a link is said by its site, a block of code not
+at all), so both are matched word by word, and what matches nothing is not lit.
+With the times of the voice a click on a word of the clip that is heard goes to its
+sound at once; any other asks for the sound from that word on, so that no word is
+skipped. In a voice chat, which reads while the answer is written, the chat stays at
+the answer's end until you scroll to the word. A
+browser without the CSS Custom Highlight API reads without the light.
 
 ## Dictation over the bus
 
@@ -1119,6 +1179,7 @@ endpointing change reloads the recognizer on next use.
 | `tts.summary.enabled`, `model`, `instructions` | `false`, empty, empty | [A summary](#a-summary-before-a-message-is-read) before a message is read: the chat model (`provider::model`) and a prompt of your own (8,000 characters at most, without `${`). |
 | `tts.summary.min_chars`, `timeout_ms` | `200`, `30000` | A message that is shorter to read stays as it is; past the time it is read as it was written. |
 | `tts.max_speak_chars` | `4000` | Longest text one `voice::speak` call reads. |
+| `parts.dictation`, `parts.read_aloud`, `parts.voice_chat` | `true` | What Voice does here at all. With one off, `voice::dictation::start`, `voice::speak`, or `voice::call::start` and `voice::talk::start` answer `dictation_switched_off`, `read_aloud_switched_off` or `voice_chat_switched_off`; `parts` of `voice::doctor` tells a screen what to leave out. |
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
 | `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. A call's `language` and `speed` go to the router with the text. |
@@ -1140,7 +1201,7 @@ the `openai` backend with an empty `api_key`.
 | `voice::cleanup` | The clean-up of a dictation, for [a text you already have](#a-text-you-already-have). |
 | `voice::call::start` / `push` / `cut` / `stop` | A side chat spoken aloud: see [Calls](#calls-the-live-side-chat). |
 | `voice::talk::options` / `start` / `push` / `hush` / `stop` | A side chat in real time, through a service: see [Talks](#talks-a-side-chat-in-real-time). |
-| `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice, and [the country](#the-country-of-the-voice) that was chosen for it; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
+| `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice, and [the country](#the-country-of-the-voice) that was chosen for it; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. `words: true` also asks when each word is said: `words` is `[{text, start, end}]` in seconds, from the voices of the `router` backend that know (ElevenLabs), and absent otherwise. The ElevenLabs provider chooses the endpoint by the server address, so a compatible server without the word-times endpoint still reads aloud over the ordinary one and the player estimates the times; set `word_times: true` in its provider configuration for exact timings. Only ElevenLabs' own address returns an error on a 404 or 405, and is never re-asked without times (which could be paid twice). |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speech::summarize` | [A message as a person would tell it](#a-summary-before-a-message-is-read), by the model that was chosen; else the message as it came, and why. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |

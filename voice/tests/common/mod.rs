@@ -87,8 +87,15 @@ impl Bus {
         self.answer(function_id, json!({ "fails": why }));
     }
 
-    /// Answers `answer` when it is asked with this field so, else as before.
-    pub fn answer_when(&self, function_id: &str, (field, value): (&str, &str), answer: Value) {
+    /// Answers `answer` when it is asked with this field so (null: without it),
+    /// else as before.
+    pub fn answer_when(
+        &self,
+        function_id: &str,
+        (field, value): (&str, impl Into<Value>),
+        answer: Value,
+    ) {
+        let value: Value = value.into();
         let when = json!({ "field": field, "value": value, "answer": answer });
         let mut whens = self.whens.lock().unwrap();
         whens.insert(function_id.to_string(), when);

@@ -1232,11 +1232,15 @@ impl Sessions {
     }
 
     /// Close everything on worker shutdown so subscribers see the end.
-    pub async fn stop_all(&self) {
-        let ids: Vec<String> = self.inner.lock().await.keys().cloned().collect();
-        for id in ids {
-            let _ = self.stop(&id, false, "shutdown").await;
+    pub async fn stop_all(&self, reason: &str) {
+        for id in self.ids().await {
+            let _ = self.stop(&id, false, reason).await;
         }
+    }
+
+    /// The dictations that are open now.
+    pub async fn ids(&self) -> Vec<String> {
+        self.inner.lock().await.keys().cloned().collect()
     }
 
     async fn deliver(&self, output_function_id: &Output, event: &TranscriptEvent) {

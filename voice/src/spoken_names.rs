@@ -220,13 +220,14 @@ const APART: &str = "\"'`<>()[]{}|,;=“”‘’«»";
 const TRAILS: &str = ".,;:!?…。！？";
 
 /// `letters` without what of a link or a path is not said. `whole` keeps a word
-/// as it is.
-pub fn shorten(letters: Vec<Letter>, whole: impl Fn(&str) -> bool) -> Prose {
+/// as it is; without `links` nothing is said of an address.
+pub fn shorten(letters: Vec<Letter>, links: bool, whole: impl Fn(&str) -> bool) -> Prose {
     let mut said = Prose::with_capacity(letters.len());
     for run in letters.chunk_by(|(a, ..), (b, ..)| a.is_whitespace() == b.is_whitespace()) {
         let keep = match run[0].0.is_whitespace() {
-            true => vec![true; run.len()],
-            false => said_of(run, &whole),
+            // One space where an address went between two.
+            true => vec![links || said.last().is_none_or(|(c, _)| *c != ' '); run.len()],
+            false => said_of(run, links, &whole),
         };
         let kept = run.iter().zip(keep).filter(|(_, keep)| *keep);
         said.extend(kept.map(|((c, at, _), _)| (*c, *at)));
@@ -241,20 +242,20 @@ pub fn may_change(word: &str) -> bool {
 }
 
 /// Which characters of `run`, which has no spaces, are said.
-fn said_of(run: &[Letter], whole: &impl Fn(&str) -> bool) -> Vec<bool> {
+fn said_of(run: &[Letter], links: bool, whole: &impl Fn(&str) -> bool) -> Vec<bool> {
     let chars: Vec<char> = run.iter().map(|(c, ..)| *c).collect();
     let mut keep = vec![true; run.len()];
     let mut from = 0;
     while from < chars.len() {
         if let Some((start, end)) = link(&chars, from) {
-            words(run, &chars, from..start, whole, &mut keep);
+            words(run, &chars, from..start, links, whole, &mut keep);
             let said = said_of_link(&chars[start..end]);
             for (at, keep) in keep[start..end].iter_mut().enumerate() {
-                *keep = said.contains(&at);
+                *keep = links && said.contains(&at);
             }
             from = end;
         } else {
-            words(run, &chars, from..chars.len(), whole, &mut keep);
+            words(run, &chars, from..chars.len(), links, whole, &mut keep);
             break;
         }
     }
@@ -391,6 +392,7 @@ fn words(
     run: &[Letter],
     chars: &[char],
     span: Span,
+    links: bool,
     whole: &impl Fn(&str) -> bool,
     keep: &mut [bool],
 ) {
@@ -410,7 +412,7 @@ fn words(
         let text: String = chars[word.clone()].iter().collect();
         if end > at && !whole(&text) {
             let code = run[at].2;
-            if let Some(said) = said_of_word(&chars[word.clone()], code) {
+            if let Some(said) = said_of_word(&chars[word.clone()], code, links) {
                 for (place, keep) in keep[word].iter_mut().enumerate() {
                     *keep = said.contains(&place);
                 }
@@ -420,8 +422,9 @@ fn words(
     }
 }
 
-/// The part of `word` that is said; `None`: all of it.
-fn said_of_word(word: &[char], code: bool) -> Option<Span> {
+/// The part of `word` that is said; `None`: all of it. Without `links` nothing of
+/// an address.
+fn said_of_word(word: &[char], code: bool, links: bool) -> Option<Span> {
     let text: String = word.iter().collect();
     let all = 0..word.len();
     if let Some(at) = word.iter().position(|c| *c == '@') {
@@ -434,7 +437,7 @@ fn said_of_word(word: &[char], code: bool) -> Option<Span> {
             && colon > at + 1
             && word[..at].iter().chain(&word[at + 1..colon]).all(host)
         {
-            return Some(at + 1..colon);
+            return Some(if links { at + 1..colon } else { 0..0 });
         }
     }
     let drive = word.len() > 2
@@ -468,7 +471,7 @@ fn said_of_word(word: &[char], code: bool) -> Option<Span> {
     }
     if is_domain(parts[0]) {
         let end = word.iter().position(|c| *c == '/').unwrap_or(word.len());
-        return Some(site(word, 0..end));
+        return Some(if links { site(word, 0..end) } else { 0..0 });
     }
     let (last, before) = parts.split_last()?;
     let one_of = |names: &[&str], part: &str| names.iter().any(|it| it.eq_ignore_ascii_case(part));
@@ -548,7 +551,7 @@ mod tests {
 
     fn said(text: &str, code: bool) -> String {
         let letters = text.char_indices().map(|(at, c)| (c, at, code)).collect();
-        let prose = shorten(letters, |_| false);
+        let prose = shorten(letters, true, |_| false);
         assert!(prose.is_sorted_by_key(|(_, at)| *at), "{prose:?}");
         prose.into_iter().map(|(c, _)| c).collect()
     }

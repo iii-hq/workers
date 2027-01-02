@@ -69,7 +69,7 @@ export function VoicePicker({ iii, option, service, model, value, name, onChange
     }
     return listed
   }, [voices, service, value, chosen, name])
-  const busy = state.phase === 'loading' || state.phase === 'speaking'
+  const busy = state.phase !== 'idle' && state.phase !== 'error'
   const sample = chosen?.sample
 
   // A sample the service hosts costs nothing; without one the voice says a sentence.

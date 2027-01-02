@@ -24,6 +24,7 @@ use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
 use tracing_subscriber::EnvFilter;
 
+use voice::call::EndReason;
 use voice::call::driver::{self, Calls};
 use voice::config::WorkerConfig;
 use voice::configuration::ConfigCell;
@@ -32,6 +33,7 @@ use voice::events::{self, Emitter, IiiDeliverer};
 use voice::functions::{self, AppState};
 use voice::session::Sessions;
 use voice::steps::Steps;
+use voice::talk::TalkOver;
 use voice::talk::driver::Talks;
 use voice::tts::Speaker;
 use voice::{configuration, manifest, ui};
@@ -217,9 +219,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     // fn held = dictate, as in Wispr Flow; the console decides what to do.
     let runtime = tokio::runtime::Handle::current();
     let hotkey_emitter = state.emitter.clone();
+    let hotkey_cfg = cell.clone();
     voice::hotkey::spawn(move |action| {
         let emitter = hotkey_emitter.clone();
+        let cfg = hotkey_cfg.clone();
         runtime.spawn(async move {
+            if !cfg.read().await.parts.dictation {
+                return;
+            }
             let event = voice::hotkey::HotkeyEvent {
                 key: "fn".into(),
                 action,
@@ -246,6 +253,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         options.tell();
         let engine = reload_engine.clone();
         tokio::spawn(look_at_the_yes(state.clone(), false));
+        let ends = state.clone();
+        tokio::spawn(async move {
+            let last_words = || tokio::time::sleep(functions::LAST_WORDS);
+            ends.end_what_is_off(last_words).await;
+        });
         tokio::spawn(async move {
             let now = LoadKey::from_config(&cfg);
             if engine.live_key().await.is_some_and(|key| key != now) {
@@ -269,8 +281,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     unload.abort();
     leftovers.abort();
     returns.abort();
-    tokio::join!(calls.stop_all(), talks.stop_all());
-    sessions.stop_all().await;
+    tokio::join!(
+        calls.stop_all(EndReason::Shutdown),
+        talks.stop_all(TalkOver::Shutdown)
+    );
+    sessions.stop_all("shutdown").await;
     speaker.stop(None).await;
     iii.shutdown_async().await;
     Ok(())

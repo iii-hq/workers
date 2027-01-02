@@ -9,7 +9,7 @@ use crate::agreed::Agreed;
 use crate::audio::TARGET_SAMPLE_RATE;
 use crate::cleanup::{by_a_step, told_before_it_leaves};
 use crate::engine::Segment;
-use crate::problem::{Problem, Side};
+use crate::problem::{Part, Problem, Side};
 use crate::session::{SessionSummary, Written};
 
 pub const START_ID: &str = "voice::dictation::start";
@@ -83,6 +83,9 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
     }
     let language = crate::language_choice::tag(req.language.as_deref())?;
     let cfg = state.sessions.config().await;
+    if !cfg.parts.dictation {
+        return Err(Problem::switched_off(Part::Dictation).into());
+    }
     state
         .refuse_paid_step(START_ID, &cfg, Side::Listening)
         .await?;
@@ -98,6 +101,11 @@ pub async fn start(state: &AppState, req: StartRequest) -> Result<StartResponse,
         Ok(())
     };
     let (handle, ()) = tokio::try_join!(opened, told)?;
+    if let Some(refusal) = state.off_by_now(Part::Dictation).await {
+        let id = handle.lock().await.id.clone();
+        let _ = state.sessions.stop(&id, true, "switched_off").await;
+        return Err(refusal);
+    }
     let session = handle.lock().await;
     Ok(StartResponse {
         session_id: session.id.clone(),

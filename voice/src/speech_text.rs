@@ -32,12 +32,45 @@ pub fn prepare(text: &str, format: TextFormat, max_chars: usize) -> Result<Strin
     }
 }
 
+/// What of a message is read beside its sentences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reads {
+    /// Blocks of code.
+    pub code: bool,
+    pub tables: bool,
+    /// The site of an address that is written out. A link's own words are always read.
+    pub links: bool,
+    /// The most letters of a sentence that are read before its end is there: the
+    /// clips of the page (`speechChunks` in `voice/ui/src/lib/streaming-speech.ts`).
+    pub phrase: usize,
+}
+
+/// See [`Reads::phrase`].
+pub const PHRASE: usize = 240;
+
+impl Default for Reads {
+    fn default() -> Self {
+        Self {
+            code: false,
+            tables: true,
+            links: true,
+            phrase: PHRASE,
+        }
+    }
+}
+
+/// [`streaming_text_of`] what is read when nobody says otherwise.
+pub fn streaming_text(text: &str, complete: bool) -> String {
+    streaming_text_of(text, complete, Reads::default())
+}
+
 /// Reparse the full snapshot so code fences, tables and reference links retain
 /// their context. Literal syntax the parser cannot yet resolve is held back:
 /// deleting markers blindly would speak partial destinations or change symbols.
-pub fn streaming_text(text: &str, complete: bool) -> String {
+pub fn streaming_text_of(text: &str, complete: bool, reads: Reads) -> String {
     if complete {
-        return markdown_text(text);
+        let prose = shorten(letters(text, reads, |_| true), reads.links, |_| false);
+        return spoken(prose).trim_end().to_string();
     }
     let mut end = text.len();
     for (event, range) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
@@ -53,9 +86,9 @@ pub fn streaming_text(text: &str, complete: bool) -> String {
     }
     let text = &text[..end];
     let ends = text.ends_with(char::is_whitespace);
-    let mut letters = letters(text, |_| true);
+    let mut letters = letters(text, reads, |_| true);
     hold_back(&mut letters, text);
-    let mut prose = spoken(shorten(letters, |_| false));
+    let mut prose = spoken(shorten(letters, reads.links, |_| false));
     if !prose.is_empty() && ends {
         prose.push(' ');
     }
@@ -98,13 +131,13 @@ pub fn growing(text: &str, complete: bool) -> Prose {
         &text[..first_unsure(text)]
     };
     let labels = labels(text);
-    let mut letters = letters(text, |at| {
+    let mut letters = letters(text, Reads::default(), |at| {
         !stray(text, at) && !labels.iter().any(|label| label.contains(&at))
     });
     if !complete {
         hold_back(&mut letters, text);
     }
-    let mut prose = shorten(letters, |word| reference(word).is_some());
+    let mut prose = shorten(letters, true, |word| reference(word).is_some());
     if let Some((at, c)) = text.char_indices().next_back()
         && !complete
         && c.is_whitespace()
@@ -178,6 +211,36 @@ fn unsure(text: &str, at: usize, mark: char) -> bool {
         },
         _ => false,
     }
+}
+
+/// How many letters of `cell`, the first of a table in `text`, are whole
+/// sentences: they were read before anything showed that it is a table, and what
+/// was read stays the beginning.
+fn said_before_table(text: &str, cell: &[Letter]) -> usize {
+    let gap = |index: usize| match cell.get(index + 1) {
+        Some((next, ..)) => next.is_whitespace(),
+        // The space before the bar is no part of the cell; a mark may close first.
+        None => {
+            let (c, at, _) = cell[index];
+            let after = text.get(at + c.len_utf8()..).unwrap_or_default();
+            after
+                .trim_start_matches(['*', '_', '~', '`'])
+                .starts_with(char::is_whitespace)
+        }
+    };
+    let ends = |index: &usize| ends_sentence(cell[*index].0) && gap(*index);
+    (0..cell.len()).rev().find(ends).map_or(0, |last| last + 1)
+}
+
+/// Whether the sentence at the end of `output` is so long that a part of it may
+/// have been read already. What has no full stop goes on with what follows it.
+fn is_read_in_part(output: &[Letter], phrase: usize) -> bool {
+    let ends = |pair: &[Letter]| {
+        // As the page looks for them: `…` is none.
+        ends_sentence(pair[0].0) && pair[0].0 != '…' && pair[1].0.is_whitespace()
+    };
+    let begins = output.windows(2).rposition(ends).map_or(0, |at| at + 1);
+    output.len() - begins >= phrase
 }
 
 /// What follows the bracket that closes the one `after` stands behind.
@@ -300,14 +363,16 @@ fn markdown_options() -> Options {
 /// Extract visible prose. Keep link labels, image alt text and inline-code
 /// content; omit destinations, block code, raw HTML blocks and footnote bodies.
 fn markdown_text(text: &str) -> String {
-    spoken(shorten(letters(text, |_| true), |_| false))
+    streaming_text(text, true)
 }
 
 /// The visible prose of `text`, without the literal characters `keeps` refuses.
-fn letters(text: &str, keeps: impl Fn(usize) -> bool) -> Vec<Letter> {
+fn letters(text: &str, reads: Reads, keeps: impl Fn(usize) -> bool) -> Vec<Letter> {
     let options = markdown_options();
     let mut output: Vec<Letter> = Vec::new();
     let mut suppressed = 0usize;
+    // Where the first cell begins of a table that is left out.
+    let mut first_cell = None;
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         if suppressed > 0 {
             match event {
@@ -318,6 +383,27 @@ fn letters(text: &str, keeps: impl Fn(usize) -> bool) -> Vec<Letter> {
             continue;
         }
         match event {
+            Event::Start(Tag::CodeBlock(_)) if reads.code => {
+                output.push((' ', range.start, false));
+            }
+            Event::Start(Tag::Table(_)) if !reads.tables => {
+                output.push((' ', range.start, false));
+                // One that begins with a bar was held back from the start.
+                if text[range].trim_start().starts_with('|') {
+                    suppressed = 1;
+                } else {
+                    first_cell = Some(output.len());
+                }
+            }
+            Event::End(TagEnd::TableCell) if first_cell.is_some() => {
+                let from = first_cell.take().unwrap_or_default();
+                if !is_read_in_part(&output, reads.phrase) {
+                    output.truncate(from + said_before_table(text, &output[from..]));
+                }
+                output.push((' ', range.end, false));
+                // Its row and the table are still open.
+                suppressed = 2;
+            }
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_)) => {
                 output.push((' ', range.start, false));
                 suppressed = 1;
@@ -342,7 +428,8 @@ fn letters(text: &str, keeps: impl Fn(usize) -> bool) -> Vec<Letter> {
                 | TagEnd::TableCell
                 | TagEnd::TableHead
                 | TagEnd::TableRow
-                | TagEnd::Table,
+                | TagEnd::Table
+                | TagEnd::CodeBlock,
             ) => output.push((' ', range.end, false)),
             Event::InlineHtml(tag)
                 if matches!(
@@ -396,6 +483,139 @@ mod tests {
         assert_eq!(
             streaming_text("2 * 3 e snake_case", true),
             "2 * 3 e snake_case"
+        );
+    }
+
+    #[test]
+    fn code_tables_and_addresses_are_read_or_left_out_as_asked() {
+        let text = "See https://github.com/acme/shop or [the list](https://example.test/l).\n\n\
+                    ```sh\nnpm test\n```\n\n| Tree | Count |\n| --- | --- |\n| Pear | 3 |\n\nDone.";
+        let all = Reads {
+            code: true,
+            ..Reads::default()
+        };
+        let none = Reads {
+            code: false,
+            tables: false,
+            links: false,
+            phrase: PHRASE,
+        };
+        for (reads, prose) in [
+            (
+                Reads::default(),
+                "See github.com or the list. Tree Count Pear 3 Done.",
+            ),
+            (
+                all,
+                "See github.com or the list. npm test Tree Count Pear 3 Done.",
+            ),
+            (none, "See or the list. Done."),
+        ] {
+            assert_eq!(streaming_text_of(text, true, reads), prose, "{reads:?}");
+            // The words that are whole while it is written stay, whatever comes
+            // behind them: nobody reads the one that is still written.
+            for at in (0..text.len()).filter(|at| text.is_char_boundary(*at)) {
+                let grown = streaming_text_of(&text[..at], false, reads);
+                let whole = grown.rsplit_once(' ').map_or("", |(whole, _)| whole);
+                assert!(prose.starts_with(whole), "{reads:?} {at}: {grown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sentence_read_before_it_became_a_table_stays() {
+        let none = Reads {
+            tables: false,
+            ..Reads::default()
+        };
+        let table = "Nr. | Name\n--- | ---\n1 | Pear\n\nDone.";
+        assert_eq!(streaming_text_of("Nr. ", false, none), "Nr. ");
+        assert_eq!(streaming_text_of("Nr. | Na", false, none), "Nr. ");
+        assert_eq!(streaming_text_of(table, true, none), "Nr. Done.");
+        let piped = "| Nr. | Name |\n| --- | --- |\n| 1 | Pear |\n\nDone.";
+        assert_eq!(streaming_text_of(piped, true, none), "Done.");
+        // What was read is the text of the cell, not its marks.
+        let marked = "**Hello.** You `there.` | Name\n--- | ---\n1 | Pear\n\nDone.";
+        assert_eq!(streaming_text_of("**Hello.** ", false, none), "Hello. ");
+        assert_eq!(
+            streaming_text_of(marked, true, none),
+            "Hello. You there. Done."
+        );
+        let unread = "Hello.|Name\n--- | ---\n1 | Pear\n\nDone.";
+        assert_eq!(streaming_text_of(unread, true, none), "Done.");
+    }
+
+    /// What the page has read of `text`: `speechChunks`, without its clips.
+    fn read_by_the_page(text: &str, phrase: usize) -> usize {
+        let text: Vec<char> = text.chars().collect();
+        let mut read = 0;
+        while read < text.len() {
+            let rest = &text[read..];
+            let sentence = (1..rest.len().min(phrase + 1))
+                .find(|at| ".!?。！？".contains(rest[at - 1]) && rest[*at] == ' ');
+            let part = || (1..=phrase).rev().find(|at| rest[*at].is_whitespace());
+            match sentence {
+                Some(at) => read += at,
+                None if rest.len() > phrase => read += part().unwrap_or(phrase),
+                None => break,
+            }
+        }
+        read
+    }
+
+    #[test]
+    fn a_long_sentence_read_in_part_before_it_became_a_table_stays() {
+        let long = "one two three ".repeat(20);
+        for (phrase, before, cell) in [
+            (PHRASE, "", long.as_str()),
+            // What comes before has no full stop: the page reads on into the cell.
+            (PHRASE, &long[..230], "Name of the tree "),
+            (20, "", "Name of the tree and its place "),
+            (PHRASE, "Yes. ", "Name "),
+        ] {
+            let none = Reads {
+                tables: false,
+                phrase,
+                ..Reads::default()
+            };
+            let before = if before.is_empty() {
+                String::new()
+            } else {
+                format!("{before}\n\n")
+            };
+            let text = format!("{before}{cell}| Place\n--- | ---\nPear | Hill\n\nDone.");
+            let mut read = String::new();
+            for at in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
+                let grown = streaming_text_of(&text[..at], at == text.len(), none);
+                assert!(grown.starts_with(&read), "{at}: {grown:?} after {read:?}");
+                let more: Vec<char> = grown.chars().skip(read.chars().count()).collect();
+                let more: String = more.into_iter().collect();
+                read.extend(more.chars().take(read_by_the_page(&more, phrase)));
+            }
+        }
+    }
+
+    #[test]
+    fn no_address_is_read_when_addresses_are_not() {
+        let none = Reads {
+            links: false,
+            ..Reads::default()
+        };
+        for address in [
+            "https://github.com/acme/shop",
+            "github.com/acme/shop",
+            "git@github.com:acme/shop.git",
+        ] {
+            let text = format!("See {address} now.");
+            assert_eq!(streaming_text_of(&text, true, none), "See now.", "{text}");
+            let read = streaming_text(&text, true);
+            assert_eq!(read, "See github.com now.", "{text}");
+        }
+        // The name of a file is none.
+        let file = "See src/sync/retry.ts now.";
+        assert_eq!(
+            streaming_text_of(file, true, none),
+            streaming_text(file, true)
         );
     }
 

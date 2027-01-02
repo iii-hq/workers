@@ -52,22 +52,26 @@ function voiceAction(): RegisteredComposerAction | undefined {
   return getExtComposerActions().find((action) => action.id === VOICE_ACTION_ID)
 }
 
-/** Resolve with the worker's mic once its UI registered it. */
+/**
+ * Resolve with the worker's mic once its UI registered it: one that can start,
+ * or, where dictation is switched off, one without a command. `pending` is
+ * neither: Voice does not know yet.
+ */
 function waitForVoiceAction(): Promise<RegisteredComposerAction> {
-  const present = voiceAction()
-  if (present) return Promise.resolve(present)
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      off()
+      unsubscribe()
       reject(new Error('voice is running but its microphone did not load'))
     }, ACTION_TIMEOUT_MS)
-    const off = subscribeExtComposerActions(() => {
+    const look = () => {
       const action = voiceAction()
-      if (!action) return
+      if (!action || action.pending) return
       clearTimeout(timer)
-      off()
+      unsubscribe()
       resolve(action)
-    })
+    }
+    const unsubscribe = subscribeExtComposerActions(look)
+    look()
   })
 }
 

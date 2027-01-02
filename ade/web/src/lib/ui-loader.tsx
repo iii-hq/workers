@@ -47,6 +47,7 @@ import {
   registerExtPage,
   registerExtProviderConfigForm,
   registerExtRenderer,
+  registerExtReplyAction,
   registerExtSessionChip,
   registerExtSessionTurnSummary,
   setUiAssetsStatus,
@@ -65,6 +66,7 @@ import type {
   Host,
   MessageBlockProps,
   ProviderConfigFormProps,
+  ReplyActionProps,
   SessionChipProps,
   SessionTurnSummaryProps,
   SetupFn,
@@ -528,6 +530,21 @@ function makeHost(
             scope,
             path,
             render: (props: ComposerActionProps) => (
+              <ScopedExtension scope={scope} path={path}>
+                <Action {...props} />
+              </ScopedExtension>
+            ),
+          }),
+        )
+      },
+      registerReplyAction(action) {
+        const Action = action.render
+        return track(
+          registerExtReplyAction({
+            ...action,
+            scope,
+            path,
+            render: (props: ReplyActionProps) => (
               <ScopedExtension scope={scope} path={path}>
                 <Action {...props} />
               </ScopedExtension>

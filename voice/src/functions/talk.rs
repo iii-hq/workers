@@ -13,7 +13,7 @@ use super::AppState;
 use crate::call::driver::{READ_TIMEOUT_MS, ask};
 use crate::config::TalkConfig;
 use crate::language_choice;
-use crate::problem::{Problem, Service, WayOut};
+use crate::problem::{Part, Problem, Service, WayOut};
 use crate::screens;
 use crate::session::{MAX_PUSH_BYTES, validate_output_function_id};
 use crate::talk::driver::BEFORE;
@@ -489,7 +489,9 @@ impl Look {
 }
 
 pub async fn options(state: &AppState, req: OptionsRequest) -> Result<OptionsResponse, String> {
-    let cfg = state.cfg.read().await.talk.clone();
+    let cfg = state.cfg.read().await.clone();
+    let on = cfg.parts.voice_chat;
+    let cfg = cfg.talk.clone();
     let language = language_choice::tag(req.language.as_deref())?;
     if let Some(own) = &req.conversation {
         check_own(own, req.session_id.as_deref())?;
@@ -501,7 +503,11 @@ pub async fn options(state: &AppState, req: OptionsRequest) -> Result<OptionsRes
         side_chat.filter(|_| req.conversation.is_none()),
     )
     .await?;
-    let problem = look.problem();
+    let problem = if on {
+        look.problem()
+    } else {
+        Some(Problem::switched_off(Part::VoiceChat))
+    };
     let (service, model, price) = (&look.service, look.model(), look.price());
     let question = match (&req.conversation, &look.consult) {
         (Some(own), _) => Some(question_of_own(service, model, price, own)),
@@ -607,6 +613,11 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     if ![16_000, 24_000].contains(&sample_rate) {
         return Err(format!("sample_rate {sample_rate} is not 16000 or 24000"));
     }
+    let cfg = state.cfg.read().await.clone();
+    if !cfg.parts.voice_chat {
+        return Err(Problem::switched_off(Part::VoiceChat).into());
+    }
+    let cfg = cfg.talk.clone();
     let own = req.conversation;
     if let Some(own) = &own {
         check_own(own, Some(&req.session_id))?;
@@ -618,7 +629,6 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
             ));
         }
     }
-    let cfg = state.cfg.read().await.talk.clone();
     let idle_secs = req.pause_after_secs.unwrap_or(cfg.pause_after_secs);
     if req
         .pause_after_secs
@@ -688,7 +698,15 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
         continues: req.continues,
         own,
     };
+    // Looking all of it up took a while, and from here on it is paid for.
+    if let Some(refusal) = state.off_by_now(Part::VoiceChat).await {
+        return Err(refusal);
+    }
     let talk = state.talks.start(state, start).await?;
+    if let Some(refusal) = state.off_by_now(Part::VoiceChat).await {
+        talk.end(TalkOver::Stopped).await;
+        return Err(refusal);
+    }
     Ok(StartResponse {
         talk_id: talk.id.clone(),
         talk_token: talk.token.clone(),

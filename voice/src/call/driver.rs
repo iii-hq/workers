@@ -582,13 +582,17 @@ impl Calls {
         .to_string())
     }
 
-    /// End every call: the worker is stopping.
-    pub async fn stop_all(&self) {
-        let mut ends = JoinSet::new();
-        for call in self.open_calls() {
-            ends.spawn(async move { call.end(EndReason::Shutdown).await });
+    /// End every call: the worker is stopping, or voice chat was switched off.
+    /// Those that are open now, not when the answer gets its turn.
+    pub fn stop_all(&self, reason: EndReason) -> impl Future<Output = ()> + Send + use<> {
+        let open = self.open_calls();
+        async move {
+            let mut ends = JoinSet::new();
+            for call in open {
+                ends.spawn(async move { call.end(reason).await });
+            }
+            while ends.join_next().await.is_some() {}
         }
-        while ends.join_next().await.is_some() {}
     }
 
     /// One delivery of an observer of a call.

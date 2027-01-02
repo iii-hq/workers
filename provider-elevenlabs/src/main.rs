@@ -1,7 +1,6 @@
 //! `provider-elevenlabs` binary entry.
 //!
-//! The worker keeps no operator settings of its own: the credential and
-//! `api_url` arrive per request from llm-router's resolve step. `--config`
+//! The credential and `api_url` arrive per request from llm-router. `--config`
 //! is still accepted per the binary-worker CLI contract; keys found there
 //! are warned about instead of silently dropped.
 
@@ -16,8 +15,7 @@ use provider_elevenlabs::register::register_provider;
     about = "ElevenLabs speech provider worker behind llm-router."
 )]
 struct Cli {
-    /// Accepted for the standard worker CLI contract; provider config comes
-    /// from llm-router's resolve step, not from a file.
+    /// Accepted for the standard worker CLI contract; settings live in the engine.
     #[arg(long, default_value = "./config.yaml")]
     config: String,
 
@@ -64,7 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!(
             path = %cli.config,
             "provider-elevenlabs takes no file-based config; configure the provider \
-             via the engine's `llm-router` configuration entry — ignoring this file's keys"
+             via the `llm-router` and `provider-elevenlabs` configuration entries — ignoring this file's keys"
         );
     }
 

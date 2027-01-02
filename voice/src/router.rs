@@ -73,6 +73,27 @@ struct WireSpeech {
     audio_base64: String,
     #[serde(default)]
     mime: Option<String>,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    duration_secs: Option<f64>,
+    #[serde(default)]
+    words: Option<Value>,
+    #[serde(default)]
+    characters_billed: Option<u64>,
+}
+
+/// What `router::speak` produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Speech {
+    pub audio: Vec<u8>,
+    pub mime: String,
+    pub provider: String,
+    pub model: String,
+    pub voice: Option<String>,
+    pub duration_secs: Option<f64>,
+    pub words: Option<Value>,
+    pub characters_billed: Option<u64>,
 }
 
 /// One speech model the router lists.
@@ -630,6 +651,8 @@ pub struct SpeakOptions<'a> {
     pub accent: Option<&'a str>,
     /// Speaking-rate multiplier; 1.0 is the voice's own pace.
     pub speed: Option<f64>,
+    /// Ask for per-word timings.
+    pub words: bool,
 }
 
 /// The `router::speak` payload for `text` under `cfg` and `opts`. Absent
@@ -656,25 +679,27 @@ fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Valu
     if let Some(speed) = opts.speed {
         payload["speed"] = json!(speed);
     }
+    if opts.words {
+        payload["words"] = json!(true);
+    }
     for_one(payload, &cfg.tts.router.only)
 }
 
-/// Speak `text` through `router::speak`. Returns the audio bytes, their
-/// MIME type and the `provider::model` that produced them.
+/// Speak `text` through `router::speak`.
 pub async fn speak(
     iii: &IIIClient,
     cfg: &WorkerConfig,
     text: &str,
     opts: SpeakOptions<'_>,
-) -> Result<(Vec<u8>, String, String), String> {
+) -> Result<Speech, String> {
     let deadline = Instant::now() + Duration::from_millis(SPEAK_TIMEOUT_MS);
-    let reply = invoke(
-        iii,
-        "router::speak",
-        speak_payload(cfg, text, opts),
-        SPEAK_TIMEOUT_MS,
-    )
-    .await;
+    // One call only. provider-elevenlabs decides by the server's address whether to
+    // ask for word times, so a compatible server reads aloud over the ordinary
+    // endpoint (the player estimates them, voice/ui/src/read/reader.ts) and only
+    // ElevenLabs' own address errors on a 404 or 405. We never re-ask the same
+    // reading without times, which could be paid twice.
+    let payload = speak_payload(cfg, text, opts);
+    let reply = invoke(iii, "router::speak", payload, SPEAK_TIMEOUT_MS).await;
     let reply = match reply {
         Ok(reply) => reply,
         Err(e) => {
@@ -688,11 +713,16 @@ pub async fn speak(
     let audio = base64::engine::general_purpose::STANDARD
         .decode(wire.audio_base64.trim())
         .map_err(|e| format!("router::speak returned audio that is not base64: {e}"))?;
-    Ok((
+    Ok(Speech {
         audio,
-        wire.mime.unwrap_or_else(|| "audio/mpeg".to_string()),
-        format!("{}::{}", wire.provider, wire.model),
-    ))
+        mime: wire.mime.unwrap_or_else(|| "audio/mpeg".to_string()),
+        provider: wire.provider,
+        model: wire.model,
+        voice: wire.voice,
+        duration_secs: wire.duration_secs,
+        words: wire.words,
+        characters_billed: wire.characters_billed,
+    })
 }
 
 /// The answer of a function that only looks; null when there is none.
@@ -1049,6 +1079,7 @@ mod tests {
                 language: Some(" de "),
                 accent: None,
                 speed: Some(1.25),
+                words: true,
             },
         );
         assert_eq!(
@@ -1060,6 +1091,7 @@ mod tests {
                 "format": "mp3",
                 "language": "de",
                 "speed": 1.25,
+                "words": true,
             })
         );
     }
@@ -1345,5 +1377,6 @@ mod tests {
         assert_eq!(payload["voice"], "configured");
         assert!(payload.get("language").is_none());
         assert!(payload.get("speed").is_none());
+        assert!(payload.get("words").is_none());
     }
 }

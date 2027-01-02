@@ -12,6 +12,7 @@ import type { ExtensionIii, Host, JsonValue } from '@iii-dev/console-ui'
 import { useCallback, useEffect, useId, useState } from 'react'
 import { patchConfig, setPath } from './config'
 import { problemOf } from './format'
+import type { Reads } from './reading-settings'
 
 export type Side = 'listening' | 'reading'
 
@@ -203,6 +204,10 @@ export function withProgress(choices: Choices, event: ChoiceEvent): Choices {
 
 export const optionOf = (side: SideChoices | undefined, id: string | null | undefined): Choice | undefined =>
   side?.options.find((option) => option.id === id)
+
+/** Who reads now, and with which model, as a voice of one's own is kept beside it. */
+export const readsNow = (side: SideChoices): Reads | null =>
+  side.chosen ? { option: side.chosen, model: optionOf(side, side.chosen)?.model || null } : null
 
 /** Who may show words while they are said with this option. */
 export const liveSourcesOf = (side: SideChoices, option: Choice): LiveSource[] =>
