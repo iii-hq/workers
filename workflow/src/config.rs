@@ -42,6 +42,29 @@ pub struct WorkerConfig {
     /// parallelism of the host running the worker minus 2, between 1 and 16.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_max_concurrency: Option<NonZeroU32>,
+
+    /// Days an ended run stays, with its steps and its result: 1 to 365. Past the first
+    /// day only the newest 200 ended runs stay. Hot-applies at the next sweep.
+    #[serde(
+        default = "default_keep_runs_days",
+        deserialize_with = "keep_runs_days"
+    )]
+    #[schemars(range(min = 1, max = 365))]
+    pub keep_runs_days: u16,
+}
+
+fn default_keep_runs_days() -> u16 {
+    1
+}
+
+fn keep_runs_days<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u16, D::Error> {
+    let days = u16::deserialize(de)?;
+    if (1..=365).contains(&days) {
+        return Ok(days);
+    }
+    Err(serde::de::Error::custom(format!(
+        "keep_runs_days is {days}; give 1 to 365"
+    )))
 }
 
 fn default_pending_timeout_ms() -> u64 {
@@ -75,6 +98,7 @@ impl Default for WorkerConfig {
             // Left unset so the manifest, the seeded entry and the schema example
             // never freeze the parallelism of the host that produced them.
             default_max_concurrency: None,
+            keep_runs_days: default_keep_runs_days(),
         }
     }
 }
@@ -125,6 +149,23 @@ mod tests {
         assert_eq!(cfg.sweep_expression, "0 * * * * *");
         assert_eq!(cfg.dispatch_timeout_ms, 30_000);
         assert!((1..=16).contains(&cfg.default_max_concurrency().get()));
+    }
+
+    #[test]
+    fn runs_stay_a_day_unless_set_and_at_most_a_year() {
+        let days = |given: Value| {
+            WorkerConfig::from_json(&json!({ "keep_runs_days": given })).map(|c| c.keep_runs_days)
+        };
+        assert_eq!(WorkerConfig::default().keep_runs_days, 1);
+        assert_eq!(days(json!(30)), Ok(30));
+        for wrong in [json!(0), json!(366), json!(-1), json!(1.5), json!(null)] {
+            assert!(days(wrong.clone()).is_err(), "{wrong}");
+        }
+        let schema = &WorkerConfig::json_schema()["properties"]["keep_runs_days"];
+        assert_eq!(
+            (&schema["minimum"], &schema["maximum"]),
+            (&json!(1.0), &json!(365.0))
+        );
     }
 
     #[test]

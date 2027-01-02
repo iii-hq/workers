@@ -1169,7 +1169,7 @@ pub struct StartResponse {
 
 /// How long the `next` observer waits: an hour under the run's retention, so an
 /// observer that expires always finds its run still stored.
-const NEXT_EXPIRES_IN_MS: i64 = super::sweep::TERMINAL_RETENTION_MS - 3_600_000;
+const NEXT_EXPIRES_IN_MS: i64 = super::sweep::DAY_MS - 3_600_000;
 
 /// What the `next` observer's notification says to a person: the run's title when it
 /// has one, never its id (the `label` keeps the id for the agent). Pure.
@@ -3671,10 +3671,7 @@ mod tests {
                 "lifecycle": { "expires_in_ms": 82_800_000 },
             })
         );
-        assert_eq!(
-            NEXT_EXPIRES_IN_MS,
-            super::super::sweep::TERMINAL_RETENTION_MS - 3_600_000
-        );
+        assert_eq!(NEXT_EXPIRES_IN_MS, super::super::sweep::DAY_MS - 3_600_000);
         let then = next["then"].as_str().unwrap();
         assert!(then.starts_with("END YOUR TURN"), "{then}");
         assert!(

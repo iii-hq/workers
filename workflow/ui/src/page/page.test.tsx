@@ -221,6 +221,16 @@ it('shows progress, times, chat, failure and paused and cancelled outcomes in wo
   expect(call.mock.calls.filter(([id]) => id === 'session::get')).toHaveLength(1)
 })
 
+it('says until when an ended run stays, and nothing for one that runs or an older worker', async () => {
+  const until = Date.UTC(2027, 1, 1, 12)
+  list.mockResolvedValue({ runs: [live, { ...ended, run_id: 'r_kept', kept_until: until }, ended], total: 3 })
+  await render()
+  const rows = [...container.querySelectorAll('.wf-run')].map((row) => row.textContent)
+  expect(rows[1]).toContain(`Kept until ${formatDateTime(until)} at the latest`)
+  expect(rows[0]).not.toContain('Kept until')
+  expect(rows[2]).not.toContain('Kept until')
+})
+
 it('pages both ways without mixing pages or requesting folded details', async () => {
   list.mockImplementation(async ({ offset }: { offset: number }) => ({
     runs: offset ? [ended] : [live],

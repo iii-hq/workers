@@ -16,6 +16,8 @@ const summary = z.object({
   done: z.number(),
   steps: z.number(),
   result_error: z.string().nullish(),
+  // An older worker doesn't say it.
+  kept_until: z.number().nullish(),
 })
 const pageSchema = z.object({
   runs: z.array(summary),

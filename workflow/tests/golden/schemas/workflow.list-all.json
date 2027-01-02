@@ -41,6 +41,11 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "kept_until": {
+            "description": "For an ended run: when it is deleted at the latest (epoch ms).",
+            "format": "int64",
+            "type": ["integer", "null"]
+          },
           "paused": {
             "type": "boolean"
           },

@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Deps, status};
+use super::{Deps, status, sweep};
 use crate::{
     error::WorkflowError,
     holds::{self, Holds},
@@ -44,6 +44,9 @@ pub struct Summary {
     done: usize,
     steps: usize,
     result_error: Option<String>,
+    /// For an ended run: when it is deleted at the latest (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept_until: Option<i64>,
 }
 
 fn running_sessions(record: &WorkflowRunRecord) -> impl Iterator<Item = &str> {
@@ -80,8 +83,15 @@ fn page(
     ranked.into_iter().skip(offset).take(PAGE_SIZE).collect()
 }
 
-fn summary(record: WorkflowRunRecord, waiting: bool, def: Option<&WorkflowDef>) -> Summary {
+fn summary(
+    record: WorkflowRunRecord,
+    waiting: bool,
+    def: Option<&WorkflowDef>,
+    keep_days: u16,
+) -> Summary {
     let nodes = status::node_states(&record, def);
+    let is_ended = record.status.is_terminal();
+    let kept_until = is_ended.then(|| sweep::kept_until(&record, keep_days));
     let title = record.title.or_else(|| {
         let (id, node) = def?
             .nodes
@@ -110,6 +120,7 @@ fn summary(record: WorkflowRunRecord, waiting: bool, def: Option<&WorkflowDef>) 
         done: nodes.values().filter(|s| **s == NodeState::Done).count(),
         steps: nodes.len(),
         result_error,
+        kept_until,
     }
 }
 
@@ -130,6 +141,7 @@ pub async fn handle(deps: &Deps, req: PageRequest) -> Result<Page, WorkflowError
     if iii_sdk::current_invocation().as_ref().is_some_and(indirect) {
         return Err(WorkflowError::Call("Use workflow::list from a chat".into()));
     }
+    let keep_days = deps.cfg().await.keep_runs_days;
     let records = state::list_runs(&deps.iii).await?;
     let total = records.len();
     let holds = if records
@@ -148,7 +160,7 @@ pub async fn handle(deps: &Deps, req: PageRequest) -> Result<Page, WorkflowError
         let iii = deps.iii.clone();
         reads.spawn(async move {
             let def = state::get_def(&iii, &record.run_id).await?;
-            Ok::<_, WorkflowError>((index, summary(record, waiting, def.as_ref())))
+            Ok::<_, WorkflowError>((index, summary(record, waiting, def.as_ref(), keep_days)))
         });
     }
     let mut rows = Vec::new();
@@ -254,7 +266,11 @@ mod tests {
             .unwrap(),
         );
         record.caller_session_id = Some("chat".into());
-        let row = summary(record, false, Some(&def));
+        let row = summary(record, false, Some(&def), 30);
+        // 30 days after its last change, at 100.
+        assert_eq!(row.kept_until, Some(30 * sweep::DAY_MS + 100));
+        let live = summary(run("b", 1, RunStatus::AwaitingNodes), false, None, 30);
+        assert_eq!(live.kept_until, None);
         assert_eq!((row.done, row.steps), (1, 3));
         assert_eq!(row.result_error.as_deref(), Some("No provider"));
         assert_eq!(row.title.as_deref(), Some("Plan"));

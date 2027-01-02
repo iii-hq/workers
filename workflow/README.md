@@ -61,7 +61,7 @@ the outcome; prefer push over polling `workflow::status` in a loop.
 
    The outcome arrives as `[notification] workflow r_…: {…}`, at once if the
    run already ended: the worker replays a finished run to an observer of it.
-   The observer expires an hour before the run is collected (24 h after it ended),
+   The observer expires an hour before the run is collected (a day after it ended, or later: `keep_runs_days`),
    so a session whose observer expired can observe again and still get the replay; a collected
    run is refused with `UNKNOWN_RUN`. A notification cut at the harness's
    8,000-character limit is incomplete: call `workflow::status` once for the
@@ -597,7 +597,7 @@ run behaves as before.
   harness would ignore the option. The worker must run under the name
   `workflow`.
 - `workflow::status` returns the limits and the ledger in `budget`. The ledger
-  stays until the sweep collects the run, 24 h after it ends, and is deleted
+  stays until the sweep collects the run (`keep_runs_days`) and is deleted
   with it; an objective's ledger is kept.
 - A repeated `idempotency_key` returns the original run with its original
   limits.
@@ -964,7 +964,7 @@ computed from its own nodes, reused or not; the earlier run's is never copied.
   earlier run. It has no session or start time; `workflow::node-result` on the
   new run returns its result.
 - The results are copied into the new run, which can itself be a later run's
-  `from_run`. A run is deleted 24 h after it ends; after that `from_run` is
+  `from_run`. A run is deleted after `keep_runs_days`; after that `from_run` is
   refused and the request must run in full.
 - `workflow::start` refuses a `from_run` that names no run (or one already
   collected), a run still running (stop it with `workflow::stop` or wait), a
@@ -1116,7 +1116,7 @@ title?, created_at, updated_at }] }`, newest `created_at` first, `status` as
 `workflow::status` gives it. It lists the runs started from that session or
 from any session in its `harness::session-tree` (its sub-agents), or from the
 session alone when the tree read fails. A run stays listed until it is
-collected, 24 h after it ended. For an agent's call the pre-call hook
+collected (`keep_runs_days`). For an agent's call the pre-call hook
 overwrites `caller_session_id` with the agent's own session, so an agent lists
 only its own runs. The console's Workflow section calls it.
 
@@ -1287,9 +1287,9 @@ only its own runs. The console's Workflow section calls it.
   outcome and nothing notifies its caller. To recover, prompt the caller to
   observe the run with args `{ run_id }` (a run that already ended is replayed
   at once; one still running reports when it ends) or to read
-  `workflow::status`, within 24 h of the run's end.
+  `workflow::status`, as long as the run is kept (`keep_runs_days`).
 - **Forgotten observe.** An agent that never makes the `next` call is not
-  notified; the outcome stays in `workflow::status` for 24 h. The worker logs a
+  notified; the outcome stays in `workflow::status` as long as the run is kept. The worker logs a
   warning and counts `workflow.runs.ended_unobserved` for a run with a stamped
   caller, no `notify` and no observer of that run (an every-run observer does
   not count). A run that ends before its
@@ -1361,7 +1361,8 @@ chat. Runs waiting for approval come first, then active runs, then ended runs,
 newest first in each group. Each row shows when the run started, how many
 steps are done and why it failed, if it did. Expand a run to see its steps.
 Choose **Review in chat** to decide on a request there. Runs stay on the page
-until the worker collects them, 24 hours after they end.
+for a day after they end. The setting `keep_runs_days` makes that up to 365 days; past
+the first day only the newest 200 ended runs stay. Each ended run says until when.
 
 **Continue in a new chat** is there for every ended run, also one that no chat
 started. It opens an unsent message with how the run ended, its steps and at most

@@ -162,6 +162,7 @@ function RunRow({ host, run, active, chatName, revision }: RowProps & { chatName
               {run.done} of {run.steps} {run.steps === 1 ? 'step' : 'steps'} done
             </span>
             <span>Started {formatDateTime(run.created_at, {}, format)}</span>
+            {run.kept_until && <span>Kept until {formatDateTime(run.kept_until, {}, format)} at the latest</span>}
           </span>
           {run.status === 'failed' && <span className="wf-alert">{run.result_error || 'No reason recorded.'}</span>}
         </span>
