@@ -1,1 +1,1 @@
-def gate(m): m.ask("judge-laya::models::list", {}, lambda r: r.get("status") == "error" and r["error"]["code"] == "provider_unavailable" or "models" in r) # it cannot judge yet
+def gate(m): m.ask("judge-laya::models::list", {}, lambda r: r.get("status") == "error" and r["code"] == "provider_unavailable" or "models" in r) # it cannot judge yet

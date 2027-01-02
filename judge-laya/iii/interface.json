@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "judge-laya",
   "source": {
-    "iii.worker.yaml": "sha256:cf93077b542b2d2db8c821dede4aca2d6180104743bf4e9343302b71a9b33eef",
+    "iii.worker.yaml": "sha256:5a4bbdbe58a8d165ea2473394bfa10a077a4487ea530df56656de4c5117a0f9f",
     "src/calls.iii": "sha256:f07052c809fd1747b4cb58d68238d43e09a5e39a0ed2ef6229ab85ceecc8de9e",
     "src/checks.iii": "sha256:95539cbfbb56ff536a40fde763f741cae645ae89e45e7e8f8ae47a6ba3c981a2",
     "src/contract.iii": "sha256:fc14826405edabca14d95e6dd3e4a5ec575b8aa75e911b6cec45b40ae85008c9",

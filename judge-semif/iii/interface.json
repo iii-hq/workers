@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "judge-semif",
   "source": {
-    "iii.worker.yaml": "sha256:8d9f25a71e55ddd671702d835aff8088b4f54f78e254ec3b65f2e13fe15b6a10",
+    "iii.worker.yaml": "sha256:118f005853aa13d75440f941feff563d985eaf3820e599cb1c25be3a0e93ef5e",
     "src/calls.iii": "sha256:f07052c809fd1747b4cb58d68238d43e09a5e39a0ed2ef6229ab85ceecc8de9e",
     "src/checks.iii": "sha256:95539cbfbb56ff536a40fde763f741cae645ae89e45e7e8f8ae47a6ba3c981a2",
     "src/contract.iii": "sha256:fc14826405edabca14d95e6dd3e4a5ec575b8aa75e911b6cec45b40ae85008c9",

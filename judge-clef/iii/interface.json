@@ -2,7 +2,7 @@
   "schema": "iii.fx/1",
   "worker": "judge-clef",
   "source": {
-    "iii.worker.yaml": "sha256:da1b638ac1b890ed346592ab496e8658d965dfddb090d8b2482e2a180b26e503",
+    "iii.worker.yaml": "sha256:530d7f9846c4bee19d3147c9546cb2b86e52d0f85f2c8c558389444e0af47534",
     "src/calls.iii": "sha256:f07052c809fd1747b4cb58d68238d43e09a5e39a0ed2ef6229ab85ceecc8de9e",
     "src/checks.iii": "sha256:95539cbfbb56ff536a40fde763f741cae645ae89e45e7e8f8ae47a6ba3c981a2",
     "src/contract.iii": "sha256:fc14826405edabca14d95e6dd3e4a5ec575b8aa75e911b6cec45b40ae85008c9",

@@ -1,0 +1,151 @@
+// What changed since the scopes were last saved: one line for each change, in `state.log`. A change is in it before it is made,
+// so an answer never tells of one that a restart does not know.
+//
+// When the scopes are saved, the log first becomes a part with the number of its last change, `state.<n>.log`, and goes once
+// they are on the disk. `last-order` then has that number: a line with a smaller one is in the files already, or older than
+// what another version of this worker wrote there since, which does not read the log.
+
+const LOG = "state.log"
+/// Parts that go with the next save.
+resource Parts = memory<Bool>() aside
+
+/// A change that is none of these has no `value`, and takes the key away.
+type Line = { order: Int, scope: String, key: String, gone: Bool, value: Json }
+
+/// Writes a change down before it is made. An error says that nothing changed.
+fn keep(order: Int, scope: String, key: String, value: Json?) throws StateError {
+  if !on_disk() { return }
+  const line: Json = Line { order, scope, key, gone: value == None, value: value.or(null) }
+  // The line break comes first: a line that was cut short ends at the next one.
+  const b = "\n${line}".bytes()
+  append(b) ?> { Ok(_) => {}, Err(e) => throw NotKept { why: "${e}" } }
+  Order.set("log", Order.get("log").or(0) + b.len())
+  mark(scope)
+  if Order.get("log").or(0) > MOST_LOG && Order.get("early").or(0) == 0 {
+    Order.set("early", 1)
+    spawn save_early()
+  }
+}
+const MOST_LOG = 64000000
+fn save_early() {
+  save_changed(all: false)
+  Order.set("early", 0)
+}
+fn append(b: Bytes) throws FileError {
+  Files.at(LOG).append(b) ?> {
+    Ok(_) => {}
+    // The folder went away under this worker.
+    Err(NoFile { path: _ }) => { Files.make_folder(); Files.at(LOG).append(b) }
+    Err(e) => throw e
+  }
+}
+/// Waits until the disk itself has the log, which also outlives a power cut. Who comes meanwhile shares the wait.
+fn sync_log(order: Int) throws StateError {
+  if !on_disk() { return }
+  sleep(0)
+  if Order.get("synced").or(0) >= order { return }
+  const upto = Order.get("last").or(0)
+  Files.at(LOG).sync() ?> { Ok(_) => Order.set("synced", upto), Err(_) => throw NotSaved }
+}
+
+/// The log as a part, and the number of its last change. What changes from now on is in a new one.
+fn cut_log(): Int throws FileError {
+  const upto = Order.get("last").or(0)
+  const log = Files.at(LOG)
+  if log.exists() {
+    if Order.get("synced").or(0) < upto { log.sync() }
+    Order.set("synced", upto)
+    const part = "state.${upto}.log"
+    log.move(Files.at(part))
+    Parts.set(part, true)
+    Order.set("log", 0)
+  }
+  return upto
+}
+fn drop_parts(parts: String[]) {
+  for p in parts { Files.at(p).remove() ?> { Ok(_) => { Parts.delete(p) }, Err(e) => log.warn("a part of the log can not be removed", { part: p, error: "${e}" }) } }
+}
+
+fn part_number(name: String): Int? {
+  if !name.starts_with("state.") || !name.ends_with(".log") || name == LOG { return None }
+  return name.slice(6, name.len() - 4).int()
+}
+/// What a worker that was killed had not saved yet, over what the files have. `saved`: the last change that is in them.
+fn replay(saved: Int) {
+  const names = Files.list() ?> { Ok(all) => all.map(f => f.name()), Err(_) => [] }
+  let parts = names.filter(n => part_number(n) != None).sorted_by(n => part_number(n).or(0))
+  for p in parts { Parts.set(p, true) }
+  if names.contains(LOG) { parts.push(LOG) }
+  let count = 0
+  for p in parts {
+    const text = Files.at(p).read() ?> {
+      Ok(b) => b.lossy()
+      Err(e) => {
+        log.error("the log of the store can not be read", { part: p, error: "${e}" })
+        continue
+      }
+    }
+    for l in text.lines() {
+      if l == "" { continue }
+      const line = l.json().then(j => j.read<Line>()) ?> {
+        Some(x) => x
+        None => {
+          log.warn("a line of the log was cut short, so it is left out", { part: p })
+          continue
+        }
+      }
+      if line.order <= saved { continue }
+      if line.gone { State.delete(line.scope, line.key) } else { State.set(line.scope, line.key, line.value) }
+      if line.order > Order.get("last").or(0) { Order.set("last", line.order) }
+      Dirty.set(line.scope, true)
+      count += 1
+    }
+  }
+  if count > 0 { log.info("changes that were not saved yet are read from the log", { changes: count }) }
+}
+
+/// As after a kill: nothing is saved, and only the files are left.
+fn die() {
+  for s in State.groups() { for k in State.keys(s) { State.delete(s, k) } }
+  for s in Dirty.keys() { Dirty.delete(s) }
+  for p in Parts.keys() { Parts.delete(p) }
+  for k in Order.keys() { Order.delete(k) }
+}
+test "a store that is killed has what it had" {
+  Open.set("", Opened { on_disk: true, every: 100 })
+  set("s", "saved", 1)
+  set("s", "gone", 1)
+  save_changed(all: true)
+  expect !Files.at(LOG).exists()
+  set("s", "a", { x: "ü\n" })
+  set("s", "a", null)
+  set("s", "b", 2)
+  delete("s", "gone")
+  update("s", "b", [Increment { path: "", by: 1 }])
+  const last = Order.get("last").or(0)
+  die()
+  load()
+  expect State.keys("s").sorted() == ["a", "b", "saved"]
+  expect State.get("s", "a") == Some(null)
+  expect get("s", "b") == Some(3)
+  expect Order.get("last") == Some(last)
+  save_changed(all: true)
+  expect Files.list().map(f => f.name()).sorted() == ["last-order", "s.bin"]
+}
+test "a log that was cut short, in parts, or left behind" {
+  Open.set("", Opened { on_disk: true, every: 100 })
+  set("s", "a", 1)
+  cut_log()
+  set("s", "a", 2)
+  Files.at(LOG).append("\n{\"order\":99".bytes())
+  set("s", "b", 3)
+  die()
+  load()
+  expect get("s", "a") == Some(2)
+  expect get("s", "b") == Some(3)
+  // Another version went on with the files meanwhile, and wrote later changes there.
+  Files.at("last-order").write_text("${Order.get("last").or(0)}\n")
+  die()
+  load()
+  expect get("s", "a") == None
+}
