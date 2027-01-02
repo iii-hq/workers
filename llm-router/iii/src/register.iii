@@ -1,5 +1,5 @@
 // How a provider says itself to the router, and gives it its models. Whoever does it first under an id gets a token, and only who
-// has that token changes it after. What goes wrong half way is undone.
+// has that token changes it after, or who did it for a worker that the engine knows. What goes wrong half way is undone.
 
 const ICON_MOST = 32768
 
@@ -29,19 +29,21 @@ export fn provider_register as "provider::register"(
   locality: Locality?,
   /// Registration token proving ownership on re-register (omit on first declare).
   token: String?,
+  /// The connection of the worker that the caller does this for, as the engine told the caller. The provider is then bound to both by their names, and needs no token.
+  for_worker: String?,
   ..
-): { ok: Bool, id: String, registration_token: String }
+): { ok: Bool, id: String, registration_token: String, by_name: Bool }
 metadata { internal: true }
   throws RouterError execution { unobservable } misread (why) => InvalidRequest { why } {
     const d = Declaration { id, display_name, credential_env_var, defaults, config_schema, supports_model_listing, supports_voice_listing, models: models.map(ms => ms.map(readable)), worker_id, icon_svg: icon_svg.then(renderable), default_models, default_thinking_level, context_overflow_hint, credential_optional, locality }
     sound(d)
-    const done = declared(d, token)
+    const done = declared(d, token, for_worker)
     on_provider_changed(id, "register")
     // Whoever follows `available` would otherwise stay with the last `unavailable`.
     if done.is_back { on_provider_changed(id, "available") }
     const count = models.or([]).len()
     if count > 0 { on_models_changed(id, Count(count)) }
-    return { ok: true, id, registration_token: done.token }
+    return { ok: true, id, registration_token: done.token, by_name: for_worker != None }
   }
 
 /// An icon that is none costs the icon, and not the provider.
@@ -70,14 +72,18 @@ fn forms_with(d: Declaration?): Map<String, Json> {
   return all
 }
 /// The form first, then the models, and the token last: a token that is kept and that nobody was told would lock the provider out.
-fn declared(d: Declaration, token: String?): { token: String, is_back: Bool } throws RouterError {
+fn declared(d: Declaration, token: String?, for_worker: String? = None): { token: String, is_back: Bool } throws RouterError {
   using t = turn("entry") then t.give()
   const was = Records.get(d.id)
+  const who = speaker(for_worker)
+  if for_worker != None && who == None { throw RegistrationRejected { why: "the worker that provider ${d.id} is registered for is not there" } }
   was ?> {
-    Some(r) => { if !is_token_of(r, token) { throw RegistrationRejected { why: "provider ${d.id} is bound to another worker; re-binding is an operator action" } } }
+    Some(r) => { if !may_speak(r, who, token, for_worker) { throw RegistrationRejected { why: "provider ${d.id} is bound to another worker; re-binding is an operator action" } } }
     None => {}
   }
-  const mine = token.or_else(() => uuid())
+  // Somebody else can have read the token of a provider that has changed hands.
+  const stays = for_worker == None && was.map(r => is_token_of(r, token) && (r.owner == None || r.owner == who)).or(true)
+  const mine = token.filter(_ => stays).or_else(() => uuid())
   const before = forms_with(None)
   without_old_prompts()
   put_form(forms_with(Some(d))) ?> { Some(e) => throw undone(e, [put_form(before).map(f => "configuration: ${in_words(f)}")]), None => {} }
@@ -91,7 +97,8 @@ fn declared(d: Declaration, token: String?): { token: String, is_back: Bool } th
   }
   const r = Record {
     declaration: d,
-    token_hash: was.map(w => w.token_hash).or(hashed(mine)),
+    token_hash: hashed(mine),
+    owner: who,
     worker_id: if d.worker_id != None { d.worker_id } else { was.then(w => w.worker_id) },
     // It calls, so it is there. A chat that does not find it says otherwise.
     available: true,
@@ -138,21 +145,23 @@ export fn models_reconcile as "models::reconcile"(
   provider: String = "",
   /// Registration token gating the write (optional).
   token: String?,
+  /// The connection of the worker that the caller does this for, as the engine told the caller. The provider is then bound to both by their names, and needs no token.
+  for_worker: String?,
   /// The full replacement set of models for this provider.
   models: Model[] = [],
   ..
 ): { provider: String, count: Count }
 metadata { internal: true }
   throws RouterError execution { unobservable } misread (why) => InvalidRequest { why } {
-    const count = reconciled(discovery, provider, token, models.map(readable))
+    const count = reconciled(discovery, provider, token, for_worker, models.map(readable))
     // Also when nothing changed: that the provider answered is the news.
     if discovery != None { on_provider_changed(provider, "discovery") }
     on_models_changed(provider, Count(count))
     return { provider, count: Count(count) }
   }
-fn reconciled(report: DiscoveryReport?, provider: String, token: String?, models: Model[]): Int throws RouterError {
+fn reconciled(report: DiscoveryReport?, provider: String, token: String?, for_worker: String?, models: Model[]): Int throws RouterError {
   using t = turn("entry") then t.give()
-  const r = proven(provider, token)
+  const r = proven(provider, token, for_worker)
   if models.any(m => m.provider != provider) { throw InvalidRequest { why: "model provider mismatch" } }
   const d = report ?> {
     Some(d) => d

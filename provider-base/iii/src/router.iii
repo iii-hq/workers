@@ -25,29 +25,32 @@ type Declaration = {
   icon_svg: String,
 }
 
-type Registration = Declaration & { token: String? }
+type Registration = Declaration & { token: String?, for_worker: String }
+/// The worker that calls, which the router holds the provider to: nobody else gets its key, or says where it goes.
+fn asker(): String = caller().then(c => c.worker_id).or("")
 
 /// A provider can join now. Who observes it hears it at once, and again each time that the router starts.
 export event on_ready()
 joins (id, _asked) => { on_ready() with { only: id } }
 /// The router started and knows no provider yet.
 export fn on_router_ready() metadata { internal: true } {
-  for k in Tokens.keys() { Tokens.delete(k) }
   on_ready()
 }
 router::on-ready ~> on_router_ready
 
 /// Registers a provider with the router, until it takes it, and then has it list its models. Returns at once.
 export fn join(provider: Declaration): { ok: Bool } {
-  take_in(provider) with { wait: false }
+  take_in(provider, asker()) with { wait: false }
   return { ok: true }
 }
 /// A token that the router does not know does not change by itself, so each try is in the log for who has to clear it.
-fn take_in(provider: Declaration) {
-  using t = turn(provider.id) then t.give()
+fn take_in(provider: Declaration, for_worker: String) {
+  using t = turn("${provider.id} ${for_worker}") then t.give()
   let wait = 500
   while true {
-    const why = declare(provider) ?> { Ok(_) => break, Err(e) => e.message }
+    const why = declare(provider, for_worker) ?> { Ok(_) => break, Err(e) => e.message }
+    // It connects again, and joins again.
+    if !is_there(for_worker) { return }
     log.warn("the router did not take the provider; trying again", { provider: provider.id, why, in_ms: wait })
     sleep(wait)
     wait = min(wait * 2, 10000)
@@ -57,11 +60,14 @@ fn take_in(provider: Declaration) {
     Err(e) => log.warn("the models could not be listed", { provider: provider.id, why: e.message })
   }
 }
-fn declare(provider: Declaration) {
-  const said = call("router::provider::register", Registration { ..provider, token: token_of(provider.id) }) with { timeout: ROUTER_PATIENCE }
+fn is_there(worker: String): Bool = call("engine::workers::list", {}) ?> { Ok(all) => all.get("workers").or(null).items().any(w => w.get("id") == Some(worker)), Err(_) => true }
+fn declare(provider: Declaration, for_worker: String) {
+  const said = call("router::provider::register", Registration { ..provider, token: token_of(provider.id), for_worker }) with { timeout: ROUTER_PATIENCE }
   const token = said.get("registration_token").then(t => t.string()) ?> { Some(t) => t, None => throw BadAnswer { why: "it gave no registration token" } }
   Tokens.set(provider.id, token)
   // When this fails, the whole is done again, as the same provider.
+  if said.get("by_name") == Some(true) { call("state::delete", { scope: "provider-${provider.id}", key: "registration_token" }); return }
+  // A router from before the names knows a provider only by its token.
   call("state::set", { scope: "provider-${provider.id}", key: "registration_token", value: token })
 }
 
@@ -101,7 +107,7 @@ enum Credential by "type" {
 type Resolved = { credential: Credential?, api_url: String?, max_tokens: Int?, credential_source: String?, discovery_attempt: String?, .. }
 
 fn resolved(provider: String, begin_discovery: Bool? = None): Resolved throws Refusal {
-  const said = call("router::provider::resolve", { id: provider, token: token_of(provider), begin_discovery }) with { timeout: ROUTER_PATIENCE }
+  const said = call("router::provider::resolve", { id: provider, token: token_of(provider), for_worker: asker(), begin_discovery }) with { timeout: ROUTER_PATIENCE }
   return said.read<Resolved>() ?> { Some(r) => r, None => throw BadAnswer { why: said.misread<Resolved>().or("") } }
 }
 /// What the router says counts more than what the provider brings itself, which is `own`.

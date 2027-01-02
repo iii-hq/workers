@@ -129,7 +129,7 @@ fn registration(forms: Map<String, Json>): Json = { id: entry_id(), name: "LLM R
 
 /// Puts the form there. Gives what went wrong, if it did. `without_old_prompts` comes before the first one.
 fn put_form(forms: Map<String, Json>): Failed? {
-  return call("configuration::register", registration(forms)) with { namespace: "default" } ?> { Ok(_) => None, Err(e) => Some({ code: e.code, message: e.message }) }
+  return call("configuration::ensure", registration(forms)) with { namespace: "default" } ?> { Ok(_) => None, Err(e) => Some({ code: e.code, message: e.message }) }
 }
 
 /// Without the `system_prompt` that providers had in an older version.
@@ -154,7 +154,7 @@ fn without_old_prompts() throws RouterError {
   }
   let next = without_prompts(found)
   if next == found { return }
-  call("configuration::register", { id: entry_id(), name: "LLM Router", description: "LLM Router configuration migration.", metadata: { ui_form: ENTRY }, schema: { type: ["object", "null"], additionalProperties: true } }) with { namespace: "default" }
+  call("configuration::ensure", { id: entry_id(), name: "LLM Router", description: "LLM Router configuration migration.", metadata: { ui_form: ENTRY }, schema: { type: ["object", "null"], additionalProperties: true } }) with { namespace: "default" }
   let expected = found
   while true {
     const was = write_entry(next).get("old_value") ?> { Some(v) => v, None => throw Plain { why: "configuration::set response missing old_value during llm-router migration" } }

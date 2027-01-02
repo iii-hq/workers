@@ -26,7 +26,8 @@ What is special to a worker is in `<worker>/iii/tests/gate.py`:
 `m.served = lambda: (begun, whole)` counts what a service was asked and has answered to the end: no more than what the
 callers got. `m.inside = {"open(..)": False}` are C calls of its own code and whether they may go through; `m.secrets`,
 texts that no bad actor may see; `m.before = f` runs once when all is ready; `m.then = f` after each change, and gives what
-is wrong (a program that was left behind, a session that never ended); `m.cuts`, why a change of it may refuse calls."""
+is wrong (a program that was left behind, a session that never ended); `m.cuts`, why a change of it may refuse calls, and
+`m.cuts_rust`, why that to the Rust worker may."""
 import concurrent.futures, http.server, importlib.util, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); repo = os.path.normpath(here + "/../.."); tools = here + "/gate"
 iii = shutil.which(os.environ.get("III", "iii")); iiic = shutil.which(os.environ.get("IIIC", "iiic")); rust_bin = os.environ.get("RUST_BIN", "")
@@ -77,7 +78,7 @@ class Mesh:
     def __init__(self, worker, policy):
         self.worker, self.policy, self.held = worker, policy, policy is not None
         self.unchanged, self.sealed = [], {worker}; self.settings, self.stands, self.asks, self.outside, self.programs, self.inside, self.secrets = {}, {}, [], [], [], {}, []
-        self.ready = lambda: True; self.before = self.then = lambda: None; self.served = self.attacks = self.cuts = None
+        self.ready = lambda: True; self.before = self.then = lambda: None; self.served = self.attacks = self.cuts = self.cuts_rust = None
         # Not in /tmp, which a seal keeps for itself.
         self.root = tempfile.mkdtemp(prefix=".gate-", dir=os.path.expanduser("~")); self.port = free(); self.url = f"ws://127.0.0.1:{self.port}"; self.log = self.root + "/log"; self.up = None
         # Not the loopback, which a seal leaves to the engine.
@@ -107,7 +108,7 @@ class Mesh:
     def stand_in(self, name, answers): self.without(name); self.stands[name] = answers
     def service(self, handler):
         """Serves HTTP at `m.host`, and gives the port."""
-        class Server(http.server.ThreadingHTTPServer): daemon_threads = True; request_queue_size = 256
+        class Server(http.server.ThreadingHTTPServer): daemon_threads = True; request_queue_size = 256; handle_error = lambda *_: None
         s = Server((self.host, 0), handler); threading.Thread(target=s.serve_forever, daemon=True).start(); self.outside.append(s.server_address[1]); return s.server_address[1]
     def run(self, command, **more):
         """A program beside the mesh, which ends with it."""
@@ -233,7 +234,7 @@ def live(worker):
         m.under_load("started again, twice", [lambda: m.change("again"), lambda: m.change("again")], cuts)
         m.under_load("taken away and back", [lambda: m.change(None), lambda: m.change("iii"), back], "it is away"); last = m.one(); check("and it answers as before", last is True, (last, m.logs()))
         for w in [w for w in manifest(m.top, "dependencies") if w in m.workers]: m.under_load(f"{w} is started again under it", [lambda: m.change("again", w), back], m.cuts)
-        if m.rust(): m.under_load("from iii to Rust", [lambda: m.change("rust"), back], cuts)
+        if m.rust(): m.under_load("from iii to Rust", [lambda: m.change("rust"), back], m.cuts_rust or cuts)
 def held(worker, policy):
     with Mesh(worker, policy) as m:
         who = f"{policy}:"; status = lambda: next((c for c in m.call("compose::status")["containers"] if c["container"] == worker), {}); pid = lambda: int(status()["sealed_run"]["vm_id"].split("-")[1])

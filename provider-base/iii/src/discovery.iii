@@ -71,7 +71,7 @@ export fn offer(provider: String, models: Json, look: Look?): Offered throws Ref
   const report = look.then(l => l.attempt.map(attempt => ({ attempt, outcome, http_status: l.http_status, code: l.code })))
   // A router from before these reports. Its last good list stays.
   if !ok && report == None { throw UpstreamUnavailable { why: "the models of ${provider} could not be listed" } }
-  const said = call("router::models::reconcile", { provider, models, token: token_of(provider), discovery: report }) with { timeout: ROUTER_PATIENCE }
+  const said = call("router::models::reconcile", { provider, models, token: token_of(provider), for_worker: asker(), discovery: report }) with { timeout: ROUTER_PATIENCE }
   return { ok, count: dig_count(said, "count").or(0), discovery: outcome }
 }
 

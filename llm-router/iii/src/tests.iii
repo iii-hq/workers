@@ -111,3 +111,18 @@ fn stop_soon() {
   sleep(1000)
   for r in Flights.keys() { abort(r) }
 }
+
+test "a provider belongs to who the engine says registered it" {
+  a_provider("p")
+  const r = { ..Records.get("p")?, worker_id: Some("provider-p") }
+  const through = Some(Owner { by: "base", worker: "provider-p" })
+  const itself = Some(Owner { by: "provider-p", worker: "provider-p" })
+  const other = Some(Owner { by: "base", worker: "other" })
+  // One from before the names shows its token, for the worker it always was.
+  expect may_speak(r, through, Some("t"), Some("c")) && !may_speak(r, other, Some("t"), Some("c")) && !may_speak(r, through, None, Some("c"))
+  const named = { ..r, owner: through }
+  expect may_speak(named, through, None, Some("c")) && may_speak(named, itself, None, None)
+  for who in [other, None, Some({ by: "other", worker: "provider-p" })] { expect !may_speak(named, who, None, Some("c")) }
+  const alone = { ..r, owner: itself }
+  expect !may_speak(alone, itself, None, None) && may_speak(alone, itself, Some("t"), None) && !may_speak(alone, through, None, Some("c"))
+}

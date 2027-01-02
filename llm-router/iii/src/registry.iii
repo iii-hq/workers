@@ -56,11 +56,11 @@ type DiscoveryStatus = {
 }
 
 /// What is kept of a provider. `token_hash`: of its registration token, which itself is never kept. `generation`: how many times
-/// it registered. `embeds`: it has given vectors, which somebody may hold.
-type Kept = { declaration: Declaration, token_hash: String, worker_id: String?, available: Bool, registered_at: Int, generation: Count?, discovery: DiscoveryStatus?, embeds: Bool?, .. }
+/// it registered. `owner`: who speaks for it, as the engine knows them. `embeds`: it has given vectors, which somebody may hold.
+type Kept = { declaration: Declaration, token_hash: String, owner: Owner?, worker_id: String?, available: Bool, registered_at: Int, generation: Count?, discovery: DiscoveryStatus?, embeds: Bool?, .. }
 /// The same, with what only this process knows. `last_live`: when it was there last. `lease`: the listing of its models that is under
 /// way, and with which key and address.
-type Record = { declaration: Declaration, token_hash: String, worker_id: String?, available: Bool, registered_at: Int, generation: Int, discovery: DiscoveryStatus?, embeds: Bool, last_live: Int, lease: Lease? }
+type Record = { declaration: Declaration, token_hash: String, owner: Owner?, worker_id: String?, available: Bool, registered_at: Int, generation: Int, discovery: DiscoveryStatus?, embeds: Bool, last_live: Int, lease: Lease? }
 type Lease = { attempt: String, of: String }
 resource Records = memory<Record>() aside
 
@@ -88,14 +88,17 @@ fn keep(key: String, value: Json): Failed? = call("state::set", { scope: SCOPE, 
 
 fn load_records() throws RouterError {
   const all = kept("registry").read<Map<String, Kept>>().or(map())
-  // Whoever was there may be gone. Each one says so again, and a call that goes well shows it too.
+  // Whoever was there may be gone, and says itself again when it is not. Nobody is refused until then whose provider has its
+  // functions on the mesh.
+  const rows = if all.is_empty() { [] } else { provider_functions() ?> { Ok(rows) => rows, Err(_) => [] } }
   for e in all.entries() {
     const k = e.value
     Records.set(e.key, {
       declaration: { ..k.declaration, models: k.declaration.models.map(ms => ms.map(readable)) },
       token_hash: k.token_hash,
+      owner: k.owner,
       worker_id: k.worker_id,
-      available: false,
+      available: rows.any(r => r.function_id.starts_with("provider::${e.key}::")),
       registered_at: k.registered_at,
       generation: k.generation.or(0),
       discovery: k.discovery,
@@ -114,14 +117,46 @@ fn keep_records(id: String, r: Record): Failed? {
   return keep("registry", all)
 }
 fn as_kept(r: Record): Json {
-  const k: Kept = { declaration: r.declaration, token_hash: r.token_hash, worker_id: r.worker_id, available: r.available, registered_at: r.registered_at, generation: Some(Count(r.generation)), discovery: r.discovery, embeds: Some(r.embeds) }
+  const k: Kept = { declaration: r.declaration, token_hash: r.token_hash, owner: r.owner, worker_id: r.worker_id, available: r.available, registered_at: r.registered_at, generation: Some(Count(r.generation)), discovery: r.discovery, embeds: Some(r.embeds) }
   return k
 }
 
-/// The provider, when this is its token. Who calls is no proof: a worker gives itself its name.
-fn proven(id: String, token: String?): Record throws RouterError {
+/// Who speaks for a provider: the worker that calls here, and the one it does so for. Both are the same when a provider calls itself.
+type Owner = { by: String, worker: String }
+/// Names by connection. The engine gives a name to one worker at a time, and a connection keeps its own.
+resource Names = memory<String>() aside
+/// Who calls now, by what the engine says of them and never by what they say. `for_worker`: the connection that the caller says it was
+/// called from. None when one of them is not known, or is of another namespace.
+fn speaker(for_worker: String?): Owner? throws RouterError {
+  // Who set up an observer chose what it calls, and the engine then names another one.
+  if observer().is_some() { return None }
+  const id = caller().then(c => c.worker_id)?
+  if [id, for_worker.or(id)].any(x => Names.get(x) == None) {
+    const own = env("III_NAMESPACE").filter(n => n.trim() != "").or("default")
+    const said: Json = call("engine::workers::list", {}) with { timeout: 5000 } ?> { Ok(v) => v, Err(e) => throw coded(e.code, "who calls is not known: ${e.message}") }
+    Names.keys().each(k => { Names.delete(k) })
+    for w in said.get("workers").or(null).items() {
+      const name = w.get("name").then(n => n.string()).or("")
+      if name != "" && w.get("namespace").then(n => n.string()).or(own) == own { Names.set(w.get("id").then(i => i.string()).or(""), name) }
+    }
+  }
+  return Some({ by: Names.get(id)?, worker: Names.get(for_worker.or(id))? })
+}
+/// Whether they speak for this provider. Who says for whom they ask needs no token: the names say it, so nothing secret is kept anywhere.
+fn may_speak(r: Record, who: Owner?, token: String?, for_worker: String?): Bool {
+  const worker = who.map(w => w.worker)
+  const was = if r.owner == None { r.worker_id } else { r.owner.map(o => o.worker) }
+  if for_worker != None && who != None && r.owner == who { return true }
+  // Another worker spoke for it, and now it does so itself.
+  if r.owner.map(o => o.by != o.worker && worker == Some(o.worker) && who.map(w => w.by) == worker).or(false) { return true }
+  // Who has the token may have another worker speak, but not for somebody else.
+  return is_token_of(r, token) && (for_worker == None || was == None || was == worker)
+}
+fn proven(id: String, token: String?, for_worker: String?): Record throws RouterError {
   const r = Records.get(id) ?> { Some(r) => r, None => throw UnknownProvider { why: "unknown provider ${id}" } }
-  if !is_token_of(r, token) { throw RegistrationRejected { why: "provider ${id}: registration token mismatch" } }
+  const who = speaker(for_worker)
+  const is_named = token == None && who != None && r.owner == who
+  if !is_named && !may_speak(r, who, token, for_worker) { throw RegistrationRejected { why: "provider ${id}: ${if for_worker == None { "registration token mismatch" } else { "another worker speaks for it" }}" } }
   return r
 }
 fn is_token_of(r: Record, token: String?): Bool = token.map(t => hashed(t).bytes().same(r.token_hash.bytes())).or(false)
