@@ -85,6 +85,7 @@ const StreamRegistrationSchema = z
     model: z.string().min(1),
     messages: z.array(z.record(z.string(), z.unknown())),
     tools: z.array(z.unknown()).optional(),
+    tool_choice: z.literal('auto').nullish(),
     response_format: z.record(z.string(), z.unknown()).optional(),
     thinking_level: z.string().optional(),
     max_output_tokens: z.number().int().positive().optional(),
@@ -111,6 +112,7 @@ export function cursorProviderDeclaration(): JsonObject {
     display_name: 'Cursor',
     defaults: { max_tokens: FALLBACK_MAX_OUTPUT_TOKENS },
     supports_model_listing: true,
+    runs_own_tools: true,
     worker_id: 'cursor',
     icon_svg: CURSOR_ICON_SVG,
   };

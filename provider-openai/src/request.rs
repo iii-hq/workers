@@ -2,10 +2,13 @@
 //! compatibility path.
 use crate::config::{ApiMode, OpenaiConfig};
 use crate::wire::messages::{to_responses_input, to_responses_input_sections, to_wire_messages};
-use crate::wire::tools::{functions_to_responses_wire, functions_to_wire};
+use crate::wire::tools::{
+    functions_to_responses_wire, functions_to_wire, tool_choice_to_responses_wire,
+    tool_choice_to_wire,
+};
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
-use llm_router::types::router::{PromptSection, ResponseFormat};
+use llm_router::types::router::{PromptSection, ResponseFormat, ToolChoice};
 use serde_json::{Value, json};
 
 pub struct BodyArgs {
@@ -15,6 +18,9 @@ pub struct BodyArgs {
     pub system_prompt: String,
     pub messages: Vec<AgentMessage>,
     pub tools: Vec<AgentFunction>,
+    /// The caller's tool choice; sent only with a non-empty `tools`, since
+    /// OpenAI refuses `tool_choice` without them.
+    pub tool_choice: Option<ToolChoice>,
     /// Pre-resolved effort string (Task 6); None omits the param.
     pub reasoning_effort: Option<&'static str>,
     pub response_format: Option<ResponseFormat>,
@@ -157,6 +163,9 @@ fn build_chat_body(args: &BodyArgs) -> Value {
     let wire_tools = functions_to_wire(&args.tools);
     if !wire_tools.is_empty() {
         body["tools"] = Value::Array(wire_tools);
+        if let Some(choice) = &args.tool_choice {
+            body["tool_choice"] = tool_choice_to_wire(choice);
+        }
     }
     if let Some(effort) = args.reasoning_effort {
         body["reasoning_effort"] = json!(effort);
@@ -208,6 +217,9 @@ fn build_responses_body(args: &BodyArgs) -> Value {
     let wire_tools = functions_to_responses_wire(&args.tools);
     if !wire_tools.is_empty() {
         body["tools"] = Value::Array(wire_tools);
+        if let Some(choice) = &args.tool_choice {
+            body["tool_choice"] = tool_choice_to_responses_wire(choice);
+        }
     }
     if let Some(effort) = args.reasoning_effort {
         body["reasoning"] = json!({ "effort": effort });
@@ -259,6 +271,7 @@ mod tests {
                 timestamp: 1,
             })],
             tools: vec![],
+            tool_choice: None,
             reasoning_effort: None,
             response_format: None,
             prompt_cache_key: None,
@@ -523,6 +536,52 @@ mod tests {
                 .get("prompt_cache_retention")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn both_api_modes_send_the_tool_choice_only_with_tools() {
+        let mut a = args();
+        a.tools = vec![AgentFunction {
+            name: "todo::add".into(),
+            description: "d".into(),
+            parameters: json!({ "type": "object" }),
+            label: None,
+            execution_mode: None,
+        }];
+        // absent: the body is what it was before
+        for mode in [ApiMode::Responses, ApiMode::ChatCompletions] {
+            assert!(build_body(&a, mode).get("tool_choice").is_none());
+        }
+        a.tool_choice = Some(ToolChoice::REQUIRED);
+        for mode in [ApiMode::Responses, ApiMode::ChatCompletions] {
+            assert_eq!(build_body(&a, mode)["tool_choice"], "required");
+        }
+        a.tool_choice = Some(ToolChoice::function("todo::add"));
+        let chat = build_body(&a, ApiMode::ChatCompletions);
+        assert_eq!(
+            chat["tool_choice"],
+            json!({ "type": "function", "function": { "name": "todo__add" } })
+        );
+        assert_eq!(
+            chat["tools"][0]["function"]["name"],
+            chat["tool_choice"]["function"]["name"]
+        );
+        let responses = build_body(&a, ApiMode::Responses);
+        assert_eq!(
+            responses["tool_choice"],
+            json!({ "type": "function", "name": "todo__add" })
+        );
+        assert_eq!(
+            responses["tools"][0]["name"],
+            responses["tool_choice"]["name"]
+        );
+
+        // OpenAI refuses tool_choice without tools
+        let mut a = args();
+        a.tool_choice = Some(ToolChoice::NONE);
+        for mode in [ApiMode::Responses, ApiMode::ChatCompletions] {
+            assert!(build_body(&a, mode).get("tool_choice").is_none());
+        }
     }
 
     #[test]

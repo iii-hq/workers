@@ -21,7 +21,7 @@ use llm_router::provider_scaffold::vocabulary_count::ESTIMATOR_TOKENIZER;
 use llm_router::types::events::ErrorKind;
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::{AgentFunction, ThinkingLevel};
-use llm_router::types::router::ResponseFormat;
+use llm_router::types::router::{ResponseFormat, ToolChoice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -57,6 +57,11 @@ pub struct CountTokensRequest {
     /// stream sends, which changes the preamble xAI bills.
     #[serde(default)]
     pub thinking_level: Option<ThinkingLevel>,
+    /// The turn's tool choice. Refused here as the stream refuses it on the
+    /// Agent Tools route; elsewhere the count is the same with or without it,
+    /// since what a forced call adds to xAI's billed preamble is not measured.
+    #[serde(default)]
+    pub tool_choice: Option<ToolChoice>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -77,6 +82,10 @@ pub async fn handle(
     cell: &ConfigCell,
     req: CountTokensRequest,
 ) -> Result<CountTokensResponse, Error> {
+    llm_router::provider_scaffold::registration::check_offered_tools(
+        req.tool_choice.as_ref(),
+        req.tools.as_deref(),
+    )?;
     // Dumb pipe: an empty request is a caller bug, never padded into a
     // countable one with placeholder messages.
     if req.messages.is_empty() {
@@ -84,6 +93,15 @@ pub async fn handle(
             "invalid_input: messages must not be empty".into(),
         ));
     }
+    // One snapshot for the refusal and the server tools, as the stream takes:
+    // a reload in between must not count a route the choice was not checked on.
+    let wc = { cell.read().await.clone() };
+    let has_client_functions = req.tools.as_ref().is_some_and(|tools| !tools.is_empty());
+    crate::stream_fn::refuse_unappliable_choice(
+        &wc,
+        has_client_functions,
+        req.tool_choice.as_ref(),
+    )?;
 
     let token = cache.load_token(iii, state::STATE_SCOPE).await;
     let resolved = match cache
@@ -106,7 +124,7 @@ pub async fn handle(
     let cfg = config_from_resolve(&req.model, None, &resolved)
         .map_err(|e| Error::Handler(e.to_string()))?;
 
-    let server_tools = server_tools(&*cell.read().await, req.tools.as_deref());
+    let server_tools = server_tools(&wc, req.tools.as_deref());
     let headers = build_headers(&cfg, None)
         .into_iter()
         .map(|(name, value)| (name.to_string(), value))
@@ -399,6 +417,51 @@ mod tests {
 
     const MODEL: &str = "grok-build-0.1";
 
+    /// A count of a turn the stream would refuse on the Agent Tools route is
+    /// refused the same way, before credentials are resolved; `auto` is
+    /// counted as usual.
+    #[tokio::test]
+    async fn the_agent_tools_route_refuses_a_counted_tool_choice() {
+        use crate::config::ToolSource;
+        let iii = iii_sdk::register_worker("ws://127.0.0.1:0", iii_sdk::InitOptions::default());
+        let cell: ConfigCell = std::sync::Arc::new(tokio::sync::RwLock::new(std::sync::Arc::new(
+            WorkerConfig {
+                tools_enabled: true,
+                tool_sources: vec![ToolSource::XSearch],
+            },
+        )));
+        let req: CountTokensRequest = serde_json::from_value(json!({
+            "model": MODEL,
+            "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1 }],
+            "tool_choice": "none",
+        }))
+        .unwrap();
+        // Bounded: without the refusal the handler would go on to resolve
+        // credentials against an engine that is not there.
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            handle(
+                &iii,
+                &reqwest::Client::new(),
+                &ScaffoldCache::new(),
+                &cell,
+                req,
+            ),
+        )
+        .await
+        .expect("refused before credentials are resolved");
+        match answer {
+            Err(Error::Remote { code, message, .. }) => {
+                assert_eq!(code, "provider/invalid_request");
+                assert!(message.contains("tool_choice"), "{message}");
+            }
+            other => panic!(
+                "expected provider/invalid_request, got {:?}",
+                other.map(|r| r.tokens)
+            ),
+        }
+    }
+
     fn user(content: Vec<ContentBlock>) -> AgentMessage {
         AgentMessage::User(UserMessage {
             role: UserRoleTag::User,
@@ -461,6 +524,7 @@ mod tests {
             messages,
             response_format: None,
             thinking_level: None,
+            tool_choice: None,
         }
     }
     fn reader() -> AgentFunction {

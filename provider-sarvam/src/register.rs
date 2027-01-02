@@ -10,7 +10,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
 use llm_router::provider_scaffold::aborts::{StreamAborts, make_abort};
 use llm_router::provider_scaffold::cache::ScaffoldCache;
-use llm_router::provider_scaffold::registration::typed_async_with_bad_request;
+use llm_router::provider_scaffold::registration::{typed_async_with_bad_request, typed_stream};
 use llm_router::provider_scaffold::router_client::observe_router_ready;
 use llm_router::types::model::ThinkingLevel;
 use llm_router::types::router::{
@@ -47,6 +47,8 @@ pub fn declaration() -> ProviderDeclaration {
         context_overflow_hint: None,
         credential_optional: None,
         locality: None,
+        supports_tool_choice: None,
+        runs_own_tools: Some(false),
         models: None,
         worker_id: Some("provider-sarvam".into()),
     }
@@ -147,7 +149,8 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
 
     iii.register_function(
         surface::STREAM_ID,
-        llm_router::provider_scaffold::registration::typed_async_with_inputs(
+        typed_stream(
+            declaration(),
             make_stream(iii.clone(), http.clone(), cache.clone(), aborts.clone()),
             invalid_request_from_serde,
             invalid_request_from_serde,

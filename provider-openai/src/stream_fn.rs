@@ -215,6 +215,7 @@ async fn run_stream_call(
             system_prompt: input.system_prompt.unwrap_or_default(),
             messages: input.messages,
             tools,
+            tool_choice: input.tool_choice,
             reasoning_effort,
             response_format: input.response_format,
             prompt_cache_key: resolve_prompt_cache_key(

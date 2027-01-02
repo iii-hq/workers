@@ -1,5 +1,5 @@
 {
-  "description": "Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} with Grok's tokenizer upstream plus xAI's measured prompt overhead; never runs the model and costs nothing.",
+  "description": "Count prompt tokens for {model, system_prompt?, tools?, messages, thinking_level?, response_format?, tool_choice?} with Grok's tokenizer upstream plus xAI's measured prompt overhead; never runs the model and costs nothing.",
   "function_id": "provider::xai::count_tokens",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -560,6 +560,38 @@
         ],
         "type": "string"
       },
+      "ToolChoice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoiceMode"
+          },
+          {
+            "$ref": "#/definitions/ToolChoiceFunction"
+          }
+        ],
+        "description": "Whether the model may, must or must not call one of the turn's `tools`: `\"auto\"` (it decides, the default), `\"none\"` (no call), `\"required\"` (at least one call) or `{\"function_id\": \"<id>\"}` (a call to that function, one of `tools`). Providers map it onto their own wire field."
+      },
+      "ToolChoiceFunction": {
+        "additionalProperties": false,
+        "properties": {
+          "function_id": {
+            "description": "The iii function id, as it appears in `tools[].name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_id"
+        ],
+        "type": "object"
+      },
+      "ToolChoiceMode": {
+        "enum": [
+          "auto",
+          "none",
+          "required"
+        ],
+        "type": "string"
+      },
       "Usage": {
         "properties": {
           "cache_read": {
@@ -705,6 +737,18 @@
         ],
         "default": null,
         "description": "The turn's reasoning level; it maps to the `reasoning_effort` the stream sends, which changes the preamble xAI bills."
+      },
+      "tool_choice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ToolChoice"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The turn's tool choice. Refused here as the stream refuses it on the Agent Tools route; elsewhere the count is the same with or without it, since what a forced call adds to xAI's billed preamble is not measured."
       },
       "tools": {
         "default": null,

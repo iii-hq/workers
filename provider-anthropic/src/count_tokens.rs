@@ -11,7 +11,7 @@ use llm_router::provider_scaffold::cache::ScaffoldCache;
 use llm_router::types::events::ErrorKind;
 use llm_router::types::messages::AgentMessage;
 use llm_router::types::model::AgentFunction;
-use llm_router::types::router::ResponseFormat;
+use llm_router::types::router::{ResponseFormat, ToolChoice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ use crate::state;
 use crate::wire::cache::build_system_field;
 use crate::wire::format::output_format;
 use crate::wire::messages::to_wire_messages;
-use crate::wire::tools::functions_to_wire;
+use crate::wire::tools::{functions_to_wire, refuse_unforceable, tool_choice_to_wire};
 
 /// A count is bounded and non-streaming; a tight budget keeps this inside
 /// the router's 30s count_tokens bus timeout.
@@ -54,6 +54,11 @@ pub struct CountTokensRequest {
     /// Wire agent messages, the same shape `provider::anthropic::stream`
     /// accepts. Must be non-empty.
     pub messages: Vec<AgentMessage>,
+    /// The turn's tool choice: a forced call adds to the tool-use preamble
+    /// Anthropic bills. A forced call this model cannot take is refused in
+    /// `handle`, as the stream refuses it.
+    #[serde(default)]
+    pub tool_choice: Option<ToolChoice>,
     /// The turn's response format: a schema is counted as the
     /// `output_config.format` the send carries (structured outputs add a
     /// system prompt the turn bills).
@@ -90,13 +95,16 @@ fn count_messages(messages: &[AgentMessage]) -> Result<Vec<Value>, Error> {
     Ok(wire_messages)
 }
 
-/// The count body: `{model, system?, tools?, messages, output_config?}` — no
+/// The count body: `{model, system?, tools?, tool_choice?, messages, output_config?}` — no
 /// `max_tokens`, no `stream`, and no cache markers (`cache_enabled=false`),
-/// because a count must never write a cache entry.
+/// because a count must never write a cache entry. `tool_choice` rides only
+/// with tools and as the stream sends it; a forced call the model cannot
+/// take never gets here (`handle` refuses it first).
 fn build_count_body(
     model: &str,
     system_prompt: &str,
     tools: &[AgentFunction],
+    tool_choice: Option<&ToolChoice>,
     messages: Vec<Value>,
     response_format: Option<&ResponseFormat>,
 ) -> Value {
@@ -107,6 +115,9 @@ fn build_count_body(
     let wire_tools = functions_to_wire(tools);
     if !wire_tools.is_empty() {
         body["tools"] = Value::Array(wire_tools);
+        if let Some(choice) = tool_choice {
+            body["tool_choice"] = tool_choice_to_wire(choice);
+        }
     }
     if let Some(system) = build_system_field(system_prompt, false) {
         body["system"] = system;
@@ -123,8 +134,13 @@ pub async fn handle(
     cache: &ScaffoldCache,
     req: CountTokensRequest,
 ) -> Result<CountTokensResponse, Error> {
+    llm_router::provider_scaffold::registration::check_offered_tools(
+        req.tool_choice.as_ref(),
+        req.tools.as_deref(),
+    )?;
     let messages = count_messages(&req.messages)?;
     crate::wire::format::refuse_unsendable(req.response_format.as_ref())?;
+    refuse_unforceable(req.tool_choice.as_ref(), &req.model)?;
 
     // Token + resolve are cached (ScaffoldCache): zero engine round trips
     // on the hot path within the TTL. An auth-classified resolve failure
@@ -155,6 +171,7 @@ pub async fn handle(
         &cfg.model,
         req.system_prompt.as_deref().unwrap_or(""),
         req.tools.as_deref().unwrap_or(&[]),
+        req.tool_choice.as_ref(),
         messages,
         req.response_format.as_ref(),
     );
@@ -234,6 +251,30 @@ mod tests {
         }
     }
 
+    /// A forced call on a model that cannot take one is refused by the
+    /// handler itself, before credentials are resolved or anything is sent.
+    #[tokio::test]
+    async fn a_forced_call_on_a_refusing_model_is_refused_before_any_request() {
+        let iii = iii_sdk::register_worker("ws://127.0.0.1:0", iii_sdk::InitOptions::default());
+        for model in ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6"] {
+            for choice in [json!("required"), json!({ "function_id": "todo::add" })] {
+                let req: CountTokensRequest = serde_json::from_value(json!({
+                    "model": model,
+                    "tools": [{ "name": "todo::add", "description": "d", "parameters": { "type": "object" } }],
+                    "tool_choice": choice,
+                    "messages": [user("hi")],
+                }))
+                .unwrap();
+                match handle(&iii, &reqwest::Client::new(), &ScaffoldCache::new(), req).await {
+                    Err(Error::Remote { code, .. }) => {
+                        assert_eq!(code, "provider/invalid_request", "{model} {choice}");
+                    }
+                    other => panic!("{model} {choice}: expected a refusal, got {other:?}"),
+                }
+            }
+        }
+    }
+
     #[test]
     fn count_tokens_url_is_the_messages_sibling() {
         assert_eq!(
@@ -252,6 +293,7 @@ mod tests {
             "claude-sonnet-4-6",
             "be brief",
             &[],
+            None,
             count_messages(&[user("hi")]).unwrap(),
             None,
         );
@@ -276,6 +318,7 @@ mod tests {
             "m",
             "",
             &tools,
+            None,
             count_messages(&[user("hi")]).unwrap(),
             None,
         );
@@ -291,7 +334,7 @@ mod tests {
             r#type: "json".into(),
             schema: Some(json!({ "type": "object", "properties": { "a": { "type": "string" } } })),
         };
-        let body = build_count_body("m", "", &[], messages(), Some(&with_schema));
+        let body = build_count_body("m", "", &[], None, messages(), Some(&with_schema));
         assert_eq!(
             body["output_config"],
             json!({ "format": {
@@ -308,7 +351,7 @@ mod tests {
             r#type: "json".into(),
             schema: None,
         };
-        let body = build_count_body("m", "", &[], messages(), Some(&without));
+        let body = build_count_body("m", "", &[], None, messages(), Some(&without));
         assert!(body.get("output_config").is_none(), "{body}");
     }
 
@@ -323,6 +366,44 @@ mod tests {
         assert_eq!(
             req.response_format.and_then(|f| f.schema),
             Some(json!({"type": "object"}))
+        );
+    }
+
+    #[test]
+    fn the_tool_choice_is_counted_as_the_stream_sends_it() {
+        let tools = vec![AgentFunction {
+            name: "todo::add".into(),
+            description: "d".into(),
+            parameters: json!({ "type": "object" }),
+            label: None,
+            execution_mode: None,
+        }];
+        let body = |model: &str, tools: &[AgentFunction], choice: Option<&ToolChoice>| {
+            build_count_body(
+                model,
+                "",
+                tools,
+                choice,
+                count_messages(&[user("hi")]).unwrap(),
+                None,
+            )
+        };
+        let named = ToolChoice::function("todo::add");
+        assert_eq!(
+            body("claude-opus-5", &tools, Some(&named))["tool_choice"],
+            json!({ "type": "tool", "name": "todo__add" })
+        );
+        // a model that refuses a forced call never gets here: `handle` refuses
+        // it first (`wire::tools::refuse_unforceable`), as the stream does
+        assert!(
+            body("claude-opus-5", &tools, None)
+                .get("tool_choice")
+                .is_none()
+        );
+        assert!(
+            body("claude-opus-5", &[], Some(&ToolChoice::NONE))
+                .get("tool_choice")
+                .is_none()
         );
     }
 

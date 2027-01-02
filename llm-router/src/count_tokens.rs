@@ -24,7 +24,7 @@ use crate::routing::{DecideInput, decide};
 use crate::types::errors::{RouterCode, RouterError, is_function_not_found};
 use crate::types::messages::AgentMessage;
 use crate::types::model::{AgentFunction, ThinkingLevel};
-use crate::types::router::ResponseFormat;
+use crate::types::router::{ResponseFormat, ToolChoice};
 
 /// Counting is bounded and non-streaming, like `router::embed`.
 const COUNT_TOKENS_TIMEOUT_MS: u64 = 30_000;
@@ -58,6 +58,11 @@ pub struct RouterCountTokensRequest {
     /// that render it into the prompt they bill.
     #[serde(default)]
     pub response_format: Option<ResponseFormat>,
+    /// Optional tool choice for the turn, for providers whose
+    /// billed prompt depends on it (Anthropic's tool-use preamble is longer
+    /// for a forced call). Checked against `tools` as `router::chat` does.
+    #[serde(default)]
+    pub tool_choice: Option<ToolChoice>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -127,6 +132,13 @@ pub fn make_count_tokens(
                 )
                 .into());
             }
+            if let Some(problem) = tool_choice_problem(&req) {
+                return Err(RouterError::new(
+                    RouterCode::InvalidRequest,
+                    format!("The tool choice is invalid: {problem}."),
+                )
+                .into());
+            }
             let config = snapshot(&config);
             let heuristics = config.settings().routing_heuristics.clone();
             let default_provider = config.settings().default_provider.clone();
@@ -164,6 +176,40 @@ pub fn make_count_tokens(
             })
             .map_err(Error::from)?;
             let provider = candidates[0].clone();
+            // The same refusal `router::chat` makes, so a count never accepts
+            // a choice the chat with this request would refuse.
+            let has_tools = req.tools.as_ref().is_some_and(|tools| !tools.is_empty());
+            let problem = crate::chat::chat::tool_choice_refusal(
+                req.tool_choice.as_ref(),
+                has_tools,
+                &providers,
+                &provider,
+            );
+            if let Some(problem) = problem {
+                return Err(RouterError::new(
+                    RouterCode::InvalidRequest,
+                    format!("The tool choice is invalid: {problem}."),
+                )
+                .into());
+            }
+            // As `router::chat` binds it to the serving stream function: an
+            // older counter behind the same declaration would drop the choice
+            // and count a different prompt.
+            let counter = format!("provider::{provider}::count_tokens");
+            if crate::chat::chat::binds_to_serving_worker(
+                req.tool_choice.as_ref(),
+                &providers,
+                &provider,
+            ) && !crate::chat::chat::serving_function_takes_tool_choice(&iii, &counter).await?
+            {
+                return Err(RouterError::new(
+                    RouterCode::InvalidRequest,
+                    format!(
+                        "The tool choice is invalid: the worker now serving provider \"{provider}\"'s token counter does not take tool_choice, so it would count a different prompt; leave tool_choice out of the count."
+                    ),
+                )
+                .into());
+            }
 
             let reply = iii
                 .call(CallRequest {
@@ -198,8 +244,13 @@ pub fn make_count_tokens(
     }
 }
 
+fn tool_choice_problem(req: &RouterCountTokensRequest) -> Option<String> {
+    let names = req.tools.iter().flatten().map(|tool| tool.name.as_str());
+    req.tool_choice.as_ref()?.problem(names)
+}
+
 /// What `provider::<id>::count_tokens` receives: the split model id and the
-/// request's prompt fields. The two turn knobs ride only when set, so a
+/// request's prompt fields. The turn knobs ride only when set, so a
 /// provider that predates them never sees a key it does not know.
 fn provider_payload(model: &str, req: &RouterCountTokensRequest) -> Value {
     let mut payload = json!({
@@ -213,6 +264,9 @@ fn provider_payload(model: &str, req: &RouterCountTokensRequest) -> Value {
     }
     if let Some(format) = &req.response_format {
         payload["response_format"] = json!(format);
+    }
+    if let Some(choice) = &req.tool_choice {
+        payload["tool_choice"] = json!(choice);
     }
     payload
 }
@@ -253,5 +307,37 @@ mod tests {
         let payload = provider_payload("m", &request(json!({})));
         assert!(payload.get("thinking_level").is_none(), "{payload}");
         assert!(payload.get("response_format").is_none(), "{payload}");
+        assert!(payload.get("tool_choice").is_none(), "{payload}");
+    }
+
+    #[test]
+    fn the_tool_choice_reaches_the_provider_verbatim_once_checked() {
+        let tools = json!([{ "name": "todo::add", "description": "d", "parameters": {} }]);
+        for choice in [
+            json!("auto"),
+            json!("none"),
+            json!("required"),
+            json!({ "function_id": "todo::add" }),
+        ] {
+            let req = request(json!({ "tools": tools, "tool_choice": choice }));
+            assert_eq!(tool_choice_problem(&req), None, "{choice}");
+            assert_eq!(provider_payload("m", &req)["tool_choice"], choice);
+        }
+        for (extra, want) in [
+            (
+                json!({ "tool_choice": "required" }),
+                r#"tool_choice is "required" but tools is empty"#,
+            ),
+            (
+                json!({ "tools": tools, "tool_choice": { "function_id": "todo::list" } }),
+                "tool_choice names function \"todo::list\", which is not in tools",
+            ),
+        ] {
+            assert_eq!(
+                tool_choice_problem(&request(extra.clone())).as_deref(),
+                Some(want),
+                "{extra}"
+            );
+        }
     }
 }

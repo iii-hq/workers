@@ -66,6 +66,17 @@
   to write as `{text}` messages. The reply, once the sound ends, is
   `router::transcribe`'s. `provider-elevenlabs` serves it; a provider without
   the function answers `router/no_speech_provider`.
+- **Tool choice on `router::chat`, `router::complete` and `router::count_tokens`.**
+  Use `tool_choice` to let the model choose (`"auto"`), forbid tools (`"none"`),
+  require a tool (`"required"`) or name one (`{"function_id": "todo::add"}`).
+  Anthropic, OpenAI and xAI declare support. Providers that build a
+  `ProviderDeclaration` field by field add `supports_tool_choice: None`
+  until they implement the mapping and set `runs_own_tools` to `Some(true)`
+  if they can use tools without client tools, `Some(false)` otherwise.
+  Without choice support, only an explicit `false` allows `"none"` with
+  no client tools. An omitted flag leaves tool use unknown.
+  The Rust providers also check direct calls to `provider::<id>::stream`
+  and return `provider/invalid_request` for choices they cannot apply.
 - **`router::talk`: talk with a model that hears and speaks at once.** It passes
   the caller's two streams on to `provider::<id>::talk`, the sound and the
   events both ways, and answers with the seconds billed. The provider must be
@@ -111,6 +122,11 @@
   the new optional `provider::<id>::check`; a provider without it is
   `supported: false`. It spends nothing unless `spend: true` asks to settle an
   `unknown` with the smallest real request.
+
+### Changed
+
+- Like chat and complete, `router::count_tokens` now reports malformed
+  requests as `router/invalid_request` instead of `invocation_failed`.
 
 ## 1.7.0
 
