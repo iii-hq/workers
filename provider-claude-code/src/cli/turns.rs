@@ -1947,19 +1947,19 @@ impl Worker {
             });
         }
         // Clear a stopped paste before checking which earlier messages are owed.
-        let waited = || {
-            self.with(id, |s| {
-                s.turn
-                    .as_ref()
-                    .is_some_and(|t| t.dialog || t.waited.is_some())
-            }) == Some(true)
-        };
+        let mut waited = self.with(id, |s| {
+            let turn = s.turn.as_ref();
+            turn.is_some_and(|t| t.dialog || t.waited.is_some())
+        }) == Some(true);
         let clear = if let Some(pane) = self.pane(id) {
             let stopped = || !self.turn_runs(id, &turn_id);
-            let clear = self.clear_prompt(id, &pane, waited(), stopped).await;
+            let clear = self.clear_prompt(id, &pane, waited, stopped).await;
             if stopped() {
                 return;
             }
+            // What was taken back can still be drawn at the next look, and is not
+            // the person's.
+            waited = false;
             clear
         } else {
             true
@@ -1982,7 +1982,7 @@ impl Worker {
             Some(pane) => {
                 let stopped = || !self.turn_runs(id, &turn_id);
                 // A dialog can open while the earlier messages are rendered.
-                let clear = clear && self.clear_prompt(id, &pane, waited(), stopped).await;
+                let clear = clear && self.clear_prompt(id, &pane, waited, stopped).await;
                 if stopped() {
                     Ok(Entered::Stopped)
                 } else if !clear {
