@@ -41,7 +41,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::jobs::{JobRecord, JobStatus};
+use crate::jobs::{JobRecord, JobStatus, StoppedBy};
 
 /// The function a consumer observes to be notified when a job ends.
 pub const ON_JOB_FINISHED_FN: &str = "shell::on-job-finished";
@@ -75,6 +75,12 @@ pub struct JobFinishedEvent {
     pub started_at_ms: u64,
     pub finished_at_ms: u64,
     pub duration_ms: u64,
+    /// Who stopped a killed job, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<StoppedBy>,
+    /// Present when the person stopped the job: what the model is told of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl JobFinishedEvent {
@@ -91,6 +97,8 @@ impl JobFinishedEvent {
             started_at_ms: record.started_at_ms,
             finished_at_ms,
             duration_ms: finished_at_ms.saturating_sub(record.started_at_ms),
+            stopped_by: record.stopped_by,
+            note: record.note().map(str::to_string),
         })
     }
 }
@@ -451,6 +459,7 @@ mod tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         }
     }
 
@@ -463,7 +472,8 @@ mod tests {
             finalized,
             child: None,
             host_pid: None,
-            owner_session_id: None,
+            background: None,
+            cwd: None,
         }))
     }
 

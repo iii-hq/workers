@@ -1,11 +1,14 @@
 //! Git operations composed from the hardened runner. Every caller-supplied
 //! value is validated before it reaches an argv.
 
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{WError, codes};
 use crate::git::porcelain::{StatusV2, WorktreeListEntry, parse_status_v2, parse_worktree_list};
-use crate::git::{run_git, run_git_ok};
+use crate::git::{run_git, run_git_ok, run_git_writing, run_git_writing_ok};
 
 /// Resolve a ref to a commit sha. `W112` when it does not resolve.
 pub async fn rev_parse(dir: &Path, reference: &str, timeout_ms: u64) -> Result<String, WError> {
@@ -70,15 +73,26 @@ pub async fn worktree_add(
 ) -> Result<(), WError> {
     let reason = format!("iii:worktree {worktree_id}");
     let path_str = worktree_path.to_string_lossy();
-    run_git_ok(
-        repo,
-        &[
-            "worktree", "add", "--lock", "--reason", &reason, "-b", branch, &path_str, base_sha,
-        ],
-        timeout_ms,
-    )
-    .await
-    .map(|_| ())
+    #[rustfmt::skip]
+    let add = [
+        "worktree", "add", "--no-checkout", "--lock", "--reason", &reason, "-b", branch, &path_str,
+        base_sha,
+    ];
+    run_git_writing_ok(repo, &add, timeout_ms).await?;
+    // The files are left to a git in the worktree: its settings can name hooks
+    // that `repo`'s do not. When that fails the worktree goes too, as it does
+    // when `git worktree add` writes the files.
+    if let Err(e) = reset_hard(worktree_path, timeout_ms).await {
+        worktree_unlock(repo, worktree_path, timeout_ms).await;
+        if let Err(cleanup) = worktree_remove(repo, worktree_path, true, timeout_ms).await {
+            tracing::warn!(error = %cleanup, "cleanup after a failed checkout also failed");
+        }
+        return Err(e);
+    }
+    if let Err(e) = settled_status(worktree_path, timeout_ms).await {
+        tracing::debug!(error = %e, "status of the new worktree failed");
+    }
+    Ok(())
 }
 
 /// Idempotent unlock: "not locked" is success.
@@ -153,9 +167,194 @@ pub async fn branch_delete(repo: &Path, branch: &str, force: bool, timeout_ms: u
     }
 }
 
+/// The checked-out submodules are asked one by one: `git status` would go by
+/// each one's own settings in there. One with changes counts as an unstaged
+/// path, as it does for git, unless its `ignore` setting passes them over.
 pub async fn status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
-    let out = run_git_ok(dir, &["status", "--porcelain=v2", "--branch"], timeout_ms).await?;
-    Ok(parse_status_v2(&out.stdout))
+    let mut seen = dir.canonicalize().into_iter().collect();
+    status_in(dir, true, 0, &mut seen, timeout_ms).await
+}
+
+/// How deep in each other submodules are asked.
+const MAX_DEPTH: usize = 16;
+
+/// `dir` is `depth` submodules down, and `seen` has the folders asked so far.
+async fn status_in(
+    dir: &Path,
+    untracked: bool,
+    depth: usize,
+    seen: &mut HashSet<PathBuf>,
+    timeout_ms: u64,
+) -> Result<StatusV2, WError> {
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--ignore-submodules=dirty",
+    ];
+    if !untracked {
+        args.push("--untracked-files=no");
+    }
+    let out = run_git_ok(dir, &args, timeout_ms).await?;
+    let mut st = parse_status_v2(&out.stdout);
+    #[cfg(unix)]
+    if st.unstaged > 0 {
+        let unwritten = filtered_unwritten(dir, timeout_ms).await?;
+        st.unstaged = st.unstaged.saturating_sub(unwritten);
+    }
+    let index = run_git_ok(dir, &["ls-files", "--stage", "-z"], timeout_ms).await?;
+    // `160000 <commit> 0<TAB><path>`; any stage but 0 is a conflict, counted
+    // already.
+    let submodules: Vec<_> = index
+        .stdout
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix("160000 ")?.split_once(" 0\t"))
+        .collect();
+    if submodules.is_empty() {
+        return Ok(st);
+    }
+    let ignores = submodule_ignores(dir, timeout_ms).await?;
+    for (commit, path) in submodules {
+        let ignore = ignores.get(path).map_or("none", String::as_str);
+        if ignore == "all" {
+            // At another commit, or gone, it was counted as unstaged above:
+            // `1 <X><Y> <six more fields> <path>`.
+            let counted = out.stdout.lines().any(|line| {
+                let mut fields = line.splitn(9, ' ');
+                fields.next() == Some("1")
+                    && fields.next().is_some_and(|xy| !xy.ends_with('.'))
+                    && fields.nth(6) == Some(path)
+            });
+            st.unstaged -= u64::from(counted);
+        }
+        if matches!(ignore, "all" | "dirty") {
+            continue;
+        }
+        if path.contains('\u{FFFD}') {
+            return Err(WError::new(
+                codes::BAD_PATH,
+                format!("the submodule {path:?} has a name that is not UTF-8"),
+            ));
+        }
+        let submodule = dir.join(path);
+        // git does not go behind a link: the path was counted above.
+        let mut below = submodule.ancestors().take_while(|folder| *folder != dir);
+        if below.any(Path::is_symlink) {
+            continue;
+        }
+        let there = std::fs::symlink_metadata(submodule.join(".git"));
+        let folder = match there.and_then(|_| submodule.canonicalize()) {
+            Ok(folder) => folder,
+            // Not checked out, or a file has its place and was counted above.
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                continue;
+            }
+            Err(e) => {
+                return Err(WError::new(
+                    codes::BAD_PATH,
+                    format!("look at the submodule {}: {e}", submodule.display()),
+                ));
+            }
+        };
+        if !seen.insert(folder) {
+            continue;
+        }
+        if depth == MAX_DEPTH {
+            return Err(WError::new(
+                codes::BAD_PATH,
+                format!(
+                    "submodules are more than {MAX_DEPTH} deep in each other at {}",
+                    submodule.display()
+                ),
+            ));
+        }
+        let untracked = untracked && ignore != "untracked";
+        let inside = status_in(&submodule, untracked, depth + 1, seen, timeout_ms);
+        let inside = Box::pin(inside).await?;
+        // At another commit it is in the first status already.
+        if !inside.clean() && inside.oid.as_deref().is_none_or(|oid| oid == commit) {
+            st.unstaged += 1;
+        }
+    }
+    Ok(st)
+}
+
+/// The `ignore` setting of each submodule that has one, by path. git takes it
+/// from the repository's own settings before `.gitmodules`, and
+/// `diff.ignoreSubmodules` where neither has one.
+async fn submodule_ignores(dir: &Path, timeout_ms: u64) -> Result<HashMap<String, String>, WError> {
+    let modules = r"^submodule\..*\.(path|ignore)$";
+    let own = r"^(submodule\..*\.ignore|diff\.ignoresubmodules)$";
+    let mut settings = HashMap::new();
+    for (file, names) in [(&["--file", ".gitmodules"][..], modules), (&[], own)] {
+        let args = [&["config"], file, &["-z", "--get-regexp", names]].concat();
+        // It exits 1 when there are none.
+        let out = run_git(dir, &args, timeout_ms).await?;
+        let pairs = out.stdout.split('\0').filter_map(|e| e.split_once('\n'));
+        settings.extend(pairs.map(|(key, value)| (key.to_string(), value.to_string())));
+    }
+    let ignore_of = |key: &str| {
+        let own = format!("{}.ignore", key.strip_suffix(".path")?);
+        settings.get(&own).or(settings.get("diff.ignoresubmodules"))
+    };
+    Ok(settings
+        .iter()
+        .filter_map(|(key, path)| Some((path.clone(), ignore_of(key)?.clone())))
+        .collect())
+}
+
+/// How many files git takes for modified only because their filter is off. It
+/// compares a file again that was written in the second its index was, and on
+/// disk a filtered one is not what is committed. The size and times the index
+/// has for it, to the nanosecond, say that nobody wrote it since.
+#[cfg(unix)]
+async fn filtered_unwritten(dir: &Path, timeout_ms: u64) -> Result<u64, WError> {
+    use std::os::unix::fs::MetadataExt;
+    let with_filter = ":(exclude,attr:!filter)";
+    let args = ["ls-files", "-m", "--debug", "-z", "--", with_filter];
+    let out = run_git_ok(dir, &args, timeout_ms).await?;
+    let mut unwritten = 0;
+    let mut rest = out.stdout.as_str();
+    // After each path come five lines: ctime, mtime, two more, and the size.
+    while let Some((path, noted)) = rest.split_once('\0') {
+        let lines: Vec<&str> = noted.splitn(6, '\n').collect();
+        let [ctime, mtime, _, _, size, next] = lines[..] else {
+            break;
+        };
+        rest = next;
+        let Ok(file) = std::fs::symlink_metadata(dir.join(path)) else {
+            continue;
+        };
+        // A submodule's folder keeps its dates when its commit changes.
+        let same = file.is_file()
+            && ctime == format!("  ctime: {}:{}", file.ctime(), file.ctime_nsec())
+            && mtime == format!("  mtime: {}:{}", file.mtime(), file.mtime_nsec())
+            && size.starts_with(&format!("  size: {}\t", file.size()));
+        unwritten += u64::from(same);
+    }
+    Ok(unwritten)
+}
+
+/// [`status`] around a git that may run the repository's filters. With them
+/// off a file written since shows as modified even when it holds the same,
+/// until git has noted that in the index; so that is seen to first.
+pub async fn settled_status(dir: &Path, timeout_ms: u64) -> Result<StatusV2, WError> {
+    let st = status(dir, timeout_ms).await?;
+    let filters = ["config", "--name-only", "--get-regexp", r"^filter\."];
+    if st.clean() || run_git(dir, &filters, timeout_ms).await?.exit_code != 0 {
+        return Ok(st);
+    }
+    // git trusts such a note only for a file older than the index, in whole
+    // seconds, and these may have been written just now.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let next = Duration::from_secs(now.as_secs() + 1);
+    tokio::time::sleep(next - now).await;
+    run_git_writing(dir, &["update-index", "-q", "--refresh"], timeout_ms).await?;
+    status(dir, timeout_ms).await
 }
 
 /// True while a rebase is in progress in this worktree.
@@ -180,7 +379,13 @@ pub async fn is_rebase_in_progress(dir: &Path, timeout_ms: u64) -> Result<bool, 
 
 /// Unmerged paths of an in-progress rebase.
 pub async fn conflict_files(dir: &Path, timeout_ms: u64) -> Result<Vec<String>, WError> {
-    let out = run_git_ok(dir, &["diff", "--name-only", "--diff-filter=U"], timeout_ms).await?;
+    let args = [
+        "diff",
+        "--name-only",
+        "--diff-filter=U",
+        "--ignore-submodules=dirty",
+    ];
+    let out = run_git_ok(dir, &args, timeout_ms).await?;
     Ok(out
         .stdout
         .lines()
@@ -193,12 +398,18 @@ pub async fn conflict_files(dir: &Path, timeout_ms: u64) -> Result<Vec<String>, 
 /// Rebase the worktree onto `target_sha`. Returns the raw output; a nonzero
 /// exit is surfaced as `Ok(false)` so the caller can inspect the rebase state.
 pub async fn rebase_onto(dir: &Path, target_sha: &str, timeout_ms: u64) -> Result<bool, WError> {
-    let out = run_git(dir, &["rebase", target_sha], timeout_ms).await?;
-    Ok(out.exit_code == 0)
+    let out = run_git_writing(dir, &["rebase", target_sha], timeout_ms).await?;
+    if out.exit_code != 0 {
+        return Ok(false);
+    }
+    if let Err(e) = settled_status(dir, timeout_ms).await {
+        tracing::debug!(error = %e, "status after the rebase failed");
+    }
+    Ok(true)
 }
 
 pub async fn rebase_abort(dir: &Path, timeout_ms: u64) {
-    match run_git(dir, &["rebase", "--abort"], timeout_ms).await {
+    match run_git_writing(dir, &["rebase", "--abort"], timeout_ms).await {
         Ok(out) if out.exit_code != 0 => {
             tracing::debug!(stderr = %out.stderr.trim(), "rebase abort skipped");
         }
@@ -208,7 +419,7 @@ pub async fn rebase_abort(dir: &Path, timeout_ms: u64) {
 }
 
 pub async fn reset_hard(dir: &Path, timeout_ms: u64) -> Result<(), WError> {
-    run_git_ok(dir, &["reset", "--hard"], timeout_ms)
+    run_git_writing_ok(dir, &["reset", "--hard"], timeout_ms)
         .await
         .map(|_| ())
 }
@@ -312,7 +523,7 @@ pub async fn delete_backup_ref(repo: &Path, worktree_id: &str, timeout_ms: u64) 
 /// Fast-forward merge inside a live checkout. `Ok(false)` when not
 /// fast-forwardable (the target moved past the recorded base).
 pub async fn merge_ff_only(dir: &Path, new_sha: &str, timeout_ms: u64) -> Result<bool, WError> {
-    let out = run_git(dir, &["merge", "--ff-only", new_sha], timeout_ms).await?;
+    let out = run_git_writing(dir, &["merge", "--ff-only", new_sha], timeout_ms).await?;
     Ok(out.exit_code == 0)
 }
 
@@ -367,13 +578,14 @@ pub async fn fetch_pr_head(repo: &Path, pr: u64, timeout_ms: u64) -> Result<Stri
     // The runner's GIT_PROTOCOL_FROM_USER=0 also blocks file:// remotes;
     // re-allow them here only. The remote URL is operator configuration
     // (origin), never caller input — the PR number is the only variable.
-    let out = run_git(
+    let out = run_git_writing(
         repo,
         &[
             "-c",
             "protocol.file.allow=always",
             "fetch",
             "--no-tags",
+            "--no-recurse-submodules",
             "origin",
             &refspec,
         ],
@@ -620,4 +832,29 @@ async fn patch_id_match(
     } else {
         Integration::no()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_status_asks_each_folder_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, sub) = (tmp.path(), tmp.path().join("sub"));
+        let git = async |dir: &Path, args: &[&str]| run_git_ok(dir, args, 10_000).await.unwrap();
+        git(dir, &["init", "-q", "sub"]).await;
+        let user = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        let commit = ["commit", "-q", "--allow-empty", "-m", "one"];
+        git(&sub, &[&user[..], &commit].concat()).await;
+        git(dir, &["init", "-q"]).await;
+        git(dir, &["add", "sub"]).await;
+        std::fs::write(sub.join("new.txt"), "work\n").unwrap();
+
+        let mut seen = HashSet::new();
+        for unstaged in [1, 0] {
+            let st = status_in(dir, true, 0, &mut seen, 10_000).await.unwrap();
+            assert_eq!(st.unstaged, unstaged);
+        }
+    }
 }

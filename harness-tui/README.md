@@ -101,7 +101,7 @@ name with `:commands` or `:palette`.
 | Transcript | `j k` blocks · `{ }` previous/next message · `gg G` · `Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y` scroll · `Enter`/`za`/`l`/`h` toggle, open, close a call or thought · `zR zM` all · `o`/`gd` open the sub-agent of a `harness::spawn` · `t` traces of the conversation · `s` side chat from the selected message · `:changes` edits of the selected turn · `i`/`Esc` back to the message |
 | Conversation list | `j k gg G` · `Enter`/`l` open · `o`/`n` new · `r`/`cw` rename · `dd` delete · `R` reload |
 | Traces | `j k gg G Ctrl-D Ctrl-U` · `/` filter by name · `e` errors only · `Enter` open a trace, then span details · `h l Tab` list and span tree · `r` reload · `q` back |
-| Approval card | `1`/`y` allow once · `2`/`a` allow the function for this session · `3`/`n` deny, then tell the agent what to do · `j k Enter` |
+| Approval card | `1`/`y` allow once · `2`/`a` allow the function for this session · `3`/`n` deny, then tell the agent what to do · `j k Enter`. A call held for a folder names it, and can be allowed for that call only (`y`) or denied (`2`/`n`). Allowing a folder, or a call in another namespace, works only while the card shows all of it. A press answers the request on screen: when it was decided elsewhere, or the call is held again since, nothing is allowed and no rule for the session is stored |
 | Pickers | type to filter · `Ctrl-J`/`Ctrl-K` or arrows · `Enter` · `Esc` |
 
 The cursor is a block in NORMAL mode and a bar while typing.
@@ -119,9 +119,11 @@ empty or in NORMAL mode to return to the same tree row. From the tree, press
 `←` or `Esc` to return to the same search.
 
 Type words from a title or from a user or assistant message to search the full
-history. A match shows its excerpt. Press `Enter` to open the conversation at
-that message. File mentions
-in a resumed conversation use its recorded working folder.
+history, or a pull request (`#12`, `owner/repo#12` or its link) to find the
+conversations that created or mention it, or a branch to find the ones that were
+on it at their last turn. A match shows its excerpt. Press `Enter` to open the
+conversation at that message. File mentions in a resumed conversation use its
+recorded working folder.
 
 Press `F2` to open the artifacts panel. It lists pull requests with available
 check results, links, attachments, images, sub-agents and side chats. Type
@@ -210,7 +212,7 @@ does not parse, it is over 20 KB or it is still wider than the window.
 | Send, queue, stop | `harness::send`, `harness::status`, `harness::stop`, `harness::unqueue` |
 | Live transcript | `session::on-message-added`, `session::on-message-updated`, `session::messages-tail`, `session::messages-range` |
 | Conversation list | `session::list` and the `session::on-*` lifecycle events |
-| Rename, fork, delete | `session::set-meta`, `session::fork`, `harness::delete-session-tree` |
+| Rename, fork, delete | `session::patch-meta`, `session::fork`, `harness::delete-session-tree` |
 | Questions from the agent | `harness::ask` cards, answered as `Header: answer` lines |
 | Approvals and permission modes | `approval::on-pending-created`, `approval::list-pending`, `approval::resolve`, `approval::approve-always`, `approval::get-settings`, `approval::set-mode` (need approval-gate) |
 | Queued message edits, observers | `harness::edit_queued`, `harness::observers::list`, `harness::on-observers-changed` |

@@ -6,6 +6,7 @@ mod agent_functions_policy;
 mod agent_identity;
 mod agent_preloaded_functions;
 mod agent_preloaded_skills;
+mod agent_send_names_its_chat;
 mod agent_shared_prompt_prefix;
 mod ask_bypasses_approval_hook;
 mod ask_ends_turn;
@@ -23,7 +24,7 @@ mod compaction_anchor;
 mod compaction_keeps_question;
 mod condition_failure_notice;
 mod console_account_usage_limit;
-mod console_set_description;
+mod console_schedule_calls;
 mod console_side_chat;
 mod console_streamed_text;
 mod cross_session_isolation;
@@ -37,18 +38,21 @@ mod function_contract_reuse;
 mod harness_crash_recovery;
 mod idempotency_key_collision;
 mod leaf_denied_control_plane;
+mod linked_items_own_chat;
 mod multi_turn_traces;
+mod news_waits_for_a_known_limit;
 mod observer_after_spawn_silences_report;
 mod observer_expiry_notice;
+mod observer_real_approval_gate;
 mod oversized_function_result;
 mod provider_family_errors;
 mod provider_recovery_exhausted;
 mod provider_startup_timeout;
+mod provider_wait_carries_on;
 mod queued_message_edit_unqueue;
 mod repeated_failed_call_breaker;
 mod reseed_parked_message;
 mod router_midstream_terminal_error;
-mod set_description_ends_turn;
 mod side_chat_same_prefix;
 mod spawn_reuse_guard;
 mod standing_observer_delivery;
@@ -64,6 +68,7 @@ mod todo_deny_removes_tool;
 mod todo_ends_turn;
 mod todo_write_update_status;
 mod truncated_function_call_stream;
+mod usage_limit_carries_on;
 
 use crate::evidence_data::RunEvidence;
 use crate::fixtures::ScenarioFixture;
@@ -86,6 +91,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         agent_identity::scenario(),
         agent_preloaded_functions::scenario(),
         agent_preloaded_skills::scenario(),
+        agent_send_names_its_chat::scenario(),
         agent_shared_prompt_prefix::scenario(),
         ask_bypasses_approval_hook::scenario(),
         ask_ends_turn::scenario(),
@@ -98,7 +104,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         compaction_anchor::scenario(),
         condition_failure_notice::scenario(),
         console_account_usage_limit::scenario(),
-        console_set_description::scenario(),
+        console_schedule_calls::scenario(),
         console_side_chat::scenario(),
         console_streamed_text::scenario(),
         cross_session_isolation::scenario(),
@@ -111,6 +117,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         harness_crash_recovery::scenario(),
         idempotency_key_collision::scenario(),
         leaf_denied_control_plane::scenario(),
+        linked_items_own_chat::scenario(),
         multi_turn_traces::scenario(),
         oversized_function_result::scenario(),
         call_argument_reconciliation::scenario(),
@@ -122,7 +129,6 @@ pub fn all() -> Vec<ScenarioFixture> {
         repeated_failed_call_breaker::scenario(),
         reseed_parked_message::scenario(),
         router_midstream_terminal_error::scenario(),
-        set_description_ends_turn::scenario(),
         side_chat_same_prefix::scenario(),
         spawn_reuse_guard::scenario(),
         stop_cancel_cascade::scenario(),
@@ -136,6 +142,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         truncated_function_call_stream::scenario(),
         observer_after_spawn_silences_report::scenario(),
         observer_expiry_notice::scenario(),
+        observer_real_approval_gate::scenario(),
         timer_observer::scenario(),
         todo_after_compaction::scenario(),
         todo_deny_removes_tool::scenario(),
@@ -143,6 +150,9 @@ pub fn all() -> Vec<ScenarioFixture> {
         compaction_keeps_question::scenario(),
         todo_ends_turn::scenario(),
         todo_write_update_status::scenario(),
+        usage_limit_carries_on::scenario(),
+        provider_wait_carries_on::scenario(),
+        news_waits_for_a_known_limit::scenario(),
     ];
     fixtures.extend(provider_family_errors::scenarios());
     fixtures
@@ -155,7 +165,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 66);
+        assert_eq!(fixtures.len(), 71);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

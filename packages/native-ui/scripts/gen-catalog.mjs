@@ -51,6 +51,7 @@ const EVENT_ARGS = {
     Canvas: 'id: string',
     Ring: 'arc: string | null',
     Blocks: 'id: string',
+    Mosaic: 'key: string | number',
     '*': 'index: number',
   },
   focus: { '*': 'focused: boolean' },
@@ -61,7 +62,11 @@ const EVENT_ARGS = {
   end: { HtmlView: 'w: number, h: number' },
   error: { '*': 'message: string' },
   keyboard: { '*': 'open: boolean' },
-  longPress: { RemoteScreen: 'x: number, y: number', Canvas: 'board: string | null, x: number, y: number' },
+  longPress: {
+    RemoteScreen: 'x: number, y: number',
+    Canvas: 'board: string | null, x: number, y: number',
+    Mosaic: 'key: string | number',
+  },
   link: { '*': 'href: string' },
   // The SDK hands the source List over as its node (the object a `ref` gives), not the wire id.
   drop: { '*': 'key: string | number, index: number, source: NodeRef | null' },
@@ -69,7 +74,7 @@ const EVENT_ARGS = {
   edit: { '*': 'path: ValuePath, value: JsonValue' },
   sort: { '*': 'column: string' },
   filter: { '*': 'column: string, value: JsonValue' },
-  open: { Markdown: 'href: string', Canvas: 'pin: string', '*': 'id: string' },
+  open: { Markdown: 'href: string', Canvas: 'pin: string', Mosaic: 'key: string | number', '*': 'id: string' },
   play: { '*': 'board: string' },
   hold: { '*': 'phase: HoldPhase' },
   shortcut: { '*': 'id: string' },
@@ -79,10 +84,12 @@ const EVENT_ARGS = {
   },
   check: { '*': 'keys: (string | number)[]' },
   time: { '*': 'seconds: number, playing: boolean' },
+  drag: { '*': 'way: DragWay' },
+  step: { '*': 'by: number' },
 }
 
 /** Enums that only an event or a prop typed by hand names. */
-const OTHER_ENUMS = ['blockState', 'holdPhase']
+const OTHER_ENUMS = ['blockState', 'dragWay', 'holdPhase']
 
 /**
  * What each catalogue version added (catalog.json keeps no history): a type,
@@ -226,6 +233,10 @@ const ADDED = {
     'Pin.size',
     'Sentence.onChange',
   ],
+  9: ['Image.mark', 'RemoteScreen.foot', 'RemoteScreen.mark', 'RemoteScreen.onDrag'],
+  10: ['Band', 'Crew', 'Head', 'Message', 'Places', 'Blocks.columns', 'Widget.text'],
+  // 11 is iii.files: requests, and no type, prop or event.
+  12: ['Band.ground', 'FileFace', 'FileView', 'Mosaic', 'Page.titleEnd'],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */
@@ -273,8 +284,13 @@ const HAND_TYPED = {
   Diff: { path: 'Prop<ValuePath>' },
   Treemap: { items: 'Prop<readonly TreemapItem[]>' },
   Flow: { columns: 'Prop<readonly (readonly FlowNode[])[]>', links: 'Prop<readonly FlowLink[]>' },
-  Image: { file: 'Prop<HostFile>', region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>' },
-  RemoteScreen: { region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>' },
+  Image: {
+    file: 'Prop<HostFile>',
+    region: 'Prop<PictureRegion>',
+    point: 'Prop<PicturePoint>',
+    mark: 'Prop<PictureRegion>',
+  },
+  RemoteScreen: { region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>', mark: 'Prop<PictureRegion>' },
   Markdown: { images: 'Prop<MarkdownImages>' },
   Video: { src: 'Prop<HostFile>', marks: 'Prop<readonly VideoMark[]>' },
   HtmlView: {
@@ -306,12 +322,23 @@ const HAND_TYPED = {
   Tiles: { layouts: 'Prop<readonly TilesLayout[]>' },
   Spine: { items: 'Prop<readonly SpineItem[]>' },
   Page: { shortcuts: 'Prop<readonly PageShortcut[]>' },
+  FileFace: { file: 'Prop<HostFile>', pictures: 'Prop<readonly BoardFile[]>', over: 'Prop<FaceOver>' },
+  FileView: { file: 'Prop<HostFile>', more: 'Prop<MoreFiles>' },
+  Mosaic: {
+    keyField: null,
+    wide: 'Prop<MosaicRule>',
+    narrow: 'Prop<MosaicRule>',
+    lead: 'Prop<string | number>',
+    arrived: 'Prop<ArrivedWords>',
+  },
 }
 
 /** The types of ../types the hand-typed props name. */
 const HAND_IMPORTS = [
+  'ArrivedWords',
   'Block',
   'Board',
+  'BoardFile',
   'CanvasCursor',
   'CanvasInset',
   'CanvasLabel',
@@ -327,6 +354,7 @@ const HAND_IMPORTS = [
   'ChartTones',
   'ComparePin',
   'DialMark',
+  'FaceOver',
   'FlowLink',
   'FlowNode',
   'GridSort',
@@ -335,6 +363,8 @@ const HAND_IMPORTS = [
   'LaneMark',
   'LineMarks',
   'MarkdownImages',
+  'MoreFiles',
+  'MosaicRule',
   'PageResize',
   'PageShortcut',
   'PageSize',
@@ -358,7 +388,7 @@ const HAND_IMPORTS = [
 ]
 
 /** Types whose component has props of its own over the generated ones (list.ts): they are generated as `<Type>BaseProps`. */
-const BASE_PROPS = new Set(['List', 'DataGrid'])
+const BASE_PROPS = new Set(['List', 'DataGrid', 'Mosaic'])
 
 /** The JSX children of these components become their `text` prop. */
 const TEXT_CHILDREN = new Set(['Text', 'Badge', 'Button', 'Chip', 'Markdown', 'Checkbox', 'CodeView'])
@@ -479,9 +509,10 @@ function genCatalog(catalog) {
   out.push('export interface TypeSpec {')
   out.push('  readonly tag: number')
   out.push('  readonly props: Readonly<Record<string, PropSpec>>')
-  out.push('  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS). */')
-  out.push('  readonly events: number')
-  out.push('  readonly slots: Readonly<Record<string, SlotSpec>>')
+  out.push('  /** The events it sends, bit `1 << tag` each (their handler props: EVENT_PROPS); not there = none. */')
+  out.push('  readonly events?: number')
+  out.push('  /** Not there = none. */')
+  out.push('  readonly slots?: Readonly<Record<string, SlotSpec>>')
   out.push('}\n')
 
   out.push(
@@ -492,7 +523,7 @@ function genCatalog(catalog) {
     if (used.has(type)) out.push(`const ${typeName(type)} = ${q(type)}`)
   }
   out.push('')
-  out.push('/** Props every type has (tags 1–9). */')
+  out.push('/** Props every type has (tags 1–15). */')
   out.push('export const COMMON_PROPS: Readonly<Record<string, PropSpec>> = {')
   for (const p of catalog.commonProps) out.push(`  ${p.name}: ${propSpec(p)},`)
   out.push('}\n')
@@ -505,9 +536,10 @@ function genCatalog(catalog) {
     for (const p of t.props) out.push(`      ${p.name}: ${propSpec(p)},`)
     out.push('    },')
     const events = t.events.reduce((mask, e) => mask | (1 << eventTag(catalog, e)), 0)
-    out.push(`    events: ${events},${t.events.length ? ` // ${t.events.join(', ')}` : ''}`)
+    // What a type has none of isn't said: these tables travel in every bundle.
+    if (events) out.push(`    events: ${events}, // ${t.events.join(', ')}`)
     const slots = t.slots.map((s) => `${s.name}: [${s.slot}, ${s.many}${s.template ? ', true' : ''}]`)
-    out.push(...object('slots: ', slots, ',', '    '))
+    if (slots.length) out.push(...object('slots: ', slots, ',', '    '))
     out.push('  },')
   }
   out.push('} as const satisfies Record<string, TypeSpec>\n')

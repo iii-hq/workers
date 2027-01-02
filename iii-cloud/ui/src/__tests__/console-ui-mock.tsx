@@ -314,9 +314,9 @@ export const SettingsSection = ({ title, children }: P) => (
   </section>
 )
 export const SettingsList = passthrough('div')
-export const SettingsRow = ({ label, description }: P) => (
+export const SettingsRow = ({ label, description, control }: P) => (
   <div>
-    {label as ReactNode} {description as ReactNode}
+    {label as ReactNode} {description as ReactNode} {control as ReactNode}
   </div>
 )
 export const SettingsField = ({ id, label, meta, description, renderControl }: P) => (

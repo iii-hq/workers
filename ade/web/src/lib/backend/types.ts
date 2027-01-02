@@ -1,7 +1,7 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { ChatNeed, ModelId, ObserverWaiting } from '@/types/chat'
 import type { HarnessImageBlock } from './harness-send'
 import type { SessionObserverInfo } from './observers'
 
@@ -45,6 +45,8 @@ export type StreamEvent =
         errorCode?: string
         onceOnly?: boolean
       }
+      /** The gate's `pending_at` of the hold: an answer names it. */
+      pendingAt?: number
     }
   | {
       kind: 'fcall-end'
@@ -349,9 +351,9 @@ export interface ChatBackend {
     onEvent: (event: ApprovalStreamEvent) => void,
   ): () => void
   /**
-   * Resolve a pending approval. Returns when the iii bus accepts the
-   * decision; the actual session resume happens asynchronously via
-   * approval-gate's `resume_session` poll.
+   * Resolve a pending approval. Returns when an allowed call is over, and
+   * rejects when the answer decided nothing: the request is not waiting any
+   * more.
    */
   resolveApproval?(
     sessionId: string,
@@ -360,11 +362,13 @@ export interface ChatBackend {
     /**
      * Filesystem access duration: sent only for filesystem_access
      * resolutions. Namespace: the held call's, which the gate requires to
-     * allow a call held in another namespace.
+     * allow a call held in another namespace. Pending at: the hold the person
+     * was shown, the only one the answer settles.
      */
     opts?: {
       accessDuration?: 'once' | 'session' | 'always'
       namespace?: string
+      pendingAt?: number
     },
   ): Promise<void>
   /**
@@ -383,9 +387,11 @@ export interface ChatBackend {
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
    * from other tabs and subagent/observer notifications, not just this
-   * tab's sends. Empty when idle.
+   * tab's sends. Empty when idle; rejects when it could not be read.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /** Resolves once the engine can be reached: at once while it is. */
+  connected?(): Promise<void>
   /**
    * Whether the harness has this message, queued or in the transcript:
    * asked when a send failed, since the message can arrive and only the
@@ -519,6 +525,17 @@ export interface ChatBackend {
    * per reconnect) — the signal to refetch `listWaitingSessions`.
    */
   onAnyObserversChanged?(onEvent: () => void): () => void
+  /**
+   * Every session with something that waits on the person
+   * (`harness::needs-you::list`), keyed by session id. Rejects when the
+   * snapshot is unavailable.
+   */
+  listNeedsYou?(): Promise<Map<string, ChatNeed>>
+  /**
+   * `harness::on-needs-you` for every session (plus one catch-up call per
+   * reconnect): the signal to refetch `listNeedsYou`.
+   */
+  onNeedsYouChanged?(onEvent: () => void): () => void
   /**
    * Remove one observer via `harness::observers::dispose` (the engine
    * observer AND the durable record; an engine-only dispose would orphan

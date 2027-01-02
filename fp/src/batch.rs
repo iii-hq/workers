@@ -20,7 +20,6 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use iii_sdk::IIIClient;
-use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 
 use crate::pipe;
 use crate::util;
@@ -156,8 +155,10 @@ fn validate_with_approval_gate(
         } else {
             Vec::new()
         };
+        let kept = pipe::kept_state_write(&call.function, call.payload.as_ref(), None);
         for reason in forbidden_call(&call.function, false)
             .into_iter()
+            .chain(kept.map(str::to_string))
             .chain(gated)
         {
             problems.push(format!("call {} ({}): {reason}", i + 1, call.function));
@@ -247,6 +248,7 @@ async fn one(
     args: Value,
     timeout_ms: u64,
     max_bytes: usize,
+    session: Option<&str>,
 ) -> BatchResult {
     let id = call.id.clone().unwrap_or_else(|| index.to_string());
     let function = call.function.clone();
@@ -255,25 +257,19 @@ async fn one(
     let outcome: Result<Value, (String, String)> = match util::apply(&function, &args) {
         Some(result) => result.map_err(|message| ("INVALID_ARGS".to_string(), message)),
         None => {
-            let request = CallRequest {
-                function_id: function.clone(),
-                payload: args,
-                action: None,
-                timeout_ms: Some(timeout_ms),
-            };
-            let request: CallRequestWithMetadata =
-                match pipe::named_namespace(call.namespace.as_deref()) {
-                    Some(namespace) => request.namespace(namespace),
-                    None => request.into(),
-                };
+            let namespace = call.namespace.as_deref();
+            let request = pipe::step_request(&function, namespace, args, timeout_ms, session);
             // As in `pipe::run`: the gate can register while earlier calls
             // run, so a call its state decides reads it again.
             let own = iii.namespace().unwrap_or_else(|| "default".into());
-            let gated = pipe::gate_refusals(&function, call.namespace.as_deref(), &own, BATCH_ID);
+            let gated = pipe::gate_refusals(&function, namespace, &own, BATCH_ID);
             if !gated.is_empty() && pipe::approval_gate_running(&iii).await.unwrap_or(true) {
                 Err(("FORBIDDEN".to_string(), gated.join("; ")))
             } else {
-                iii.call(request).await.map_err(|e| error_parts(&e))
+                iii.call(request)
+                    .await
+                    .map(|answer| pipe::without_person_only(&function, answer))
+                    .map_err(|e| error_parts(&e))
             }
         }
     };
@@ -316,6 +312,7 @@ fn split_gate(passes_without_gate: bool, lookup: Result<bool, String>) -> Result
 
 pub async fn run(iii: Arc<IIIClient>, req: BatchRequest) -> Result<BatchResponse, String> {
     let own = iii.namespace().unwrap_or_else(|| "default".into());
+    let session = pipe::calling_session();
     let warnings = match (
         validate_with_approval_gate(&req, false, &own),
         validate_with_approval_gate(&req, true, &own),
@@ -375,7 +372,10 @@ pub async fn run(iii: Arc<IIIClient>, req: BatchRequest) -> Result<BatchResponse
     if stop_on_error {
         for (i, call, args, timeout) in prepared {
             let result = match args {
-                Ok(args) => one(iii.clone(), i, call, args, timeout, max_bytes).await,
+                Ok(args) => {
+                    let session = session.as_deref();
+                    one(iii.clone(), i, call, args, timeout, max_bytes, session).await
+                }
                 Err(message) => invalid(i, &call, message),
             };
             let failed = matches!(result, BatchResult::Error { .. });
@@ -394,10 +394,14 @@ pub async fn run(iii: Arc<IIIClient>, req: BatchRequest) -> Result<BatchResponse
         for (i, call, args, timeout) in prepared {
             let iii = iii.clone();
             let gate = gate.clone();
+            let session = session.clone();
             set.spawn(async move {
                 let _permit = gate.acquire_owned().await;
                 let result = match args {
-                    Ok(args) => one(iii, i, call, args, timeout, max_bytes).await,
+                    Ok(args) => {
+                        let session = session.as_deref();
+                        one(iii, i, call, args, timeout, max_bytes, session).await
+                    }
                     Err(message) => invalid(i, &call, message),
                 };
                 (i, result)
@@ -467,6 +471,17 @@ mod tests {
             "fs_scope": { "root": "/work/session-7" },
             "calls": [{ "function": "shell::exec", "namespace": namespace }],
         }))
+    }
+
+    /// A name with a machine in front is read as the harness reads it.
+    #[test]
+    fn a_batch_refuses_what_a_pipe_does_on_another_machine_too() {
+        for function in ["laptop::secrets::form::fill", "laptop::secrets::resolve"] {
+            let batch = parse(json!({ "calls": [{ "function": function, "payload": {} }] }));
+            let refused = validate_with_approval_gate(&batch, false, "own").unwrap_err();
+            assert!(refused.contains(function), "{refused}");
+            assert!(pipe::forbidden_step(function, false).is_some());
+        }
     }
 
     #[test]
@@ -547,9 +562,31 @@ mod tests {
             "laptop::fp::batch",
             "laptop::fp::pipe",
             "a::b::mesh::ui-content",
+            "bridge.invoke",
+            "bridge.invoke_async",
         ] {
             let req = parse(json!({ "calls": [{ "function": function }] }));
             assert!(validate(&req).unwrap_err().contains(function), "{function}");
+        }
+    }
+
+    #[test]
+    fn a_call_writes_no_scope_the_engine_keeps() {
+        let batch = |function: &str, payload: &Value| {
+            parse(json!({ "calls": [{ "function": function, "payload": payload }] }))
+        };
+        for (function, payload, needle) in pipe::tests::kept_writes() {
+            let req = batch(&function, &payload);
+            for gate in [false, true] {
+                let err = validate_with_approval_gate(&req, gate, "own").unwrap_err();
+                assert!(err.contains("1 problem(s)"), "{err}");
+                assert!(err.contains(needle), "{function} {payload}: {err}");
+                assert!(!err.ends_with("..."), "{err}");
+            }
+        }
+        for (function, payload) in pipe::tests::ordinary_state_calls() {
+            let checked = validate(&batch(function, &payload));
+            assert_eq!(checked, Ok(vec![]), "{function} {payload}");
         }
     }
 

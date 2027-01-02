@@ -11,6 +11,7 @@ mod modes;
 mod outbox;
 mod paste;
 pub(crate) mod preview;
+mod rename;
 mod sessions;
 pub(crate) mod workspace;
 use workspace::PaneRequest;
@@ -263,13 +264,15 @@ pub enum ConfirmAction {
     FullMode,
 }
 
-/// An approval's identity: its session and function call.
-pub type ApprovalKey = (String, String);
+/// An approval's identity: its session, its function call and when it was
+/// held. The same call can be held again, as another request.
+pub type ApprovalKey = (String, String, i64);
 
 pub fn approval_key(approval: &Approval) -> ApprovalKey {
     (
         approval.session_id.clone(),
         approval.function_call_id.clone(),
+        approval.pending_at,
     )
 }
 
@@ -298,6 +301,86 @@ pub(crate) enum Decision {
     Deny,
 }
 
+/// The approval card's choices, in order. An allow for the session is a rule
+/// for the function, so a call held for a folder has none: its folder opens
+/// for that call only.
+pub(crate) fn card_choices(approval: &Approval) -> &'static [Decision] {
+    match approval.asks_for_access() {
+        true => &[Decision::Allow, Decision::Deny],
+        false => &[Decision::Allow, Decision::AllowForSession, Decision::Deny],
+    }
+}
+
+/// What a settled decision says. `answer` is the engine's: `resolved` is
+/// false when the call was no longer waiting for one.
+fn decided_text(decision: Decision, approval: &Approval, answer: &Value) -> String {
+    let function_id = &approval.function_id;
+    let late = answer.get("resolved").and_then(Value::as_bool) == Some(false);
+    match (decision, approval.folder()) {
+        _ if late => format!("This {function_id} call was already decided elsewhere"),
+        (Decision::Allow, Some(folder)) => {
+            format!("Allowed {function_id} to open {folder} for this call")
+        }
+        (Decision::Allow, None) => format!("Allowed {function_id}"),
+        (Decision::AllowForSession, _) => format!("Allowed {function_id} for this session"),
+        (Decision::Deny, _) => format!("Denied {function_id}: tell the agent what to do instead"),
+    }
+}
+
+/// What `approval::approve-always`, when `decision` is for the session, and
+/// `approval::resolve` are called with. The gate takes an allow for a call in
+/// another namespace only from a client that names it, as the card does, and
+/// an answer only for the hold it names.
+fn decision_payloads(approval: &Approval, decision: Decision) -> (Option<Value>, Value) {
+    let mut resolve = json!({
+        "session_id": approval.session_id,
+        "function_call_id": approval.function_call_id,
+        "decision": if decision == Decision::Deny { "deny" } else { "allow" },
+    });
+    let mut always =
+        json!({ "session_id": approval.session_id, "function_id": approval.function_id });
+    if let Some(namespace) = approval.other_namespace() {
+        resolve["namespace"] = json!(namespace);
+        always["namespace"] = json!(namespace);
+    }
+    // An older gate sends none.
+    if approval.pending_at != 0 {
+        resolve["pending_at"] = json!(approval.pending_at);
+    }
+    if approval.asks_for_access() && decision != Decision::Deny {
+        resolve["access_duration"] = json!("once");
+    }
+    let always = (decision == Decision::AllowForSession).then_some(always);
+    (always, resolve)
+}
+
+/// Send a decision through `call`, and give what to tell the person. The rule
+/// for the session follows only an answer that counted.
+async fn answer<F>(
+    approval: &Approval,
+    decision: Decision,
+    call: impl Fn(&'static str, Value) -> F,
+) -> Result<String, String>
+where
+    F: Future<Output = anyhow::Result<Value>>,
+{
+    let (always, resolve) = decision_payloads(approval, decision);
+    let answer = call("approval::resolve", resolve).await.map_err(err)?;
+    if let Some(payload) = always
+        && answer["resolved"] != false
+    {
+        let saved = call("approval::approve-always", payload).await;
+        saved.map_err(|e| {
+            let function_id = &approval.function_id;
+            format!(
+                "Allowed {function_id} once; the rule was not saved: {}",
+                err(e)
+            )
+        })?;
+    }
+    Ok(decided_text(decision, approval, &answer))
+}
+
 /// A live approval event, kept while an `approval::list-pending` read is in
 /// flight and replayed over its snapshot, which may predate it.
 enum ApprovalEvent {
@@ -312,11 +395,14 @@ impl ApprovalEvent {
     fn apply(&self, list: &mut Vec<Approval>) {
         match self {
             Self::Created(approval) => {
-                if !list
-                    .iter()
-                    .any(|a| is_approval(a, &approval.session_id, &approval.function_call_id))
-                {
-                    list.push(approval.clone());
+                let same = |a: &&mut Approval| {
+                    is_approval(a, &approval.session_id, &approval.function_call_id)
+                };
+                match list.iter_mut().find(same) {
+                    // The newest record is the one that waits.
+                    Some(held) if held.pending_at < approval.pending_at => *held = approval.clone(),
+                    Some(_) => {}
+                    None => list.push(approval.clone()),
                 }
             }
             Self::Resolved {
@@ -465,6 +551,8 @@ pub struct App {
     /// The approval the card showed in the last frame: an inline decision
     /// key resolves it only, never one that took its place since.
     approval_card: Option<ApprovalKey>,
+    /// The approval whose `target` the last frame showed in full, with it.
+    pub(crate) approval_seen: Option<(ApprovalKey, Vec<String>)>,
     /// Lines the selected request's arguments are scrolled in :approvals.
     pub approval_detail_scroll: usize,
 
@@ -559,9 +647,6 @@ pub struct App {
     pub command_line: Option<Composer>,
     register: String,
     register_linewise: bool,
-    /// A conversation this TUI started, titled from its first message once
-    /// `harness::send` has created it.
-    title_for: Option<(String, String)>,
     /// The first Ctrl-C on an empty composer arms quitting for a moment.
     quit_armed: Option<Instant>,
     _global_subs: Vec<Subscription>,
@@ -743,9 +828,14 @@ fn outgoing_message_id(key: Option<String>) -> String {
 /// send creates the session, so every send can carry it: the folder it
 /// records is the one the conversation was started in, which is how a later
 /// start in that folder finds it again (the console records the same
-/// `fs_scope`).
+/// `fs_scope`). The title a client gives it is its opening words, which
+/// `title_by: "client"` lets the harness replace with a real one.
 fn session_init(cwd: &str) -> Value {
-    json!({ "metadata": { "surface": "tui", "fs_scope": { "root": cwd } } })
+    json!({ "metadata": {
+        "surface": "tui",
+        "title_by": "client",
+        "fs_scope": { "root": cwd },
+    } })
 }
 
 fn err(error: anyhow::Error) -> String {
@@ -802,6 +892,7 @@ impl App {
             unqueued: HashSet::new(),
             approval_sel: 0,
             approval_card: None,
+            approval_seen: None,
             approval_detail_scroll: 0,
             sessions: SessionBook::default(),
             sub_agents: sessions::SubAgents::default(),
@@ -864,7 +955,6 @@ impl App {
             register: String::new(),
             register_linewise: false,
             quit_armed: None,
-            title_for: None,
             _global_subs: Vec::new(),
         }
     }
@@ -1237,9 +1327,7 @@ impl App {
     }
 
     pub fn approval_index(&self, key: &ApprovalKey) -> Option<usize> {
-        self.approvals
-            .iter()
-            .position(|a| is_approval(a, &key.0, &key.1))
+        self.approvals.iter().position(|a| approval_key(a) == *key)
     }
 
     /// Answer the approval card: 0 allows once, 1 allows the function for
@@ -1256,17 +1344,43 @@ impl App {
             );
             return;
         }
-        self.approval_sel = 0;
-        let decision = match choice {
-            0 => Decision::Allow,
-            1 => Decision::AllowForSession,
-            _ => Decision::Deny,
+        let Some(&decision) = card_choices(&approval).get(choice) else {
+            return;
         };
+        if !self.may_decide(&approval, decision) {
+            return;
+        }
+        self.approval_sel = 0;
         self.decide(approval, decision);
         if decision == Decision::Deny {
             self.focus = Focus::Composer;
             self.enter_insert();
         }
+    }
+
+    /// Whether `decision` counts: an allow only once the person could read
+    /// what it gives, a deny always. Says why not.
+    pub(crate) fn may_decide(&mut self, approval: &Approval, decision: Decision) -> bool {
+        if decision == Decision::Deny {
+            return true;
+        }
+        if approval.asks_for_access() && approval.folder().is_none() {
+            self.notify(
+                "This client can't show what this call asks for: decide in the console",
+                Tone::Warn,
+            );
+            return false;
+        }
+        let target = approval.target();
+        let seen = self.approval_seen.as_ref();
+        if target.is_empty() || seen == Some(&(approval_key(approval), target)) {
+            return true;
+        }
+        self.notify(
+            "Not allowed yet: where this call runs or what it opens isn't all on screen. Enlarge the terminal or scroll up, then press again",
+            Tone::Warn,
+        );
+        false
     }
 
     /// Send a decision. The approval leaves the screen at once so the next
@@ -1284,45 +1398,14 @@ impl App {
             approval.session_id.clone(),
             approval.function_call_id.clone(),
         ));
-        let resolve = json!({
-            "session_id": approval.session_id,
-            "function_call_id": approval.function_call_id,
-            "decision": if decision == Decision::Deny { "deny" } else { "allow" },
-        });
-        let always = (decision == Decision::AllowForSession).then(
-            || json!({ "session_id": approval.session_id, "function_id": approval.function_id }),
-        );
-        let function_id = approval.function_id;
-        let (session_id, function_call_id) = (approval.session_id, approval.function_call_id);
         let engine = self.engine.clone();
         self.spawn(async move {
-            if let Some(payload) = always
-                && let Err(e) = engine.call("approval::approve-always", payload).await
-            {
-                return Reply::Decided {
-                    session_id,
-                    function_call_id,
-                    result: Err(err(e)),
-                };
-            }
-            let result = match engine.call("approval::resolve", resolve).await {
-                Ok(_) => Ok(match decision {
-                    Decision::Allow => format!("Allowed {function_id}"),
-                    Decision::AllowForSession => format!("Allowed {function_id} for this session"),
-                    Decision::Deny => {
-                        format!("Denied {function_id}: tell the agent what to do instead")
-                    }
-                }),
-                // The rule is stored; only this call is still undecided.
-                Err(e) if decision == Decision::AllowForSession => {
-                    Err(format!("Saved the allow rule, but {}", err(e)))
-                }
-                Err(e) => Err(err(e)),
-            };
+            // The gate answers an allow when the call it let run is over.
+            let call = |id, payload| engine.call_with_timeout(id, payload, SLOW_CALL_TIMEOUT_MS);
             Reply::Decided {
-                session_id,
-                function_call_id,
-                result,
+                result: answer(&approval, decision, call).await,
+                session_id: approval.session_id,
+                function_call_id: approval.function_call_id,
             }
         });
     }
@@ -1517,7 +1600,7 @@ impl App {
                     continue;
                 };
                 let detail = hit.snippet.as_ref().map_or_else(
-                    || "Title match".into(),
+                    || hit.reason(),
                     |snippet| {
                         self.browse
                             .search_entries
@@ -1654,6 +1737,18 @@ impl App {
                 None => engine.call(function_id, payload).await,
             };
             Reply::Done(result.map(|_| done.to_string()).map_err(err))
+        });
+    }
+
+    fn rename(&self, session_id: String, title: String) {
+        let engine = self.engine.clone();
+        self.spawn(async move {
+            let result = rename::rename(&engine, &session_id, &title).await;
+            Reply::Done(
+                result
+                    .map(|_| "Conversation renamed".to_string())
+                    .map_err(err),
+            )
         });
     }
 
@@ -1964,7 +2059,6 @@ impl App {
                 self.transcript.loaded = true;
                 self.current = Some(id.clone());
                 self.fresh = true;
-                self.title_for = Some((id.clone(), text::truncate(&text::one_line(&text), 60)));
                 // A user root conversation of this TUI: its status events may
                 // show it before a list read does.
                 self.sessions.created(&id);
@@ -2202,6 +2296,7 @@ impl App {
         if fresh {
             options["metadata"]["fs_scope"] = json!({ "root": self.cwd });
             request["session"] = session_init(&self.cwd);
+            request["session"]["title"] = json!(text::truncate(&text::one_line(&text), 60));
         }
         // Cloned into the send: the store keeps them for later messages.
         let attached = self.images_for(&text);
@@ -2504,6 +2599,12 @@ impl App {
                         .map(str::to_string)
                         .ok_or_else(|| "session::fork returned no session id".to_string())
                 });
+            if let Ok(fork) = &result {
+                // Else the harness names it from the first message it shares
+                // with the original. A failed write only costs the "(fork)".
+                let kept = json!({ "session_id": fork, "unset": ["title_by"] });
+                let _ = engine.call("session::patch-meta", kept).await;
+            }
             Reply::Forked { navigation, result }
         });
     }
@@ -3433,18 +3534,6 @@ impl App {
         match result {
             Ok(()) => {
                 self.draft_created(&session_id);
-                if let Some((id, title)) = self.title_for.take() {
-                    if id == session_id {
-                        self.act(
-                            "session::set-meta",
-                            json!({ "session_id": id, "title": title }),
-                            "",
-                            None,
-                        );
-                    } else {
-                        self.title_for = Some((id, title));
-                    }
-                }
                 if self.current.as_deref() == Some(session_id.as_str()) {
                     self.load_status();
                     // Started here with no mode picked: the gate's default.
@@ -3830,6 +3919,8 @@ impl App {
                             function_call_id,
                         });
                         self.notify(message, Tone::Info);
+                        // What waits now, as the gate has it.
+                        self.load_approvals();
                     }
                     // The card comes back if the engine still holds it.
                     Err(e) => {
@@ -4000,7 +4091,227 @@ mod tests {
             function_call_id: function_call_id.to_string(),
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
+            namespace: Some("default".to_string()),
+            implicit_namespace: Some("default".to_string()),
+            ..Approval::default()
         }
+    }
+
+    /// A call held for `folder`.
+    fn folder_approval(folder: &str) -> Approval {
+        Approval {
+            kind: Some("filesystem_access".to_string()),
+            access_request: Some(crate::model::AccessRequest {
+                requested_root: folder.to_string(),
+            }),
+            pending_at: 1,
+            ..approval("s", "c")
+        }
+    }
+
+    /// Draws a frame and gives its text.
+    fn frame(app: &mut App, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        app.sync();
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer.content.iter().map(|cell| cell.symbol()).collect()
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[tokio::test]
+    async fn a_folder_is_allowed_only_from_a_card_that_shows_it() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.approvals = vec![folder_approval("/srv/customer-data")];
+        // Too low for the card's lines.
+        frame(&mut app, 100, 8);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.deciding.is_empty());
+        assert!(notice_text(&app).unwrap().starts_with("Not allowed yet"));
+
+        let shown = frame(&mut app, 100, 40);
+        assert!(shown.contains("opens the folder /srv/customer-data"));
+        // No rule for the session, which would be for the function.
+        assert!(!shown.contains("in this session"));
+        press(&mut app, KeyCode::Char('a'));
+        assert!(app.deciding.is_empty());
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_card_that_changed_is_shown_before_it_can_be_allowed() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.approvals = vec![approval("s", "c")];
+        frame(&mut app, 100, 40);
+        // The card changes before the next frame.
+        app.record_approval_event(ApprovalEvent::Created(folder_approval("/srv/data")));
+        assert_eq!(app.approvals.len(), 1);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.deciding.is_empty());
+        // An older record does not replace it.
+        app.record_approval_event(ApprovalEvent::Created(approval("s", "c")));
+        assert_eq!(app.approvals[0].folder(), Some("/srv/data"));
+    }
+
+    #[tokio::test]
+    async fn a_press_after_the_same_call_is_held_again_decides_nothing() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        let held = |pending_at| Approval {
+            pending_at,
+            ..approval("s", "c")
+        };
+        // On the card, and in the list.
+        for listed in [false, true] {
+            app.approvals = vec![held(1)];
+            app.popup = listed.then(|| Popup::Approvals {
+                key: app.approvals.first().map(approval_key),
+            });
+            frame(&mut app, 100, 40);
+            // The call is held again before the next frame.
+            app.record_approval_event(ApprovalEvent::Created(held(2)));
+            press(&mut app, KeyCode::Char('y'));
+            assert!(app.deciding.is_empty(), "in the list: {listed}");
+        }
+        frame(&mut app, 100, 40);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_an_answer_that_counted_makes_a_rule() {
+        let held = approval("s", "c");
+        let sent = std::cell::RefCell::new(Vec::new());
+        let press = async |resolved: anyhow::Result<Value>, rule: anyhow::Result<Value>| {
+            sent.borrow_mut().clear();
+            let answers = std::cell::RefCell::new((Some(resolved), Some(rule)));
+            let call = |id, _payload| {
+                sent.borrow_mut().push(id);
+                let mut answers = answers.borrow_mut();
+                let answer = match id {
+                    "approval::resolve" => answers.0.take(),
+                    _ => answers.1.take(),
+                };
+                std::future::ready(answer.unwrap())
+            };
+            answer(&held, Decision::AllowForSession, call).await
+        };
+        let fails = || Err(anyhow::anyhow!("away"));
+
+        let late = press(Ok(json!({ "resolved": false })), Ok(Value::Null)).await;
+        assert_eq!(*sent.borrow(), ["approval::resolve"]);
+        assert_eq!(
+            late.unwrap(),
+            "This shell::exec call was already decided elsewhere"
+        );
+
+        assert!(press(fails(), Ok(Value::Null)).await.is_err());
+        assert_eq!(*sent.borrow(), ["approval::resolve"]);
+
+        let counted = json!({ "resolved": true });
+        let told = press(Ok(counted.clone()), Ok(Value::Null)).await;
+        assert_eq!(told.unwrap(), "Allowed shell::exec for this session");
+        assert_eq!(
+            *sent.borrow(),
+            ["approval::resolve", "approval::approve-always"]
+        );
+
+        let told = press(Ok(counted), fails()).await.unwrap_err();
+        assert!(told.starts_with("Allowed shell::exec once"), "{told}");
+    }
+
+    #[tokio::test]
+    async fn the_list_allows_a_folder_only_while_it_shows_it() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        let mut held = folder_approval("/srv/data");
+        held.arguments = json!((0..60).collect::<Vec<_>>());
+        app.approvals = vec![held];
+        app.popup = Some(Popup::Approvals {
+            key: app.approvals.first().map(approval_key),
+        });
+        assert!(frame(&mut app, 100, 30).contains("opens the folder /srv/data"));
+        press(&mut app, KeyCode::PageDown);
+        assert!(!frame(&mut app, 100, 30).contains("opens the folder"));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.deciding.is_empty());
+        press(&mut app, KeyCode::PageUp);
+        frame(&mut app, 100, 30);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn access_this_client_cannot_show_can_only_be_denied() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.approvals = vec![folder_approval("")];
+        frame(&mut app, 100, 40);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.deciding.is_empty());
+        assert!(
+            notice_text(&app)
+                .unwrap()
+                .ends_with("decide in the console")
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[test]
+    fn a_decision_that_came_late_does_not_say_it_counted() {
+        let held = approval("s", "c");
+        let late = json!({ "resolved": false });
+        for decision in [Decision::Allow, Decision::AllowForSession, Decision::Deny] {
+            let text = decided_text(decision, &held, &late);
+            assert!(text.ends_with("already decided elsewhere"), "{text}");
+        }
+        let counted = json!({ "resolved": true });
+        assert_eq!(
+            decided_text(Decision::Allow, &folder_approval("/srv/data"), &counted),
+            "Allowed shell::exec to open /srv/data for this call"
+        );
+    }
+
+    #[test]
+    fn a_folder_opens_for_one_call() {
+        let folder = folder_approval("/srv/data");
+        let (_, resolve) = decision_payloads(&folder, Decision::Allow);
+        assert_eq!(resolve["access_duration"], "once");
+        let (_, resolve) = decision_payloads(&folder, Decision::Deny);
+        assert!(resolve.get("access_duration").is_none());
+    }
+
+    #[test]
+    fn a_decision_names_the_namespace_of_a_call_held_for_another() {
+        let mut held = approval("s", "c");
+        let (always, resolve) = decision_payloads(&held, Decision::AllowForSession);
+        assert_eq!(
+            resolve,
+            json!({ "session_id": "s", "function_call_id": "c", "decision": "allow" })
+        );
+        assert_eq!(
+            always,
+            Some(json!({ "session_id": "s", "function_id": "shell::exec" }))
+        );
+
+        held.namespace = Some("laptop".to_string());
+        let (always, resolve) = decision_payloads(&held, Decision::AllowForSession);
+        assert_eq!(resolve["namespace"], "laptop");
+        assert_eq!(always.unwrap()["namespace"], "laptop");
+        let (always, resolve) = decision_payloads(&held, Decision::Deny);
+        assert_eq!((always, &resolve["decision"]), (None, &json!("deny")));
+    }
+
+    #[test]
+    fn a_decision_names_the_hold_on_the_card() {
+        let (_, resolve) = decision_payloads(&folder_approval("/srv/data"), Decision::Deny);
+        assert_eq!(resolve["pending_at"], 1);
+        // An older gate sends none.
+        let (_, resolve) = decision_payloads(&approval("s", "c"), Decision::Deny);
+        assert!(resolve.get("pending_at").is_none());
     }
 
     #[test]
@@ -4020,7 +4331,11 @@ mod tests {
         let init = session_init("/home/me/project");
         assert_eq!(
             init,
-            json!({ "metadata": { "surface": "tui", "fs_scope": { "root": "/home/me/project" } } })
+            json!({ "metadata": {
+                "surface": "tui",
+                "title_by": "client",
+                "fs_scope": { "root": "/home/me/project" },
+            } })
         );
     }
 
@@ -4091,8 +4406,8 @@ mod tests {
 
     #[test]
     fn decision_keys_after_the_card_changed_resolve_nothing() {
-        let drawn = ("s".to_string(), "a".to_string());
-        let replacement = ("s".to_string(), "b".to_string());
+        let drawn = ("s".to_string(), "a".to_string(), 0);
+        let replacement = ("s".to_string(), "b".to_string(), 0);
         let mut card = Some(drawn);
         // Two keys of one batch, both after `a` gave way to `b`.
         let first = card_allows(&mut card, &replacement);
@@ -4241,7 +4556,7 @@ mod tests {
             event.apply(&mut snapshot);
         }
         let keys: Vec<ApprovalKey> = snapshot.iter().map(approval_key).collect();
-        assert_eq!(keys, vec![("s".to_string(), "b".to_string())]);
+        assert_eq!(keys, vec![("s".to_string(), "b".to_string(), 0)]);
     }
 
     /// The tree read of conversation "r": its first id is the root, the
@@ -4348,6 +4663,27 @@ mod tests {
             ),
             (1, Some(PICK_NOTICE), 0, true)
         );
+    }
+
+    #[tokio::test]
+    async fn an_approval_card_is_not_covered_by_the_suggestion_list() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.on_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert!(app.suggest.is_some());
+        // A call is held while the list is open.
+        app.approvals = vec![Approval {
+            arguments: json!({ "command": "rm -rf /srv/customer-data" }),
+            ..approval("s", "c")
+        }];
+        let backend = ratatui::backend::TestBackend::new(100, 40);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        app.sync();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let shown: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(shown.contains("rm -rf /srv/customer-data"), "{shown}");
     }
 
     #[tokio::test]

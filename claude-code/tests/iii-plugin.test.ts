@@ -12,6 +12,7 @@ import {
   MARKETPLACE_SOURCE,
   PLUGIN_ID,
   pluginCoverage,
+  pluginPath,
   mcpEnv,
   pluginSourceLine,
   readDefaultProfile,
@@ -259,6 +260,38 @@ describe('ensurePlugin', () => {
     ]);
     expect([a.state, b.state].sort()).toEqual(['installed', 'present']);
     expect(claude.installs).toHaveLength(1);
+  });
+});
+
+describe('pluginPath', () => {
+  const user = { id: 'iii@iii', scope: 'user', enabled: true, installPath: '/cache/user' };
+  const own = { ...user, scope: 'local', projectPath: '/p/a', installPath: '/cache/own' };
+  const pathOf = (list: unknown) =>
+    pluginPath(
+      async () => ({ stdout: JSON.stringify(list), stderr: '', exit_code: 0 }),
+      CLAUDE,
+      '/p/a',
+    );
+
+  it("is the folder's own install, else the user's, else empty", async () => {
+    expect(await pathOf([user, own])).toBe('/cache/own');
+    expect(await pathOf([user, { ...own, enabled: false }])).toBe('/cache/user');
+    expect(await pathOf([{ ...own, projectPath: '/p/b' }])).toBe('');
+    expect(await pathOf([])).toBe('');
+  });
+
+  it('is empty when Claude Code names no absolute path', async () => {
+    expect(await pathOf([{ ...own, installPath: undefined }])).toBe('');
+    expect(await pathOf([{ ...own, installPath: 'cache/own' }])).toBe('');
+  });
+
+  it('is empty when the list cannot be read', async () => {
+    const claude = fakeClaude({ installs: [{ id: 'iii@iii', scope: 'user', enabled: true }] });
+    expect(await pluginPath(claude.run, CLAUDE, '/p/a')).not.toBe('');
+    claude.garbledList = true;
+    expect(await pluginPath(claude.run, CLAUDE, '/p/a')).toBe('');
+    claude.fail.add('plugin list');
+    expect(await pluginPath(claude.run, CLAUDE, '/p/a')).toBe('');
   });
 });
 

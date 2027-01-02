@@ -16,6 +16,9 @@ pub struct ResolveRequest {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// The hold the person was shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -121,32 +124,32 @@ mod tests {
     }
 
     #[test]
-    fn resolve_request_carries_the_namespace_only_when_set() {
-        let req = |namespace: Option<&str>| ResolveRequest {
+    fn resolve_request_carries_the_namespace_and_the_hold_only_when_set() {
+        let req = |namespace: Option<&str>, pending_at| ResolveRequest {
             session_id: "s".into(),
             function_call_id: "c".into(),
             decision: ResolveDecision::Allow,
             reason: None,
             namespace: namespace.map(str::to_string),
+            pending_at,
         };
-        let with = serde_json::to_value(req(Some("laptop"))).unwrap();
+        let with = serde_json::to_value(req(Some("laptop"), Some(7))).unwrap();
         assert_eq!(with["namespace"], "laptop");
-        let without = serde_json::to_value(req(None)).unwrap();
+        assert_eq!(with["pending_at"], 7);
+        let without = serde_json::to_value(req(None, None)).unwrap();
         assert!(without.get("namespace").is_none());
+        assert!(without.get("pending_at").is_none());
     }
 
     #[test]
-    fn a_stored_callback_without_namespace_still_parses() {
+    fn a_stored_callback_without_namespace_or_hold_still_parses() {
         let data: crate::types::ApprovalCallbackData = serde_json::from_value(
             json!({ "session_id": "s", "function_call_id": "c", "function_id": "f" }),
         )
         .unwrap();
-        assert_eq!(data.namespace, None);
-        assert!(
-            serde_json::to_value(&data)
-                .unwrap()
-                .get("namespace")
-                .is_none()
-        );
+        assert_eq!((&data.namespace, data.pending_at), (&None, None));
+        let stored = serde_json::to_value(&data).unwrap();
+        assert!(stored.get("namespace").is_none());
+        assert!(stored.get("pending_at").is_none());
     }
 }

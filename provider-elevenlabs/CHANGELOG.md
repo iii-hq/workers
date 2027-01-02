@@ -4,13 +4,13 @@
 
 ### Added
 
-- **Word times on a compatible server are opt-in.** A non-ElevenLabs address is asked for ordinary speech even with `words: true` (the player estimates the times); set `word_times: true` in the `provider-elevenlabs` configuration entry to ask a compatible server that has `/with-timestamps` for exact timings. ElevenLabs' own hosts are unchanged — a server that gave exact times before now needs the setting.
 - **A country to read with.** `voice_settings.accent` (`pt-BR`) tells v3, v4 and
   v4 Turbo before the text, unless the voice is itself from there.
   `provider::elevenlabs::accents` lists the countries and says which models are
   told. ElevenLabs charges for the words that say it.
 - **Eleven v4 and v4 Turbo** for a key that may not list models.
 - `voices` has the country of a voice first in its `languages`.
+- **Word times on a compatible server are opt-in.** A non-ElevenLabs address is asked for ordinary speech even with `words: true` (the player estimates the times); set `word_times: true` in the `provider-elevenlabs` configuration entry to ask a compatible server that has `/with-timestamps` for exact timings. ElevenLabs' own hosts are unchanged — a server that gave exact times before now needs the setting.
 
 ### Changed
 

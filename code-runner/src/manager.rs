@@ -7,6 +7,8 @@
 //! capability-secret, and routing must not depend on reading it.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -61,6 +63,9 @@ pub struct Manager {
     python: Option<Arc<PythonManager>>,
     /// Public runtime id → the engine that owns it.
     owners: Mutex<HashMap<String, Lang>>,
+    /// The project's compose file; `None` when Compose did not start this
+    /// worker.
+    compose_file: Option<PathBuf>,
 }
 
 impl Manager {
@@ -77,6 +82,7 @@ impl Manager {
             py_ns: Mutex::new(HashMap::new()),
             python,
             owners: Mutex::new(HashMap::new()),
+            compose_file: std::env::var_os("III_COMPOSE_FILE").map(PathBuf::from),
         })
     }
 
@@ -278,6 +284,32 @@ impl Manager {
             if let Some(value) = format {
                 iii_node_core::wire::register::validate_format(field, value)
                     .map_err(CodeRunnerError::InvalidRequest)?;
+            }
+        }
+        // iii's own workers' namespaces are refused by both engines
+        // (`normalize_namespace`); which others the project has, only its
+        // compose file knows while they don't run.
+        let namespace = req.function_id.split("::").next().unwrap_or_default();
+        if let Some(file) = &self.compose_file {
+            let declared = std::fs::read_to_string(file)
+                .map_err(|e| e.to_string())
+                .and_then(|yaml| declares_worker(&yaml, file, namespace));
+            match declared {
+                Ok(false) => {}
+                Ok(true) => {
+                    return Err(CodeRunnerError::InvalidRequest(
+                        iii_node_core::manager::worker_namespace_message(namespace),
+                    ));
+                }
+                // Refused, not guessed: a file nobody can read names no worker.
+                Err(cause) => {
+                    return Err(CodeRunnerError::Engine(format!(
+                        "the project's compose file {} can't be read ({cause}), so nobody can \
+                         tell whether `{namespace}::` is a worker's. Restore the file or correct \
+                         its YAML, then register again.",
+                        file.display()
+                    )));
+                }
             }
         }
         match req.lang {
@@ -777,6 +809,45 @@ const HANDLER_CHECK: &str = r#"if not callable(globals().get("handler")):
         "taking one argument. Found: " + repr(globals().get("handler"))
     )"#;
 
+/// Whether the compose file `file` declares a worker called `name`: a container,
+/// or the package or folder one runs (`package://host/name@version`,
+/// `path://../name`). A `${VAR}` in it is not expanded.
+fn declares_worker(compose: &str, file: &Path, name: &str) -> Result<bool, String> {
+    use serde_yaml_ng::Value;
+    let compose = serde_yaml_ng::from_str::<Value>(compose).map_err(|e| e.to_string())?;
+    let containers = compose.get("containers").and_then(Value::as_mapping);
+    Ok(containers.into_iter().flatten().any(|(key, container)| {
+        let worker = container.get("worker").and_then(Value::as_str);
+        let runs = worker.and_then(|worker| match worker.strip_prefix("path://") {
+            Some(path) => folder_name(&file.parent()?.join(path)),
+            None => Some(worker.trim_end_matches('/').rsplit('/').next()?.to_string()),
+        });
+        let runs = runs.as_deref().and_then(|runs| runs.split('@').next());
+        key.as_str() == Some(name) || runs == Some(name)
+    }))
+}
+
+/// The name of the folder a path leads to, also when it ends in `.` or `..`.
+/// By the path alone: no link in it is followed. None where it ends in a `..` after
+/// a variable: where that leads is not known, so neither is the folder above it.
+fn folder_name(path: &Path) -> Option<String> {
+    // None is a folder not known by name. What is written below it still is.
+    let mut parts: Vec<Option<&OsStr>> = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => parts.push(Some(name)),
+            Component::ParentDir => {
+                let literal = |part: &OsStr| !part.to_string_lossy().contains('$');
+                if parts.pop().is_some_and(|below| !below.is_some_and(literal)) {
+                    parts.push(None);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(parts.pop()??.to_str()?.to_string())
+}
+
 fn normalize_namespace(ns: &str) -> String {
     let trimmed = ns.trim_end_matches(':');
     format!("{trimmed}::")
@@ -785,6 +856,29 @@ fn normalize_namespace(ns: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folder above a variable is not read off the compose file's own path.
+    #[test]
+    fn a_folder_above_a_variable_names_no_worker() {
+        let file = Path::new("/project/shop/orders/worker-compose.yaml");
+        let compose = "containers:\n  bills:\n    worker: path://${WORKER_DIR}/..\n  \
+                       mail:\n    worker: path://${ROOT}/services/mailer\n  \
+                       post:\n    worker: path://${ROOT}/../courier\n  \
+                       far:\n    worker: path://${ROOT}/../../..\n";
+        for (name, declared) in [
+            ("bills", true),
+            ("orders", false),
+            ("shop", false),
+            ("project", false),
+            ("mail", true),
+            ("mailer", true),
+            // A folder written below the unknown one is still known.
+            ("courier", true),
+        ] {
+            let found = declares_worker(compose, file, name);
+            assert_eq!(found, Ok(declared), "{name}");
+        }
+    }
 
     #[test]
     fn a_namespace_echoes_back_canonical() {
@@ -1371,6 +1465,107 @@ mod router_tests {
         }
     }
 
+    /// Neither language publishes under a worker's name, connected or not.
+    #[tokio::test]
+    async fn neither_language_registers_under_a_worker_s_name() {
+        let (m, bus) = manager_and_bus();
+        for (lang, source) in [
+            (Lang::Node, "export function handler() { return 1 }"),
+            (Lang::Python, "def handler(payload):\n    return 1"),
+        ] {
+            for id in [
+                "acp-opencode::harness::turn",
+                "approval::gate",
+                "identity-acme::verify",
+                "iii-cloud::machine::status",
+                "shell::worktree::create",
+            ] {
+                let req = RegisterRequest {
+                    lang,
+                    ..reg(id, source)
+                };
+                let err = m
+                    .register(req)
+                    .await
+                    .err()
+                    .unwrap_or_else(|| panic!("{lang} registered {id}"));
+                assert_eq!(err.code(), "code-runner::invalid_request", "{lang} {id}");
+                assert!(err.to_string().contains("belongs to a worker"), "{err}");
+            }
+        }
+        assert!(bus.ids().is_empty(), "{:?}", bus.ids());
+    }
+
+    /// The project's own workers count too, and the compose file knows them
+    /// while they don't run.
+    #[tokio::test]
+    async fn a_worker_of_the_compose_file_keeps_its_name() {
+        let (mut m, bus) = manager_and_bus();
+        let root = std::env::temp_dir().join(format!("code-runner-{}", std::process::id()));
+        let project = root.join("shop/orders");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("worker-compose.yaml");
+        std::fs::write(
+            &file,
+            "containers:\n  billing:\n    worker: path://../services/bills/\n  \
+             mail:\n    worker: package://example.com/mailer@^1.2\n  bare:\n  \
+             here:\n    worker: path://.\n  above:\n    worker: path://..\n  \
+             inside:\n    worker: path://./stock/\n  \
+             elsewhere:\n    worker: path:///srv/ledger\n",
+        )
+        .unwrap();
+        Arc::get_mut(&mut m).unwrap().compose_file = Some(file.clone());
+        let handler = "def handler(payload):\n    return 1";
+        for id in [
+            "billing::charge",
+            "bills::x",
+            "mail::x",
+            "mailer::send",
+            "bare::x",
+            "orders::x",
+            "shop::x",
+            "stock::x",
+            "ledger::x",
+        ] {
+            for (lang, source) in [
+                (Lang::Node, "export function handler() { return 1 }"),
+                (Lang::Python, handler),
+            ] {
+                let req = RegisterRequest {
+                    lang,
+                    ..reg(id, source)
+                };
+                let err = m
+                    .register(req)
+                    .await
+                    .err()
+                    .unwrap_or_else(|| panic!("{lang} registered {id}"));
+                assert!(
+                    err.to_string().contains("belongs to a worker"),
+                    "{id}: {err}"
+                );
+            }
+        }
+        m.register(reg("my-app::charge", handler)).await.unwrap();
+        // A file that isn't YAML, or that is gone, can't say whose a name is:
+        // nothing is registered, and the answer names the file.
+        for broken in [Some("containers: [unclosed"), None] {
+            match broken {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            let err = m
+                .register(reg("other-app::charge", handler))
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), "code-runner::engine", "{err}");
+            let path = file.display().to_string();
+            assert!(err.to_string().contains(&path), "{err}");
+        }
+        assert_eq!(bus.ids(), ["my-app::charge"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Both languages must deliver the wire's formats to the bus
     /// registration — that is what `engine::functions::info` reads in place
     /// of "any". Node rides the whole guest chain; python is a direct host
@@ -1769,14 +1964,13 @@ mod router_tests {
     /// register one — including the console UI's content function, which is
     /// published by `ui::register` rather than by `register_all`.
     ///
-    /// This is not hygiene. `register_function` lets a caller choose ANY
-    /// namespace, `code-runner::` included, and an unseeded worker id is
-    /// claimable — the claim then reaches `iii_sdk`'s `register_function` on an
-    /// already-registered id, and its duplicate-id panic ABORTS THE PROCESS.
+    /// This is not hygiene. A claim on an unseeded worker id would reach
+    /// `iii_sdk`'s `register_function` on an already-registered id, and its
+    /// duplicate-id panic ABORTS THE PROCESS. `register_function` refuses the
+    /// `code-runner::` namespace before it claims, so the seed is asked itself.
     ///
     /// Mutation: seed `STATIC_IDS` instead of `seeded_ids()`. The `ui-content`
-    /// case then returns `registered: true` — exactly what it did before this
-    /// was fixed, and a live worker dies on that call.
+    /// case is then claimable.
     #[tokio::test]
     async fn no_caller_can_claim_an_id_this_worker_owns() {
         let (m, _bus) = manager_and_bus();
@@ -1791,8 +1985,12 @@ mod router_tests {
                 .register(reg(owned, "def handler(payload):\n    return 1"))
                 .await
                 .err()
-                .unwrap_or_else(|| panic!("{owned} was claimable — a live worker aborts on this"));
-            assert!(err.to_string().contains("already taken"), "{owned}: {err}");
+                .unwrap_or_else(|| panic!("{owned} was registered — a live worker aborts on this"));
+            assert!(
+                err.to_string().contains("belongs to a worker"),
+                "{owned}: {err}"
+            );
+            assert!(!m.node.ids().claim(owned, "rt-1"), "{owned} is claimable");
         }
     }
 }

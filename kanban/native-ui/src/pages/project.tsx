@@ -237,11 +237,13 @@ const capital = (parts: SentencePart[]): SentencePart[] => {
 export function Agents(props: { project: ProjectRow }) {
   const p = () => props.project
   const trial = () => trialOf(p().id)
+  /** How many work on a team's projects is for the machine that has its board. */
+  const theirs = () => !!overview()?.ofTeam
   const agents = () => trial()?.agents ?? (p().limit as number)
   // Until the worker has said what that many come to, what it said last is on its way out.
   const known = () => !trial() || !!trial()?.change
   const parts = (): SentencePart[] =>
-    p().limit === null || p().state.code === 'done'
+    p().limit === null || p().state.code === 'done' || theirs()
       ? capital(landingWords(p(), true))
       : [
           'With',
@@ -287,7 +289,12 @@ export function Agents(props: { project: ProjectRow }) {
           </Button>
         </Row>
       </Show>
-      <Text testTag="no-rule" role="small" tone="muted" visible={p().limit === null && p().state.code !== 'done'}>
+      <Text
+        testTag="no-rule"
+        role="small"
+        tone="muted"
+        visible={p().limit === null && p().state.code !== 'done' && !theirs()}
+      >
         No dispatch rule names this project, so nothing starts agents on it by itself.
       </Text>
     </Column>

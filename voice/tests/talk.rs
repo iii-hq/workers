@@ -693,7 +693,7 @@ async fn a_talk_that_was_starting_while_voice_chat_is_switched_off_is_refused() 
 
 const HOME: &str = "s_home";
 
-/// As `home::chat::talk` answers it.
+/// As `cockpit::dashboard::chat::talk` answers it.
 fn home() -> Value {
     json!({
         "send": {

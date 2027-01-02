@@ -86,9 +86,10 @@ Consumer-facing:
   (sent with an `idempotency_key`) that comes after the stop gets the next turn,
   and one that came just before it, with its turn not started yet, is stopped
   too. The stop cascades to spawned children and kills the
-  `shell::exec_bg` jobs the stopped sessions started through their own function
-  calls (the harness stamps those with the session; jobs started by observer
-  deliveries or `fp::pipe` steps are unowned and survive). It does not end a
+  `shell::exec_bg` jobs the stopped sessions started: through their own function
+  calls, a `fp::pipe` or `fp::batch` step, or an observer's delivery. Jobs that a
+  `code-runner` script, a schedule or a queue started have no owner: they survive,
+  and the person doesn't see them in the Chat. It does not end a
   session that is observing, which ends on its observer's next notification,
   deadline included. A stop that means no more turns
   passes `quiet_deadlines: true`: that observer's deadline then starts no turn, and the session
@@ -109,6 +110,15 @@ Consumer-facing:
   call that names `harness` is refused (`delegation_outside_turn`). The task is
   typed as a message: it cannot start with `!`, `/`, `&` or `#`, nor hold a
   control character.
+- `harness::tell` — write to the agent of another chat, in any harness and
+  account, to coordinate work done side by side. Give `to` (a chat's id, or up to
+  8) and `message`; iii fills in which chat writes.
+  The answer says what happened to each: `started`, `read_next`, `queued`,
+  `waiting_for_person` or `refused`. A reply comes as a message, so never poll.
+  Chats of one project write freely; between two projects, and to a chat that
+  runs without asking, the user is asked the first time.
+- `harness::peers` — the chats `harness::tell` can reach, those of your project
+  first of all; `all: true` lists the others too.
 - `harness::observe` / `harness::unobserve` — the agent's observe functions,
   intercepted by the turn loop for the calling session (see Agent observers).
   Called directly (outside a turn) they need `session_id`, the session to act
@@ -123,14 +133,6 @@ Consumer-facing:
   `Header: answer` line per question (`(skipped)` for a question the user
   passed on; a dismissed card sends a notice instead). Refused in
   sub-agents, structured-output turns, and for a second ask in one step.
-- `harness::set-description` — keep the conversation's one-line description
-  (and, once, its name) up to date. Offered as a function of its own in every turn
-  while the Chat setting `descriptions.agent_writes` is on; answered by the
-  turn loop for the turn's own session, so a direct call fails. Call it with
-  other calls or beside the reply text. `work_remains: false` beside your
-  final reply ends the turn on that reply with no extra step; when more work
-  follows, pass true. A description the
-  user wrote is never replaced (`The user wrote this description; leave it.`).
 - `harness::agent::extend { profile }` — add another directory agent profile's
   prompt (with the contracts it preloads) to this session's system prompt,
   from the next reply on. Model-facing and answered by the turn loop for the
@@ -166,7 +168,9 @@ Console and app control-plane (internal, list them with
 `name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
 `too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
 (the context pane: subagents, pull requests, links, attachments, images and side
-chats of a conversation, newest first), `harness::chat-settings::get` / `set`,
+chats of a conversation, newest first), `harness::context-widgets` (what the
+workers know of a conversation, each in a widget of its own beside it; nothing
+is asked of an agent for it), `harness::chat-settings::get` / `set`,
 and the side chats: `harness::side-chat::open { session_id, entry_id?, quote? }`
 (fork a conversation at an entry into a side chat that runs on its model,
 effort and account, locked by `harness::send`: a send naming other options
@@ -177,7 +181,27 @@ fails `side_chat_locked`), `harness::side-chat::close { session_id }`
 reply's entry id joins `side_chat_summaries`). Their refusals:
 `nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,
 `not_side_chat`, `not_found`. Agents are denied the writes and the side-chat
-functions.
+functions, and no approval changes that. The same for
+`harness::filesystem::grant` and `revoke` and for `configuration::set`
+(`register`, `ensure`, `migrate`) on the entries `approval-gate`, `harness` and
+`harness-chat`: tell the person what to change in the console. What a chat holds
+is the person's as well, your own chat's included: `session::*` but its reads,
+`harness::compact`, and `/compact` sent with `harness::send` or by a schedule.
+Tell the person what to add, rename, delete or compact. Denied as well:
+`engine::queue::enqueue`, `fp::pipe` or `fp::batch` of a function you may not call
+yourself, or of `harness::*`, `workflow::start` or `workflow-result::submit` (call them
+directly), a queued schedule that starts an agent, or a queued function that another
+step's result names (write the name in the message), an `iii call` in a shell command of
+a function your policy denies,
+`queue::replace` (queue a corrected message with `engine::queue::enqueue` and
+discard the old one with `queue::discard`, or ask the person), a worker's
+private state (`<worker>::state::get`, `list`, `compare-and-set`) and state
+writes in the scopes `harness_*`, `approval_*` and workflow's own. You still read
+and search chats, observe `session::on-*`, call `session::archive` and
+`session::unarchive`, and start an agent with `harness::spawn`. Write files with
+your own `coder::*` or `shell::fs::*` call or as a step of `fp::pipe` or
+`fp::batch`; from a schedule, a queued message, a bridge or `iii call` in a
+shell it is refused.
 
 Internal — the harness drives these; never call them directly:
 `harness::turn` (the durable loop step), `harness::function::call` /
@@ -201,7 +225,7 @@ trusted `fs_scope { root, grants, boundary }` onto every `shell::*` /
   boundary").
 
 The `filesystem_boundary` config picks it: `auto` (the default) is
-`workspace` only while approval-gate's access watch is bound; `workspace` or
+`workspace` only in a project that has approval-gate; `workspace` or
 `configured_roots` pins it. A send may ask for `workspace` for its own session
 with `options.metadata.fs_scope.boundary: "workspace"`, whatever the
 configuration is. That only narrows: any other value is ignored, and the
@@ -305,6 +329,10 @@ them (see [Agent observers](#agent-observers)).
   `harness::projects::list { version: 2 }`.
 - `harness::chat-settings::on-changed` — the Chat settings changed
   (`{ settings }`).
+- `harness::usage-limits::on-changed` — a chat hit its provider's usage limit, waits
+  for it, tries again or is past it (`{ session_id, wait }`). `wait: null` with a
+  `provider_wait` is no end: the chat waits for its provider, or for a new sign-in
+  (`reason`), and is tried again while its `state` is `waiting`.
 
 None takes args: filter on `input.session_id`, or on
 `input.parent_session_id` / `input.parent.session_id` to watch the children a
@@ -351,6 +379,10 @@ Omit `target` to be notified in this session; name `target: { function_id,
 payload?, event_into? }` to have a plain function called with the event
 (never `harness::*`). `harness::on-timer { at | in_ms }` is the one-shot
 deadline.
+
+Observe a worker's event (`<worker>::on-<event>`) where it has one. Any other
+function is observable only while the approval gate allows it without asking a
+person: otherwise the call is refused, and a delivery is held back.
 
 Agents cannot observe the turn events. `harness::observe` refuses
 `harness::on-turn-completed`, `harness::on-turn-started` and every other
@@ -439,10 +471,13 @@ on_error?, inject_prompt?, ... }`; at each point the harness calls the function
 and its observers' targets run in `priority` order in the turn's critical path,
 where the harness acts on their answers (veto / hold / mutate).
 `on-pre-call` / `on-post-call` observers take a `functions` glob list to scope
-which calls they gate. Each hook function's `request_format` and
+which calls they gate. An `on-post-call` target that removes something from a
+result answers both `content` and `details` and asks for
+`on_error: "fail_closed"`. Each hook function's `request_format` and
 `response_format` (`engine::functions::info`) are the input its observers'
 targets receive; the harness gets back the chain's merged outcome. These are for operator-trusted policy siblings
 (`approval-gate` observes `on-pre-call`); ordinary consumers do not observe
 hooks. An agent may observe `on-post-turn` for its own session or for the
 children it names under the `<session_id>-` prefix, with a validator as the
-target.
+target. On an engine with approval-gate, the validator must be a function the gate
+allows without asking.

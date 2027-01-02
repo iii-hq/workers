@@ -240,6 +240,7 @@ pub fn mark(
     criterion.met = met;
     criterion.proof = next;
     criterion.by = Some(by.to_string());
+    criterion.owner = crate::members::owner_of(by);
     criterion.at = Some(at.to_string());
     Ok((place, true))
 }

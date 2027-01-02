@@ -221,6 +221,11 @@ pub struct HarnessCapabilities {
     /// Images and files attached to a message.
     #[serde(default)]
     pub attachments: bool,
+    /// A message's words can hold `@attachment(id="…")` where the person put
+    /// a file, and its agent reads the file's name there. Without it an app
+    /// leaves the token out of the words it sends.
+    #[serde(default)]
+    pub attachment_mentions: bool,
     /// The `/compact` command. iii compacts its own transcript; another
     /// harness that names it gets `/compact` as its turn's message and its
     /// agent compacts. Without it, `harness::send` refuses `/compact`.
@@ -266,7 +271,7 @@ pub struct HarnessCapabilities {
     /// `<id>::background::list|read|stop|on-changed` with acp-client's wire
     /// (chat-harnesses H26): the Chat shows its background tray when the
     /// four are listed. This harness keeps the flag and passes it on; iii's
-    /// own loop has none.
+    /// own are the jobs of `shell::exec_bg` ([`crate::background`]).
     #[serde(default)]
     pub background: bool,
     /// The permission rules its conversations use, listed and removed in
@@ -405,6 +410,7 @@ pub fn iii_entry() -> HarnessEntry {
             effort: true,
             profiles: true,
             attachments: true,
+            attachment_mentions: true,
             compact: true,
             stop: true,
             switch_from: false,
@@ -413,7 +419,7 @@ pub fn iii_entry() -> HarnessEntry {
             retry: true,
             steer: true,
             said: true,
-            background: false,
+            background: true,
             permissions: false,
             delegation: false,
             side_chats: true,
@@ -771,6 +777,9 @@ pub struct ModelsChangedEvent {
 pub struct RouterChange {
     #[serde(default)]
     pub provider: Option<String>,
+    /// Only of a provider: `register`, `discovery`, `available` or `unavailable`.
+    #[serde(default)]
+    pub op: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -976,7 +985,14 @@ pub async fn on_router_changed(
     deps: &Deps,
     delivered: Delivered<RouterChange>,
 ) -> Result<RouterChangeAck, HarnessError> {
-    let provider = delivered_event(delivered).and_then(|change| change.provider);
+    let change = delivered_event(delivered).unwrap_or_default();
+    let provider = change.provider;
+    // A list of models that was read again, as some are every few minutes, is no sign-in.
+    if let (Some(provider), Some(op)) = (&provider, &change.op)
+        && op != "unavailable"
+    {
+        crate::limit_wait::sign_in_changed(deps, provider, op).await;
+    }
     let event = ModelsChangedEvent {
         harness: III.into(),
         provider,
@@ -1383,6 +1399,23 @@ mod tests {
         })
     }
 
+    // Prevents: an app writing a file's token into the words for a worker that
+    // hands it to its agent as it is written.
+    #[test]
+    fn only_a_harness_that_says_so_reads_a_files_token() {
+        let row = |capabilities: Value| {
+            let mut described = codex("ready");
+            described["capabilities"] = capabilities;
+            let list = catalogue(vec![("codex::harness::describe", described)]);
+            list.harnesses[1].capabilities.attachment_mentions
+        };
+        assert!(iii_entry().capabilities.attachment_mentions);
+        assert!(row(
+            json!({ "attachments": true, "attachment_mentions": true })
+        ));
+        assert!(!row(json!({ "attachments": true })));
+    }
+
     #[test]
     fn iii_comes_first_and_is_the_default() {
         let list = catalogue(Vec::<(&str, Value)>::new());
@@ -1534,12 +1567,12 @@ mod tests {
             ("claude-code::harness::describe", claude),
             ("codex::harness::describe", codex("ready")),
         ]);
-        // iii's own loop has none.
-        assert!(!list.harnesses[0].capabilities.background);
+        // iii's own are the jobs of shell::exec_bg (chat-activity D8).
+        assert!(list.harnesses[0].capabilities.background);
         assert!(list.harnesses[1].capabilities.background);
         assert!(!list.harnesses[2].capabilities.background);
         let wire = serde_json::to_value(&list).unwrap();
-        assert_eq!(wire["harnesses"][0]["capabilities"]["background"], false);
+        assert_eq!(wire["harnesses"][0]["capabilities"]["background"], true);
         assert_eq!(wire["harnesses"][1]["capabilities"]["background"], true);
         assert_eq!(wire["harnesses"][2]["capabilities"]["background"], false);
         assert!(LIST_DESC.contains("`<id>::background::list|read|stop|on-changed`"));

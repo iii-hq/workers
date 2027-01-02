@@ -18,16 +18,15 @@ import type {
   ChecklistState,
   FinishedChecklist,
 } from '@/components/chat/checklist/checklist'
-import {
-  type PlacedFileBlock,
-  placeFileBlocks,
-} from '@/lib/attachments/placement'
+import { readMarks, readsMarks, writeMarks } from '@/lib/attachments/marks'
+import { type PlacedFileBlock, placeBlocks } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -43,6 +42,7 @@ import {
   getTurnStatus,
   type HarnessFunctionPolicy,
   type HarnessImageBlock,
+  type HarnessQueuedMessage,
   type HarnessSendRequest,
   type HarnessStatusReport,
   type HarnessThinkingLevel,
@@ -52,6 +52,7 @@ import {
   toSkillOptions,
   toSystemPromptOptions,
 } from './harness-send'
+import { listNeedsYou, startNeedsYouSubscription } from './needs-you'
 import {
   disposeSessionObserver,
   listSessionObservers,
@@ -210,6 +211,7 @@ export function buildMessageInput(
   attachedBlocks: string[],
   attachedImages: HarnessImageBlock[] = [],
   attachedFiles: PlacedFileBlock[] = [],
+  marks = false,
 ) {
   if (
     attachedBlocks.length === 0 &&
@@ -218,22 +220,22 @@ export function buildMessageInput(
   ) {
     return prompt
   }
-  // A reference whose chip sat inside the words goes between the text blocks
-  // at that point, so the transcript keeps where it was (placement.ts); the
-  // harness turns each into its `<attachment>` note in place.
-  const { lead, rest } = placeFileBlocks(prompt, attachedFiles)
+  // With `marks` the words say where an attachment's chip sat (marks.ts). Else
+  // it goes between the text blocks at that point, a picture right behind its
+  // reference: the transcript keeps where it was (placement.ts), and the model
+  // sees each picture where it is spoken of.
+  const marked = marks
+    ? writeMarks(prompt, attachedFiles, attachedImages)
+    : { prompt, files: attachedFiles, rest: attachedImages }
+  const { lead, rest } = placeBlocks(marked.prompt, marked.files, marked.rest)
   return {
     role: 'user' as const,
     content: [
-      // Images last: the text says what was asked, and a provider that trims
-      // content to fit its own window should drop pixels before the question.
-      // The other file references sit between: they cost the model nothing
-      // (the harness strips them) and belong with the text that describes
-      // the same files.
+      // The sentence stays together, then what was read from its files. What
+      // has no place goes last.
       ...lead,
       ...attachedBlocks.map((text) => ({ type: 'text' as const, text })),
       ...rest,
-      ...attachedImages,
     ],
     timestamp: Date.now(),
   }
@@ -280,6 +282,7 @@ async function buildSendRequest(
     opts?.attachedBlocks ?? [],
     opts?.attachedImages ?? [],
     opts?.attachedFiles ?? [],
+    readsMarks(opts?.harness),
   )
 
   return {
@@ -322,6 +325,7 @@ export function buildLockedSendRequest(
       opts?.attachedBlocks ?? [],
       opts?.attachedImages ?? [],
       opts?.attachedFiles ?? [],
+      readsMarks(opts?.harness),
     ),
     idempotency_key: messageId,
     session: { metadata: { surface: 'console' } },
@@ -362,7 +366,7 @@ function realWatchApprovals(
 
   let disposed = false
   let stop = () => {}
-  const seenPending = new Map<string, string>()
+  const seenPending = new Map<string, PendingApprovalRecord>()
   const emit = (event: TurnSourceEvent) => {
     if (disposed) return
     for (const streamEvent of translateTurnSource(event)) {
@@ -574,23 +578,40 @@ async function* realStream(
 /**
  * The session's server-side message queue: `harness::status` → `queued` rows
  * mapped to previews keyed by their eventual transcript entry id. Includes
- * messages queued by other tabs and subagent/observer notifications.
+ * messages queued by other tabs and subagent/observer notifications. A read
+ * that fails rejects: a queue nobody could read is not an empty one.
  */
 async function realListQueued(
   sessionId: string,
 ): Promise<QueuedMessagePreview[]> {
   const client = await getIiiClient()
-  const status = await getTurnStatus(client, sessionId).catch(() => null)
+  const status = await getTurnStatus(client, sessionId)
   return (status?.queued ?? []).map((row) => ({
     id: row.entry_id,
-    text: (row.message.content ?? [])
-      .filter((b) => b.type === 'text' && typeof b.text === 'string')
-      .map((b) => b.text)
-      .join('\n'),
+    text: queuedText(row.message.content),
     queuedAt: row.queued_at,
     channel: row.channel,
     origin: row.origin,
   }))
+}
+
+async function realConnected(): Promise<void> {
+  await whenConnected(await getIiiClient())
+}
+
+/** The words of a waiting message. A file's mark is none of them. */
+export function queuedText(
+  content: HarnessQueuedMessage['message']['content'] = [],
+): string {
+  const files = content.flatMap((b) => {
+    const id = b.type === 'file' ? b.attachment_id : undefined
+    return id ? [{ id, attachmentId: id, name: '', size: 0, type: '' }] : []
+  })
+  const words = content
+    .filter((b) => b.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join('\n')
+  return readMarks(words, files).text
 }
 
 /**
@@ -770,15 +791,21 @@ function realOnQueuedMessage(
 ): () => void {
   let disposed = false
   let off: (() => void) | null = null
+  let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
       off = startQueuedEventsSubscription(client, sessionId, () => onEvent())
+      // What was queued while the connection was down rang nobody.
+      offConn = client.addConnectionStateListener((state) => {
+        if (state === 'connected') onEvent()
+      })
     })
     .catch(() => {})
   return () => {
     disposed = true
     off?.()
+    offConn?.()
   }
 }
 
@@ -815,26 +842,43 @@ function realOnObserversChanged(
   }
 }
 
-/** `harness::on-observers-changed` for every session, with the same
- *  reconnect catch-up as `realOnObserversChanged`. */
-function realOnAnyObserversChanged(onEvent: () => void): () => void {
-  let disposed = false
-  let off: (() => void) | null = null
-  let offConn: (() => void) | null = null
-  getIiiClient()
-    .then((client) => {
-      if (disposed) return
-      off = startAnyObserversChangedSubscription(client, onEvent)
-      offConn = client.addConnectionStateListener((state) => {
-        if (state === 'connected') onEvent()
+/** A doorbell for every session, with the same reconnect catch-up as
+ *  `realOnObserversChanged`. */
+function everySessionDoorbell(
+  start: (
+    client: Awaited<ReturnType<typeof getIiiClient>>,
+    onEvent: () => void,
+  ) => () => void,
+): (onEvent: () => void) => () => void {
+  return (onEvent) => {
+    let disposed = false
+    let off: (() => void) | null = null
+    let offConn: (() => void) | null = null
+    getIiiClient()
+      .then((client) => {
+        if (disposed) return
+        off = start(client, onEvent)
+        offConn = client.addConnectionStateListener((state) => {
+          if (state === 'connected') onEvent()
+        })
       })
-    })
-    .catch(() => {})
-  return () => {
-    disposed = true
-    off?.()
-    offConn?.()
+      .catch(() => {})
+    return () => {
+      disposed = true
+      off?.()
+      offConn?.()
+    }
   }
+}
+
+const realOnAnyObserversChanged = everySessionDoorbell(
+  startAnyObserversChangedSubscription,
+)
+
+const realOnNeedsYouChanged = everySessionDoorbell(startNeedsYouSubscription)
+
+async function realListNeedsYou() {
+  return listNeedsYou(await getIiiClient())
 }
 
 async function realListWaitingSessions() {
@@ -1006,17 +1050,24 @@ async function realResolveApproval(
   opts?: {
     accessDuration?: 'once' | 'session' | 'always'
     namespace?: string
+    pendingAt?: number
   },
 ): Promise<void> {
   const client = await getIiiClient()
-  await client.call('approval::resolve', {
+  const reply = await client.call<{ resolved?: boolean }>('approval::resolve', {
     session_id: sessionId,
     function_call_id: functionCallId,
     decision,
     // Only ride `access_duration` on filesystem_access resolutions.
     ...(opts?.accessDuration ? { access_duration: opts.accessDuration } : {}),
     ...(opts?.namespace !== undefined ? { namespace: opts.namespace } : {}),
+    ...(opts?.pendingAt !== undefined ? { pending_at: opts.pendingAt } : {}),
   })
+  if (reply?.resolved === false) {
+    throw new Error(
+      'This request is no longer waiting, so your answer changed nothing.',
+    )
+  }
 }
 
 async function realAbortRun(sessionId: string): Promise<void> {
@@ -1086,6 +1137,8 @@ async function realPreviewModelSwitch(
   })
   if (
     preview.model_resolved === 'fallback' ||
+    // The router has no such model now: it may be gone from the catalog.
+    preview.model_resolved === 'remembered' ||
     !Number.isFinite(preview.token_count) ||
     !Number.isFinite(preview.usable)
   ) {
@@ -1235,6 +1288,7 @@ export const realBackend: ChatBackend = {
   stream: realStream,
   queueMessage: realQueueMessage,
   listQueued: realListQueued,
+  connected: realConnected,
   hasMessage: realHasMessage,
   contextUsage: realContextUsage,
   checklist: realChecklist,
@@ -1247,6 +1301,8 @@ export const realBackend: ChatBackend = {
   onObserversChanged: realOnObserversChanged,
   listWaitingSessions: realListWaitingSessions,
   onAnyObserversChanged: realOnAnyObserversChanged,
+  listNeedsYou: realListNeedsYou,
+  onNeedsYouChanged: realOnNeedsYouChanged,
   askStates: realAskStates,
   onAskChanged: realOnAskChanged,
   dismissAsk: realDismissAsk,

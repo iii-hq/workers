@@ -1,6 +1,6 @@
 {
   "function_id": "browser::screencast::start",
-  "description": "Internal: start the live viewport feed — frames arrive as calls of browser::on-frame-event (observe it with { session_id } args) and browser::frame reads the newest. With a viewer_id the viewer holds a lease: repeat the start to renew it, or it lapses. Console-UI plumbing; agents use browser::screenshot. Not an agent function.",
+  "description": "Internal: start the live viewport feed — frames arrive as calls of browser::on-frame-event (observe it with { session_id } args) and browser::frame reads the newest. With a viewer_id the viewer holds a lease: repeat the start to renew it, or it lapses. With preview, max_width and every_ms it asks for small pictures of a tab that may sleep meanwhile. Console-UI plumbing; agents use browser::screenshot. Not an agent function.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "ScreencastStartInput",
@@ -9,6 +9,16 @@
       "session_id"
     ],
     "properties": {
+      "every_ms": {
+        "description": "About the shortest time between two pictures of a thumbnail (ms, with `preview` and a `viewer_id`; 500..60000, default 1000): after one that came late the next may come up to a quarter sooner. None comes while the page stands still.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint64",
+        "minimum": 0.0
+      },
       "lease_ms": {
         "description": "How long the viewer stays without another start (ms, with `viewer_id`; default 20000, held to 5000..120000). Renew well inside it; a lapsed viewer is dropped within about two seconds.",
         "default": null,
@@ -19,8 +29,18 @@
         "format": "uint64",
         "minimum": 0.0
       },
+      "max_width": {
+        "description": "Widest a thumbnail's picture may be, in pixels (with `preview` and a `viewer_id`; 64..1024, default 340). The viewers of a tab's thumbnail share one picture, the widest that one of them asks for.",
+        "default": null,
+        "type": [
+          "integer",
+          "null"
+        ],
+        "format": "uint32",
+        "minimum": 0.0
+      },
       "preview": {
-        "description": "A corner thumbnail rather than a pane: streams frames but does not count as a viewer for `browser::resize` fit arbitration.",
+        "description": "A corner thumbnail rather than a pane: streams frames but does not count as a viewer for `browser::resize` fit arbitration. With `max_width` or `every_ms`, one of a grid of thumbnails: it does not watch the tab, which sleeps when its time comes and stays asleep, and its pictures are read with `browser::frame` alone.",
         "default": null,
         "type": [
           "boolean",

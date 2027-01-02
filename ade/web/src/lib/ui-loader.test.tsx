@@ -9,6 +9,7 @@ import type {
   ConsoleApi,
   DecisionChatHandle,
   SetupFn,
+  UiAssetRef,
   UiAssetsEvent,
 } from '../types/injectable-ui'
 import {
@@ -16,7 +17,7 @@ import {
   onComposerInsert,
   registerComposer,
 } from './composer-insert'
-import type { IiiClient } from './iii-client'
+import type { EngineConnectionInfo, IiiClient } from './iii-client'
 import {
   getPanelContext,
   resetPanelContextForTests,
@@ -35,6 +36,7 @@ import {
   getExtPage,
   getExtProviderConfigForm,
   getUiAssetsStatus,
+  getWorkerPagesOff,
   setUiAssetsStatus,
 } from './ui-slots'
 
@@ -101,17 +103,25 @@ function createHarness({
   },
   importModule = vi.fn(async () => setupForm('default')),
   manifest = Promise.resolve({ disabled: false }),
+  call = vi.fn(() => manifest),
+  connection,
+  assetsViaEngine,
 }: {
   conversationAdapter?: ConversationAdapter
   importModule?: (url: string) => Promise<UiModule>
   manifest?: Promise<{ disabled: boolean }>
+  call?: (functionId: string) => Promise<unknown>
+  /** Set: addresses resolve as in production, with no `baseUrl` over them. */
+  connection?: EngineConnectionInfo
+  assetsViaEngine?: boolean
 } = {}) {
   let handler: ((payload: UiAssetsEvent) => void | Promise<void>) | undefined
   const offHandler = vi.fn()
   const offObserver = vi.fn()
   const client = {
     browserId: 'test-browser',
-    call: vi.fn(() => manifest),
+    connection,
+    call,
     on: vi.fn((functionId, nextHandler) => {
       expect(functionId).toBe(UI_ASSETS_FN)
       handler = nextHandler
@@ -134,8 +144,9 @@ function createHarness({
     useConfirm: () => ({ confirm: async () => true, dialog: null }),
   } as ConsoleApi
   const stop = startUiLoader(client, api, conversationAdapter, {
-    baseUrl: new URL('http://console.test/base/'),
+    ...(connection ? {} : { baseUrl: new URL('http://console.test/base/') }),
     importModule,
+    assetsViaEngine,
   })
   return {
     emit(payload: UiAssetsEvent) {
@@ -706,6 +717,27 @@ describe('host.chat.compose', () => {
     vi.unstubAllGlobals()
   })
 
+  it('still knows the chat used last after its composer was replaced', async () => {
+    const { host, harness } = await loadHost('#/')
+    const offX = registerComposer('x')
+    const offY = registerComposer('y')
+    markComposerUsed('y')
+    markComposerUsed('x')
+    offX()
+    const offReplaced = registerComposer('x')
+    const seen: string[] = []
+    const offs = ['x', 'y'].map((id) =>
+      onComposerInsert((insert) => seen.push(`${id}:${insert.text}`), id),
+    )
+
+    host.chat.compose({ text: 'pick' })
+    expect(seen).toEqual(['x:pick'])
+
+    for (const off of [...offs, offReplaced, offY]) off()
+    harness.stop()
+    vi.unstubAllGlobals()
+  })
+
   it('opens the chat beside the caller when the workspace shows none', async () => {
     resetPanelContextForTests()
     const opened = vi.fn()
@@ -1060,6 +1092,49 @@ describe('module assets (ade::ui::asset kind module)', () => {
     harness.stop()
   })
 
+  it('asks again at an address of its own after an import failed', async () => {
+    let host: Parameters<SetupFn>[0] | undefined
+    let up = false
+    const importModule = vi.fn(async (url: string): Promise<UiModule> => {
+      if (url.includes('/page.js')) {
+        return {
+          default(next: Parameters<SetupFn>[0]) {
+            host = next
+          },
+        }
+      }
+      if (!up) throw new Error('404')
+      return {}
+    })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [
+        { path: 'w/heavy.js', kind: 'module', hash: 'one' },
+        { path: 'w/page.js', kind: 'script', hash: 'one' },
+      ],
+    })
+    await vi.waitFor(() => expect(host).toBeDefined())
+    importModule.mockClear()
+    // The caller hears of the failure, and decides when to try again.
+    await expect(host?.importModule?.('w/heavy.js')).rejects.toThrow('404')
+    await expect(host?.importModule?.('w/heavy.js')).rejects.toThrow('404')
+    up = true
+    await expect(host?.importModule?.('w/heavy.js')).resolves.toEqual({})
+    // Not registered at all: the bare address gets one of its own as well.
+    up = false
+    await expect(host?.importModule?.('w/gone.js')).rejects.toThrow('404')
+    await expect(host?.importModule?.('w/gone.js')).rejects.toThrow('404')
+    expect(importModule.mock.calls.map(([url]) => url)).toEqual([
+      `${base}/w/heavy.js?v=one`,
+      `${base}/w/heavy.js?v=one&retry=1`,
+      `${base}/w/heavy.js?v=one&retry=2`,
+      `${base}/w/gone.js`,
+      `${base}/w/gone.js?retry=1`,
+    ])
+    harness.stop()
+  })
+
   it('disposes a script whose path becomes a module', async () => {
     const teardown = vi.fn()
     const harness = createHarness({
@@ -1074,6 +1149,159 @@ describe('module assets (ade::ui::asset kind module)', () => {
       asset: { path: 'w/heavy.js', kind: 'module', hash: 'two' },
     })
     await vi.waitFor(() => expect(teardown).toHaveBeenCalledOnce())
+    harness.stop()
+  })
+})
+
+describe('worker pages of another engine', () => {
+  const ownUi = new URL('ui/', document.baseURI).href
+  const cloudBase = new URL(
+    'cloud/teams/t/computers/c/console/',
+    document.baseURI,
+  ).href
+  const engine = (trusted: boolean): EngineConnectionInfo => ({
+    wsUrl: 'ws://127.0.0.1:1',
+    saved: { id: 'engine-b', name: 'Engine B', trusted },
+  })
+  const computer = (trusted: boolean): EngineConnectionInfo => ({
+    ...engine(trusted),
+    assetBase: cloudBase,
+  })
+  const announced: UiAssetRef[] = [
+    { path: 'harness/page.js', kind: 'script', hash: '1' },
+    { path: 'harness/styles.css', kind: 'style', hash: '2' },
+    { path: 'other/page.js', kind: 'script', hash: '3' },
+    { path: 'other/styles.css', kind: 'style', hash: '4' },
+    { path: 'other/heavy.js', kind: 'module', hash: '5' },
+    { path: '../ui-files/x/y.js', kind: 'script', hash: '6' },
+  ]
+  const served = () =>
+    vi.fn(async (functionId: string) =>
+      functionId === 'ade::ui::serve' ? { content: '' } : { disabled: false },
+    )
+
+  /** Every link the loader adds to the page, also those it takes out again. */
+  function watchLinks() {
+    const added: string[] = []
+    const note = (records: MutationRecord[]) => {
+      for (const { addedNodes } of records) {
+        for (const node of addedNodes) {
+          if (node instanceof HTMLLinkElement) added.push(node.href)
+        }
+      }
+    }
+    const observer = new MutationObserver(note)
+    observer.observe(document.head, { childList: true })
+    return () => {
+      note(observer.takeRecords())
+      observer.disconnect()
+      return added
+    }
+  }
+
+  it.each([
+    ['a saved engine', engine(false), undefined],
+    ['a saved engine read over its socket', engine(false), true],
+    ['a cloud computer', computer(false), undefined],
+  ])(
+    '%s loads only the console’s own files until it is trusted',
+    async (_name, connection, assetsViaEngine) => {
+      const links = watchLinks()
+      const call = served()
+      const importModule = vi.fn(async (_url: string) => ({ default() {} }))
+      const harness = createHarness({
+        connection,
+        assetsViaEngine,
+        call,
+        importModule,
+      })
+      harness.emit({ op: 'sync', assets: announced })
+      await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+      for (const asset of announced) harness.emit({ op: 'set', asset })
+      harness.emit({
+        op: 'set',
+        asset: { path: 'harness/page.js', kind: 'script', hash: '7' },
+      })
+      await vi.waitFor(() =>
+        expect(importModule).toHaveBeenLastCalledWith(
+          `${ownUi}harness/page.js?v=7`,
+        ),
+      )
+
+      expect(importModule.mock.calls).toEqual([
+        [`${ownUi}harness/page.js?v=1`],
+        [`${ownUi}harness/page.js?v=7`],
+      ])
+      // The sheet, and the hint that downloads the one script ahead.
+      expect(links()).toEqual([
+        `${ownUi}harness/styles.css?v=2`,
+        `${ownUi}harness/page.js?v=1`,
+      ])
+      expect(call).not.toHaveBeenCalledWith(
+        'ade::ui::serve',
+        expect.anything(),
+        expect.anything(),
+      )
+      expect(getWorkerPagesOff()).toBe(true)
+      harness.stop()
+      expect(getWorkerPagesOff()).toBe(false)
+    },
+  )
+
+  it('refuses a module another file asks for', async () => {
+    let imported: Promise<unknown> | undefined
+    const importModule = vi.fn(async (_url: string) => ({
+      default(host: Parameters<SetupFn>[0]) {
+        imported = host.importModule?.('other/heavy.js')
+        imported?.catch(() => undefined)
+      },
+    }))
+    const harness = createHarness({ connection: engine(false), importModule })
+    harness.emit({ op: 'sync', assets: announced })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+
+    await expect(imported).rejects.toThrow('Worker pages are off')
+    expect(importModule).toHaveBeenCalledTimes(1)
+    harness.stop()
+  })
+
+  it('loads every page of a trusted engine over its socket', async () => {
+    const call = served()
+    const importModule = vi.fn(async (_url: string) => ({ default() {} }))
+    const harness = createHarness({
+      connection: engine(true),
+      call,
+      importModule,
+    })
+    expect(getWorkerPagesOff()).toBe(false)
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'other/page.js', kind: 'script', hash: '3' }],
+    })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    expect(call).toHaveBeenCalledWith(
+      'ade::ui::serve',
+      { path: 'other/page.js' },
+      expect.anything(),
+    )
+    expect(importModule).toHaveBeenCalledWith(expect.stringMatching(/^blob:/))
+    harness.stop()
+  })
+
+  it('loads every page of a trusted cloud computer from its console', async () => {
+    const importModule = vi.fn(async (_url: string) => ({ default() {} }))
+    const harness = createHarness({
+      connection: computer(true),
+      importModule,
+    })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'other/page.js', kind: 'script', hash: '3' }],
+    })
+    await vi.waitFor(() => expect(getUiAssetsStatus()).toBe('ready'))
+    expect(importModule).toHaveBeenCalledWith(
+      `${cloudBase}ui/other/page.js?v=3`,
+    )
     harness.stop()
   })
 })

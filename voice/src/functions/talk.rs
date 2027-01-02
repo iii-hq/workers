@@ -33,8 +33,8 @@ pub const START_ID: &str = "voice::talk::start";
 pub const START_DESC: &str = "Start a real-time talk in a side chat that consults another \
                               program's conversation (harness::side-chat::open on a conversation \
                               of Claude Code), or, with conversation, in one of the person's own \
-                              chats itself (home::chat::talk gives it), which only the person's \
-                              own screens may: a speech model of a service listens and speaks at \
+                              chats itself (cockpit::dashboard::chat::talk gives it), which \
+                              only the person's own screens may: a speech model of a service listens and speaks at \
                               once, charged by the minute from here on, and the chat's own agent \
                               looks up what it asks. Every step goes to output_function_id, \
                               with the sound. What waits for the person is answered by touch, \

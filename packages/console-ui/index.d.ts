@@ -376,6 +376,10 @@ export interface FunctionCallRenderer {
    * card that hides a secret in its own rendering has not contained it —
    * declare the secret here and the host applies it at both exits.
    *
+   * A call that waits for approval is decided on its whole request, so its
+   * "Show raw" shows, on a click, what this hides. Until then it is not in
+   * the page.
+   *
    * Consulted only for messages this renderer's `isMatch` claims (the first
    * claiming renderer that declares it wins), once for the request and once
    * for the response.
@@ -937,6 +941,8 @@ export interface Host {
        * user to send. For a surface handing over a whole prompt, where the
        * click already WAS the decision to send. Ignored by a composer that
        * cannot send right now (streaming, blocked): the text stays a draft.
+       * Ignored without `sessionId`: a chat the console picked for the
+       * caller is sent nothing the person has not seen there.
        */
       submit?: boolean
       /**

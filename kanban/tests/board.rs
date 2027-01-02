@@ -32,6 +32,7 @@ fn moment() -> Moment {
     Moment {
         calendar,
         workers: Vec::new(),
+        person: Default::default(),
     }
 }
 
@@ -1129,6 +1130,7 @@ fn change_event(event: &str) -> ChangeEvent {
         activity: None,
         at: at(9),
         releases: vec![],
+        board: None,
         projects: vec![],
         parent_key: None,
     }
@@ -1146,11 +1148,13 @@ fn comment_event(author: &str, parent: Option<&str>) -> CommentEvent {
             parent_id: parent.map(String::from),
             body: "hello".into(),
             author: author.into(),
+            owner: None,
             created_at: at(9),
             ..Comment::default()
         },
         author: author.into(),
         at: at(9),
+        board: None,
     }
 }
 
@@ -1486,12 +1490,15 @@ fn matches_ticket_treats_an_empty_reference_as_no_filter() {
 #[test]
 fn the_catalog_names_every_function_once_with_typed_object_schemas() {
     let ids = functions::FUNCTION_IDS;
-    assert_eq!(ids.len(), 50);
+    assert_eq!(ids.len(), 67);
     let mut unique = ids.to_vec();
     unique.sort();
     unique.dedup();
     assert_eq!(unique.len(), ids.len());
     assert!(ids.iter().all(|id| id.starts_with("kanban::")));
+    assert!(functions::SAYING.iter().all(|id| ids.contains(id)));
+    let anybodys = |id: &&str| id.starts_with("kanban::sessions::");
+    assert!(!functions::SAYING.iter().any(anybodys));
 
     let request = serde_json::to_value(schemars::schema_for!(TicketCreateInput)).unwrap();
     assert_eq!(request["type"], "object");
@@ -1508,6 +1515,7 @@ fn the_catalog_names_every_function_once_with_typed_object_schemas() {
     let info = serde_json::to_value(schemars::schema_for!(ConfigInfo)).unwrap();
     assert!(info["properties"]["observers"].is_object());
     assert_eq!(info["properties"]["done_status"]["type"], "string");
+    assert!(info["properties"]["remote"].is_object());
 }
 
 #[test]
@@ -1618,4 +1626,22 @@ fn ticket_writes_answer_with_the_compact_row_only_when_asked() {
     let defaulted: TicketMoveInput =
         serde_json::from_value(json!({ "id": "KAN-1", "status": "done" })).unwrap();
     assert!(!defaulted.compact, "compact is off unless asked");
+}
+
+/// These call with their own authority, so the mark of an agent's turn may not
+/// reach this worker: what they refuse has to have the same ones.
+#[test]
+fn the_workers_that_call_for_an_agent_refuse_what_is_the_persons() {
+    for file in [
+        "../fp/src/pipe.rs",
+        "../code-runner/src/agent_dispatch.rs",
+        "../cockpit/src/dashboard/chat/lines.rs",
+    ] {
+        let source = std::fs::read_to_string(file).unwrap();
+        assert!(source.contains("\"kanban::team::"), "{file}");
+        for id in iii_kanban::functions::PERSONS {
+            let named = id.starts_with("kanban::team::") || source.contains(&format!("\"{id}\""));
+            assert!(named, "{file}: {id}");
+        }
+    }
 }

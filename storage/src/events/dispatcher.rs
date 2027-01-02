@@ -7,8 +7,12 @@ use crate::events::normalize::{EventKind, ObjectEventNormalized};
 use crate::events::object_created::ObjectCreatedEvent;
 use crate::events::object_deleted::ObjectDeletedEvent;
 use crate::events::source::{self, Delivery};
+use crate::latest::Latest;
 use iii_sdk::{Call, CallRequest, IIIClient};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
 
 #[async_trait::async_trait]
 pub trait EventDispatcher: Send + Sync {
@@ -16,20 +20,56 @@ pub trait EventDispatcher: Send + Sync {
     /// observing the bucket it returns `true`, so notifications sources don't
     /// get stuck redelivering messages no one is watching for.
     async fn dispatch(&self, event: ObjectEventNormalized) -> bool;
+
+    /// A local bucket committed the change `event` tells in `directory`.
+    /// Called before `dispatch`, in the order the changes were made, whether
+    /// or not anything observes them.
+    fn committed(&self, _directory: &Path, _event: &ObjectEventNormalized) {}
+
+    /// A notifications source told `event`. Called before `dispatch`, whether
+    /// or not anything observes it.
+    fn heard(&self, _event: &ObjectEventNormalized) {}
 }
 
 pub struct EngineDispatcher {
     pub iii: IIIClient,
+    latest: Arc<Latest>,
+    /// The buckets a notifications source serves, each with what tells its
+    /// news ([`Latest::heard`]).
+    sources: HashMap<String, String>,
 }
 
 impl EngineDispatcher {
-    pub fn new(iii: IIIClient) -> Self {
-        Self { iii }
+    pub fn new(iii: IIIClient, latest: Arc<Latest>) -> Self {
+        Self {
+            iii,
+            latest,
+            sources: HashMap::new(),
+        }
+    }
+
+    /// The one of a notifications source, which serves these buckets.
+    pub fn of(&self, sources: HashMap<String, String>) -> Self {
+        Self {
+            iii: self.iii.clone(),
+            latest: self.latest.clone(),
+            sources,
+        }
     }
 }
 
 #[async_trait::async_trait]
 impl EventDispatcher for EngineDispatcher {
+    fn committed(&self, directory: &Path, event: &ObjectEventNormalized) {
+        self.latest.committed(directory, event);
+    }
+
+    fn heard(&self, event: &ObjectEventNormalized) {
+        if let Some(source) = self.sources.get(&event.bucket) {
+            self.latest.heard(source, event);
+        }
+    }
+
     async fn dispatch(&self, event: ObjectEventNormalized) -> bool {
         // The worker's own keys (the S3 delete probe) are nobody's event.
         if crate::backend::is_reserved_key(&event.key) {

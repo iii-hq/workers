@@ -2,10 +2,12 @@
 
 A file-backed kanban board for an iii project. Tickets, threaded comments,
 an activity timeline, agent assignment, subtasks, releases, projects and their
-milestones live in one `board.json`, what the agents plan and do now in
-`plans.json` beside it; every mutation is a `kanban::*` function, and two event
-functions (`kanban::on-change`, `kanban::on-comment`) let agents and pages
-observe what happens to a ticket instead of polling. The worker injects a board page, a ticket screen
+milestones live in one `board.json` on your machine, what the agents plan and
+do now in `plans.json` beside it, and a [team](#team-board) can share a second
+board next to it; every mutation is a `kanban::*` function, and three event
+functions (`kanban::on-change`, `kanban::on-comment`, `kanban::on-notice`) let
+agents and pages observe what happens to a ticket instead of polling. The
+worker injects a board page, a ticket screen
 and the Releases and Projects pages into the console, and ships five agent
 profiles — Product Manager, Tech Lead, Backend Engineer, Frontend Engineer,
 iii ADE Worker Designer — that plan, dispatch, build and review work as
@@ -17,6 +19,9 @@ tickets on this board.
 - [Quickstart](#quickstart)
 - [Configuration](#configuration)
 - [The board's files](#the-boards-files)
+- [Team board](#team-board)
+- [Claims, edits and the inbox](#claims-edits-and-the-inbox)
+- [Backups](#backups)
 - [Subtasks, releases and projects](#subtasks-releases-and-projects)
 - [Milestones](#milestones)
 - [Criteria and plans](#criteria-and-plans)
@@ -158,22 +163,34 @@ the catch-up feed for the control plane.
 Every change also records **which agent session made it**. The harness runs
 each agent turn with `iii.session.id` (and the turn id, `iii.message.id`) in
 the call's baggage; the activity entry a write appends carries them as
-`session_id` and `turn_id`. A change made outside an agent turn — a person on
-the console board, cron, a workflow — carries neither.
+`session_id` and `turn_id`, with `session_known: true`. A change made outside an
+agent turn — a person on the console board, cron, a workflow — carries neither.
 
 An agent that runs outside iii (Claude Code, Codex) calls with the `iii`
 command, which says nothing of its turn: it gives its conversation in
 `session_id`, what `printenv III_SESSION_ID` prints. What an agent writes takes
-it: `kanban::ticket::create`, `update`, `move`, `criterion` and `plan`,
+it: `kanban::ticket::create`, `update`, `claim`, `move`, `criterion` and `plan`,
 `kanban::comment::create`, `kanban::question::record`,
 `kanban::milestone::create` and `update`. The session of the turn wins when
-both are there. A conversation that iii runs (Claude Code or Codex in the Chat)
-shows as working on the ticket while its turn runs. One that iii doesn't know
-(an agent in a terminal of its own) is only linked, and never shows as working:
+both are there. What a call says is the caller's word, also when what runs the
+agent filled it in (`III_CALL_DEFAULTS`): such an entry has no `session_known`.
+An agent has no word for `turn_id` or `session_known`, by a call through the
+harness or by `iii call`. A program that connects to the engine by itself can
+pass for the harness, as it can for any worker.
+
+A conversation that iii runs (Claude Code or Codex in the Chat) shows as working
+on the ticket while its turn runs. One that iii doesn't know (an agent in a
+terminal of its own) is only linked, and never shows as working:
 
 ```bash
 iii call kanban::ticket::plan --json '{"id":"KAN-64","doing":"Reading the header","actor":"frontend-engineer","session_id":"<what printenv III_SESSION_ID prints>"}'
 ```
+
+In a conversation that iii runs, `iii call` (0.27 or later) gives it by itself:
+these functions say in their metadata which field takes the caller's own
+conversation (`caller_session_field`), and what runs the agent fills it
+([crates/caller-session](../crates/caller-session/README.md)). A call from that
+shell is the agent's then, also for what only a person does with a milestone.
 
 `kanban::sessions::links` turns that into one row per ticket and session
 (first and latest change, how many, the latest kind, actor and turn),
@@ -188,6 +205,22 @@ iii call kanban::sessions::links project_id="Usage-based billing"
 iii call kanban::sessions::links ticket_id=KAN-45
 iii call kanban::sessions::links --json '{"session_ids":["chat-7f3a","chat-7f3a-sub-1"]}'
 ```
+
+`kanban::sessions::project { session_id }` says which project a conversation
+works on: the one of the ticket it wrote on last, on this machine's board or
+the team's. It answers `null`, or `{ params, line, quiet?, pip? }`, as the iii
+app asks of a worker with a widget in the Context of a conversation
+(`packages/native-ui/README.md`): `params.project` has the milestones with
+their counts, when it is due and the ticket the conversation is on,
+`params.more` the projects it changed before, `line` the same in a few words.
+Only what the conversation wrote counts: not what a person or another agent
+did, nor its subagents, which have a session of their own. Any agent can say
+any `session_id`, so once a write of the conversation is known to be its own
+(the harness told it) only such writes count; a conversation that only ever said
+who it is has the last one. The team's board is asked only about a conversation
+that wrote there from this machine (`team-sessions.json`, below).
+`kanban::sessions::on-project-changed { session_id }` is called when the answer
+for a conversation asked about may be another one.
 
  Pass `actor` on writes and `author` on comments: the timeline
 reads honestly, and the comment filters key on exactly that string. Deleting
@@ -228,6 +261,10 @@ columns:                      # left to right; `id` is what tickets store, `labe
   - { id: canceled, label: Canceled }
 priorities: [low, medium, high, urgent]   # offered on a ticket, lowest first; the first one is the default
 agents_path: agents           # fallback folder of <id>.md agent profiles when iii-directory is not installed
+backups: 14                   # daily copies of the board to keep; 0 = none
+# backup_path: …              # their folder; default: backups/ next to board.json
+team: false                   # the team may use this board: see Team board
+# remote: { server: … }       # the team's board, next to this one: see Team board
 ```
 
 Each column has a **stage**, what it means to the counts, the landing and the
@@ -265,13 +302,19 @@ and the ticket page.
 
 ## The board's files
 
-`data_path` holds two files:
+`data_path` holds the board, and beside it what goes with it:
 
 - **`board.json`** (version 4): projects, releases, milestones and tickets with
   their criteria, comments and activity.
 - **`plans.json`** (version 1): the plan of each ticket an agent planned. It is
   apart because a plan may change every minute and the board is a large file to
   write. It comes with the first plan.
+- **`team-sessions.json`**, on a machine with a team's board open: the ids of
+  the conversations that wrote there from this machine, under the team's name,
+  and nothing else of them. Only those are asked about on the team's board. It
+  keeps the last 2,000 and only the team that is open. The id of a conversation
+  that was deleted stays until then, as it does in the history of the tickets it
+  changed. Without the file a conversation is known again from its next write.
 
 A write goes to a file beside the old one, is put on the disk, and then takes
 its place: a crash or a power cut leaves the old file or the new one, whole.
@@ -319,12 +362,218 @@ worker starts; and one started since the update, which may find that old session
 already over, when it is moved to To do, and is stopped at the next five-minute
 pass. Move the card to To do again and an agent starts.
 
-**Backup.** Copy both files. `board.json` alone brings back everything but the
+**Backup.** The worker [copies `board.json`](#backups) once a day. To keep the plans
+too, copy both files. `board.json` alone brings back everything but the
 plans: a ticket then shows no steps and nothing it is doing until its agent
 plans again. The two need not be of the same moment. A `plans.json` that cannot
 be read, or of a newer version, hides the plans and nothing else, and is never
 written over: a plan is refused, saying which file, until a person puts it
 right or moves it away.
+
+## Team board
+
+Your board is a file on your machine, and nobody else sees it. A team works on
+another one: the board of a machine that everybody reaches. The pages show both,
+one at a time, with a switch in the header, and each keeps its own columns,
+projects and ticket keys.
+
+```
+your machine                                        the server
+board.json ◀─ kanban ─ wss:// ─▶ rbac-proxy ─▶ kanban ─▶ board.json
+pages, agents ─▲                                    ▲─ its own pages and agents
+```
+
+Who is on the team is kept by the
+[`identity`](https://github.com/iii-hq/workers/tree/main/identity) worker, on
+every machine; it comes with kanban. One invite lets a person into everything
+the team shares on that engine, such as its chat, and removing them closes all
+of it.
+
+### Join a team
+
+Open the link somebody on the team sent you, on the computer your iii runs on.
+It takes you to your own Kanban, which asks what the team calls you: press
+**Join** and the team's board is there.
+
+In the iii app, or where your console is not at `localhost:3113`, open Kanban,
+choose **Team…** in its menu and paste the link. Or:
+
+```bash
+iii call kanban::team::join invite='https://team.example.com/#…' name=ana
+```
+
+Where the team knows accounts, such as those of iii cloud, its **team link** has
+no secret in it and asks for no name: sign in here with your account, and it
+lets you in if that server does.
+
+Your own board stays as it is. **Close board** (`kanban::team::leave`) takes the
+team's off this machine and keeps you on the team, so `kanban::team::join
+server=team.example.com` opens it again with no invite.
+
+### Share a board
+
+On a machine that stays on, open **Team…** and fill in **Share the board of
+this machine**: what the others call you, and the address they reach this engine
+at. Or:
+
+```bash
+iii call kanban::team::setup name=clara url=wss://team.example.com
+iii call kanban::member::invite                 # one link for the whole team
+iii call kanban::member::invite name=ana        # for one person; admin=true: may invite and remove others
+```
+
+**Create an invite link** in **Team…** does the first. Post the link where only
+your team reads it: whoever has it can join, under a new name, for a week or
+until you turn it off there. Removing somebody turns it off too, since they may
+still have it.
+
+Where the `provider` of `identity` vouches for accounts, **Team…** also has the
+**team link**, for everybody on the team to pass on. An address of iii cloud
+lets in accounts only, so invites need a door of their own there, below.
+
+An invite with a name works once. With the name of somebody on the team it lets
+its reader in as them, on one more machine; the answer then has
+`existing: true`.
+
+Everybody on the team sees and edits every ticket of that board. To keep your
+own tickets to yourself, share the board of a server and join it from your
+machine.
+
+Never expose the engine itself. Put an
+[`rbac-proxy`](https://github.com/iii-hq/workers/tree/main/rbac-proxy) in front
+of it, behind TLS; its whole configuration for this is
+
+```yaml
+rbac:
+  auth_function_id: identity::authenticate
+  session_max_age_ms: 3600000   # ask again who is there every hour
+page_function_id: identity::invite-page   # what a browser sees that opens an invite
+```
+
+and `invite_door: https://team.example.com` in the settings of `identity`, which
+[also works through a tunnel](https://github.com/iii-hq/workers/tree/main/identity#a-link-to-click).
+Without a door the link opens the reader's Kanban directly, with no page in
+between that helps who has none yet.
+
+A member's machine then reaches two functions, `kanban::team::hello` and
+`kanban::team::call`, which run the board functions for it and nothing else.
+Nobody can observe them, so no member reads what another sends, and the traces of
+this worker say which function ran, when and how it ended, but not what it was
+given or answered. Its token is checked when it connects and its membership on
+every call, so `kanban::member::remove who=ana` works at once.
+
+Every kanban starts numbering at `KAN-1`, and a key has to say which board it is
+on. Sharing a board renames its tickets to `TEAM-…` (or `prefix=…`), and
+`kanban::board::rekey` renames your own if both use one prefix. An old key still
+finds its ticket.
+
+### Who is who
+
+- **You** are `user` on both boards. Your team reads your name, and reads
+  theirs in yours: the server translates `actor`, `author`, `assignee`, `lead`
+  and the other fields that hold a name.
+- **Your agents** keep their profile id, and the team board adds whose they are
+  (`owner`, `assignee_owner`): "Tech Lead · Ana". Two people can both have one.
+- **Nobody writes as somebody else.** A write that carries a teammate's name is
+  refused with `NOT_YOU`.
+- **Assign to people**, not only to agents. **Assigned to me** in the board's
+  tabs lists yours.
+
+An agent cannot share a board, join or close one, invite, remove, move work to
+the team, re-key, copy or restore a board, or mark the inbox read: kanban
+refuses that in an agent's turn with `PERSON_ONLY`, whatever its chat allows. A
+command the agent runs in a shell carries no such mark, so an agent with a shell
+is not stopped by it.
+
+### Which board a call is about
+
+| Call | Board |
+|---|---|
+| Names a ticket, project, release or milestone | Where that is. `TEAM-7` goes to the server |
+| Names none | Yours |
+| `board: "team"` or `board: "local"` | That one |
+| `project::list`, `release::list`, `milestone::list`, `sessions::links`, `inbox::list`, `ticket::lookup` with no `board` | Both; what is the team's carries `board: "team"` |
+
+So an agent files its work on your board, and works on a team ticket it was
+given with the calls it knows. A ticket is on the same board as its parent,
+project, release and milestones, and as the ones it comes after
+(`DIFFERENT_BOARDS`).
+
+**Moving work to the team.** **Move to the team board…** on a project or a
+ticket (`kanban::team::share { project | tickets, dry_run? }`) takes the tickets
+with their subtasks, criteria, plans, comments and history, and a project with
+its milestones. They get a team key, texts that cite them are rewritten, and the
+old keys lead there. A ticket still comes after the ones that are there too; the
+answer names in `untied` the ones that lost one, in `detached` the subtasks
+whose parent stays. It does not go the other way.
+
+**What waits for you, and who works.** `kanban::overview::get` with `board:
+"team"` is the same read for everybody but for `for_you` (and `needs_you` in a
+list), which is of the one who asks: the questions of their own agents, what
+they or their agents have in review, and their own tickets that are due. Each
+machine tells the server which of its agents' sessions run, so everybody sees
+who works on what, and whose agent it is (`owner`).
+
+### When the server is away
+
+Calls on the team board fail with `TEAM_BOARD_UNAVAILABLE`, the pages keep what
+they show and say why, and your own board works on. Nothing is queued. A write
+that timed out may have been saved: read the ticket before you repeat it.
+`kanban::config::info` has the connection as `remote: { server, host, user,
+admin, connected, error, code }`, `null` without a team board.
+
+| Code | Means |
+|---|---|
+| `NO_IDENTITY_WORKER` | Add the `identity` worker on this engine |
+| `NO_TEAM_BOARD` | This machine opened none |
+| `BOARD_NOT_SHARED` | You are on the team; its board is not open yet |
+| `NOT_A_MEMBER` | You were removed. A new invite brings you back |
+| `NOT_ALLOWED` | Only an admin may, or it is not a function of the team board |
+| `PERSON_ONLY` | An agent asked for what only a person does |
+| `KEY_PREFIX_TAKEN` | Both boards number alike: `kanban::board::rekey` |
+
+Two versions that do not speak the same contract say so instead of connecting.
+
+### What stays on each machine
+
+The agent profiles, the harness, backups and [board dispatch](#board-dispatch).
+An agent's question shows on the team's card, and only the machine it runs on
+can answer it (`ASKED_ELSEWHERE` names it). The server's dispatch rules start
+its own agents: for a member's moves and for agents a member assigned, name the
+member in the rule's `actors`, e.g. `actors: [user, ana]`. How many of them work
+on a project (`kanban::project::agents`) is changed there too.
+
+## Claims, edits and the inbox
+
+**Taking a ticket.** `kanban::ticket::claim { id, actor }` makes you its
+assignee and moves it to In progress in one write, so of two agents that ask at
+once one gets it. The other is refused with `ALREADY_CLAIMED`, which says who
+has it, since when and in which session; `take_over: true` takes it when that
+work has stopped. `TICKET_CLOSED`: it is done, canceled or deleted. A claim ends
+when the ticket is closed, goes back a column or gets another assignee.
+
+**Editing a text.** Pass `if_unchanged_since`, the `updated_at` you read, to
+`kanban::ticket::update`. When somebody changed one of the same fields after
+that, the call is refused with `EDIT_CONFLICT` and writes nothing. It covers the
+criteria, the milestones and the due day too. The ticket page then shows both
+texts and asks which one stays.
+
+**The inbox.** What waits for you on either board: a ticket assigned to you, a
+question, an `@name`, a reply in your thread, a comment on your ticket. It is
+the bell in the console, which can also notify you through the browser, and the
+Inbox of the iii app. `kanban::inbox::list` and `kanban::inbox::read` are its
+functions, and `kanban::on-notice` is called for each new notice, for a worker
+that passes them on.
+
+## Backups
+
+The worker copies `board.json` once a day before the first write and keeps 14
+copies in `backups/` (`backups`, `backup_path`). The settings form lists them,
+makes one now and restores one; what a restore replaces is kept as a copy too.
+The functions are `kanban::backup::list`, `kanban::backup::create` and
+`kanban::backup::restore`. They are about the board of the machine they run on:
+the team's is copied on its server. `plans.json` is not in them: a restored
+board shows the plans there are now.
 
 ## Subtasks, releases and projects
 
@@ -569,7 +818,8 @@ the newest instant of the answer. New York, asked in December 2026:
   `empty_milestone`. A project with tickets left that is quiet or has no pace
   has no landing.
 - **`for_you`**: open questions, tickets in review with every criterion met and
-  nobody on them, and the person's own that are due within 7 days or late.
+  nobody on them, and the person's own that are due within 7 days or late. On a
+  [team board](#team-board) each person has their own.
 - **`working`**: the agent sessions whose turn runs, each on the ticket it wrote
   on last or was started for by the [dispatch](#board-dispatch), with the words
   of its plan. `since` is null for a turn that was already running when the
@@ -708,7 +958,8 @@ as in a console session; the card gets `▶ Started deepwork — session …`.
   session, a session that ended with no open asks parks its card, and a running
   or question-waiting one loses the `starting` pill. A harness that does not
   answer is asked again at the next pass.
-- **Trust.** `actors` compares the activity `actor`, which callers set
+- **Trust.** On a [team board](#team-board) the server signs what a member
+  writes. On your own, `actors` compares the activity `actor`, which callers set
   themselves: it keeps agents' writes from starting runs by accident, not an
   agent that pretends to be `user`. Map only projects whose cards you would run.
 
@@ -722,13 +973,14 @@ assignee or model, no project with an absolute root) are dropped on load.
 
 ## Event functions
 
-The worker hosts two private functions and calls them when the board
+The worker hosts three private functions and calls them when a board
 changes: observe them; only the kanban worker calls them.
 
 | Function | Args | Called | Event (what each target receives) |
 |---|---|---|---|
-| `kanban::on-change` | `{ ticket_id?, parent_id?, release_id?, project_id?, events?, ticket? }` | After every mutation, once per ticket the write touched (an attach or detach also calls it for the old and new parent), after a write to a project, a release or a milestone, when who works changes, and after a configuration reload. | `{ event, ticket_id, ticket_key, ticket, comment, activity, at }` — `event` is one of `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`, `ticket.restored`, `ticket.progress`, `comment.created`, `config.updated`, `plan.updated`, `working.updated`. `ticket.progress` (a plan or a criterion changed) always carries the ticket's summary. Three name no ticket: `config.updated` is `{ event, at }`, the configuration (columns, statuses, priorities) was reloaded; `plan.updated` is `{ event, kind, id, project_id?, at }`, with `kind` `project`, `release` or `milestone`; `working.updated` is `{ event, project_ids, at }`. |
+| `kanban::on-change` | `{ ticket_id?, parent_id?, release_id?, project_id?, events?, ticket?, board? }` | After every mutation, once per ticket the write touched (an attach or detach also calls it for the old and new parent), after a write to a project, a release or a milestone, when who works changes, and after a configuration reload. | `{ event, ticket_id, ticket_key, ticket, comment, activity, at }` — `event` is one of `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`, `ticket.restored`, `ticket.progress`, `comment.created`, `config.updated`, `plan.updated`, `working.updated`. `ticket.progress` (a plan or a criterion changed) always carries the ticket's summary. Three name no ticket: `config.updated` is `{ event, at }`, the configuration (columns, statuses, priorities) was reloaded; `plan.updated` is `{ event, kind, id, project_id?, at }`, with `kind` `project`, `release` or `milestone`; `working.updated` is `{ event, project_ids, at }`. One of the [team board](#team-board) has `board: "team"`. |
 | `kanban::on-comment` | `{ ticket_id \| parent_id, author?, exclude_author?, root_only?, ticket? }` | Once per comment created. | `{ event: "comment.created", ticket_id, ticket_key, ticket, comment, author, at }` |
+| `kanban::on-notice` | `{ kinds?, board? }` | For each change that asks for the attention of the person of this machine. | `{ id, kind, ticket_id, ticket_key, ticket_title, text, by, owner?, comment_id?, at, read, board? }` — `kind` is one of `assigned`, `question`, `mention`, `reply`, `comment`. |
 
 The args choose which calls reach an observer:
 
@@ -752,8 +1004,11 @@ The args choose which calls reach an observer:
   or `summary` (the board-card fields only). An agent that re-reads the
   ticket when its observer fires passes `summary`, so each notification costs a
   card, not a thread.
+- Changes on the [team board](#team-board) are called on your machine too, with
+  `board: "team"` in the event. `board` (`local` or `team`; `kanban::on-change`
+  and `kanban::on-notice`) keeps one board.
 
-Both functions deliver themselves: for each call the worker picks the
+They deliver themselves: for each call the worker picks the
 observers whose args keep it, applies their filters (on the event as
 `input`), and calls each target through its observer, fire-and-forget, with
 the event or its summary. The target receives the event itself, so `capture`
@@ -808,7 +1063,7 @@ harness::observe {
 
 Observers live in the engine: while the worker is down they are pending, and
 they are active again once it registers the functions. `kanban::config::info`
-reports how many each function has under `observers`. Pair a standing observer
+reports how many `kanban::on-change` and `kanban::on-comment` have under `observers`. Pair a standing observer
 with a `cron::on-tick` check-in over `kanban::comment::list`, which takes
 `ticket_id`, the author filters and `since` (no `parent_id`; list the parent
 and each child).
@@ -860,6 +1115,10 @@ While the worker is connected it injects four pages into the console:
   buckets (will be added, already here, in another release or project, deleted)
   before anything is written, can run a batch for several labels at once, and
   keeps the label unless you ask to remove it.
+
+With a [team board](#team-board) open, the header says which board a page shows
+and switches to the other, tickets say whose agent wrote, and **Team…** in the
+menu has the people. The bell is the [inbox](#claims-edits-and-the-inbox).
 
 The pages stay live by observing `kanban::on-change`, and the Kanban
 settings form edits the configuration above. Chat renders `kanban::*`
@@ -920,7 +1179,7 @@ or a computer:
   one stands over its tickets with how it goes. Several chosen
   tickets are moved, assigned, labelled or deleted at once.
 - **The search**: a word narrows what is shown; a ticket's number and Enter
-  open that ticket, wherever it is.
+  open that ticket, wherever it is, on the other board too.
 - **A ticket**: its state in a sentence whose parts open their choices, what
   it asks with each option's words, the description in Markdown (ticket keys
   are links), what done means with the proof of each line that is met (or the
@@ -942,17 +1201,33 @@ or a computer:
   `project` (params `{ "project", "milestone"?, "alone": true }`), the project's
   own page. `alone` is said by whoever makes the tab; a page opened with no root
   mounted is alone as well.
+- **In the Chat**: where an agent made or moved a ticket
+  (`kanban::ticket::create`, `move`; also `iii call` in a shell), the Chat shows
+  it in its column instead of the call, with what has to be true for it to be
+  done. It follows the ticket; a press on another column moves it and a box
+  ticks a line, as `user`, and its key opens it. Several of one answer are a
+  list. Giving it to an agent is on the ticket's page: that may start one. The
+  Chat shows it in an app with catalogue 10.
 - **A milestone** is made and edited on a page of its own: its name, what it
   is, the day it is due and its place among the others. Completing one asks
   where its open tickets go; deleting one leaves its tickets where they are.
+- **The team**: with a [team board](#team-board), the button at the start of the
+  header goes from one board to the other, and each keeps its own filters and
+  columns. Pulse and the Timeline are of the board on screen, and say whose
+  agent works on what; how many agents work at once on a team's project is
+  changed on the machine that has its board. A card says whose agent has it,
+  and is amber only when the question is of an agent of yours. A ticket opened
+  from anywhere brings the board it is on. The menu has the **Inbox** and **Team**, to join with
+  an invite, see who is on it, invite and remove. Sharing this machine's board
+  and moving projects to the team stay in the console.
 - **New ticket**, **new project**, **filters** (text, assignee, priority,
   labels, project, milestone, release, updated) and the **releases** and **projects** to
   read, each a tap away from its tickets. The runs of the agent kits stand
   apart in the project's menu, under Agent runs. The view, the project, the
   filters and the closed sides are kept on the device.
 
-Six widgets go on the app's Home, each about one project or every project,
-as its form says:
+Six widgets go on the app's Home, each about one project or every project of
+this machine's board, as its form says:
 
 | Widget | Sizes | What it shows |
 |---|---|---|
@@ -965,8 +1240,9 @@ as its form says:
 
 To add one, choose Widget on Home (on a phone, Edit Home and then Add widget).
 A touch on a widget opens the app where it says (the project, its view, the
-milestone, the ticket) as if it had been chosen there; when that project or
-milestone is gone it shows every project, with a line that says so. They read the same
+milestone, the ticket) as if it had been chosen there, on this machine's board
+also when the app was on the team's; when that project or milestone is gone it
+shows every project, with a line that says so. They read the same
 `kanban::overview::get` as the pages, once for all the widgets about the same
 thing, at most every five seconds and only while Home is seen; when it can't be
 read they keep what they had and say how old it is.
@@ -1117,6 +1393,9 @@ cargo test --locked --all-features
 # kanban and harness ids there, so never point them at an engine that runs a
 # real kanban. No default URL: unset, they skip.
 III_ENGINE_WS_URL=ws://127.0.0.1:<port> III_E2E_REQUIRE=1 cargo test --test e2e_events
+# the team board, the same way, with a stand-in for the identity worker;
+# III_RBAC_PROXY_BIN (a built rbac-proxy) adds the test that connects through one
+III_ENGINE_WS_URL=ws://127.0.0.1:<port> III_E2E_REQUIRE=1 cargo test --test e2e_remote
 ```
 
 `build.rs` runs both builds when `ui/dist` or `native-ui/dist` is missing or

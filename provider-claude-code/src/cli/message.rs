@@ -13,6 +13,7 @@
 //! a declined one it does not write.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1172,12 +1173,26 @@ impl Worker {
     /// and stop at the first call it asks for; once it ends, the message
     /// starts one of its own (2.1.357). The draft of a message stopped under
     /// the dialog goes too.
-    async fn stop_owed(self: &Arc<Self>, id: &str, pane: &Pane, screen: &str, any: bool) {
+    pub(crate) async fn stop_owed(
+        self: &Arc<Self>,
+        id: &str,
+        pane: &Pane,
+        screen: &str,
+        any: bool,
+    ) {
         if any {
             return;
         }
         if pane::open_dialog(screen).is_none() {
-            let _ = pane.erase_left();
+            // It also forgets that the person's words kept one, once they went:
+            // saved, or a worker that starts again would keep the next one.
+            let kept = || self.with(id, |s| s.kept.load(Ordering::SeqCst)) == Some(true);
+            let was = kept();
+            let _ = pane.keeps_words(false);
+            if was && !kept() {
+                self.save_state();
+            }
+            self.take_back(id, pane, true).await;
         }
         if self.with(id, |s| s.stop_owed.is_some()) != Some(true) {
             return;
@@ -1198,7 +1213,10 @@ impl Worker {
         // Owed until it is pressed: the next message's dialog may be up.
         if due.flatten().is_some() && matches!(pane.escape(), Ok(true)) {
             tracing::info!(session = %id, "stopping what Claude Code went on with behind a held message");
-            self.with(id, |s| s.stop_owed = None);
+            self.with(id, |s| {
+                s.stop_owed = None;
+                crate::cli::put_back::stopped(s);
+            });
         }
     }
 }

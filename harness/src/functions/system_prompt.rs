@@ -69,14 +69,6 @@ pub async fn handle(
         (None, Some(record)) => Some(record.options.system_prompt.clone()),
         _ => None,
     };
-    let (built_in_name, built_in) = match frozen {
-        Some(prompt) => ("session (frozen at send)".to_string(), prompt),
-        None => {
-            let (name, identity) = default_identity(deps).await;
-            (name, Some(identity))
-        }
-    };
-
     let filesystem_root = req.filesystem_root.or_else(|| match record.as_ref() {
         Some(record) => record.options.filesystem_root().map(str::to_string),
         None => cfg.resolved_default_filesystem_root(),
@@ -84,6 +76,18 @@ pub async fn handle(
     let policy = match record.as_ref() {
         Some(record) => record.options.functions.as_ref(),
         None => cfg.default_functions.as_ref(),
+    };
+    let (built_in_name, built_in) = match frozen {
+        Some(prompt) => ("session (frozen at send)".to_string(), prompt),
+        None => {
+            let (name, mut identity) = default_identity(deps).await;
+            if name == EMBEDDED {
+                let prev = record.as_ref().map(|record| &record.options);
+                identity =
+                    super::send::with_lines(deps, policy, prev, true, false, &identity).await;
+            }
+            (name, Some(identity))
+        }
     };
     let seeded = record
         .as_ref()
@@ -159,16 +163,18 @@ fn preloaded_part(block: &str) -> SystemPromptPart {
     }
 }
 
+const EMBEDDED: &str = "embedded harness default";
+
 /// The effective default identity and its user-facing source label. The
 /// label follows the LOOKUP's source, never a body comparison — a stored
 /// `system-prompts/default` entry whose text happens to equal the embedded
 /// prompt is still reported as stored.
 async fn default_identity(deps: &Deps) -> (String, String) {
-    let effective = prompt::effective_default(&deps.iii).await;
+    let effective = prompt::effective_default(deps).await;
     let name = if effective.stored {
         "stored default (system-prompts/default)"
     } else {
-        "embedded harness default"
+        EMBEDDED
     };
     (name.to_string(), effective.identity)
 }

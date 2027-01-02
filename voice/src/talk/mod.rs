@@ -14,7 +14,7 @@
 //! - [`prompt`] is what the model that talks is told.
 //! - [`trouble`] is what a person is told when something of it does not work.
 //!
-//! The person's own chat of a screen (Home's) is talked in too, in itself and
+//! The person's own chat of a screen (the Dashboard's) is talked in too, in itself and
 //! without a side chat: [`Conversation`]. Its agent gets words only once they
 //! are whole.
 //!
@@ -34,7 +34,7 @@ use crate::call::Approval;
 use crate::problem::Problem;
 
 /// A conversation that is talked in itself, and not in a side chat of it: whose
-/// it is gives it whole (`home::chat::talk`).
+/// it is gives it whole (`cockpit::dashboard::chat::talk`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Conversation {
     /// What `harness::send` takes for a message in it, all but the message: the
@@ -42,9 +42,10 @@ pub struct Conversation {
     pub send: serde_json::Map<String, serde_json::Value>,
     /// What the voice knows when the talk begins, 8 KB at most.
     pub brief: String,
-    /// What `brief` tells, as the person is asked about it: "what Home shows".
+    /// What `brief` tells, as the person is asked about it: "what the Dashboard
+    /// shows".
     pub about: String,
-    /// What the person calls it: "Home".
+    /// What the person calls it: "the Dashboard".
     pub name: String,
     /// Who does what is asked for there: "Claude Code".
     pub harness_name: String,
