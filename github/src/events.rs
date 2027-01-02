@@ -120,6 +120,10 @@ impl CalledEmitter {
 /// worker may observe it) and return the emitter that calls it. Call before
 /// registering the functions so the emitter is ready to thread through them.
 pub fn register_on_called(iii: &Arc<IIIClient>) -> CalledEmitter {
+    let mut metadata = crate::titles::metadata(ON_CALLED_FN);
+    // Most reads are reported here too: a live binding that answers each event
+    // with a read of this worker has to leave them out.
+    metadata["query_filters"] = json!({ "input.wrote": { "$eq": true } });
     iii.register_function(
         ON_CALLED_FN,
         RegisterFunction::new(|event: CalledEvent| Ok::<_, Error>(event))
@@ -129,7 +133,7 @@ pub fn register_on_called(iii: &Arc<IIIClient>) -> CalledEmitter {
                  Takes no args; observe it with filters on input.function_id or input.repo. Only the \
                  github worker calls it.",
             )
-            .metadata(crate::titles::metadata(ON_CALLED_FN))
+            .metadata(metadata)
             .private(),
     );
     CalledEmitter::new(iii.clone())

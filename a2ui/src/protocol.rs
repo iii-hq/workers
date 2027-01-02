@@ -902,7 +902,9 @@ pub fn validate_live_binding(binding: &LiveBinding) -> Result<BindingKind, Strin
         }
     };
     match (&binding.query, kind) {
-        (Some(query), BindingKind::Owned) => validate_binding_query(query)?,
+        (Some(query), BindingKind::Owned) => {
+            validate_binding_query(query)?;
+        }
         (Some(_), _) => {
             return Err(format!(
                 "binding query is only supported for a worker's own event functions, not `{}`",
@@ -1921,6 +1923,7 @@ mod tests {
                 "{reserved}: {error}"
             );
         }
+
         let mut invalid = binding.clone();
         invalid.function_id = "orders on-changed".into();
         assert!(validate_live_binding(&invalid).is_err());
