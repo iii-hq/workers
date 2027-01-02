@@ -723,7 +723,10 @@ export function ChatPanel({
   const listedConversations = useConversationsWithNeeds(
     useConversationsWithWaiting(
       useConversationsWithLimitWaits(
-        useConversationsWithLinkReadings(conversations, realBackend && showList),
+        useConversationsWithLinkReadings(
+          conversations,
+          realBackend && showList,
+        ),
         limitWaits,
         carryOn === true,
       ),

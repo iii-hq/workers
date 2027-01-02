@@ -3,7 +3,7 @@
  * The harness waits, starts and gives up; a client shows its record in the list. Only on an engine whose catalogue lists
  * `harness::usage-limits::list` (`ChatCapabilities.limits`).
  */
-import { type IiiClient } from '@/lib/iii-client'
+import type { IiiClient } from '@/lib/iii-client'
 
 export const LIMITS_LIST_FUNCTION_ID = 'harness::usage-limits::list'
 export const LIMITS_CHANGED_FUNCTION_ID = 'harness::usage-limits::on-changed'

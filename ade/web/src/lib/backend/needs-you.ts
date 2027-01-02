@@ -119,7 +119,8 @@ export async function listNeedsYou(
     const came =
       need === 'approval'
         ? Infinity
-        : (need === 'input' || need === 'form') && typeof item.since_ms === 'number'
+        : (need === 'input' || need === 'form') &&
+            typeof item.since_ms === 'number'
           ? item.since_ms
           : 0
     if (came > (below.get(root_session_id) ?? 0))
