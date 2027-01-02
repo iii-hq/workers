@@ -1,0 +1,12 @@
+// How the functions that people and programs use say no: one JSON object that a client can act on, as the text of the error.
+
+enum Refusal {
+  No "invocation_failed" { why: String } says "${why}"
+}
+fn refused(code: String, message: String, more: Json = {}): Refusal = No { why: more.and("code", code).and("message", message).text() }
+/// What another worker said when it refused: its own object, or its plain words as `failed`.
+fn refusal_in(e_message: String): Json {
+  const at = e_message.index_of("{").or(0)
+  return e_message.slice(at, e_message.len()).json().filter(j => j.text_at("code") != None).or({ code: "failed", message: e_message })
+}
+fn passed_on(why: Json): Refusal = No { why: why.text() }

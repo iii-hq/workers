@@ -6,8 +6,15 @@ import { join } from 'node:path';
 import { connect, sleep } from '../../iii-design/limits/lib.mjs';
 export { connect, sleep };
 
+/// The harness under test. HARNESS names another one: a scenario is written against today's first.
+const HARNESS = process.env.HARNESS;
 const here = (path) => new URL(path, import.meta.url).pathname;
 export const assert = (ok, what) => { if (!ok) throw new Error(what); };
+const shown = (v) => JSON.stringify(v, (_, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+export const same = (a, b, what) => assert(shown(a) === shown(b), `${what}: ${shown(a)}, not ${shown(b)}`);
+export const has = (a, b, what) => { for (const [k, v] of Object.entries(b)) same(a?.[k], v, `${what}.${k}`); };
+/// The engine lists what was registered a moment later.
+export const there = (s, ...ids) => until(ids.join(), async () => (await s.t.call('engine::functions::info', { function_ids: ids })).result?.functions.every((f) => !f.error));
 export const until = async (what, f, ms = 15000) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(30)) { const v = await f(); if (v) return v; } throw new Error('never: ' + what); };
 export const text = (s) => ({ content: [{ type: 'text', text: s }] });
 export const calls = (...all) => ({ content: all.map(([id, function_id, args = {}]) => ({ type: 'function_call', id, function_id, arguments: args })) });
@@ -30,8 +37,16 @@ export async function stack(port, replies) {
     start('effects', here('../../../effects/build/effects'));
     await t.fn('router::models::get', async () => ({ model: { id: 'm', provider: 'p', context_window: 200000, max_output_tokens: 8000, capabilities: ['tools', 'streaming'] } }));
     await t.fn('router::abort', async () => ({ aborted: false }));
+    // A model that says no: the same on the stream and in the answer, as the router does.
+    const refuse = async (d, error) => {
+      const message = { role: 'assistant', content: [], model: 'm', provider: 'p', timestamp: Date.now(), stop_reason: 'error', error_kind: error.kind, error_message: error.message, error_details: error.error_details };
+      const w = d.writer_ref, ws = new WebSocket(`${url}/ws/channels/${w.channel_id}?key=${w.access_key}&dir=write`);
+      await new Promise((r) => (ws.onopen = r)); ws.send(JSON.stringify({ type: 'error', error: message })); await sleep(30); ws.close();
+      return { ok: false, provider: 'p', model: 'm', error };
+    };
     await t.fn('router::chat', async (d) => {
       const say = replies[s.asked.push(d) - 1], said = typeof say === 'function' ? await say(d) : say;
+      if (said.error) return refuse(d, said.error);
       const stop_reason = said.content.some((b) => b.type === 'function_call') ? 'function_call' : 'end';
       const message = { role: 'assistant', model: 'm', provider: 'p', timestamp: Date.now(), stop_reason, ...said };
       const w = d.writer_ref, ws = new WebSocket(`${url}/ws/channels/${w.channel_id}?key=${w.access_key}&dir=write`);
@@ -39,7 +54,7 @@ export async function stack(port, replies) {
       return { ok: true };
     });
     await t.fn('test::over', async (d) => { s.over.push(d); return {}; });
-    s.harness = (n) => start('harness-' + n, here('../build/harness'));
+    s.harness = (n) => start('harness-' + n, HARNESS || here('../build/harness'));
     s.ask = async (id, d) => { const r = await t.call(id, d); return r.error ? null : r.result ?? true; };
     s.old = s.harness(1);
     await until('the harness', () => s.ask('harness::status', { session_id: 'none' }));
@@ -49,6 +64,13 @@ export async function stack(port, replies) {
     s.send = async (d) => { const r = await t.call('harness::send', { model: 'm', ...d }); assert(r.result, JSON.stringify(r.error)); return r.result; };
     s.end = (session_id) => until('the end of the turn', async () => { const x = await s.ask('harness::status', { session_id, verbose: true }); return x && !['running', 'awaiting_functions'].includes(x.status) && x; }, 50000);
     s.rows = async (session_id) => (await t.call('session::messages', { session_id })).result.messages.map((r) => r.message).filter(Boolean);
+    /// What a function answers, and how it refuses: the refusal is one JSON object in the message.
+    s.get = async (id, d = {}, ms = 30000) => { const r = await t.call(id, d, {}, ms); assert(!r.error, `${id}: ${JSON.stringify(r.error)}`); return r.result; };
+    s.no = async (id, d = {}, ms = 30000) => {
+      const r = await t.call(id, d, {}, ms); assert(r.error, `${id} should refuse: ${JSON.stringify(r.result)}`);
+      const at = r.error.message.indexOf('{'); try { return JSON.parse(r.error.message.slice(at)); } catch { return { code: r.error.code, message: r.error.message }; }
+    };
+    s.custom = async (session_id, kind) => (await s.get('session::messages', { session_id, include_custom: true })).messages.map((r) => r.custom).filter((c) => c && (!kind || c.custom_type === kind));
     return s;
   } catch (e) { s.stop(); throw Object.assign(e, { message: `${e.message} (logs: ${dir})` }); }
 }

@@ -12,4 +12,8 @@ config {
   function_timeout_ms: Int = 1800000,
   /// Model calls in one turn.
   max_turns: Int = 1000,
+  /// Where the projects were kept before the `state` worker had them. They are read from there once.
+  projects_file_path: String = "data/harness-projects.json",
+  /// The same for the saved folders.
+  folders_file_path: String = "data/harness-folders.json",
 }
