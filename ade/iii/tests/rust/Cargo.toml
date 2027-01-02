@@ -1,0 +1,37 @@
+# The tests of the Rust worker, as they are, against the worker in iii. `src/main.rs` starts the built program where they
+# start `ade`, and `src/lib.rs` does where they serve it inside the test.
+[workspace]
+
+[package]
+name = "ade-in-iii-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "ade"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ade"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
+tempfile = "3"
+which = "8"
+base64 = "0.22"
+sha2 = "0.10"
+url = "2"
+
+[[test]]
+name = "integration"
+path = "../../../tests/integration.rs"

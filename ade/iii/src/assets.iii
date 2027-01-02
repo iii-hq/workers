@@ -25,7 +25,6 @@ resource TurnedOff = memory<Bool>() aside
 resource Shipping = memory<Bool>() aside
 
 const ASSET_FN = "ade::ui::asset"
-const TABS_FN = "ade::ui::on-assets-changed"
 const MOST_ASSET = 8388608
 const FETCH_TRIES = 2
 const FETCH_WITHIN = 3000
@@ -80,9 +79,8 @@ fn content_hash(content: String): String = content.sha256().hex().take(16)
 fn sync_tab(id: String) execution { in_order } {
   using t = assets_turn() then t.give()
   const all = served().map(s => ref_of(s.path, s.asset))
-  const event: Json = { op: "sync", assets: all }
-  log.info("${TABS_FN} observer synced", { observer_id: id, assets: all.len() })
-  tell_one(id, TABS_FN, event, 5000)
+  log.info("ade::ui::on-assets-changed observer synced", { observer_id: id, assets: all.len() })
+  assets_changed(Sync, Some(all), None, None) with { only: id }
 }
 
 type Content = { content: String, content_type: String? }
@@ -129,8 +127,10 @@ fn take_asset(id: String, kind: AssetKind, path: String) execution { in_order } 
   log.info("ui asset published", { path, hash: a.hash })
   assets_changed(Set, None, Some(ref_of(path, a)), None)
 }
-/// The language has no way to end an observer that was taken, so the log says what the engine would have said.
-fn turn_away(id: String, path: String, code: String, why: String) { log.warn("ui asset observer is not served", { observer_id: id, path, code, why }) }
+fn turn_away(id: String, path: String, code: String, why: String) {
+  log.warn("ui asset observer is not served", { observer_id: id, path, code, why })
+  reject(id, code, why)
+}
 
 fn drop_asset(id: String) execution { in_order } {
   using t = assets_turn() then t.give()

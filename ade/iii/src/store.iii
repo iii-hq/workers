@@ -50,7 +50,7 @@ fn quoted(s: String): String {
 export event workspace_changed as "workspace::on-changed"() for ()
 joins (id, _asked) => {
   // Its first look at the layout and its observing ran side by side, and who comes back missed what was written meanwhile.
-  tell_one(id, "ade::workspace::on-changed", {}, 5000) with { wait: false }
+  workspace_changed() with { only: id }
 }
 
 /// Rings, and at most about ten times a second: a divider that is dragged writes all the time.
@@ -65,18 +65,6 @@ fn ring() {
     sleep(RING_GAP)
   }
   Rings.delete("ringing")
-}
-/// Calls a function of this worker for one observer alone. Who just came is not active yet, so this waits for it a while.
-/// False when it did not get there.
-fn tell_one(id: String, function_id: String, event: Json, within: Int): Bool {
-  const until = uptime() + 10000
-  while true {
-    call(function_id, event) with { through: id, timeout: within } ?> {
-      Ok(_) => { return true }
-      Err(e) if e.code == "OBSERVER_NOT_ACTIVE" && uptime() < until => sleep(50)
-      Err(e) => { log.debug("one observer was not told", { observer_id: id, function_id, code: e.code }); return false }
-    }
-  }
 }
 
 test "a layout is kept, and each change has a number" {

@@ -3,7 +3,7 @@
   "worker": "ade",
   "source": {
     "iii.worker.yaml": "sha256:3a03fbc158fab150665ca2e87cf65d04c7edf35e81d27b3499bc67b7bf21591f",
-    "src/assets.iii": "sha256:1e7dd1b5fb32937831ee86799d85c1f3028d1bd8a4ab7912f5a9710174f9ac32",
+    "src/assets.iii": "sha256:dfe77b9279ec2397115e7d998f5f86f1524d8613356ded8166312fdbc8ee9ff8",
     "src/cloud.iii": "sha256:643fc81c2402d7b7519b6ccbc2aa8399a24b17f1c74011d142c1897d4ec3702a",
     "src/compose.iii": "sha256:3b023af1020d4a5cc04b82f3dcf96cbfbbe225afe7f30b0fd3a5c8369557740e",
     "src/conversations.iii": "sha256:ed78b94cbb1ebe29b119f57d79fba192fea9e515c7a68c5db692a936b0c54682",
@@ -23,7 +23,7 @@
     "src/settings.iii": "sha256:23e4d05a81651593c3adfdd72c399f06973182b7e54b38657903ef0dfe2d45db",
     "src/signup.iii": "sha256:ea68216eb8564f2c6e18916d740b965361bb7176e3fe59c37ea2365a6892c864",
     "src/sockets.iii": "sha256:e6f5a190dd6dd1025c1494bf003a86357abca4b012144a66270b908ab518a773",
-    "src/store.iii": "sha256:2cb4d3d96df42a978359eaf9a0279ad1c2345a6e8c841b29032900703dff4d8d",
+    "src/store.iii": "sha256:3af06fbaf5b647b2d4d33e4adb4e4765f0b904e8b427c3d71eb36c1fc84af542",
     "src/telemetry.iii": "sha256:a26e9784e740b6f2444af32ffeca98a61d050487c23358b55950a1199e59b166",
     "src/titles.iii": "sha256:e8f9d3669b2b09d8344d8c51862f6230a2c2c163e8c5b91ae72ba2d60866241c",
     "src/tracking.iii": "sha256:1fed2cd6dc23d5b690505cba7dd39b48e347d5399f922f7256eb645eb6201157",
