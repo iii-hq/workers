@@ -853,6 +853,7 @@ export function ChatPanel({
             collapsible
             resizable
             narrow={narrow}
+            data-phone-list={narrow || undefined}
             /* The toggle ends the top row on the edge facing the chat;
  New chat, search and import are navigation rows inside the sidebar. */
             togglePlacement="inner"

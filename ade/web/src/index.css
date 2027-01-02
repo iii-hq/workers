@@ -2489,6 +2489,21 @@
   }
 }
 
+/* On a phone the chat list (`data-phone-list`) or a page's open drawer takes
+   the width the overlays float over, so they stay out of sight until it is
+   gone: they would cover its rows and take their taps. One in a tab or panel
+   that is not showing doesn't count. */
+@media (max-width: 639px) {
+  body:has(
+      :is([data-phone-list], [data-drawer="open"]):not(
+          :is([aria-hidden="true"], [data-phone-hidden]) *
+        )
+    )
+    [data-ext-overlays] {
+    visibility: hidden;
+  }
+}
+
 /* The project folder mark's gradient stops (ProjectDot): the swatch's two
    ends, set per instance as --folder-top / --folder-bottom. */
 .project-folder-stop-top {
