@@ -94,18 +94,18 @@ fn folder_contracts(o: Options, known: Map<String, String>): Contracts {
   const nothing = Contracts { found: [], missing: [], unread: [], digests: map() }
   const ids = config.folder_preload.unique().filter(id => !known.has(id)).take(max(MOST_CONTRACTS - known.len(), 0))
   if folder_of(o) == None || !exposes_one(o.functions) || ids.is_empty() || o.functions == None { return nothing }
-  const window = window_of(o.model, o.provider).or(0)
+  const window = reach_of(o.model, o.provider).or(0)
   if window < 32000 { return nothing }
   const all = contracts_of(ids, o.functions)
   let kept = all.found
-  while !kept.is_empty() && tokens_in(functions_block({ ..nothing, found: kept }, FOLDER)) > window / 10 { kept = kept.take(kept.len() - 1) }
+  while !kept.is_empty() && size_in(functions_block({ ..nothing, found: kept }, FOLDER)) > window / 10 { kept = kept.take(kept.len() - 1) }
   return { ..nothing, found: kept, digests: all.digests.filter((id, _) => kept.any(c => c.id == id)) }
 }
 const FOLDER = "this conversation's folder"
 /// Three characters a token: contracts are code and schemas.
-fn tokens_in(text: String): Int = (text.char_count() + 2) / 3
+fn size_in(text: String): Int = (text.char_count() + 2) / 3
 /// What the model can read at once. Of several providers that serve it, the smallest counts.
-fn window_of(id: String, provider: String?): Int? {
+fn reach_of(id: String, provider: String?): Int? {
   model_row(id, provider) ?> { Some(m) => { return Some(window_in(m)) }, None => {} }
   if provider != None { return None }
   const all: Json = call("router::models::list", { modality: "any" }) with { timeout: 10000 } ?> { Ok(v) => v, Err(_) => { return None } }

@@ -31,6 +31,7 @@ fn run_step(session_id: String, turn_id: String, step: Int, message_preview: Str
   let t = started(session_id, turn_id, step, me) ?> { Some(t) => t, None => { return } }
   // Words for a run that is gone.
   words_for(turn_id).clear()
+  if t.cards.any(a => !is_open(a)) { file_cards(session_id) }
   if t.owed { return tell_end(t)? }
   if !t.started { t = begin(t, message_preview)? }
   while true {
@@ -39,20 +40,24 @@ fn run_step(session_id: String, turn_id: String, step: Int, message_preview: Str
       Generate => { t = think(t)? }
       Run(calls) => { t = work(t, calls)? }
       Note { call, came } => { t = settle(t, call, came)? }
+      Compact => { t = compact_at_end(t)? }
       Close { call, how } => { t = settle(t, call, closed(how))? }
       Wait => {
+        for a in t.cards { if is_open(a) { show(a, t) } }
         now_as(t, n => Some({ ..n, status: Waiting }))?
         return
       }
       Advance => {
         now_as(t, n => {
-          const after = { ..n, step: n.step + 1, tries: 0, replied: false, calls: [] }
+          const after = step_after(n)
           go_on(after, None)
           return Some(after)
         })?
         return
       }
+      Resume => { return resume(t)? }
       End(s) => {
+        sent_back(t, s)? ?> { Some(more) => { t = more; continue }, None => {} }
         t = ended(t, s)?
         if t.owed { return tell_end(t)? }
       }
@@ -63,13 +68,14 @@ fn run_step(session_id: String, turn_id: String, step: Int, message_preview: Str
 /// Takes the step for this run. None when it is over. Whoever sent the message may be about to write the record, in another process too.
 fn started(session_id: String, turn_id: String, step: Int, me: String): Talk? {
   for _ in 0..40 {
-    const t = change(session_id, t => if t.turn_id == turn_id && t.step == step && (is_running(t) || t.owed) { Some({ ..t, owner: Some(me) }) } else { None })
+    const t = change(session_id, t => if t.turn_id == turn_id && t.step == step && (is_running(t) || t.owed) { Some({ ..t, owner: Some(me), wakes_at: None }) } else { None })
     if t.then(t => t.owner) == Some(me) { return t }
     if t.map(t => t.turn_id == turn_id && t.step >= step).or(false) { return None }
     sleep(50)
   }
   return None
 }
+fn step_after(t: Talk): Talk = { ..t, step: t.step + 1, tries: 0, replied: false, calls: [], asked: None }
 enum Lost { TakenOver }
 /// The record after a change, as long as the step is this run's.
 fn now_as(t: Talk, by: (Talk) => Talk?): Talk = change(t.session_id, n => if n.owner == t.owner { by(n) } else { None }) ?> {
@@ -85,23 +91,35 @@ fn begin(t: Talk, preview: String?): Talk throws Lost {
 /// What arrived goes into the conversation in its order, and the model is asked again. It is marked first: from then on nobody takes it back.
 fn take(t: Talk): Talk throws Lost {
   const marked = now_as(t, n => Some({ ..n, inbox: n.inbox.map(a => if n.stopped && a.after_stop { a } else { { ..a, written_at: Some(a.written_at.or(now())) } }) }))?
-  for a in marked.inbox { if a.written_at != None { add_message(t.session_id, a.entry_id, a.message, { turn_id: t.turn_id }) } }
-  return now_as(t, n => Some({ ..n, inbox: n.inbox.filter(a => a.written_at == None), answered: false }))
+  for a in marked.inbox { if a.written_at != None { add_message(t.session_id, a.entry_id, a.message, a.origin.or({}).and("turn_id", t.turn_id)) } }
+  // The language is that of the first words of a person that tell it.
+  const words = marked.inbox.filter(a => a.written_at != None && a.origin == None).map(a => words_of(a.message.get("content").or([])))
+  const prompt = marked.prompt.map(p => { ..p, language: p.language ?> { Some(l) => Some(l), None => words.map(w => language_of(w).map(l => l.name)).compact().first() } })
+  return now_as(t, n => Some({ ..n, prompt, inbox: n.inbox.filter(a => a.written_at == None), answered: false, settled: false, result: None, asked: None }))
 }
 fn think(t: Talk): Talk throws Lost {
-  const ready = told(t)?
-  const reply = generate(ready, request_of(ready, rows_of(t.session_id))) ?> {
-    Ok(r) => r
-    Err(e) => Reply { calls: [], text: "", failure: Some({ code: e.code, message: e.message }) }
+  const ready = with_setting(told(t)?)?
+  const reply = vetoed(ready) ?> {
+    Some(why) => Reply { calls: [], text: "", failure: Some(why) }
+    None => hooked_reply(ready) ?> {
+      Ok(r) => r
+      Err(e) => Reply { calls: [], text: "", failure: Some({ code: e.code, message: e.message, class: if kind_of(e.code) == "context_overflow" { Some("llm.context_overflow") } else { None } }) }
+    }
   }
   const calls = planned(reply.calls, t.options.functions)
+  const cut = reply.failure != None && reply.text != ""
+  if t.resumes > 0 && reply.failure == None && !reply.halted { tell_recovered(t) }
   return now_as(t, n => Some({
     ..n,
-    replied: true, calls, failure: reply.failure,
-    answered: reply.calls.is_empty() && !n.stopped,
+    replied: true, calls, failure: reply.failure, cut, most_resumes: config.max_transient_resumes,
+    resumes: if reply.failure == None { 0 } else { n.resumes }, partial: reply.failure != None && (cut || n.partial),
+    answered: (calls.is_empty() || reply.text.trim() != "" && calls.all(c => ends_beside_reply(c, t.options.functions))) && reply.failure == None && !n.stopped,
+    context: either(reply.context, n.context), no_inline: n.no_inline || reply.no_inline,
     result: if reply.text == "" { n.result } else { Some(reply.text) },
   }))
 }
+/// The threshold is looked up once in a turn.
+fn with_setting(t: Talk): Talk throws Lost = if t.setting != None { t } else { now_as(t, n => Some({ ..n, setting: Some(setting_of(t)) })) }
 /// The system prompt is written once. What changes after that is told at the end, where the cache does not suffer.
 fn told(t: Talk): Talk throws Lost {
   const p = t.prompt ?> { Some(p) => p, None => { return t } }
@@ -116,37 +134,51 @@ fn work(t: Talk, calls: Call[]): Talk throws Lost {
   const ids = calls.map(c => c.id)
   let now_ = now_as(t, n => if n.stopped { None } else { Some(with_calls(n, ids, c => { ..c, stage: Began })) })?
   const box = words_for(t.turn_id)
-  if !now_.stopped { for c in calls { spawn run_call(c, t, box) } }
-  while !now_.stopped && now_.calls.any(c => ids.contains(c.id) && c.came == None) {
+  if !now_.stopped { for c in calls { run_call(c, t, box) with { wait: false } } }
+  while !now_.stopped && now_.calls.any(c => ids.contains(c.id) && c.came == None && c.stage != Held) {
     now_ = box.take(3000) ?> {
       Some(Answered { id, came }) => now_as(t, n => Some(with_calls(n, [id], c => { ..c, came: Some(came) })))?
+      Some(Waits { call, hold, card }) => now_as(t, n => if n.calls.any(c => c.id == call.id && c.stage == Began) { Some(held(n, call, hold, card)) } else { Some(n) })?
       Some(Halt) => now_as(t, n => Some({ ..n, stopped: true }))?
       // A stop may have come by another way than the word.
-      None => now_as(t, n => Some(n))?
+      _ => now_as(t, n => Some(n))?
     }
   }
   return now_
 }
 fn settle(t: Talk, c: Call, came: Came): Talk throws Lost {
   write_result(t, c, came)
-  return now_as(t, n => Some(with_calls(n, [c.id], c => { ..c, stage: Done, came: None })))
+  const failing = if c.came == None { t.failing } else { failing_after(t.failing, c, came) }
+  const after = now_as(t, n => Some({ ..without_card(with_calls(n, [c.id], c => { ..c, stage: Done, came: None }), c.id), failing }))?
+  if after.cards.any(a => !is_open(a)) { file_cards(t.session_id) }
+  return after
 }
 fn with_calls(t: Talk, ids: String[], by: (Call) => Call): Talk = { ..t, calls: t.calls.map(c => if ids.contains(c.id) { by(c) } else { c }) }
 
 /// The end is written first and told after that. So a crash in between tells it again, and never not at all. The turn is not over when
 /// something came at the last moment.
-fn ended(t: Talk, status: Status): Talk throws Lost = now_as(t, n => if status == Completed && (n.stopped || !n.inbox.is_empty()) { Some(n) } else { Some({ ..n, status, owed: true }) })
+fn ended(t: Talk, status: Status): Talk throws Lost = now_as(t, n => if status == Completed && (n.stopped || !n.inbox.is_empty()) { Some(n) } else { Some({ ..n, status, owed: true, quiet: n.quiet || status == Cancelled }) })
 fn tell_end(t: Talk) throws Lost {
   const more = !t.inbox.is_empty()
   if t.status == Cancelled { add_custom(t.session_id, "e_${t.turn_id}_stopped", "notice", { kind: "stopped", text: "stopped by user" }) }
   t.failure ?> {
-    Some(f) if t.status == Failed => add_custom(t.session_id, "e_${t.turn_id}_error", "error", { code: f.code, message: f.message, retryable: f.retryable, turn_id: t.turn_id })
+    Some(f) if t.status == Failed => {
+      add_custom(t.session_id, "e_${t.turn_id}_error", "error", failure_entry(t, f))
+      trace_note({ "error.type": f.code, "error.message": f.message, "iii.tag.outcome": "failed" })
+      trace_failed(f.message)
+    }
     _ => {}
   }
-  if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, t.failure.map(f => f.message)) }
-  on_turn_completed(t.session_id, t.turn_id, t.status, !more, 0, t.updated_at, if t.status == Completed { t.result } else { None }, t.failure.map(f => f.message))
+  if !more { show_status(t.session_id, if t.status == Failed { "error" } else { "done" }, if t.status == Completed && t.asked != None { Some("awaiting answer") } else { t.failure.map(f => plain(f).summary) }) }
+  const waits = is_parked(t)
+  trace_note({ "iii.turn.status": t.status })
+  on_turn_completed(t.session_id, t.turn_id, t.status, !more && !waits, load(t.session_id).map(n => open_asks(n)).or(0), t.updated_at, if t.status == Completed || t.partial { t.result } else { None }, t.failure.map(f => f.message), t.parent, t.parent.map(p => p.session_id), t.context)
+  if !more && !waits { tell_parent(t) }
   now_as(t, n => {
-    if n.inbox.is_empty() { return Some({ ..n, owed: false }) }
+    if n.inbox.is_empty() {
+      const told = { ..n, owed: false, parked: waits }
+      return Some(at_rest(told))
+    }
     const after = fresh(n, n.options, n.inbox)
     go_on(after, None)
     return Some(after)
@@ -156,6 +188,8 @@ fn tell_end(t: Talk) throws Lost {
 fn fresh(t: Talk, options: Options, inbox: Arrival[]): Talk = {
   ..t,
   turn_id: new_turn_id(), status: Running, step: 0, tries: 0, turn_count: t.turn_count + 1, options, calls: [],
-  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, owed: false, started: false, result: None,
+  inbox: inbox.map(a => { ..a, after_stop: false }), replied: false, answered: false, stopped: false, failure: None, owed: false, started: false, result: None, observed: false, parked: false, quiet: false,
+  resumes: 0, resumes_in_all: 0, cut: false, partial: false, wakes_at: None, failing: [], asked: None, sent_back: 0,
+  setting: None, compacting: None, compaction_stopped: false, settled: false, no_inline: false,
 }
 fn new_turn_id(): String = "t_${uuid().replace("-", "")}"

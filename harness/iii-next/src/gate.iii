@@ -7,33 +7,65 @@ fn judge(c: Call, p: FunctionPolicy?): Verdict {
   if may_call(p, c.function_id, c.namespace) { return Goes }
   return Refused { code: "policy_denied", why: "`${c.function_id}` is not allowed in this conversation. It was not called. Go on with what you may call, or say what you need." }
 }
-fn failed(text: String, error: Json): Came = { content: said(text), is_error: true, details: { error } }
+fn failed(text: String, error: Json): Came = failed_with(text, { error })
+fn failed_with(text: String, details: Json): Came = { content: said(text), is_error: true, details }
 
 /// Runs a call and leaves what came of it where the step waits.
 fn run_call(c: Call, t: Talk, to: Mailbox<Word>) {
   const p = t.options.functions
   const came = judge(c, p) ?> {
     Refused { code, why } => failed(why, code)
-    Goes if c.function_id == TODO => keep_todo(c, t)
-    Goes if c.function_id == EXTEND => extend_talk(c, t)
-    Goes => {
-      const m = mended(c)
-      const came = reached(m.call, p) ?> { Ok(v) => with_reason(came_of(v), m.call, t), Err(e) => went_wrong(m.call, t, e.code, e.message) }
-      if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") }
+    Goes => failed_enough(c, t) ?> {
+      Some(came) => came
+      None => dispatched(c, t) ?> {
+        Ran(came) => came
+        Kept { call, hold, card } => {
+          to.put(Waits { call, hold, card })
+          return
+        }
+      }
     }
   }
-  to.put(Answered { id: c.id, came })
+  to.put(Answered { id: c.id, came: capped(came) })
 }
-fn reached(c: Call, p: FunctionPolicy?): Json = p.then(p => p.allowed_effects) ?> {
-  None => call(c.function_id, c.arguments) with { namespace: c.namespace.or("default"), timeout: config.function_timeout_ms }
-  // The engine holds the call to the limits, with every call that comes from it.
-  Some(sets) => call("engine::fx::call", { function_id: c.function_id, namespace: c.namespace, payload: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms }
+/// What came of a call, or who keeps it waiting.
+enum Went { Ran(Came), Kept { call: Call, hold: Hold, card: Ask? } }
+fn dispatched(c: Call, t: Talk): Went {
+  if c.function_id == TODO { return Ran(keep_todo(c, t)) }
+  if c.function_id == DESCRIBE { return Ran(keep_description(c, t)) }
+  if c.function_id == ASK { return Ran(keep_ask(c, t)) }
+  if c.function_id == EXTEND { return Ran(extend_talk(c, t)) }
+  const m = mended(c)
+  const whole = if c.function_id == WITHDRAW { { ..c, arguments: c.arguments.and("session_id", t.session_id) } } else { m.call }
+  const call = allowed(whole, t) ?> { Runs(call) => call, Stops(came) => { return Ran(came) }, Holds { call, hold, card } => { return Kept { call, hold, card } } }
+  const ran = if [SPAWN, OBSERVE].contains(c.function_id) { of_harness(call, t) } else { reached(call, t.session_id, t.options.functions) ?> { Ok(v) => with_reason(as_seen(came_of(v), c, t), call, t), Err(e) => went_wrong(call, t, e.code, e.message) } }
+  const came = after_call(call, t, ran)
+  return Ran(if m.notes.is_empty() { came } else { with_note(came, "[harness] The arguments were reconciled with the request schema: ${m.notes.join(", ")}.") })
+}
+fn as_seen(came: Came, c: Call, t: Talk): Came = if c.function_id == INFO && !came.is_error { contracts(came, window_of(t.session_id).rows) } else { came }
+/// Every call says for which conversation it is made. So the harness's own functions know who asks, and an observer whose calls it hears.
+fn reached(c: Call, session_id: String, p: FunctionPolicy?): Json {
+  const stamp: Json = { __harness_session: session_id }
+  const own = c.function_id.starts_with("harness::")
+  return (if own { None } else { p.then(p => p.allowed_effects) }) ?> {
+    None => call(c.function_id, c.arguments) with { namespace: c.namespace.or("default"), timeout: config.function_timeout_ms, metadata: stamp }
+    // The engine holds the call to the limits, with every call that comes from it.
+    Some(sets) => call("engine::fx::call", { function_id: c.function_id, namespace: c.namespace, payload: c.arguments, allowed_effects: sets }) with { timeout: config.function_timeout_ms, metadata: stamp }
+  }
 }
 fn went_wrong(c: Call, t: Talk, code: String, message: String): Came {
   if code == "engine_lost" { return failed("execution interrupted by engine restart; it may have run", { code: "engine_restart", message }) }
   const hint = if code == "FX_DENIED" { beyond(c, t.options.functions) } else { misfit(c, t) }
   return failed([Some("${code}: ${message}"), hint].compact().join("\n\n"), { code, message })
 }
+/// What a conversation asks of the harness for itself. A refusal is an answer here, and no call that failed.
+fn of_harness(c: Call, t: Talk): Came {
+  if c.function_id == SPAWN {
+    return begin_child(c.arguments.read<SpawnAsk>() ?> { Some(a) => a, None => { return no_such(c, t) } }, Some(t.session_id), c.id) ?> { Ok(s) => with_note(came_of(s), about_spawn(s)), Err(e) => failed(e.message, e.code) }
+  }
+  return begin_to_observe(c.arguments.read<ObserveAsk>() ?> { Some(a) => a, None => { return no_such(c, t) } }, t.session_id) ?> { Ok(o) => came_of(o), Err(e) => failed(e.message, e.code) }
+}
+fn no_such(c: Call, t: Talk): Came = failed([Some("`${c.function_id}` does not take these arguments. Nothing ran."), misfit(c, t)].compact().join("\n\n"), "invalid_arguments")
 /// A function can also answer with an error.
 fn with_reason(came: Came, c: Call, t: Talk): Came {
   const why = (if came.is_error { misfit(c, t) } else { None }) ?> { Some(w) => w, None => { return came } }
@@ -68,5 +100,6 @@ fn closed(how: How): Came = how ?> {
   Stopped => failed("cancelled: stopped by the user; the call may have run", "cancelled")
 }
 fn write_result(t: Talk, c: Call, came: Came) {
-  add_message(t.session_id, result_id(t.turn_id, c.id), { role: "function_result", function_call_id: c.id, function_id: c.function_id, content: came.content, details: came.details, is_error: came.is_error, timestamp: now() }, { turn_id: t.turn_id, step: t.step })
+  const origin: Json = { turn_id: t.turn_id, step: t.step }
+  add_message(t.session_id, result_id(t.turn_id, c.id), { role: "function_result", function_call_id: c.id, function_id: c.function_id, content: came.content, details: came.details, is_error: came.is_error, timestamp: now() }, origin.over(came.notes.or({})))
 }

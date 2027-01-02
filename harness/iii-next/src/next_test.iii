@@ -44,3 +44,16 @@ test "calls of one group start together, and what came of them is written in the
   const second = { ..b, stage: Began, came: Some(came) }
   expect next({ ..some_talk(), calls: [{ ..a, stage: Done }, second, c] }) == Note { call: second, came }
 }
+test "a held call waits, and what can run beside it does not" {
+  const waits = { ..some_call("1", Held), hold: Some({}) }
+  const free = some_call("2", New)
+  expect next({ ..some_talk(), replied: true, calls: [waits, free] }) == Run([free])
+  expect next({ ..some_talk(), replied: true, calls: [waits, { ..free, group: 1 }] }) == Wait
+  expect next({ ..some_talk(), replied: true, calls: [waits, { ..free, stage: Done }] }) == Wait
+}
+test "a question ends the turn, unless a call was held beside it" {
+  const t = { ..some_talk(), replied: true, asked: Some("1"), calls: [some_call("1", Done)] }
+  expect next(t) == End(Completed)
+  expect next({ ..t, inbox: [some_arrival("a")] }) == Take
+  expect next({ ..t, calls: t.calls.concat([{ ..some_call("2", Done), hold: Some({}) }]) }) == Advance
+}

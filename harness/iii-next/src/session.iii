@@ -5,10 +5,10 @@ type Row = { entry_id: String, message: Json?, custom: Json?, .. }
 fn reply_id(turn_id: String, step: Int): String = "e_${turn_id}_${step}_assistant"
 fn result_id(turn_id: String, call_id: String): String = "e_${turn_id}_${call_id.url_encode()}"
 
-/// The whole conversation in its order.
-fn rows_of(session_id: String): Row[] {
+/// The conversation in its order, from the place that `start` names. All of it when there is no such place.
+fn rows_from(session_id: String, start: Json): Row[] {
   let all: Row[] = []
-  let ask: Json = { session_id, limit: 500, include_custom: true }
+  let ask: Json = { session_id, limit: 500, include_custom: true, start_at: start }
   while true {
     const page: Json = ask("session::messages", ask)
     all = all.concat(page.items_at("messages").map(m => m.read<Row>()).compact())
@@ -28,6 +28,11 @@ fn seen(r: Row): Json? {
     }
   }
   return if m.text_at("role") == Some("assistant") && m.items_at("content").is_empty() { None } else { Some(m) }
+}
+/// What the model is asked about: all but its own reply, which is there when a run of this step ended in the middle of it.
+fn window_before(t: Talk): Window {
+  const w = window_of(t.session_id)
+  return { ..w, rows: w.rows.filter(r => r.entry_id != reply_id(t.turn_id, t.step)) }
 }
 fn add_message(session_id: String, entry_id: String, message: Json, origin: Json) {
   ask("session::append", { session_id, entry_id, message, origin })

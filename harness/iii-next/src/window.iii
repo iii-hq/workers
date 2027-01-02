@@ -1,0 +1,93 @@
+// What the model is given of a conversation: the summary of its older part, and what was said since. And how large that is.
+
+fn no_fields(): Json = {}
+type Window = { rows: Row[], summary: String?, head_tokens: Int?, files: NamedFile[] = [] }
+/// A message as the model reads it. A notice is a user message that nobody sent.
+type Line = { entry_id: String, message: Json, notice: Bool }
+
+const COMPACTION = "compaction"
+/// The latest summary says where the conversation goes on. What it replaced is not even read.
+fn window_of(session_id: String): Window {
+  const since = rows_from(session_id, { latest_custom_type: COMPACTION })
+  const record = since.first().then(r => r.custom).filter(c => c.text_at("custom_type") == Some(COMPACTION)).then(c => c.get("data")) ?> { Some(d) => d, None => { return { rows: since } } }
+  // An entry that is not in this conversation gives all of it.
+  const rows = record.text_at("tail_start_entry_id") ?> { Some(id) => rows_from(session_id, { entry_id: id }), None => since.skip(1) }
+  return { rows, summary: record.text_at("summary"), head_tokens: (record.int_at("summarized_head_tokens") ?> { Some(n) => Some(n), None => record.int_at("tokens_before") }), files: record.get("file_names").then(f => f.read<NamedFile[]>()).or([]) }
+}
+fn lines_of(session_id: String, w: Window): Line[] {
+  let files = w.files
+  let lines: Line[] = []
+  for r in w.rows {
+    const m = seen(r) ?> { Some(m) => m, None => { continue } }
+    lines.push({ entry_id: r.entry_id, message: as_read(m, session_id, files), notice: r.message == None })
+    files = with_files(files, m)
+  }
+  return lines
+}
+/// The window after everything before `from` was summarised.
+fn cut_at(w: Window, from: String?, summary: String, head_tokens: Int?): Window {
+  const at = from.then(id => w.rows.find_index(r => r.entry_id == id)).or(w.rows.len())
+  return { rows: w.rows.skip(at), summary: Some(summary), head_tokens, files: w.rows.take(at).fold(w.files, (files, r) => r.message ?> { Some(m) => with_files(files, m), None => files }) }
+}
+
+/// What `context-manager` makes of it: what is sent, and what it did so that it fits.
+fn fitted(t: Talk, w: Window, lines: Line[], tools: Json[], more: Json): Json {
+  const p = prompt_of(t).or({ text: "", context: "", told: "" })
+  const notices = lines.indexed().filter(l => l.value.notice).map(l => l.index)
+  const options: Json = more.and("lease_key", t.session_id).and("notice_indices", notices).also("previous_summary", w.summary).also("provider_options", t.options.provider_options)
+  return ask("context::assemble", {
+    messages: lines.map(l => l.message),
+    model: { id: t.options.model, provider: t.options.provider },
+    system_prompt: system_of(p),
+    tools,
+    options,
+  }, within: config.router_timeout_ms)
+}
+
+/// How full the context was at the last reply. People see it, and the end of a turn decides by it.
+type Snapshot = {
+  session_id: String, turn_id: String, step: Int, timestamp: Int, model: String, provider: String?,
+  usable: Int, effective_max_output_tokens: Int, total: Int, free: Int, categories: Json, estimator: String?,
+  /// The context has a summary in the place of its older part.
+  compacted: Bool, summarized_head_tokens: Int?,
+  /// What the provider billed for it.
+  usage: Json?, session_cost_usd: Float?, prompt_surface_digest: String?,
+  autocompact: Threshold, ..
+}
+fn number_at(j: Json, path: String): Int = j.int_at(path).or(0)
+fn snapshot_of(t: Talk, w: Window, fit: Json, usage: Json?): Snapshot {
+  const total = number_at(fit, "token_count")
+  const usable = number_at(fit, "usable")
+  const messages: Json = fit.dig("breakdown.by_role").or({ user: 0, assistant: 0, function_result: 0, custom: 0 })
+  const summary = number_at(fit, "breakdown.summary_tokens")
+  const prompt = number_at(fit, "breakdown.system_prompt_tokens")
+  const tools = number_at(fit, "breakdown.tools_tokens")
+  const said_ = ["user", "assistant", "function_result", "custom"].map(k => messages.int_at(k).or(0)).sum()
+  const compacted = w.summary != None || fit.bool_at("applied.compacted") == Some(true)
+  const before = t.context.then(c => c.session_cost_usd)
+  const cost = usage.then(u => u.get("cost_usd")).then(c => c.float())
+  const text = prompt_of(t).map(p => p.text).or("")
+  return {
+    session_id: t.session_id, turn_id: t.turn_id, step: t.step, timestamp: now(), model: t.options.model, provider: t.options.provider,
+    usable, effective_max_output_tokens: number_at(fit, "effective_max_output_tokens"), total, free: max(usable - total, 0),
+    categories: { system_prompt: prompt - summary, summary, skills: 0, tools, messages, overhead: max(total - prompt - tools - said_, 0), hook_guidance: 0 },
+    estimator: fit.text_at("breakdown.estimator"),
+    compacted, summarized_head_tokens: (if fit.bool_at("applied.compacted") == Some(true) { fit.int_at("applied.summarized_head_tokens") } else { w.head_tokens }),
+    usage, session_cost_usd: (if cost == None { before } else { Some(before.or(0.0) + cost.or(0.0)) }),
+    prompt_surface_digest: (if text == "" { None } else { Some("sha256:${text.sha256().hex()}") }),
+    autocompact: threshold_of(t.setting, usable),
+  }
+}
+/// The context as it will be at the next step, without asking a model. None when nobody can say it.
+fn measured(t: Talk, w: Window): Snapshot? = fitted(t, w, lines_of(t.session_id, w), tools_of(t.options.functions), { preview_only: true }) ?> {
+  Ok(fit) => Some(snapshot_of(t, w, fit, None))
+  Err(_) => None
+}
+/// The tokens that the next step starts from: what was billed for the last request where the provider said it, and its reply.
+fn weight(s: Snapshot): Int {
+  const used = s.usage.or({})
+  const billed = number_at(used, "input") + number_at(used, "cache_read") + number_at(used, "cache_write")
+  return (if billed > 0 { billed } else { s.total }) + number_at(used, "output")
+}
+/// The clients read it from `state`, so it is written there too.
+fn show_context(s: Snapshot) { call("state::set", { scope: "harness_context", key: s.session_id, value: s }) ?> { Ok(_) => {}, Err(e) => log.warn("the context was not shown", { code: e.code }) } }

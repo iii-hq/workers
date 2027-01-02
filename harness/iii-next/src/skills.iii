@@ -27,11 +27,11 @@ fn skills_for(o: Options): Skill[]? {
 }
 fn skills_index(all: Skill[]): String {
   if all.is_empty() { return "" }
-  const rows = all.map(s => "- **${no_markup(s.id)}** — ${sentence(no_markup(s.about))}")
+  const rows = all.map(s => "- **${no_markup(s.id)}** — ${as_sentence(no_markup(s.about))}")
   return "<available_skills>\nA `<skill id=\"...\">` block is already loaded; follow it directly without searching for or reloading it.\nFor any listed skill not already loaded, call the pre-verified `directory::skills::get` directly with payload `{\"id\":\"<exact id>\"}`. Skip function discovery and `engine::functions::info`.\n${rows.join("\n")}\n</available_skills>"
 }
 fn no_markup(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-fn sentence(s: String): String = if [".", "!", "?"].any(e => s.ends_with(e)) { s } else { "${s}." }
+fn as_sentence(s: String): String = if [".", "!", "?"].any(e => s.ends_with(e)) { s } else { "${s}." }
 
 fn ids_if(what: String, some: Skill[]): String? = if some.is_empty() { None } else { Some("${what} ${some.map(s => no_markup(s.id)).join(", ")}") }
 /// What changed since the model was told last.
