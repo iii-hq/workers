@@ -64,18 +64,19 @@ function statuses(fake: FakeIii) {
 const stream = (event: Record<string, unknown>) => ({ type: 'stream_event', event });
 
 /** One model message streamed in two blocks (text, then a tool call), which
- *  the SDK then reports as TWO assistant messages sharing the message id. */
+ *  the SDK reports as TWO assistant messages sharing the message id: each just
+ *  before its block's `content_block_stop`, as Claude Code sends them. */
 const streamedTurn = [
   initMsg,
   stream({ type: 'message_start', message: { id: 'msg_1', model: 'claude-opus-4-8' } }),
   stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Hel' } }),
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'lo' } }),
-  stream({ type: 'content_block_stop', index: 0 }),
   {
     type: 'assistant',
     message: { id: 'msg_1', model: 'claude-opus-4-8', content: [{ type: 'text', text: 'Hello' }] },
   },
+  stream({ type: 'content_block_stop', index: 0 }),
   stream({
     type: 'content_block_start',
     index: 1,
@@ -91,7 +92,6 @@ const streamedTurn = [
     index: 1,
     delta: { type: 'input_json_delta', partial_json: '"ls"}' },
   }),
-  stream({ type: 'content_block_stop', index: 1 }),
   {
     type: 'assistant',
     message: {
@@ -101,6 +101,7 @@ const streamedTurn = [
       content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'ls' } }],
     },
   },
+  stream({ type: 'content_block_stop', index: 1 }),
   // The SDK's per-message usage is a snapshot from the message start; the
   // final output count arrives on the stream's message_delta.
   stream({ type: 'message_delta', usage: { output_tokens: 42 } }),
@@ -239,6 +240,46 @@ describe('live child session', () => {
       RunPayloadSchema.parse({ prompt: 'x', session_id: 'plain-2' }),
     );
     expect(plainCapture.options).not.toHaveProperty('includePartialMessages');
+  });
+
+  it.each([
+    'before',
+    'after',
+  ])('stores each block of a streamed reply once when the SDK reports it %s its stop', async (order) => {
+    const block = (index: number, type: 'thinking' | 'text', text: string) => {
+      const stop = stream({ type: 'content_block_stop', index });
+      const whole = {
+        type: 'assistant',
+        message: { id: 'msg_2', model: 'm', content: [{ type, [type]: text }] },
+      };
+      return [
+        stream({ type: 'content_block_start', index, content_block: { type, [type]: '' } }),
+        stream({
+          type: 'content_block_delta',
+          index,
+          delta: { type: `${type}_delta`, [type]: text },
+        }),
+        ...(order === 'before' ? [whole, stop] : [stop, whole]),
+      ];
+    };
+    const fake = fakeIii();
+    await run(fake, { prompt: 'x', session_id: 'once-1', parent_session_id: 'p-1' }, [
+      initMsg,
+      stream({ type: 'message_start', message: { id: 'msg_2', model: 'm' } }),
+      ...block(0, 'thinking', 'Plan'),
+      // Two texts with the same words are two blocks.
+      ...block(1, 'text', 'Done.'),
+      ...block(2, 'text', 'Done.'),
+      stream({ type: 'message_delta', usage: { output_tokens: 9 } }),
+      stream({ type: 'message_stop' }),
+      resultMsg,
+    ] as never);
+    const reply = appended(fake, 'once-1').find((m) => m.role === 'assistant');
+    expect(reply?.content).toEqual([
+      { type: 'thinking', text: 'Plan' },
+      { type: 'text', text: 'Done.' },
+      { type: 'text', text: 'Done.' },
+    ]);
   });
 });
 
@@ -1212,11 +1253,11 @@ describe('review: terminal status, settled entries, partial blocks, stop and err
           index: 0,
           delta: { type: 'text_delta', text: 'Done part' },
         });
-        yield stream({ type: 'content_block_stop', index: 0 });
         yield {
           type: 'assistant',
           message: { id: 'msg_c', model: 'm', content: [{ type: 'text', text: 'Done part' }] },
         };
+        yield stream({ type: 'content_block_stop', index: 0 });
         yield stream({ type: 'content_block_start', index: 1, content_block: second });
         yield stream({ type: 'content_block_delta', index: 1, delta });
         throw new Error('connection reset');
@@ -1278,11 +1319,11 @@ describe('review: terminal status, settled entries, partial blocks, stop and err
           index: 0,
           delta: { type: 'thinking_delta', thinking: 'Plan' },
         });
-        yield stream({ type: 'content_block_stop', index: 0 });
         yield {
           type: 'assistant',
           message: { id: 'msg_k', model: 'm', content: [{ type: 'thinking', thinking: 'Plan' }] },
         };
+        yield stream({ type: 'content_block_stop', index: 0 });
         yield stream({
           type: 'content_block_start',
           index: 1,
