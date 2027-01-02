@@ -1078,10 +1078,19 @@ async fn a_message_that_waited_is_not_typed_behind_their_words() {
         sleep_ms(500).await;
         assert_eq!(rig.read("box"), "and th", "{way}");
         assert_eq!(rig.sent(), ["first"], "{way}");
-        let ends: Vec<Value> = calls(&rig.w)
+        // What became of a message sent into the turn is told apart from its end.
+        let (told, ends): (Vec<Value>, Vec<Value>) = calls(&rig.w)
             .into_iter()
             .filter(|(function, _)| function == "harness::turn::report")
-            .map(|(_, end)| json!([end["status"], end["undelivered"], end["reason"] == again[0]]))
+            .map(|(_, report)| report)
+            .partition(|report| report["kind"] == "progress");
+        if way == "steered" {
+            let lost: Vec<&Value> = told.iter().map(|report| &report["lost"]).collect();
+            assert_eq!(lost, [&json!(["e9"])], "{way}");
+        }
+        let ends: Vec<Value> = ends
+            .iter()
+            .map(|end| json!([end["status"], end["undelivered"], end["reason"] == again[0]]))
             .collect();
         let wanted = match way {
             // The harness's retry hands it over again.
