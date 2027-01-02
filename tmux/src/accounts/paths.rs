@@ -133,13 +133,21 @@ impl ClaudePaths {
 /// Two folder paths that name the same folder: equal once trailing slashes
 /// and `.` parts are dropped, or the same folder on disk.
 pub fn same_dir(a: &Path, b: &Path) -> bool {
+    same_dir_if_known(a, b).unwrap_or(false)
+}
+
+/// [`same_dir`], or `None` when the disk doesn't say: a folder there that
+/// can't be looked at. One that isn't there is no other's folder.
+pub fn same_dir_if_known(a: &Path, b: &Path) -> Option<bool> {
     let clean = |path: &Path| path.components().collect::<PathBuf>();
     if clean(a) == clean(b) {
-        return true;
+        return Some(true);
     }
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
+        (Ok(a), Ok(b)) => Some(a == b),
+        (Err(error), _) | (_, Err(error)) => {
+            (error.kind() == std::io::ErrorKind::NotFound).then_some(false)
+        }
     }
 }
 

@@ -24,6 +24,12 @@ use serde::Deserialize;
 use crate::model::{AgentState, SubagentStatus};
 use crate::procs::{self, ProcTable};
 
+/// How long a Claude Code program's config folder is read again at every look.
+/// A process that is just starting can go by its name already while its
+/// environment reads as empty, or is still the one of the program before it.
+/// One read can't tell that from an environment that names no folder; a start
+/// takes milliseconds, so what is read after this long is kept.
+const STARTING: Duration = Duration::from_secs(10);
 /// How long a Claude Code session's transcript folder is not looked for
 /// again after it was missing (it appears with the first tool result or
 /// sub-agent).
@@ -87,7 +93,7 @@ pub struct ClaudeRecord {
 pub struct ActivityReader {
     /// Each poll bumps it; caches not touched by a poll are dropped after it.
     poll: u64,
-    claude_dirs: HashMap<u32, Cached<Option<PathBuf>>>,
+    claude_dirs: HashMap<u32, Cached<ClaudeDir>>,
     transcripts: HashMap<String, Cached<Lookup>>,
     metas: HashMap<PathBuf, Cached<(SystemTime, Option<ClaudeSubagentMeta>)>>,
     /// Whether a sub-agent transcript has ended, by path, while its length
@@ -101,6 +107,25 @@ pub struct ActivityReader {
 struct Cached<T> {
     poll: u64,
     value: T,
+}
+
+/// The program a pid runs: another one after an `exec`, or once the pid is
+/// reused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Program {
+    /// `None` once the process has ended.
+    start: Option<procs::ProcStart>,
+    argv: Vec<String>,
+}
+
+/// The config folder of a Claude Code program.
+#[derive(Debug)]
+struct ClaudeDir {
+    program: Program,
+    seen: Instant,
+    /// Read once the process had started ([`STARTING`]): it stays.
+    settled: bool,
+    dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,7 +146,7 @@ impl ActivityReader {
         let mut out = HashMap::new();
         for (key, recorder, pid) in agents {
             let activity = match recorder {
-                Recorder::Claude => self.claude(*pid),
+                Recorder::Claude => self.claude(table, *pid),
                 Recorder::Codex => self.codex(table, *pid),
             };
             if let Some(activity) = activity {
@@ -140,14 +165,12 @@ impl ActivityReader {
 
     // ── Claude Code ────────────────────────────────────────────────────
 
-    fn claude(&mut self, pid: u32) -> Option<Activity> {
-        let poll = self.poll;
-        let dir = self.claude_dirs.entry(pid).or_insert_with(|| Cached {
-            poll,
-            value: claude_config_dir(pid),
-        });
-        dir.poll = poll;
-        let dir = dir.value.clone()?;
+    fn claude(&mut self, table: &ProcTable, pid: u32) -> Option<Activity> {
+        let program = Program {
+            start: procs::proc_start(pid),
+            argv: table.get(pid).map(|p| p.argv.clone()).unwrap_or_default(),
+        };
+        let dir = self.claude_dir(pid, program, Instant::now(), || claude_config_dir(pid))?;
         Some(
             // What is shown never waits on a macOS start time: only Linux's
             // ticks tell a reused pid's file apart here, as they always
@@ -166,6 +189,44 @@ impl ActivityReader {
                 ..Activity::default()
             }),
         )
+    }
+
+    /// The config folder of `program`, which `pid` runs at `now`: from `read`
+    /// at every look while it may still be starting, then as read last.
+    fn claude_dir(
+        &mut self,
+        pid: u32,
+        program: Program,
+        now: Instant,
+        read: impl FnOnce() -> Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        if let Some(entry) = self.claude_dirs.get_mut(&pid)
+            && entry.value.program != program
+        {
+            if program.start.is_none() {
+                // It has just ended and a scan has yet to notice: there is
+                // nothing to read any more.
+                entry.poll = self.poll;
+                return entry.value.dir.clone();
+            }
+            self.claude_dirs.remove(&pid);
+        }
+        let entry = self.claude_dirs.entry(pid).or_insert_with(|| Cached {
+            poll: self.poll,
+            value: ClaudeDir {
+                program,
+                seen: now,
+                settled: false,
+                dir: None,
+            },
+        });
+        entry.poll = self.poll;
+        let known = &mut entry.value;
+        if !known.settled {
+            known.settled = now.duration_since(known.seen) >= STARTING;
+            known.dir = read();
+        }
+        known.dir.clone()
     }
 
     /// The activity Claude Code process `pid` records under its config
@@ -623,15 +684,32 @@ pub fn claude_record_now(pid: u32, exact: bool) -> Option<ClaudeRecord> {
     })
 }
 
-/// `CLAUDE_CONFIG_DIR` of the process, else `~/.claude` of its home.
+/// `CLAUDE_CONFIG_DIR` of the process, else `~/.claude` of its home: the
+/// worker's when its environment names none, or can't be read.
 pub fn claude_config_dir(pid: u32) -> Option<PathBuf> {
-    if let Some(dir) = procs::environ_var(pid, "CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    let home = procs::environ_var(pid, "HOME")
-        .or_else(|| std::env::var("HOME").ok())
-        .filter(|home| !home.is_empty())?;
-    Some(PathBuf::from(home).join(".claude"))
+    folder_named_in(&procs::environ(pid)).or_else(|| {
+        let home = std::env::var("HOME").ok().filter(|home| !home.is_empty())?;
+        Some(PathBuf::from(home).join(".claude"))
+    })
+}
+
+/// The config folder Claude Code process `pid` uses, read now, for what must
+/// not rest on a guess: `None` when that can't be told. Its environment may
+/// belong to another user or not be there yet, or name a folder only the
+/// process itself can find. Blocking.
+pub fn claude_folder_now(pid: u32) -> Option<PathBuf> {
+    folder_named_in(&procs::environ(pid)).filter(|dir| dir.is_absolute())
+}
+
+fn folder_named_in(environ: &[String]) -> Option<PathBuf> {
+    let var = |key: &str| {
+        environ
+            .iter()
+            .find_map(|entry| entry.strip_prefix(key)?.strip_prefix('='))
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    var("CLAUDE_CONFIG_DIR").or_else(|| Some(var("HOME")?.join(".claude")))
 }
 
 /// Claude Code's own status: `busy` while a turn or a delegated task
@@ -1203,6 +1281,67 @@ mod tests {
             same_start("199241211", procs::ProcStart::Ticks(199_241_211)),
             Some(true)
         );
+    }
+
+    // Prevents: a pane shown on the wrong account for good, because its
+    // Claude Code was first seen while it was still starting.
+    #[test]
+    fn a_folder_is_read_again_until_its_program_has_started() {
+        let mut reader = ActivityReader::default();
+        let seen = Instant::now();
+        let mut reads = 0;
+        let mut look = |after_ms: u64, program: &Program, dir: &str| {
+            let now = seen + Duration::from_millis(after_ms);
+            let found = reader.claude_dir(7, program.clone(), now, || {
+                reads += 1;
+                Some(PathBuf::from(dir))
+            });
+            (found.unwrap().to_string_lossy().into_owned(), reads)
+        };
+        let program = |start: u64, argv: &[&str]| Program {
+            start: Some(procs::ProcStart::Ticks(start)),
+            argv: argv.iter().map(|arg| arg.to_string()).collect(),
+        };
+        // A script called `claude` that asks something first.
+        let script = program(1, &["bash", "/bin/claude"]);
+        assert_eq!(look(0, &script, "/early"), ("/early".into(), 1));
+        assert_eq!(look(1_000, &script, "/home"), ("/home".into(), 2));
+        // Nobody looked for a while: read once more, then never again.
+        assert_eq!(look(60_000, &script, "/home"), ("/home".into(), 3));
+        assert_eq!(look(61_000, &script, "/other"), ("/home".into(), 3));
+        // It becomes Claude Code, minutes later and under the same pid.
+        let claude = program(1, &["claude"]);
+        assert_eq!(look(200_000, &claude, "/early"), ("/early".into(), 4));
+        assert_eq!(look(201_000, &claude, "/team"), ("/team".into(), 5));
+        assert_eq!(look(900_000, &claude, "/team"), ("/team".into(), 6));
+        assert_eq!(look(901_000, &claude, "/other"), ("/team".into(), 6));
+        // It has ended, and the last scan still lists it.
+        let ended = Program {
+            start: None,
+            ..claude.clone()
+        };
+        assert_eq!(look(901_500, &ended, "/other"), ("/team".into(), 6));
+        // Another process with that pid.
+        let next = program(2, &["claude"]);
+        assert_eq!(look(902_000, &next, "/work"), ("/work".into(), 7));
+    }
+
+    #[test]
+    fn only_an_environment_that_names_a_folder_tells_it() {
+        let named = |environ: &[&str]| {
+            let environ: Vec<String> = environ.iter().map(|e| e.to_string()).collect();
+            folder_named_in(&environ).map(|dir| dir.to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            named(&["HOME=/home/dev", "CLAUDE_CONFIG_DIR=/accounts/team"]).as_deref(),
+            Some("/accounts/team")
+        );
+        assert_eq!(
+            named(&["CLAUDE_CONFIG_DIR=", "HOME=/home/dev"]).as_deref(),
+            Some("/home/dev/.claude")
+        );
+        assert_eq!(named(&["HOMEBREW=1", "PATH=/bin"]), None);
+        assert_eq!(named(&[]), None);
     }
 
     #[test]

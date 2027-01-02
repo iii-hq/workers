@@ -19,6 +19,7 @@ pub mod codex;
 pub mod codex_home;
 pub mod credentials;
 pub mod daemon;
+pub mod in_use;
 pub mod launch;
 pub mod lockdir;
 pub mod login;

@@ -246,7 +246,7 @@ fn gone(pid: u32, started_at_ms: Option<u64>) -> bool {
 /// its executable is the native install's (`…/claude/versions/<version>`).
 /// Other arguments and the program's folders are not looked at: any
 /// command may name a file under `~/.claude`.
-fn claude_code(name: &str, cmd: &[String], exe: Option<&str>) -> bool {
+pub(super) fn claude_code(name: &str, cmd: &[String], exe: Option<&str>) -> bool {
     let says = |text: &str| text.to_lowercase().contains("claude");
     if says(name) {
         return true;

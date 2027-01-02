@@ -115,7 +115,8 @@ pub fn parse_lsof(output: &str) -> Vec<SocketListener> {
 
 /// The environment in a macOS `KERN_PROCARGS2` buffer: `argc` (a native
 /// `i32`), the executable path, NUL padding, `argc` arguments, then the
-/// environment's `KEY=value` strings up to an empty one or the end.
+/// environment's `KEY=value` strings up to an empty one or the end. A
+/// program that shortened its title left empty ones before them.
 pub fn procargs2_env(buffer: &[u8]) -> Vec<String> {
     let Some(argc) = buffer
         .get(..4)
@@ -139,6 +140,7 @@ pub fn procargs2_env(buffer: &[u8]) -> Vec<String> {
         }
     }
     strings
+        .skip_while(|entry| entry.is_empty())
         .take_while(|entry| !entry.is_empty())
         .map(|entry| String::from_utf8_lossy(entry).into_owned())
         .collect()
@@ -222,6 +224,11 @@ mod tests {
             procargs2_env(&buffer),
             vec!["HOME=/Users/me", "CLAUDE_CONFIG_DIR=/Users/me/x"]
         );
+        let mut titled = 3_i32.to_ne_bytes().to_vec();
+        titled.extend_from_slice(
+            b"/usr/local/bin/node\0\0claude\0\0\0\0\0\0HOME=/Users/me\0\0junk\0",
+        );
+        assert_eq!(procargs2_env(&titled), vec!["HOME=/Users/me"]);
         assert!(procargs2_env(&[1, 0]).is_empty());
         let mut short = 5_i32.to_ne_bytes().to_vec();
         short.extend_from_slice(b"/x\0a\0");

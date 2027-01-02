@@ -1166,7 +1166,9 @@ async fn removing_an_account_stops_its_sign_in() {
     let w = world("remove", &["personal", "side-project"]).await;
     let accounts = w.ctx.collector.accounts().clone();
     let started = w.start("side-project", None).await;
-    let refused = accounts.remove("side-project", true, 0).unwrap_err();
+    let refused = accounts
+        .remove("side-project", true, |_| Ok(()))
+        .unwrap_err();
     assert_eq!(refused, tmux::accounts::manage::SIGNING_IN_THERE);
     assert!(w.paths.account_dir("side-project").is_dir());
     assert!(accounts.registry().has("side-project"));

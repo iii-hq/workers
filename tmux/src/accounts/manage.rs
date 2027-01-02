@@ -1,6 +1,7 @@
 //! Adding, changing and removing accounts, and what signs one in
 //! (agent-accounts §3.4, D1, D2, D17, G2, G10).
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::credentials::known_credentials_of;
@@ -154,10 +155,15 @@ impl Accounts {
     /// half-way involves ([`SWAP_UNDER_WAY`]).
     /// Its panes keep running; a sign-in of it from the app stops. With
     /// `delete_files` its folder goes too (only inside the accounts root,
-    /// never what its links point at), refused while `running` Claude Code
-    /// panes still run on it, or a sign-in does.
-    pub fn remove(&self, id: &str, delete_files: bool, running: u32) -> Result<(), String> {
-        self.remove_unless(id, delete_files, running, || Ok(()))
+    /// never what its links point at), refused while a sign-in runs on it, or
+    /// `in_use` (asked of the folder last) says why it is still needed.
+    pub fn remove(
+        &self,
+        id: &str,
+        delete_files: bool,
+        in_use: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.remove_unless(id, delete_files, in_use, || Ok(()))
     }
 
     /// [`Accounts::remove`], only when account `id` holds no sign-in: what
@@ -170,7 +176,7 @@ impl Accounts {
         &self,
         id: &str,
         delete_files: bool,
-        running: u32,
+        in_use: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
         let stays = |code: &str, message: &str| {
             super::login::to_wire(&crate::model::LoginError {
@@ -192,7 +198,7 @@ impl Accounts {
             .then(|| stores.lock_place(&place, Instant::now() + SIGN_IN_LOCK_WAIT))
             .transpose()
             .map_err(|error| unreadable(error.sentence()))?;
-        self.remove_unless(id, delete_files, running, || {
+        self.remove_unless(id, delete_files, in_use, || {
             // One on ~/.claude is for whoever signs in there.
             if self.logins.under_way_on(&[id]).is_some() {
                 return Err(stays("signing_in", SIGNING_IN));
@@ -208,13 +214,13 @@ impl Accounts {
         })
     }
 
-    /// `check` runs once everything else allows the removal, with the
-    /// registry held.
+    /// `check` runs once the account may go, with the registry held; then,
+    /// right before its folder is deleted, `in_use` of that folder.
     fn remove_unless(
         &self,
         id: &str,
         delete_files: bool,
-        running: u32,
+        in_use: impl FnOnce(&Path) -> Result<(), String>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
         let paths = self.paths_or_err()?;
@@ -235,7 +241,9 @@ impl Accounts {
                 return Err(no_account(id));
             }
             if registry.global == id {
-                return Err("It is the default account: make another account the default first.".into());
+                return Err(
+                    "It is the default account: make another account the default first.".into(),
+                );
             }
             if registry
                 .pending_global
@@ -244,23 +252,15 @@ impl Accounts {
             {
                 return Err("A switch waits to make it the default: cancel it first.".into());
             }
-            if delete_files && running > 0 {
-                let (panes, run, them) = if running == 1 {
-                    ("pane", "runs", "it")
-                } else {
-                    ("panes", "run", "them")
-                };
-                return Err(format!(
-                    "{running} Claude Code {panes} still {run} on it: move or close {them} first, or remove the account and keep its folder."
-                ));
-            }
             check()?;
             // Claude Code would save that sign-in in the folder deleted.
             if delete_files && self.logins.signing_in(id) {
                 return Err(SIGNING_IN_THERE.into());
             }
             if delete_files {
-                shared::delete_account_dir(&paths.root, &paths.account_dir(id))?;
+                let dir = paths.account_dir(id);
+                in_use(&dir)?;
+                shared::delete_account_dir(&paths.root, &dir)?;
             }
             registry.accounts.retain(|entry| entry.id != id);
             registry.dismissed.retain(|dismissal| dismissal.from != id);
@@ -481,7 +481,7 @@ mod tests {
         let accounts = home.accounts();
         let id = accounts.add("Personal", "green", None).unwrap();
         let dir = home.paths.account_dir(&id);
-        assert!(accounts.remove("default", false, 0).is_err());
+        assert!(accounts.remove("default", false, |_| Ok(())).is_err());
         accounts
             .update_registry(|registry| {
                 registry.global = id.clone();
@@ -489,7 +489,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            accounts.remove(&id, false, 0),
+            accounts.remove(&id, false, |_| Ok(())),
             Err("It is the default account: make another account the default first.".into())
         );
         accounts
@@ -498,16 +498,20 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert!(accounts.remove(&id, true, 2).is_err(), "panes run on it");
+        let busy = |folder: &Path| Err(format!("{} is in use", folder.display()));
+        assert_eq!(
+            accounts.remove(&id, true, busy),
+            Err(format!("{} is in use", dir.display()))
+        );
         assert!(dir.is_dir());
-        accounts.remove(&id, true, 0).unwrap();
+        accounts.remove(&id, true, |_| Ok(())).unwrap();
         assert!(!dir.exists());
         assert!(home.paths.claude_home.join("projects/keep").exists());
         assert!(!accounts.registry().has(&id));
-        assert!(accounts.remove(&id, false, 0).is_err());
+        assert!(accounts.remove(&id, false, |_| Ok(())).is_err());
         // Without delete_files the folder stays.
         let other = accounts.add("Other", "pink", None).unwrap();
-        accounts.remove(&other, false, 3).unwrap();
+        accounts.remove(&other, false, busy).unwrap();
         assert!(home.paths.account_dir(&other).is_dir());
     }
 
@@ -558,7 +562,7 @@ mod tests {
         };
         for delete_files in [false, true] {
             let refused = |why: &str| {
-                let refused = accounts.remove_if_signed_out(&id, delete_files, 0);
+                let refused = accounts.remove_if_signed_out(&id, delete_files, |_| Ok(()));
                 assert_eq!(code(refused), why);
                 assert!(accounts.registry().has(&id) && dir.is_dir());
             };
@@ -594,7 +598,7 @@ mod tests {
             .lock_place(&Place::Folder(id.clone()), Instant::now())
             .unwrap();
         let refused = std::thread::scope(|scope| {
-            let removing = scope.spawn(|| accounts.remove_if_signed_out(&id, true, 0));
+            let removing = scope.spawn(|| accounts.remove_if_signed_out(&id, true, |_| Ok(())));
             std::thread::sleep(Duration::from_millis(100));
             home.sign_in(&dir, "at-personal", u64::MAX);
             drop(saving);
@@ -605,15 +609,17 @@ mod tests {
         // What the caller of `remove` decides stays its own to decide, and
         // the other refusals stay as they are.
         assert_eq!(
-            accounts.remove_if_signed_out("nobody", true, 0),
+            accounts.remove_if_signed_out("nobody", true, |_| Ok(())),
             Err(no_account("nobody"))
         );
-        accounts.remove(&id, false, 0).unwrap();
+        accounts.remove(&id, false, |_| Ok(())).unwrap();
 
         // Signed out: never signed in, cleared by Claude Code after a
         // refusal, or its folder gone.
         let other = accounts.add("Studio", "blue", Some(vec![])).unwrap();
-        accounts.remove_if_signed_out(&other, true, 0).unwrap();
+        accounts
+            .remove_if_signed_out(&other, true, |_| Ok(()))
+            .unwrap();
         assert!(!accounts.registry().has(&other));
         assert!(!home.paths.account_dir(&other).exists());
         for cleared in [
@@ -626,16 +632,22 @@ mod tests {
             let id = accounts.add("Team", "blue", Some(vec![])).unwrap();
             let store = home.paths.account_dir(&id).join(".credentials.json");
             std::fs::write(store, cleared).unwrap();
-            accounts.remove_if_signed_out(&id, true, 0).unwrap();
+            accounts
+                .remove_if_signed_out(&id, true, |_| Ok(()))
+                .unwrap();
         }
         // A sign-in in another account's own folder is that one's.
         let elsewhere = accounts.add("Acme", "blue", Some(vec![])).unwrap();
         let signing = accounts.logins.reserve("l3", "someone", false);
-        accounts.remove_if_signed_out(&elsewhere, true, 0).unwrap();
+        accounts
+            .remove_if_signed_out(&elsewhere, true, |_| Ok(()))
+            .unwrap();
         drop(signing);
         let gone = accounts.add("Client", "blue", Some(vec![])).unwrap();
         std::fs::remove_dir_all(home.paths.account_dir(&gone)).unwrap();
-        accounts.remove_if_signed_out(&gone, true, 0).unwrap();
+        accounts
+            .remove_if_signed_out(&gone, true, |_| Ok(()))
+            .unwrap();
         assert!(!home.paths.account_dir(&gone).exists());
     }
 }

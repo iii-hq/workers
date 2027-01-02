@@ -2103,12 +2103,12 @@ mod tests {
             &home.paths.root.join(slot::JOURNAL),
             &json!({"from": "default", "to": "personal", "step": 4}),
         );
-        let refused = accounts.remove("personal", true, 0).unwrap_err();
+        let refused = accounts.remove("personal", true, |_| Ok(())).unwrap_err();
         assert_eq!(refused, super::super::manage::SWAP_UNDER_WAY);
         assert!(accounts.registry().has("personal"));
         assert!(home.paths.account_dir("personal").is_dir(), "folder kept");
         std::fs::remove_file(home.paths.root.join(slot::JOURNAL)).unwrap();
-        accounts.remove("personal", true, 0).unwrap();
+        accounts.remove("personal", true, |_| Ok(())).unwrap();
         assert!(!home.paths.account_dir("personal").exists());
     }
 

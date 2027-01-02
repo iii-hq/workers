@@ -163,8 +163,13 @@ impl Scanner {
         }
     }
 
-    /// Refresh and copy the process table. Threads are left out. Blocking.
+    /// Read the process table afresh. Threads are left out. Blocking.
+    ///
+    /// From nothing each time: `System` keeps a process's name, folder and
+    /// environment as it first saw them, and one seen between its fork and
+    /// its exec still has its parent's.
     pub fn processes(&mut self) -> ProcTable {
+        self.system = System::new();
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -272,23 +277,76 @@ pub fn open_files(
     Vec::new()
 }
 
-/// One environment variable of `pid`, when this user may read it: Linux's
-/// `/proc/<pid>/environ`, macOS's `KERN_PROCARGS2`; elsewhere `None`.
-/// Blocking.
-pub fn environ_var(pid: u32, key: &str) -> Option<String> {
+/// The environment of `pid`, `KEY=value` each, read now: Linux's
+/// `/proc/<pid>/environ`, macOS's `KERN_PROCARGS2`. Empty when this user may
+/// not read it, while the process is starting, and elsewhere. Blocking.
+pub fn environ(pid: u32) -> Vec<String> {
     #[cfg(target_os = "linux")]
     {
-        linux::environ_var(pid, key)
+        linux::environ(pid)
     }
     #[cfg(target_os = "macos")]
     {
-        macos::environ_var(pid, key)
+        macos::environ(pid)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (pid, key);
-        None
+        let _ = pid;
+        Vec::new()
     }
+}
+
+/// Whether `pid` has files of its own under the paths used here, as one in a
+/// container has (Linux). `None` when that can't be read. Blocking.
+pub fn has_own_files(pid: u32) -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::has_own_files(pid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        Some(false)
+    }
+}
+
+/// Device and inode of what `pid`, which has files of its own, finds at
+/// `path`: the same as here for a folder both of them see. Blocking.
+pub fn file_seen_by(pid: u32, path: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::file_seen_by(pid, path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pid, path);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Whether `pid` runs in a container, whoever it belongs to (Linux; macOS
+/// runs containers in a virtual machine, whose processes it doesn't list).
+/// Blocking.
+pub fn in_container(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux::in_container(pid)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Whether process `pid` is there, whoever it belongs to.
+pub fn exists(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: kill has no memory preconditions, and signal 0 sends nothing.
+    let mine = unsafe { libc::kill(pid, 0) == 0 };
+    mine || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// The parent of `pid`, read now (`/proc/<pid>/stat` on Linux,
@@ -419,6 +477,16 @@ mod tests {
             &["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"],
         );
         assert_eq!(p.names().collect::<Vec<_>>(), vec!["node", "node", "codex"]);
+    }
+
+    #[test]
+    fn a_process_exists_whoever_it_belongs_to() {
+        assert!(exists(std::process::id()));
+        // init, root's on any machine these tests run on as a user.
+        assert!(exists(1));
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        assert!(!exists(child.id()));
     }
 
     #[test]

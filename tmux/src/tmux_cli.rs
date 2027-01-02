@@ -7,6 +7,7 @@
 //! title) is always last so a stray separator in it cannot shift the others.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -374,6 +375,24 @@ impl Tmux {
                 })
                 .collect()),
             Err(TmuxError::NoServer) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Every pane's id by the pid of its program; none when no server runs.
+    pub async fn pane_programs(&self) -> Result<HashMap<u32, String>, TmuxError> {
+        match self
+            .run(["list-panes", "-a", "-F", "#{pane_pid} #{pane_id}"])
+            .await
+        {
+            Ok(output) => Ok(output
+                .lines()
+                .filter_map(|line| {
+                    let (pid, id) = line.split_once(' ')?;
+                    Some((pid.parse().ok()?, id.to_string()))
+                })
+                .collect()),
+            Err(TmuxError::NoServer) => Ok(HashMap::new()),
             Err(error) => Err(error),
         }
     }

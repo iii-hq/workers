@@ -147,12 +147,6 @@ pub fn start_second(pid: u32) -> Option<u64> {
     bsd_info(pid).map(|info| info.pbi_start_tvsec)
 }
 
-pub fn environ_var(pid: u32, key: &str) -> Option<String> {
-    let buffer = procargs2(pid)?;
-    super::procargs2_env(&buffer).into_iter().find_map(|entry| {
-        entry
-            .strip_prefix(key)?
-            .strip_prefix('=')
-            .map(str::to_string)
-    })
+pub fn environ(pid: u32) -> Vec<String> {
+    procargs2(pid).map_or_else(Vec::new, |buffer| super::procargs2_env(&buffer))
 }

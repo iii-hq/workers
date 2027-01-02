@@ -822,6 +822,98 @@ async fn claude_starts_on_the_account_asked_for() {
     assert!(error.contains("nobody"), "{error}");
 }
 
+/// Prevents: an account's folder, its sign-in and conversations deleted while
+/// Claude Code runs on it. One test, since every Claude Code on this computer
+/// is asked, those of a test beside it too.
+#[tokio::test]
+async fn a_folder_is_deleted_only_when_no_claude_code_uses_it() {
+    if !available() {
+        eprintln!("tmux or python3 not installed; skipping");
+        return;
+    }
+    let w = world("in-use");
+    w.with_accounts(&["Personal"], None).await;
+    let folder = w.paths.account_dir("personal");
+    let remove = || {
+        account_fns::remove(
+            &w.ctx,
+            account_fns::RemoveAccountInput {
+                account: "personal".into(),
+                delete_files: true,
+                only_if_signed_out: false,
+            },
+        )
+    };
+
+    // In a pane.
+    let pane = windows::create(&w.ctx, window("p", claude("personal", false)))
+        .await
+        .unwrap()
+        .pane_id;
+    w.claude(&pane).await;
+    let refused = remove().await.unwrap_err();
+    assert!(refused.contains("still runs on it"), "{refused}");
+    w.tmux(&["kill-pane", "-t", &pane]);
+
+    // Outside tmux, as a Chat's conversation runs.
+    let mut outside = std::process::Command::new(w.sandbox.dir.join("bin/claude"))
+        .env("HOME", w.home())
+        .env("CLAUDE_CONFIG_DIR", &folder)
+        .env("FAKE_CLAUDE_STATE_DIR", w.sandbox.dir.join("state"))
+        .env("FAKE_CLAUDE_SANDBOX", &w.sandbox.dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let record = folder.join(format!("sessions/{}.json", outside.id()));
+    eventually("Claude Code outside tmux", || async {
+        record.is_file().then_some(())
+    })
+    .await;
+    let named = format!("still runs on it (process {})", outside.id());
+    // The pane's may take a moment to end.
+    eventually("the refusal for the one outside tmux", || async {
+        remove().await.err().filter(|why| why.contains(&named))
+    })
+    .await;
+    assert!(folder.is_dir());
+    outside.kill().unwrap();
+    outside.wait().unwrap();
+
+    // In a pane, with nothing in its environment that names a folder.
+    let script = w.sandbox.dir.join("stand-in/claude");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "#!/bin/sh\nwhile :; do /bin/sleep 1; done\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let command = format!("exec env -i {}", sh_quote(&script.to_string_lossy()));
+    let pane = w.tmux_out(&[
+        "new-window",
+        "-d",
+        "-t",
+        "base:",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        &command,
+    ]);
+    w.claude_pid(&pane).await;
+    // One that a test beside it is just starting may be named first.
+    eventually("the refusal for the pane that can't be told", || async {
+        let refused = remove().await.err()?;
+        (refused.contains(&pane) && refused.contains("can't tell")).then_some(())
+    })
+    .await;
+    assert!(folder.is_dir());
+
+    // Nobody left.
+    w.tmux(&["kill-pane", "-t", &pane]);
+    eventually("the folder's removal", || async { remove().await.ok() }).await;
+    assert!(!folder.exists());
+}
+
 /// G1, G3: a switch moves the sign-ins; every Claude Code on ~/.claude
 /// that isn't pinned (started by the worker or by hand) uses the new
 /// account with its next request, with no restart.
