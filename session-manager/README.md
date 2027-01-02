@@ -618,8 +618,8 @@ release-build runs in milliseconds. The limit for each comparable search is
 | No match | FIGURE | FIGURE | FIGURE | FIGURE |
 | Common word, archived hits counted separately | — | FIGURE | — | FIGURE |
 
-The release can miss the accented word and the word inside a run, so those
-times include the cost of returning different results.
+1.7.9 finds neither the accented word nor the one inside a run. Their limit goes
+by its time for the common word, which finds as many chats.
 
 **First boot.** When no value is stored yet for id `session-manager`, the worker
 registers [`WorkerConfig::default()`](src/config.rs) as `initial_value`.

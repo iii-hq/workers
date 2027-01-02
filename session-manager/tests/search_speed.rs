@@ -93,9 +93,7 @@ async fn seed(path: &Path, chats: usize, mb: usize) -> Vec<String> {
                 "ñerí ",
                 "größü ",
             ],
-            _ => [
-                "山木", "あお", "雨川", "空花", "夕雲", "星水", "海鳥", "風石",
-            ],
+            _ => ["山木", "あお", "雨川", "空花", "夕雲", "星水", "海鳥", "。"],
         };
         let mut remaining = mb * 1_000_000 * weight / total;
         let mut messages = Vec::new();
@@ -235,7 +233,13 @@ async fn search_speed() {
         for (mode, ms) in [("cold", samples[0]), ("warm", samples[6])] {
             println!("speed {name} {mode} {ms:.6}");
             if let Some(output) = &base {
-                let limit = 1.5 * baseline(output, name, mode) + 20.0;
+                // A release that finds nothing there has no time to compare with: one of its
+                // searches that finds as many chats does.
+                let like = match name {
+                    "accent" | "inside" => "common",
+                    name => name,
+                };
+                let limit = 1.5 * baseline(output, like, mode) + 20.0;
                 if ms > limit {
                     failures.push(format!("{name} {mode}: {ms:.3} > {limit:.3} ms"));
                 }

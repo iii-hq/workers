@@ -109,7 +109,9 @@ impl DocMessage {
 
 /// Every distinct lowercase word of a text, sorted, a line each. It is only
 /// ever read from end to end, and a set of strings takes eight times the
-/// memory: most words are shorter than the bookkeeping of a `String`.
+/// memory: most words are shorter than the bookkeeping of a `String`. Behind a
+/// word stand its other [`Spellings`], if it has any, a tab before each: working
+/// them out takes far longer than a search.
 #[derive(Debug, Clone, Default)]
 struct Vocabulary(Arc<str>);
 
@@ -127,13 +129,34 @@ impl Vocabulary {
         let mut lines = String::with_capacity(all.iter().map(|word| word.len() + 1).sum());
         for word in all {
             lines.push_str(&word);
+            if let Some(other) = spellings(&word) {
+                for way in [Some(&other.plain), other.umlauts.as_ref()] {
+                    let Some(way) = way else { continue };
+                    lines.push('\t');
+                    lines.push_str(way);
+                }
+            }
             lines.push('\n');
         }
         Self(lines.into())
     }
 
     fn iter(&self) -> impl Iterator<Item = &str> {
-        self.0.split_terminator('\n')
+        self.with_ways().map(|(word, _)| word)
+    }
+
+    /// Each word with the other ways to write it.
+    fn with_ways(&self) -> impl Iterator<Item = (&str, Option<Ways<'_>>)> {
+        self.0.split_terminator('\n').map(|line| {
+            let Some((word, others)) = line.split_once('\t') else {
+                return (line, None);
+            };
+            let (plain, umlauts) = match others.split_once('\t') {
+                Some((plain, umlauts)) => (plain, Some(umlauts)),
+                None => (others, None),
+            };
+            (word, Some(Ways { plain, umlauts }))
+        })
     }
 }
 
@@ -183,9 +206,43 @@ struct Spellings {
     umlauts: Option<String>,
 }
 
+/// [`Spellings`], borrowed.
+#[derive(Debug, Clone, Copy)]
+struct Ways<'a> {
+    plain: &'a str,
+    umlauts: Option<&'a str>,
+}
+
+impl Spellings {
+    fn ways(&self) -> Ways<'_> {
+        Ways {
+            plain: &self.plain,
+            umlauts: self.umlauts.as_deref(),
+        }
+    }
+}
+
+/// Whether `ch` is surely written in one way, and no mark of the letter before it: what
+/// fills whole texts, told without looking it up.
+fn has_one_way(ch: char) -> bool {
+    ch.is_ascii()
+        || (is_unspaced(ch)
+            && !is_mark(ch)
+            // Letters that Unicode has twice.
+            && !matches!(ch, '\u{f900}'..='\u{faff}' | '\u{2f800}'..='\u{2fa1f}'))
+}
+
+/// [`is_combining_mark`], which looks every letter up, without that for the scripts
+/// that have thousands of them.
+fn is_mark(ch: char) -> bool {
+    ch >= '\u{300}'
+        && !matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}')
+        && is_combining_mark(ch)
+}
+
 /// `None` for a word that has only one way.
 fn spellings(lower: &str) -> Option<Box<Spellings>> {
-    if lower.is_ascii() {
+    if lower.chars().all(has_one_way) {
         return None;
     }
     let plain = plain(lower);
@@ -205,7 +262,7 @@ fn plain(lower: &str) -> String {
     let mut out = String::with_capacity(lower.len());
     let mut letter = ' ';
     for ch in lower.nfd() {
-        if is_combining_mark(ch) {
+        if is_mark(ch) {
             if letter >= '\u{400}' {
                 out.push(ch);
             }
@@ -242,27 +299,34 @@ impl Word {
         }
     }
 
+    fn ways(&self) -> Option<Ways<'_>> {
+        self.spellings.as_deref().map(Spellings::ways)
+    }
+
     /// How this query word matches `word`, by the closest of their spellings. A
     /// typo counts only as they are written: `user` is one letter from `uber`.
-    fn finds(&self, word: &str, other: Option<&Spellings>) -> Option<Strength> {
+    fn finds(&self, word: &str, other: Option<Ways<'_>>) -> Option<Strength> {
         let as_written = strength(&self.lower, word);
-        let own = self.spellings.as_deref();
+        let own = self.ways();
         if as_written == Some(Strength::Exact) || (own.is_none() && other.is_none()) {
             return as_written;
         }
-        let own_plain = own.map_or(self.lower.as_str(), |own| &own.plain);
-        let other_plain = other.map_or(word, |other| &other.plain);
-        let own_spelled = own.and_then(|own| own.umlauts.as_deref());
-        let other_spelled = other.and_then(|other| other.umlauts.as_deref());
-        let own_ways = [Some(own_plain), own_spelled].into_iter().flatten();
-        own_ways
+        let only = |plain| Ways {
+            plain,
+            umlauts: None,
+        };
+        let own = own.unwrap_or_else(|| only(&self.lower));
+        let other = other.unwrap_or_else(|| only(word));
+        let other_ways = [Some(other.plain), other.umlauts];
+        [Some(own.plain), own.umlauts]
+            .into_iter()
+            .flatten()
             .flat_map(|own| {
-                let other_ways = [Some(other_plain), other_spelled].into_iter().flatten();
-                other_ways.map(move |other| strength(own, other))
+                let others = other_ways.into_iter().flatten();
+                others.map(move |other| as_it_stands(own, other))
             })
             .max()
             .flatten()
-            .filter(|spelled| *spelled >= Strength::Prefix)
             .max(as_written)
     }
 }
@@ -976,6 +1040,16 @@ impl Query {
     /// begin together the longest first: all of it, or each place in a run of
     /// text without spaces.
     fn places(&self, word: &str) -> Vec<Range<usize>> {
+        let terms: Vec<&str> = self
+            .terms
+            .iter()
+            .map(|term| term.ways().map_or(term.lower.as_str(), |ways| ways.plain))
+            .filter(|term| term.contains(is_unspaced))
+            .collect();
+        if terms.is_empty() {
+            let whole = 0..word.len();
+            return vec![whole];
+        }
         // As the words are compared, with the letter that each piece is of.
         let mut folded = String::new();
         let mut letters: Vec<(usize, usize)> = Vec::new();
@@ -983,24 +1057,21 @@ impl Query {
         while let Some(first) = word[at..].chars().next() {
             let marks = word[at + first.len_utf8()..]
                 .chars()
-                .take_while(|&ch| is_combining_mark(ch));
+                .take_while(|&ch| is_mark(ch));
             let end = at + first.len_utf8() + marks.map(char::len_utf8).sum::<usize>();
             letters.push((folded.len(), at));
-            folded.push_str(&plain(&word[at..end].to_lowercase()));
+            if end == at + first.len_utf8() && has_one_way(first) {
+                folded.push(first.to_ascii_lowercase());
+            } else {
+                folded.push_str(&plain(&word[at..end].to_lowercase()));
+            }
             at = end;
         }
         letters.push((folded.len(), word.len()));
         let mut found: Vec<Range<usize>> = Vec::new();
-        for term in &self.terms {
-            let term = term
-                .spellings
-                .as_deref()
-                .map_or(&term.lower, |ways| &ways.plain);
-            if !term.contains(is_unspaced) {
-                continue;
-            }
+        for term in terms {
             for (from, &(start, begins)) in letters.iter().enumerate() {
-                if start < folded.len() && folded[start..].starts_with(term.as_str()) {
+                if start < folded.len() && folded[start..].starts_with(term) {
                     let end = start + term.len();
                     let after = letters[from..].iter().find(|&&(start, _)| start >= end);
                     found.push(begins..after.map_or(word.len(), |&(_, at)| at));
@@ -1028,19 +1099,15 @@ fn find_words<'a>(query: &Query, title: &str, vocabulary: &'a Vocabulary) -> Opt
         .into_iter()
         .map(|(s, e)| Word::new(&title[s..e]))
         .collect();
-    // Worked out for each search, not kept: most words have none, and those that
-    // do would take several times their room.
-    let others: Vec<Option<Box<Spellings>>> = vocabulary.iter().map(spellings).collect();
     let mut found = (Vec::new(), Vec::new());
     for term in &query.terms {
         let in_title = title_words
             .iter()
-            .filter_map(|word| term.finds(&word.lower, word.spellings.as_deref()))
+            .filter_map(|word| term.finds(&word.lower, word.ways()))
             .max();
         let in_content: HashMap<&str, Strength> = vocabulary
-            .iter()
-            .zip(&others)
-            .filter_map(|(word, other)| Some((word, term.finds(word, other.as_deref())?)))
+            .with_ways()
+            .filter_map(|(word, other)| Some((word, term.finds(word, other)?)))
             .collect();
         if in_title.is_none() && in_content.is_empty() {
             return None;
@@ -1081,7 +1148,7 @@ fn match_messages<'a>(
     let title_ranges = mark(title, |text| {
         let word = Word::new(text);
         let mut terms = query.terms.iter();
-        if terms.any(|term| term.finds(&word.lower, word.spellings.as_deref()).is_some()) {
+        if terms.any(|term| term.finds(&word.lower, word.ways()).is_some()) {
             query.parts(text)
         } else {
             Vec::new()
@@ -1265,16 +1332,21 @@ fn has_phrase(per_word: &[Vec<Option<Strength>>], terms: usize) -> bool {
     })
 }
 
-/// How `term` matches `word` (both lowercase).
-fn strength(term: &str, word: &str) -> Option<Strength> {
+/// How `term` matches `word` (both lowercase) without a typo.
+fn as_it_stands(term: &str, word: &str) -> Option<Strength> {
     if word == term {
         return Some(Strength::Exact);
     }
-    if word.starts_with(term) {
-        return Some(Strength::Prefix);
-    }
-    if !term.is_ascii() && word.contains(term) && term.contains(is_unspaced) {
-        return Some(Strength::Prefix);
+    let found = word.starts_with(term)
+        || (!term.is_ascii() && term.contains(is_unspaced) && word.contains(term));
+    found.then_some(Strength::Prefix)
+}
+
+/// How `term` matches `word` (both lowercase).
+fn strength(term: &str, word: &str) -> Option<Strength> {
+    let as_it_stands = as_it_stands(term, word);
+    if as_it_stands.is_some() {
+        return as_it_stands;
     }
     // Cheap rejections before any allocation: this runs once per
     // vocabulary word per query word. A number a digit away is another
@@ -1341,10 +1413,14 @@ fn within(a: &[char], b: &[char], budget: usize) -> bool {
 
 /// `word` in lower case, as it is when nothing changes: most words are.
 fn lowercase(word: &str) -> Cow<'_, str> {
-    match word
-        .bytes()
-        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
-    {
+    let is_lower = |ch: char| {
+        if has_one_way(ch) {
+            return !ch.is_ascii_uppercase();
+        }
+        let mut lower = ch.to_lowercase();
+        lower.next() == Some(ch) && lower.next().is_none()
+    };
+    match word.chars().all(is_lower) {
         true => word.into(),
         false => word.to_lowercase().into(),
     }
@@ -1372,11 +1448,11 @@ fn words(text: &str) -> Vec<(usize, usize)> {
     // Where it began, and whether its script is one without spaces.
     let mut word: Option<(usize, bool)> = None;
     for (at, ch) in text.char_indices() {
-        if word.is_some() && is_combining_mark(ch) {
+        if word.is_some() && is_mark(ch) {
             continue;
         }
         // A mark alone is no word: without accents, nothing is left of it.
-        let goes_on = ch.is_alphanumeric() && !is_combining_mark(ch);
+        let goes_on = ch.is_alphanumeric() && !is_mark(ch);
         if let Some((start, unspaced)) = word
             && (!goes_on || is_unspaced(ch) != unspaced)
         {
@@ -2113,6 +2189,29 @@ mod tests {
             .collect();
         assert!(vocabulary.iter().eq(expected.iter().map(String::as_str)));
         assert_eq!(Vocabulary::default().iter().count(), 0);
+    }
+
+    /// Worked out for each search, they took ninety times as long as the search.
+    #[test]
+    fn a_vocabulary_keeps_the_other_ways_to_write_its_words() {
+        let text = "über Café log 月光 か\u{3099}く ไม้ Straße";
+        let vocabulary = Vocabulary::of([text].into_iter());
+        let ways: Vec<_> = vocabulary
+            .with_ways()
+            .map(|(word, other)| (word, other.map(|ways| (ways.plain, ways.umlauts))))
+            .collect();
+        assert_eq!(
+            ways,
+            [
+                ("café", Some(("cafe", None))),
+                ("log", None),
+                ("straße", Some(("strasse", None))),
+                ("über", Some(("uber", Some("ueber")))),
+                ("ไม้", None),
+                ("か\u{3099}く", Some(("がく", None))),
+                ("月光", None),
+            ]
+        );
     }
 
     /// The entry id of the scoped snippet for `words` under bank `name`.
