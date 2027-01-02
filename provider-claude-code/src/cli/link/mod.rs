@@ -50,7 +50,7 @@ pub(crate) mod start;
 pub mod trust;
 pub mod turns;
 mod unused;
-mod watch;
+pub(crate) mod watch;
 pub mod way;
 
 #[cfg(test)]

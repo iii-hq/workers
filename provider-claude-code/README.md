@@ -823,9 +823,15 @@ off unless you set it.
 - **Another model or effort** counts from the next message on, in the same
   process, so background commands and sub-agents go on unless Claude Code
   refuses the change, in which case a new process starts and they end.
-- **A message sent into a running turn** goes to Claude at its next step. When a
-  single command holds it back for more than 3 seconds, that command moves to the
-  background and goes on there.
+- **A message sent into a running turn** goes to Claude at its next step. After
+  3 seconds the worker asks Claude Code to move a lone command to the background.
+  When the harness says a person wrote the message (currently only in conversations
+  with limits), the worker can also move a command with other calls behind it.
+  Once Claude finishes writing that reply and the message has waited 3 seconds,
+  the gate turns away calls still waiting to start, even behind a call that
+  cannot move. Claude can make them again after reading the message. Calls already
+  started, sub-agents' calls, later replies and cards keep their usual behavior.
+  Any decision the gate already has for a call stands.
 - **Pictures in a message**, also one sent into a running turn, go to Claude
   with the text. The paths stay there too, for editing. PNG, JPEG, GIF and
   WebP, up to 2 MiB each and 3 MiB in all before base64, at most 20. Other

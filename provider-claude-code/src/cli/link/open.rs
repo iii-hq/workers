@@ -141,10 +141,22 @@ impl Links {
 pub struct Call {
     pub id: String,
     pub tool: String,
+    /// The assistant message, shared by all the calls of one reply.
+    reply: String,
+    gate: Gate,
     /// It was started in the background.
     pub aside: bool,
     /// The schedule a CronDelete asks to remove.
     schedule: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Gate {
+    Waiting,
+    /// A later call of this reply passed the gate, even if it has ended since.
+    Ahead,
+    /// It may still need permission.
+    Passed,
 }
 
 /// What Claude Code wants to wake up for by itself. No list has it, only the
@@ -209,6 +221,8 @@ struct Sent {
     turn: Option<String>,
     /// A text, or blocks.
     content: Value,
+    /// The one reply a person's message may interrupt, and when it may.
+    stop: Option<(String, Instant)>,
     /// It went out a second time already.
     again: bool,
     /// The person stopped the turn it was sent for.
@@ -229,6 +243,8 @@ struct Course {
     telling: bool,
     /// When Claude Code said something last.
     heard: Option<Instant>,
+    /// Between message_start and message_stop, even after the first call.
+    writing: Option<String>,
     calls: Vec<Call>,
     wakes: Wakes,
     /// The Chat heard that the provider refuses, in this turn.
@@ -239,7 +255,18 @@ impl Course {
     /// Notes the calls `message` makes or brings the results of. A sub-agent's
     /// are its own.
     fn note_calls(&mut self, message: &Value) {
-        if !message["parent_tool_use_id"].is_null() {
+        if !message["parent_tool_use_id"].is_null() || !message["agent_id"].is_null() {
+            return;
+        }
+        if message["type"] == "stream_event" {
+            let event = &message["event"];
+            match event["type"].as_str() {
+                Some("message_start") => {
+                    self.writing = Some(text(&event["message"]["id"]).unwrap_or_default())
+                }
+                Some("message_stop") => self.writing = None,
+                _ => {}
+            }
             return;
         }
         let blocks = message["message"]["content"].as_array();
@@ -257,6 +284,8 @@ impl Course {
                         self.calls.push(Call {
                             id,
                             tool,
+                            reply: text(&message["message"]["id"]).unwrap_or_default(),
+                            gate: Gate::Waiting,
                             aside,
                             schedule,
                         });
@@ -274,6 +303,20 @@ impl Course {
                 _ => {}
             }
         }
+    }
+
+    /// Reading a steer removes its deadline with it (Step::Read).
+    fn deadline(&self, reply: &str) -> Option<Instant> {
+        if self.writing.is_some() || self.turns.stopping() {
+            return None;
+        }
+        self.sent
+            .values()
+            .filter_map(|sent| {
+                let (of, at) = sent.stop.as_ref()?;
+                (of == reply).then_some(*at)
+            })
+            .min()
     }
 
     /// Notes the message, for the line that carries it.
@@ -307,6 +350,7 @@ impl Course {
                         Id::Own(_) => None,
                     };
                     self.calls.clear();
+                    self.writing = None;
                     self.told_again = false;
                     news.push(News::Ended(self.joined.take().or(turn), end));
                 }
@@ -320,6 +364,7 @@ impl Course {
                     }
                     Some(sent) if !sent.again => {
                         lines.push(self.send(Sent {
+                            stop: None,
                             again: true,
                             ..sent
                         }));
@@ -406,11 +451,28 @@ impl Open {
         content: impl Into<Value>,
         wanted: impl FnOnce() -> bool,
     ) -> Result<bool, Failed> {
+        self.say_from(turn, content, false, wanted)
+    }
+
+    pub(crate) fn say_from(
+        &self,
+        turn: Option<&str>,
+        content: impl Into<Value>,
+        person: bool,
+        wanted: impl FnOnce() -> bool,
+    ) -> Result<bool, Failed> {
         let mut course = self.course();
         if !wanted() {
             return Ok(false);
         }
-        self.queue(&mut course, turn, content.into())
+        let reply = course
+            .writing
+            .as_ref()
+            .or_else(|| course.calls.last().map(|c| &c.reply));
+        let stop = reply
+            .filter(|id| person && turn.is_none() && !id.is_empty() && !course.turns.stopping())
+            .map(|id| (id.clone(), Instant::now() + super::watch::GRACE));
+        self.queue(&mut course, turn, content.into(), stop)
     }
 
     /// Keep the queue, its UUID and the message together for a shutdown
@@ -433,7 +495,7 @@ impl Open {
                 if worker.links.closed() {
                     return Err(Failed::Gone);
                 }
-                self.queue(&mut course, Some(turn), content)?;
+                self.queue(&mut course, Some(turn), content, None)?;
                 let (message, said) = message;
                 super::again::note(s, turn, entry, message, false);
                 if let Some(began) = &mut s.began
@@ -451,6 +513,7 @@ impl Open {
         course: &mut Course,
         turn: Option<&str>,
         content: Value,
+        stop: Option<(String, Instant)>,
     ) -> Result<bool, Failed> {
         if self.ending() {
             return Err(Failed::Gone);
@@ -458,6 +521,7 @@ impl Open {
         let line = course.send(Sent {
             turn: turn.map(str::to_string),
             content,
+            stop,
             again: false,
             stopped: false,
         });
@@ -515,6 +579,64 @@ impl Open {
     /// Claude's calls that have no result yet, a sub-agent's not among them.
     pub fn calls(&self) -> Vec<Call> {
         self.course().calls.clone()
+    }
+
+    /// A call already through the gate, or ahead of one that is, stays.
+    pub(super) fn skip(&self, id: &str, tool: &str, arrived: Instant, decided: bool) -> bool {
+        let mut course = self.course();
+        let Some(at) = course
+            .calls
+            .iter()
+            .position(|c| c.id == id && c.tool == tool)
+        else {
+            return false;
+        };
+        let call = &course.calls[at];
+        if !decided
+            && call.gate == Gate::Waiting
+            && course.deadline(&call.reply).is_some_and(|at| arrived >= at)
+        {
+            return true;
+        }
+        let (before, rest) = course.calls.split_at_mut(at);
+        let call = &mut rest[0];
+        call.gate = Gate::Passed;
+        for earlier in before {
+            if earlier.reply == call.reply && earlier.gate == Gate::Waiting {
+                earlier.gate = Gate::Ahead;
+            }
+        }
+        false
+    }
+
+    /// A single command can move for any message. With several calls,
+    /// wait for the person's deadline and a call seen at the gate.
+    pub(super) fn blocker(&self) -> Option<(String, bool)> {
+        let course = self.course();
+        if !course.turns.unread() {
+            return None;
+        }
+        let lone = course.calls.len() == 1;
+        for call in &course.calls {
+            if call.aside || !super::watch::MOVABLE.contains(&call.tool.as_str()) {
+                continue;
+            }
+            let deadline = course.deadline(&call.reply);
+            if call.gate == Gate::Passed && deadline.is_some_and(|at| Instant::now() >= at) {
+                return Some((call.id.clone(), true));
+            }
+            // Without a gate or a known author, keep the single-command timer.
+            if lone
+                && (deadline.is_some()
+                    || course
+                        .sent
+                        .values()
+                        .any(|s| s.turn.is_none() && s.stop.is_none()))
+            {
+                return Some((call.id.clone(), false));
+            }
+        }
+        None
     }
 
     /// How long Claude Code has said nothing.

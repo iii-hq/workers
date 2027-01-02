@@ -52,6 +52,7 @@ stop) touch "$root/stopped" ;;
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"backgrounded":%s}}}\n' "$(field request_id)" "$moved"
       [ "$moved" = true ] || continue
       printf '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"moved"}]}}\n'
+      case "$last" in *batch*) continue ;; esac
       printf '{"type":"command_lifecycle","state":"started","command_uuid":"%s"}\n' "$steered"
       printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":2,"user_message_uuids":["%s","%s"]}\n' "$uuid" "$steered" ;;
     *'"subtype":"interrupt"'*)
@@ -71,7 +72,11 @@ stop) touch "$root/stopped" ;;
       printf '%s\n' '{"type":"user","uuid":"out","message":{"content":[{"type":"tool_result","tool_use_id":"call1","content":"done"}]}}' >> "$file" ;;
     *'"type":"user"'*)
       # Read only once the command before it made room.
-      case "$last$line" in *long*'"priority":"next"'*) steered=$(field uuid); continue ;; esac
+      case "$last$line" in *long*'"priority":"next"'*)
+        steered=$(field uuid)
+        echo "$steered" > "$root/steered"
+        continue ;;
+      esac
       case "$line" in *unheard*)
         if [ ! -e "$root/once" ]; then touch "$root/once"; while :; do sleep 0.2; done; fi ;;
       esac
@@ -88,7 +93,10 @@ stop) touch "$root/stopped" ;;
         printf '%s\n' '{"type":"assistant","uuid":"in","message":{"id":"ask","content":[{"type":"tool_use","id":"call1","name":"Bash","input":{"command":"touch rye"}}]}}' >> "$file"
         echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_use_id":"call1","tool_name":"Bash","input":{"command":"touch rye"}}}' ;;
       esac
-      case "$line" in *long*)
+      case "$line" in
+      *long-batch*)
+        echo '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"sleep 20"}},{"type":"tool_use","id":"second","name":"Bash"},{"type":"tool_use","id":"third","name":"Bash"}]}}' ;;
+      *long*)
         echo '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"sleep 99"}}]}}' ;;
       esac
       case "$line" in *wait*|*refuse*|*ignore*|*deaf*|*long*) continue ;; esac
@@ -881,6 +889,8 @@ async fn a_session_open_in_a_terminal_as_well_goes_on_in_the_background() {
 mod after_tests;
 #[path = "picture_tests.rs"]
 mod picture_tests;
+#[path = "steer_tests.rs"]
+mod steer_tests;
 
 /// The harness still runs `turn` when the next worker asks.
 fn still_runs(w: &Worker, turn: &'static str) {
@@ -1381,7 +1391,7 @@ async fn a_steer_given_up_never_reaches_a_new_process() {
     send(&w, "t2", "wait again").await;
     written(&w, "wait again").await;
     let open = w.links.get("c1").unwrap();
-    assert_eq!(w.say_steer("c1", &open, "e2", "late"), Ok(false));
+    assert_eq!(w.say_steer("c1", &open, "e2", "late", false), Ok(false));
     assert!(!open.unread());
     w.stop();
 }

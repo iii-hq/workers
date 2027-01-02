@@ -6,6 +6,7 @@ use serde_json::json;
 use super::*;
 use crate::cli::owner::tests::fake_worker_with;
 use crate::cli::sess::Steer;
+use crate::cli::steer::Source;
 
 /// Claude Code's prompt (2.1.358), as a terminal of 200 columns drew it.
 fn shown(name: &str) -> vt100::Parser {
@@ -922,7 +923,9 @@ async fn a_message_that_waited_is_not_typed_behind_their_words() {
             }
             "steered" => {
                 rig.w.with("c1", |s| s.steers.push(steer()));
-                let typing = rig.w.type_steer("c1", "e9", &message, |_| true, false);
+                let typing = rig
+                    .w
+                    .type_steer("c1", "e9", &message, |_| true, Source::Other);
                 tokio::join!(typing, writes());
                 assert_eq!(notices(&rig.w), again);
             }

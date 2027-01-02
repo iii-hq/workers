@@ -955,6 +955,7 @@ impl Worker {
             return unanswered();
         };
         if gate {
+            let arrived = std::time::Instant::now();
             // A Stop, and not known to be for the turn that calls: the
             // transcript may say so. Off this answer, which has its deadline
             // to meet: what the read writes to the Chat may take longer.
@@ -969,7 +970,9 @@ impl Worker {
             }
             let answer = self.gate(&id, &event);
             let answer = self.limits_gate(&id, &event, answer).await;
-            return answer.or_else(|| self.tell_gate(&id, &event));
+            let answer = answer.or_else(|| self.tell_gate(&id, &event));
+            let skip = self.steer_gate(&id, &event, arrived, answer.as_ref());
+            return answer.or(skip);
         }
         // In flight from its arrival: a resumed worker does not withdraw the
         // card a hook comes back for.

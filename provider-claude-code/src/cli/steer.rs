@@ -53,6 +53,14 @@ pub const AFTER_STOP: &str = "Claude Code goes on with the message you sent whil
 pub const LOST: &str =
     "A message you sent while Claude Code worked did not reach it; send it again.";
 
+/// Only the harness can say that a person wrote a message sent into a turn.
+pub(crate) enum Source {
+    Person,
+    Other,
+    /// Waited for a question of Claude Code's (`behind.rs`).
+    Behind,
+}
+
 impl Worker {
     /// `<ns>::harness::steer`: takes `message` into the running turn
     /// `turn_id`, or refuses it (the harness then queues it). Answers at
@@ -131,9 +139,14 @@ impl Worker {
                 held: false,
             });
             let (id, entry_id) = (id.clone(), entry_id.clone());
+            let source = if payload["person"] == true {
+                Source::Person
+            } else {
+                Source::Other
+            };
             s.typing.push(Box::pin(async move {
                 let free = |s: &str| !pane::shows_dialog(s);
-                me.type_steer(&id, &entry_id, &message, free, false).await;
+                me.type_steer(&id, &entry_id, &message, free, source).await;
             }));
             Ok(())
         });
@@ -149,15 +162,14 @@ impl Worker {
 
     /// Types a message taken into the turn, its attachments saved first.
     /// One that cannot be typed is said in the Chat, which shows it already.
-    /// `free`: whether the screen takes it. `waited`: for a question of Claude
-    /// Code's (`behind.rs`).
+    /// `free`: whether the screen takes it.
     pub(crate) async fn type_steer(
         self: &Arc<Self>,
         id: &str,
         entry_id: &str,
         message: &Value,
         free: fn(&str) -> bool,
-        waited: bool,
+        source: Source,
     ) {
         // One with files is not on its way before they are saved: until then
         // a Stop drops it, as one that waits for a question (`behind.rs`).
@@ -214,7 +226,8 @@ impl Worker {
         let typed = match (self.links.get(id), self.pane(id).filter(|p| p.alive())) {
             (Some(open), _) => {
                 let content = crate::cli::link::pictures::with_text(pictures, text, None);
-                let said = self.say_steer(id, &open, entry_id, content);
+                let person = matches!(source, Source::Person);
+                let said = self.say_steer(id, &open, entry_id, content, person);
                 match said {
                     Ok(false) => return, // Already reported lost.
                     Ok(true) => self.make_room(id, &open),
@@ -224,6 +237,7 @@ impl Worker {
             }
             (None, Some(p)) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
             (None, Some(p)) => {
+                let waited = matches!(source, Source::Behind);
                 let entered = if self.clear_prompt(id, &p, waited, given_up).await {
                     p.paste_and_enter(&text, given_up).await
                 } else {
@@ -276,8 +290,9 @@ impl Worker {
         open: &crate::cli::link::open::Open,
         entry_id: &str,
         text: impl Into<Value>,
+        person: bool,
     ) -> Result<bool, crate::cli::link::connection::Failed> {
-        open.say(None, text, || {
+        open.say_from(None, text, person, || {
             self.with(id, |s| s.steers.iter().any(|p| p.entry_id == entry_id)) == Some(true)
         })
     }

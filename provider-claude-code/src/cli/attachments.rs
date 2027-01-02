@@ -481,6 +481,7 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::steer::Source;
     use crate::cli::worker::tests_support;
 
     #[test]
@@ -796,7 +797,10 @@ esac
         });
         let message = json!({ "content": [sent("a1"), sent("a2")] });
         let me = w.clone();
-        let steer = async move { me.type_steer("c1", "e2", &message, |_| true, false).await };
+        let steer = async move {
+            me.type_steer("c1", "e2", &message, |_| true, Source::Other)
+                .await
+        };
         stopped_halfway(&w, false, steer).await;
         // The Chat shows the message, and Claude Code never gets it.
         assert_eq!(tests_support::notices(&w), [crate::cli::behind::STOPPED]);
@@ -837,7 +841,8 @@ esac
             });
             w.world().sessions.insert("s1".into(), s);
             let message = json!({ "content": [block] });
-            w.type_steer("s1", "e2", &message, |_| true, false).await;
+            w.type_steer("s1", "e2", &message, |_| true, Source::Other)
+                .await;
             assert_eq!(tests_support::notices(&w), [said]);
         }
     }

@@ -1,11 +1,11 @@
 //! What a person would else only wait for: a request nobody answers, and a
 //! message behind a long command.
 
-use super::open::{Call, Open};
+use super::open::Open;
 use crate::cli::sess::Turn;
 use crate::cli::util::now_ms;
 use crate::cli::worker::Worker;
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub(super) const SILENT: Duration = Duration::from_secs(10 * 60);
 
 /// How long a command may go on once a message waits for it, as in T3 Code.
-const GRACE: Duration = Duration::from_secs(3);
+pub(super) const GRACE: Duration = Duration::from_secs(3);
 /// Claude Code does not move one it does not list yet: 2.1.358 took four
 /// seconds from the call. After this many times it is asked less often.
 const TRIES: usize = 10;
@@ -23,7 +23,9 @@ const PAUSE: Duration = Duration::from_secs(1);
 const LIMIT: Duration = Duration::from_secs(10);
 
 /// The tools whose calls Claude Code can go on without.
-const MOVABLE: [&str; 4] = ["Bash", "PowerShell", "Agent", "Task"];
+pub(super) const MOVABLE: [&str; 4] = ["Bash", "PowerShell", "Agent", "Task"];
+
+pub(super) const SKIPPED: &str = "This call did not run because the user sent a message while it waited, so make it again if it still applies.";
 
 impl Worker {
     /// Ends `turn` when nothing comes of it any more.
@@ -75,13 +77,13 @@ impl Worker {
             let mut waits: Option<(String, Instant)> = None;
             let mut asked = 0;
             while open.unread() && !open.ending() {
-                let call = blocks(&open);
+                let (call, ready) = open.blocker().unzip();
                 if call.as_ref() != waits.as_ref().map(|(call, _)| call) {
                     waits = call.map(|call| (call, Instant::now()));
                     asked = 0;
                 }
                 if let Some((call, since)) = &waits
-                    && since.elapsed() >= GRACE
+                    && (ready == Some(true) || since.elapsed() >= GRACE)
                 {
                     let fields = Map::from_iter([("tool_use_id".to_string(), json!(call))]);
                     let answer = open.link.ask("background_tasks", fields, LIMIT).await;
@@ -101,20 +103,54 @@ impl Worker {
             }
         });
     }
+
+    /// The stream's gate can turn away a waiting call. Questions and plans
+    /// still go to their cards, and every decision of the gate stands.
+    pub(crate) fn steer_gate(
+        &self,
+        id: &str,
+        event: &Value,
+        arrived: Instant,
+        answer: Option<&Value>,
+    ) -> Option<Value> {
+        if event["hook_event_name"] != "PreToolUse"
+            || !event["agent_id"].is_null()
+            || !event["parent_tool_use_id"].is_null()
+            || answer.is_some_and(|a| a["hookSpecificOutput"]["permissionDecision"] == "deny")
+        {
+            return None;
+        }
+        let tool = event["tool_name"].as_str()?;
+        let call = event["tool_use_id"].as_str()?;
+        let open = self.links.get(id)?;
+        if call.is_empty()
+            || matches!(tool, "AskUserQuestion" | "EnterPlanMode" | "ExitPlanMode")
+            || !open.skip(call, tool, arrived, answer.is_some())
+        {
+            return None;
+        }
+        Some(json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": SKIPPED,
+        } }))
+    }
 }
 
-/// The call a message sent into the turn waits for, if there is one and it can
-/// go on without Claude. One of several stays: the others would hold the
-/// message all the same.
-fn blocks(open: &Open) -> Option<String> {
-    let calls = open.calls();
-    let [
-        Call {
-            id, tool, aside, ..
-        },
-    ] = calls.as_slice()
-    else {
-        return None;
-    };
-    (open.unread() && !aside && MOVABLE.contains(&tool.as_str())).then(|| id.clone())
+/// Claude Code 2.1.358 puts its own words before the hook's reason. Require
+/// both the hook's mark and the exact reason, also when replaying the file.
+pub(crate) fn skipped(entry: &Value, block: &Value) -> bool {
+    let decision = &entry["permissionDecision"];
+    let lead = decision["hookFraming"]["lead"].as_str();
+    let content = block["content"].as_str();
+    entry["entrypoint"] == "sdk-cli"
+        && entry["toolDenialKind"] == "permission-rule"
+        && entry["toolDenialByPerson"] != true
+        && decision["source"] == "hook"
+        && decision["reasonCode"] == "hook:PreToolUse"
+        && decision["decision"] == "reject"
+        && block["is_error"] == true
+        && lead
+            .zip(content)
+            .is_some_and(|(lead, content)| content.strip_prefix(lead) == Some(SKIPPED))
 }

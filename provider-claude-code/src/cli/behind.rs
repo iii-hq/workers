@@ -15,6 +15,7 @@ use std::sync::Arc;
 use crate::cli::bg;
 use crate::cli::pane;
 use crate::cli::sess::{Sess, Steer, Turn, Want};
+use crate::cli::steer::Source;
 use crate::cli::turns::retry_message;
 use crate::cli::util::now_ms;
 use crate::cli::worker::Worker;
@@ -344,7 +345,7 @@ impl Worker {
             });
             let (me, id, message) = (self.clone(), id.to_string(), first.message);
             s.typing.push(Box::pin(async move {
-                me.type_steer(&id, &entry_id, &message, pane::free_prompt, true)
+                me.type_steer(&id, &entry_id, &message, pane::free_prompt, Source::Behind)
                     .await;
                 // A session resumed as another account asks about it once
                 // it takes the message (`owner.rs`).

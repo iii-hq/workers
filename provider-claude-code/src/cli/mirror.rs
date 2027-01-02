@@ -418,6 +418,10 @@ impl Worker {
     }
 
     pub async fn on_tool_results(self: &Arc<Self>, id: &str, content: &Value) {
+        self.write_results(id, content, &Value::Null).await;
+    }
+
+    async fn write_results(self: &Arc<Self>, id: &str, content: &Value, entry: &Value) {
         for b in content.as_array().into_iter().flatten() {
             if b["type"] != "tool_result" {
                 continue;
@@ -428,20 +432,21 @@ impl Worker {
                 .with(id, |s| s.calls.get(&call).cloned())
                 .flatten()
                 .unwrap_or_else(|| "claude-code::tool".to_string());
-            let content = result_content(&function, b);
-            self.append(
-                id,
-                format!("cc_r_{call}"),
-                json!({
-                    "role": "function_result",
-                    "function_call_id": call,
-                    "function_id": function,
-                    "content": content,
-                    "is_error": b["is_error"] == true,
-                    "timestamp": now_ms(),
-                }),
-            )
-            .await;
+            let mut result = json!({
+                "role": "function_result",
+                "function_call_id": call,
+                "function_id": function,
+                "content": result_content(&function, b),
+                "is_error": b["is_error"] == true,
+                "timestamp": now_ms(),
+            });
+            if crate::cli::link::watch::skipped(entry, b) {
+                let message = "This call did not run because you sent a message while it waited.";
+                result["content"] = json!([{ "type": "text", "text": message }]);
+                result["details"] =
+                    json!({ "error": "cancelled", "cancelled_by": "user", "message": message });
+            }
+            self.append(id, format!("cc_r_{call}"), result).await;
         }
     }
 
@@ -460,7 +465,7 @@ impl Worker {
             .as_array()
             .is_some_and(|a| a.iter().any(|b| b["type"] == "tool_result"))
         {
-            return self.on_tool_results(id, content).await;
+            return self.write_results(id, content, entry).await;
         }
         let text = user_text(content).trim().to_string();
         if text.is_empty() {
