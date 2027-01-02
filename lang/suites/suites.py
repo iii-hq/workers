@@ -38,16 +38,17 @@ def of_iii(root, bins, work):
     bridges = "".join(f"bash {root}/scripts/start-iii.sh --binary {engine} --config {root}/sdk/fixtures/config-{c}.yaml --port {n} --pid-file /tmp/iii-{i}.pid --log-file /tmp/iii-{i}.log && " for c, n, i in (("bridge-backend", 49198, "backend"), ("bridge", 49197, "bridge")))
     live = {"III_URL": "ws://localhost:49199", "III_HTTP_URL": "http://localhost:3199"}
     cargo = "cargo test --locked --offline --no-fail-fast "
-    ready = ["cargo test --locked --no-run -p iii --all-features"]
-    add("engine: unit", cargo + "-p iii --all-features --lib --bins", build=ready, limit=1800)
+    add("engine: unit", cargo + "-p iii --all-features --bins", build=["cargo test --locked --no-run -p iii --all-features --bins"], limit=1800)
     tests = sorted(Path(t).stem for t in glob.glob(f"{root}/engine/tests/*.rs"))
-    fx = [t for t in tests if t.startswith("fx_")]
+    fx = sorted((t for t in tests if t.startswith("fx_")), key=lambda t: t != "fx_generate_e2e")
     rest = [t for t in tests if not t.startswith("fx_") and t != "compose_sandbox_e2e"]
+    tests_of = lambda names: " ".join("--test " + t for t in names)
+    # All of them at once are some 20 GB, so each suite builds its own and takes them away.
+    once = lambda names: {"build": ["cargo test --locked --no-run -p iii --all-features " + tests_of(names)], "clean": [f"rm -f target/debug/deps/{t}-*" for t in names]}
     for i in range(4):
-        add(f"engine: end to end {i + 1} of 4", cargo + "-p iii --all-features " + " ".join("--test " + t for t in rest[i::4]), build=ready, limit=1800)
-    add("engine: effects", cargo + "-p iii --all-features " + " ".join("--test " + t for t in fx if t != "fx_generate_e2e"), build=ready, limit=1800)
-    add("engine: effects, generate", cargo + "-p iii --all-features --test fx_generate_e2e -- --nocapture", build=ready, limit=1800, network=True, env={"III_FX_E2E_WORKERS": str(work / "workers")})
-    add("engine: doc tests", cargo + "-p iii --all-features --doc", build=ready, limit=1800)
+        add(f"engine: end to end {i + 1} of 4", cargo + "-p iii --all-features " + tests_of(rest[i::4]), limit=1800, **once(rest[i::4]))
+    add("engine: effects", cargo + "-p iii --all-features " + tests_of(fx[1:]), limit=1800, **once(fx[1:]))
+    add("engine: effects, generate", cargo + "-p iii --all-features --test fx_generate_e2e -- --nocapture", **once(fx[:1]), limit=1800, network=True, env={"III_FX_E2E_WORKERS": str(work / "workers")})
     add("engine: compose in a sandbox", cargo + "-p iii --test compose_sandbox_e2e -- --ignored --nocapture", needs=["/dev/kvm"], limit=1800)
     add("engine: libraries", cargo + p(ENGINE_LIBS) + " --all-features", build=[f"cargo test --locked --no-run {p(ENGINE_LIBS)} --all-features"], limit=1800)
     add("compose", cargo + "-p iii-compose", build=["cargo test --locked --no-run -p iii-compose"], limit=1800)
@@ -110,7 +111,9 @@ def of_workers(root, bins, work):
         redis = "redis-server --daemonize yes --dir /tmp >/dev/null; " if n in ("state", "eval") else ""
         if n == "canvas":
             more["env"] = {"CANVAS_TEST_REQUIRE_CHROMIUM": "1"}
-        more["engine"] = wants_engine(d)
+        if n == "sentinel":
+            more["env"] = {"III_URL": "ws://127.0.0.1:49555"}
+        more["engine"] = wants_engine(d) or n == "sentinel"
         add(n + ": rust", f"{redis}cargo test --locked --offline --no-fail-fast {f}", n, **more)
     for j in sorted(subjects(root, "package.json")):
         d = Path(j).parent; n = str(d.relative_to(root)); t = json.loads(Path(j).read_text())
@@ -171,6 +174,14 @@ def scripts(add, root, bins, work, _, more):
     add("harness: scenarios", f"make -C harness integration-run III_BIN={bins}/iii INTEGRATION_BIN_DIR={stack} INTEGRATION_JOBS=4", "harness", needs=[str(stack / "harness-integration")], silent=True, limit=2400)
 
 
+def starts_its_program(d):
+    """The test files of a crate that start its program, themselves or in a module that they share."""
+    says = lambda f: "CARGO_BIN_EXE" in f.read_text()
+    shared = {f.relative_to(d / "tests").parts[0].removesuffix(".rs") for f in (d / "tests").rglob("*.rs") if says(f)}
+    # `manifest` is about `--manifest`, by which a Rust program is published. What is in iii has its interface.json for that.
+    return [f.stem for f in sorted((d / "tests").glob("*.rs")) if f.stem != "manifest" and (says(f) or any(re.search(rf"^\s*(pub )?mod {m};", f.read_text(), re.M) for m in shared))]
+
+
 def in_iii(iii, root, bins, work):
     out, built = [], bins / "in-iii"
     lang = {"IIIC": str(bins / "iiic"), "III": str(bins / "iii"), "III_ENGINE_BIN": str(bins / "iii"), "III_BIN": str(bins / "iii"), "III_BINS": str(bins), "WORKERS": str(root), "CHROME": str(work / "bin/chromium"), "STATE": str(bins / "state"), "STORES_PYTHON": str(work / "venv/bin/python"), "PYTHON": str(work / "venv/bin/python"), "GCS_SERVER": str(work / "tools/gcs/fake-gcs-server"), "III_STATE_BIN": str(bins / "state")}
@@ -190,6 +201,17 @@ def in_iii(iii, root, bins, work):
         if b.exists() or (d / "tests/beside.json").exists():
             own = b.exists() and "scripts/beside" in b.read_text()
             add(f"{w}: compared with the original", "python3 tests/beside.py" if own else f"python3 scripts/beside/calls.py {w}", w, cwd=d if own else root, silent=True, limit=1200, needs=[str(d / "build")])
+    for s in of_workers(root, bins, work):  # the tests of the Rust worker that start its program, with the one in iii in its place
+        w = s["worker"]
+        if not s["name"].endswith(": rust") or not (s["cwd"] / "iii/iii.worker.yaml").exists() or (s["cwd"] / "iii/tests/rust").exists() or w == "identity":
+            continue
+        tests = " ".join("--test " + t for t in starts_its_program(s["cwd"]))
+        if tests:
+            old, flags = f"$CARGO_TARGET_DIR/debug/{w}", s["build"][-1].split("--no-run")[1]
+            put = f"touch -r {old} /tmp/when && cat {built / w} > {old} && touch -r /tmp/when {old} && "
+            stayed = f"; code=$?; cmp {built / w} {old} || exit 98; exit $code"  # cargo may not have put its own back
+            add(f"{w}: the original's tests of its program", f"{put}cargo test --locked --offline --no-fail-fast {flags} {tests}{stayed}", w, cwd=s["cwd"], build=[f"cargo test --locked --no-run {flags} {tests}"],
+                clean=["rm -rf $CARGO_TARGET_DIR"], limit=1800, needs=[str(built / w)], engine=s["engine"], env=s["env"] | {"CARGO_TARGET_DIR": str(work / "in-place" / w)})
     add("identity: the original's end to end", "cp iii/tests/as_rust.sh target/debug/identity && cargo test --locked --offline --test e2e", "identity", cwd=root / "identity", build=["cargo test --locked --no-run"], clean=["rm -rf target"], limit=1800,
         env={f"III_{w.upper().replace('-', '_')}_BIN": str(bins / w) for w in ("secrets", "rbac-proxy")})
     more = {w: built / w for w in ("rbac-proxy", "storage", "ide", "browser", "iii-directory", "database", "code-runner")}

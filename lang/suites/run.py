@@ -24,7 +24,7 @@ lock, host, building = threading.Lock(), threading.Lock(), threading.Semaphore(i
 def shell(s, command, log, isolated, limit):
     """Runs one command of a suite as the user `ci`; the answer is its exit code, or 124 when it took too long.
     `isolated`: "own" for a network, processes and /tmp of its own, "apart" for the last two alone."""
-    place = WORK / "run" / s["name"].replace("/", "_").replace(" ", "_")
+    place = WORK / "run" / re.sub(r"[^\w.-]+", "_", s["name"])
     for d in ("home", "tmp"):
         (place / d).mkdir(parents=True, exist_ok=True)
     env = {"HOME": str(place / "home"), "III_E2E_REQUIRE": "1", **s.get("env", {})}
@@ -119,6 +119,7 @@ def one(s, out, keep):
     for c in s.get("clean", []):
         if not keep:
             shell(s, c, log, False, 300)
+    shutil.rmtree(log.parent.parent.parent / "run" / log.stem, ignore_errors=True)
     return r
 
 
