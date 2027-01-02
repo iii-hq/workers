@@ -102,6 +102,15 @@ While a card is open, more messages for the same chat wait behind it, up to 5.
   it, none of 52. Under both lines it refused, 8 of 8, to delete a file that the
   other agent said the user wanted gone.
 
+## What Claude Code sends by itself
+
+Claude Code has a `SendMessage` of its own between its sessions. When one goes
+to an iii conversation, its provider writes which in the result of the call, as
+`details.recipient: { session_id, name }`. An app can draw it as it draws a
+message of `harness::tell`, as sent and no more: Claude Code says that the
+message is in the other session's inbox, and not that it was read, or that the
+person declined it there. Without `details.recipient` the call stays a call.
+
 ## Later phases
 
 2. The apps: a band for each message, what was sent in the sender's chat.
